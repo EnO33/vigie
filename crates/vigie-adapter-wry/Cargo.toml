@@ -1,0 +1,23 @@
+[package]
+name = "vigie-adapter-wry"
+description = "Adaptateur du moteur web : wry (WebKitGTK) sur X11."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+wry.workspace = true
+webkit2gtk.workspace = true
+gtk.workspace = true
+gdkx11.workspace = true
+vigie-domain = { path = "../vigie-domain", version = "0.1.0" }
+vigie-app = { path = "../vigie-app", version = "0.1.0" }
+
+[[test]]
+name = "x11"
+harness = false
+
+[lints]
+workspace = true
