@@ -59,7 +59,15 @@ run_mutants_on_diff() {
   git diff "$BASE_REF"...HEAD -- 'crates/**/*.rs' >"$diff_file"
   if [ -s "$diff_file" ]; then
     step "mutation (code modifié)"
-    cargo mutants --in-diff "$diff_file" --workspace --exclude 'xtask/**'
+    # Sous Xvfb : la colle GTK de l'adaptateur wry n'est testée qu'avec un display (#52).
+    # Le cookie xauth va dans un fichier temporaire, pas dans le worktree.
+    if command -v xvfb-run >/dev/null; then
+      xvfb-run -a -f "$(mktemp)" \
+        cargo mutants --in-diff "$diff_file" --workspace --exclude 'xtask/**'
+    else
+      echo "xvfb-run absent : mutation sans display (la colle GTK sera MISSED)"
+      cargo mutants --in-diff "$diff_file" --workspace --exclude 'xtask/**'
+    fi
   else
     echo "pas de code Rust modifié : mutation ignorée"
   fi
