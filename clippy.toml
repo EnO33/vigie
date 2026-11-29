@@ -6,6 +6,13 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 
+# Doublons transitifs de wry/gtk (#53), relevés par clippy sur l'adaptateur wry le 2026-11-29.
+# Ajouter une entrée seulement pour un doublon transitif qu'on ne peut pas éliminer.
+allowed-duplicate-crates = [
+  "bitflags", "jni-sys", "proc-macro-crate", "syn", "thiserror", "thiserror-impl",
+  "toml_datetime", "toml_edit", "windows-sys", "winnow",
+]
+
 # Équivalents de `unknown` et `try/catch`
 disallowed-types = [
   { path = "std::any::Any", reason = "équivalent de `unknown` : utiliser un type concret" },
