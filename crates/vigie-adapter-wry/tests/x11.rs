@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use tao::dpi::PhysicalSize;
 use tao::event_loop::EventLoop;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::{EnvironmentError, WryPageEngine, X11Environment};
@@ -19,7 +20,12 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn page(path: &str) -> &'static str {
     match path {
-        "/file" => r#"<title>f</title><script>location = "file:///etc/passwd"</script>"#,
+        "/file" => concat!(
+            "<title>f</title><script>",
+            "location = \"ftp://127.0.0.1:1/\";",
+            "setTimeout(() => { document.title = location.href }, 500)",
+            "</script>"
+        ),
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         _ => "<title>Vigie test</title><p>ok</p>",
     }
@@ -30,8 +36,7 @@ fn serve() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
+        for mut stream in listener.incoming().flatten() {
             let mut buf = [0_u8; 2048];
             let n = stream.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).into_owned();
@@ -119,8 +124,13 @@ fn initial_and_load(fx: &mut Fx) -> Result<(), String> {
         t,
     } = fx;
     let t = *t;
+    check(
+        engine.resize(PhysicalSize::new(0, 0)).is_err(),
+        "resize nul accepté",
+    )?;
     // F4 : pas de chargement initial.
     ok(engine.create_view(t))?;
+    ok(engine.resize(PhysicalSize::new(800, 600)))?;
     pump(Duration::from_secs(1), || false);
     check(events.borrow().is_empty(), "événement sans load")?;
     check(
@@ -169,7 +179,10 @@ fn history_and_reload(fx: &mut Fx) -> Result<(), String> {
         }),
         "chargement /b",
     )?;
-    pump(TIMEOUT, || count(events, &PageEventKind::LoadFinished) >= 2);
+    check(
+        pump(TIMEOUT, || count(events, &PageEventKind::LoadFinished) >= 2),
+        "fin de /b",
+    )?;
     events.borrow_mut().clear();
     ok(engine.history(t, HistoryStep::Back))?;
     check(
@@ -185,14 +198,22 @@ fn history_and_reload(fx: &mut Fx) -> Result<(), String> {
         }),
         "Forward",
     )?;
-    pump(TIMEOUT, || count(events, &PageEventKind::LoadFinished) >= 2);
+    check(
+        pump(TIMEOUT, || count(events, &PageEventKind::LoadFinished) >= 2),
+        "fin du Forward",
+    )?;
     events.borrow_mut().clear();
     ok(engine.reload(t))?;
     check(
-        pump(TIMEOUT, || {
-            has(events, &PageEventKind::LoadStarted) && has(events, &PageEventKind::LoadFinished)
-        }),
+        pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
         "reload",
+    )?;
+    let kinds: Vec<_> = events.borrow().iter().map(|ev| ev.kind.clone()).collect();
+    let started = kinds.iter().position(|k| k == &PageEventKind::LoadStarted);
+    let finished = kinds.iter().position(|k| k == &PageEventKind::LoadFinished);
+    check(
+        matches!((started, finished), (Some(first), Some(last)) if first < last),
+        "ordre LoadStarted < LoadFinished au reload",
     )
 }
 
@@ -211,11 +232,19 @@ fn adversarial(fx: &mut Fx) -> Result<(), String> {
         pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
         "page /file",
     )?;
-    pump(Duration::from_secs(1), || false);
-    let leaked = events.borrow().iter().any(|ev| {
-        matches!(&ev.kind, PageEventKind::UrlChanged(u) if !u.as_str().starts_with("http://127.0.0.1"))
-    });
-    check(!leaked, "UrlChanged hors http local")?;
+    // La navigation vers une cible refusée ne démarre aucun second chargement ;
+    // la vue reste sur la page (son `location.href`, recopié dans le titre).
+    let here = PageTitle::parse(url(*port, "/file")?.as_str()).map_err(|err| err.to_string())?;
+    check(
+        pump(TIMEOUT, || {
+            has(events, &PageEventKind::TitleChanged(here.clone()))
+        }),
+        "la vue a quitté la page /file",
+    )?;
+    check(
+        count(events, &PageEventKind::LoadStarted) == 1,
+        "navigation refusée a démarré un chargement",
+    )?;
     events.borrow_mut().clear();
     ok(engine.load(t, &url(*port, "/hostile")?))?;
     let expected = PageTitle::parse("a\u{1}b\u{202e}  c").map_err(|err| err.to_string())?;

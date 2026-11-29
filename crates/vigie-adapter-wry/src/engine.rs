@@ -20,16 +20,41 @@ const DEFAULT_SIZE: PhysicalSize<u32> = PhysicalSize::new(1024, 768);
 
 /// Moteur de pages basé sur wry, parent fourni par le shell.
 pub struct WryPageEngine<W: HasWindowHandle> {
+    // Les champs se droppent dans l'ordre : les vues avant leur fenêtre parente.
+    views: BTreeMap<TabId, WebView>,
     window: W,
     sink: Sink,
     size: PhysicalSize<u32>,
-    views: BTreeMap<TabId, WebView>,
+}
+
+/// Réglages de confidentialité de chaque vue (ADR-0005 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ViewConfig {
+    incognito: bool,
+    devtools: bool,
+}
+
+impl ViewConfig {
+    const SECURE: Self = Self {
+        incognito: true,
+        devtools: false,
+    };
 }
 
 fn engine_error(e: &wry::Error) -> PageEngineError {
     PageEngineError::Engine {
         reason: e.to_string(),
     }
+}
+
+/// Une taille nulle fait planter Xlib (`BadValue`, fatal) : refusée avant wry.
+fn checked_size(size: PhysicalSize<u32>) -> Result<PhysicalSize<u32>, PageEngineError> {
+    if size.width == 0 || size.height == 0 {
+        return Err(PageEngineError::Engine {
+            reason: "zone cliente vide".to_owned(),
+        });
+    }
+    Ok(size)
 }
 
 fn bounds(size: PhysicalSize<u32>) -> Rect {
@@ -41,12 +66,12 @@ fn bounds(size: PhysicalSize<u32>) -> Rect {
 
 impl<W: HasWindowHandle> WryPageEngine<W> {
     /// Le jeton [`X11Environment`] prouve que GTK est initialisé sur X11.
-    pub fn new(_env: X11Environment, window: W, sink: Rc<dyn Fn(PageEvent)>) -> Self {
+    pub fn new(_env: X11Environment, window: W, sink: Sink) -> Self {
         Self {
+            views: BTreeMap::new(),
             window,
             sink,
             size: DEFAULT_SIZE,
-            views: BTreeMap::new(),
         }
     }
 
@@ -54,8 +79,9 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
     ///
     /// # Errors
     ///
-    /// [`PageEngineError::Engine`] si wry refuse les nouvelles bornes.
+    /// [`PageEngineError::Engine`] si la taille est nulle ou si wry refuse les nouvelles bornes.
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), PageEngineError> {
+        let size = checked_size(size)?;
         self.size = size;
         self.views
             .values()
@@ -65,8 +91,8 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
 
     fn build_view(&self, tab: TabId) -> Result<WebView, wry::Error> {
         let view = WebViewBuilder::new()
-            .with_incognito(true)
-            .with_devtools(false)
+            .with_incognito(ViewConfig::SECURE.incognito)
+            .with_devtools(ViewConfig::SECURE.devtools)
             .with_navigation_handler(|u| policy::navigation_allowed(&u))
             .with_bounds(bounds(self.size))
             .build_as_child(&self.window)?;
@@ -149,12 +175,32 @@ mod tests {
 
     #[test]
     fn engine_error_carries_display_only() {
-        let e = wry::Error::MessageSender;
+        let reason = wry::Error::MessageSender.to_string();
         assert_eq!(
-            engine_error(&e),
-            PageEngineError::Engine {
-                reason: e.to_string()
+            engine_error(&wry::Error::MessageSender),
+            PageEngineError::Engine { reason }
+        );
+    }
+
+    #[test]
+    fn views_are_private() {
+        assert_eq!(
+            ViewConfig::SECURE,
+            ViewConfig {
+                incognito: true,
+                devtools: false
             }
+        );
+    }
+
+    #[test]
+    fn empty_size_is_refused() {
+        for (w, h) in [(0, 0), (0, 5), (5, 0)] {
+            assert!(checked_size(PhysicalSize::new(w, h)).is_err(), "{w}x{h}");
+        }
+        assert_eq!(
+            checked_size(PhysicalSize::new(1, 1)),
+            Ok(PhysicalSize::new(1, 1))
         );
     }
 }
