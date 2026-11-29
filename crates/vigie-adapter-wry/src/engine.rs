@@ -1,0 +1,160 @@
+//! `WryPageEngine` : une vue wry par onglet, événements remontés au puits (ADR-0005 §2, §3, §5).
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use vigie_app::ports::{HistoryStep, PageEngine, PageEngineError, PageEvent, PageEventKind};
+use vigie_domain::{TabId, WebUrl};
+use webkit2gtk::{LoadEvent, WebViewExt};
+use wry::dpi::{LogicalPosition, PhysicalSize};
+use wry::raw_window_handle::HasWindowHandle;
+use wry::{Rect, WebView, WebViewBuilder, WebViewExtUnix};
+
+use crate::environment::X11Environment;
+use crate::policy;
+
+type Sink = Rc<dyn Fn(PageEvent)>;
+
+/// Taille de zone cliente tant que le shell n'a pas appelé [`WryPageEngine::resize`].
+const DEFAULT_SIZE: PhysicalSize<u32> = PhysicalSize::new(1024, 768);
+
+/// Moteur de pages basé sur wry, parent fourni par le shell.
+pub struct WryPageEngine<W: HasWindowHandle> {
+    window: W,
+    sink: Sink,
+    size: PhysicalSize<u32>,
+    views: BTreeMap<TabId, WebView>,
+}
+
+fn engine_error(e: &wry::Error) -> PageEngineError {
+    PageEngineError::Engine {
+        reason: e.to_string(),
+    }
+}
+
+fn bounds(size: PhysicalSize<u32>) -> Rect {
+    Rect {
+        position: LogicalPosition::new(0, 0).into(),
+        size: size.into(),
+    }
+}
+
+impl<W: HasWindowHandle> WryPageEngine<W> {
+    /// Le jeton [`X11Environment`] prouve que GTK est initialisé sur X11.
+    pub fn new(_env: X11Environment, window: W, sink: Rc<dyn Fn(PageEvent)>) -> Self {
+        Self {
+            window,
+            sink,
+            size: DEFAULT_SIZE,
+            views: BTreeMap::new(),
+        }
+    }
+
+    /// Adapte toutes les vues à la nouvelle zone cliente.
+    ///
+    /// # Errors
+    ///
+    /// [`PageEngineError::Engine`] si wry refuse les nouvelles bornes.
+    pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), PageEngineError> {
+        self.size = size;
+        self.views
+            .values()
+            .try_for_each(|v| v.set_bounds(bounds(size)))
+            .map_err(|e| engine_error(&e))
+    }
+
+    fn build_view(&self, tab: TabId) -> Result<WebView, wry::Error> {
+        let view = WebViewBuilder::new()
+            .with_incognito(true)
+            .with_devtools(false)
+            .with_navigation_handler(|u| policy::navigation_allowed(&u))
+            .with_bounds(bounds(self.size))
+            .build_as_child(&self.window)?;
+        let webview = view.webview();
+        let load_sink = Rc::clone(&self.sink);
+        webview.connect_load_changed(move |wv, e| {
+            if e == LoadEvent::Committed {
+                if let Some(url) = wv.uri().and_then(|u| policy::page_url(&u)) {
+                    load_sink(PageEvent {
+                        tab,
+                        kind: PageEventKind::UrlChanged(url),
+                    });
+                }
+            } else if let Some(kind) = policy::load_event(e) {
+                load_sink(PageEvent { tab, kind });
+            }
+        });
+        let title_sink = Rc::clone(&self.sink);
+        webview.connect_title_notify(move |wv| {
+            if let Some(title) = wv.title().and_then(|t| policy::page_title(&t)) {
+                title_sink(PageEvent {
+                    tab,
+                    kind: PageEventKind::TitleChanged(title),
+                });
+            }
+        });
+        Ok(view)
+    }
+
+    fn view(&self, tab: TabId) -> Result<&WebView, PageEngineError> {
+        self.views
+            .get(&tab)
+            .ok_or(PageEngineError::UnknownView(tab))
+    }
+}
+
+impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
+    fn create_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        if self.views.contains_key(&tab) {
+            return Err(PageEngineError::ViewAlreadyExists(tab));
+        }
+        let view = self.build_view(tab).map_err(|e| engine_error(&e))?;
+        self.views.insert(tab, view);
+        Ok(())
+    }
+
+    fn load(&mut self, tab: TabId, url: &WebUrl) -> Result<(), PageEngineError> {
+        self.view(tab)?
+            .load_url(url.as_str())
+            .map_err(|e| engine_error(&e))
+    }
+
+    fn history(&mut self, tab: TabId, step: HistoryStep) -> Result<(), PageEngineError> {
+        let view = self.view(tab)?;
+        match step {
+            HistoryStep::Back => view.go_back(),
+            HistoryStep::Forward => view.go_forward(),
+        }
+        .map_err(|e| engine_error(&e))
+    }
+
+    fn reload(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.view(tab)?.reload().map_err(|e| engine_error(&e))
+    }
+
+    fn close_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        // Retirée de la table avant le drop : `Drop` détruit la vue de façon synchrone (ADR-0005 §5).
+        let view = self
+            .views
+            .remove(&tab)
+            .ok_or(PageEngineError::UnknownView(tab))?;
+        drop(view);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_error_carries_display_only() {
+        let e = wry::Error::MessageSender;
+        assert_eq!(
+            engine_error(&e),
+            PageEngineError::Engine {
+                reason: e.to_string()
+            }
+        );
+    }
+}
