@@ -32,12 +32,14 @@ pub struct WryPageEngine<W: HasWindowHandle> {
 struct ViewConfig {
     incognito: bool,
     devtools: bool,
+    downloads: bool,
 }
 
 impl ViewConfig {
     const SECURE: Self = Self {
         incognito: true,
         devtools: false,
+        downloads: false,
     };
 }
 
@@ -93,6 +95,7 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
         let view = WebViewBuilder::new()
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
+            .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
             .with_navigation_handler(|u| policy::navigation_allowed(&u))
             .with_bounds(bounds(self.size))
             .build_as_child(&self.window)?;
@@ -188,7 +191,8 @@ mod tests {
             ViewConfig::SECURE,
             ViewConfig {
                 incognito: true,
-                devtools: false
+                devtools: false,
+                downloads: false
             }
         );
     }
