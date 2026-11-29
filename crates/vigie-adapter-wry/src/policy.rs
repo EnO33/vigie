@@ -7,8 +7,9 @@ use wry::NewWindowResponse;
 
 /// `http(s)` et exactement `about:blank` ; tout le reste est refusé.
 pub(crate) fn navigation_allowed(url: &str) -> bool {
-    // `WebUrl::parse` retire les blancs autour : on refuse ce qui n'est pas déjà net.
-    url == "about:blank" || (url == url.trim() && WebUrl::parse(url).is_ok())
+    // `Url::parse` retire blancs en bord, tab/CR/LF et contrôles C0 : on refuse tout ce qui n'est pas net.
+    url == "about:blank"
+        || (url == url.trim() && !url.chars().any(char::is_control) && WebUrl::parse(url).is_ok())
 }
 
 pub(crate) fn page_url(raw: &str) -> Option<WebUrl> {
@@ -58,6 +59,10 @@ mod tests {
             ("", false),
             (" https://a.test/", false),
             ("https://a.test/\n", false),
+            ("ht\ttps://a.test/", false),
+            ("https://a.test/\0", false),
+            ("https://a.\nte\rst/", false),
+            ("\u{1}https://a.test/", false),
         ];
         for (url, expected) in cases {
             assert_eq!(navigation_allowed(url), expected, "{url:?}");
