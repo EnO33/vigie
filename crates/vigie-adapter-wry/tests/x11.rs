@@ -1,5 +1,6 @@
 //! Scénarios X11 sur le thread principal (GTK l'exige), sans harnais (ADR-0005 §7).
 
+use std::io::Write;
 use std::process::ExitCode;
 use vigie_adapter_wry::{EnvironmentError, X11Environment};
 
@@ -16,12 +17,16 @@ fn main() -> ExitCode {
             ) {
                 ExitCode::SUCCESS
             } else {
-                eprintln!("erreur inattendue : {e}");
+                writeln!(std::io::stderr(), "erreur inattendue : {e}").ok();
                 ExitCode::FAILURE
             }
         }
         (result, _) => {
-            eprintln!("scénario en échec (display={has_display}, require={require}) : {result:?}");
+            writeln!(
+                std::io::stderr(),
+                "scénario en échec (display={has_display}, require={require}) : {result:?}"
+            )
+            .ok();
             ExitCode::FAILURE
         }
     }
