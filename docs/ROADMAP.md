@@ -10,7 +10,7 @@
    (démarrage, mémoire, multi-webview, contrôle de la télémétrie du moteur).
 2. **Port `PageEngine` + adaptateur retenu** ([#40](https://github.com/EnO33/vigie/issues/40)) : ouvrir une page, naviguer, événements titre/URL.
 3. **Modèle d'onglets → UI** ([#84](https://github.com/EnO33/vigie/issues/84)) : barre d'onglets verticale branchée sur `vigie-domain::tab`.
-4. **Barre d'URL** : saisie → `WebUrl` ou recherche (moteur de recherche configurable).
+4. **Barre d'URL** ([#116](https://github.com/EnO33/vigie/issues/116)) : saisie → `WebUrl` ou recherche (moteur de recherche configurable).
 5. **Historique local** : adaptateur SQLite, aucune donnée hors machine.
 
 ## M2 — IA BYOK
