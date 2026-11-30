@@ -131,7 +131,7 @@ impl Browser {
         self.renderer_lost.contains(&tab)
     }
 
-    /// Titre de l'onglet actif, à défaut son adresse, à défaut « Vigie ».
+    /// Titre de l'onglet actif, à défaut l'hôte de son adresse, à défaut « Vigie ».
     #[must_use]
     pub fn window_title(&self) -> String {
         self.tabs
@@ -139,7 +139,7 @@ impl Browser {
             .and_then(|tab| {
                 tab.title()
                     .map(vigie_domain::PageTitle::as_str)
-                    .or_else(|| tab.url().map(WebUrl::as_str))
+                    .or_else(|| tab.url().map(WebUrl::host))
             })
             .unwrap_or(APP_TITLE)
             .to_owned()
@@ -300,11 +300,19 @@ mod tests {
         let (mut browser, _fake, t) = blank();
         assert_eq!(browser.window_title(), "Vigie");
         browser.on_page_event(event(t, PageEventKind::UrlChanged(url("https://a.test/"))));
-        assert_eq!(browser.window_title(), "https://a.test/");
+        assert_eq!(browser.window_title(), "a.test");
         browser.on_page_event(event(t, PageEventKind::TitleChanged(title("T"))));
         assert_eq!(browser.window_title(), "T");
         browser.on_page_event(event(t, PageEventKind::UrlChanged(url("https://b.test/"))));
-        assert_eq!(browser.window_title(), "https://b.test/");
+        assert_eq!(browser.window_title(), "b.test");
+    }
+
+    #[test]
+    fn untitled_window_title_hides_credentials() {
+        let (mut browser, _fake, t) = blank();
+        let u = url("https://u:p@a.test/long/chemin");
+        browser.on_page_event(event(t, PageEventKind::UrlChanged(u)));
+        assert_eq!(browser.window_title(), "a.test");
     }
 
     #[test]
