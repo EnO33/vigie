@@ -51,7 +51,8 @@ impl SearchEngine {
         if !url.username().is_empty() || url.password().is_some() {
             return Err(SearchEngineError::Credentials);
         }
-        let once_everywhere = template.matches(PLACEHOLDER).count() == 1;
+        // Compté sur la forme normalisée : `url` retire tab/CR/LF, `{que\try}` devient `{query}`.
+        let once_everywhere = base.as_str().matches(PLACEHOLDER).count() == 1;
         let split = url.query().and_then(|q| q.split_once(PLACEHOLDER));
         match split {
             Some((before, after)) if once_everywhere => Ok(Self {
@@ -80,7 +81,6 @@ mod tests {
     use crate::address::{AddressInput, Destination, classify};
 
     fn query(text: &str) -> SearchQuery {
-        // « ␠x » ne se classe jamais en page : on force la recherche via un mot unique.
         let input = AddressInput::new(text).unwrap();
         match classify(&input).unwrap() {
             Destination::Search(q) => q,
@@ -137,6 +137,14 @@ mod tests {
                 SearchEngineError::Placeholder,
             ),
             (
+                "https://example.org/?q={query}&r={que\try}",
+                SearchEngineError::Placeholder,
+            ),
+            (
+                "https://example.org/?q={query}#{que\nry}",
+                SearchEngineError::Placeholder,
+            ),
+            (
                 "https://{query}.example.org/?q=x",
                 SearchEngineError::Placeholder,
             ),
@@ -176,7 +184,12 @@ mod tests {
         #[test]
         fn url_for_keeps_scheme_host_and_query(text in "[\\PC\\t\\n\\r\\u{7}\\u{202E}]{0,512}") {
             let e = engine("https://example.org/search?q={query}");
-            if let Ok(Destination::Search(q)) = classify(&AddressInput::new(&text).unwrap()) {
+            // Préfixe « q » + espace : l'entrée est toujours une recherche, aucun cas n'est vide.
+            let input = AddressInput::new(&format!("q {text}")).unwrap();
+            let Ok(Destination::Search(q)) = classify(&input) else {
+                return Err(TestCaseError::fail("l'entrée devait être une recherche"));
+            };
+            {
                 let url = e.url_for(&q);
                 let parsed = url::Url::parse(url.as_str()).unwrap();
                 prop_assert_eq!(parsed.scheme(), "https");
