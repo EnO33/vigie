@@ -41,8 +41,9 @@ dépôt). Les sorties sont recopiées ci-dessous.
 
 Le module `vigie_domain::address` porte trois types :
 
-- `AddressInput` : texte saisi, **8 192 octets au plus** après retrait des espaces de bord.
-  Au-delà, `AddressInput::new` renvoie `AddressInputError::TooLong { len }`. Son `Debug` ne montre
+- `AddressInput` : texte saisi, **8 192 octets au plus**, mesurés sur le texte reçu **avant** tout
+  retrait d'espaces. La borne du protocole (§5) porte sur le même texte décodé : une seule mesure,
+  deux endroits qui la vérifient. Au-delà, `AddressInput::new` renvoie `AddressInputError::TooLong { len }`. Son `Debug` ne montre
   que la longueur, jamais le contenu (rang 3 : une URL collée peut contenir un jeton).
 - `SearchQuery` : requête de recherche non vide. Même règle pour `Debug`.
 - `classify(&AddressInput) -> Result<Destination, AddressError>`, avec
@@ -55,24 +56,50 @@ l'emporte :
 2. La saisie commence par `http://` ou `https://` (casse ignorée) : `WebUrl::parse`. Un échec donne
    `Err(AddressError::Malformed)` et n'est jamais converti en recherche, puisque l'utilisateur a
    écrit une adresse.
-3. `Url::parse` réussit avec un schéma `http`/`https` (`http:example.com`, U3) : `Page`.
-4. `Url::parse` réussit avec un autre schéma :
-   - si la saisie est de la forme `hôte:port[/…|?…|#…]`, avec un port fait de 1 à 5 chiffres
-     décimaux (U1 : `localhost:8080`, `example.com:443`), elle est traitée comme une adresse sans
-     schéma (règle 6) ;
-   - sinon `Err(AddressError::ForbiddenScheme)` (décision 4 de #116). La variante ne porte **pas**
-     le schéma : il fait partie de la saisie.
-5. La saisie contient un blanc (`char::is_whitespace`) : `Search`.
-6. Adresse sans schéma : on préfixe `https://` (décision 3, jamais `http://`) et on applique
+3. **Forme `hôte:port`, testée sur le texte brut avant `Url::parse`.** La saisie est de la forme
+   `hôte:port[/…|?…|#…]` si `hôte` est non vide, sans blanc ni `:`, `@`, `/`, `?`, `#` (ou une IPv6
+   entre crochets), et si `port` fait 1 à 5 chiffres décimaux. Elle est alors une adresse sans
+   schéma, au sens de la règle 7, **avec port explicite** : un hôte sans point est accepté
+   (`nas:443`, `localhost:8080`, U1). Si l'analyse échoue : `Err(Malformed)`, jamais `Search`.
+   `javascript:1`, `tel:112` et `vigie:1` ont cette forme : ils donnent donc `https://javascript:1/`,
+   `https://tel:112/`…, c'est-à-dire une connexion `https` vers un hôte de ce nom, jamais un
+   schéma exécuté ni une recherche. La règle ne dépend plus du repli de la règle 7.
+4. `Url::parse` réussit avec un schéma `http`/`https` (`http:example.com`, U3) : si la partie avant
+   le premier `/`, `?` ou `#` qui suit le schéma contient un `@`, `Err(Malformed)` (on ne suit pas
+   `http:banque.test@evil.test`, dont l'hôte réel est `evil.test`) ; sinon `Page`.
+5. `Url::parse` réussit avec un autre schéma : `Err(AddressError::ForbiddenScheme)` (décision 4 de
+   #116). La variante ne porte **pas** le schéma : il fait partie de la saisie.
+6. La saisie contient un blanc (`char::is_whitespace`) : `Search`.
+7. Adresse sans schéma : on préfixe `https://` (décision 3, jamais `http://`) et on applique
    `WebUrl::parse`. Le résultat est `Page` si l'analyse réussit, si la saisie ne contient pas de
-   `@` avant le premier `/`, `?` ou `#`, et si l'hôte est `localhost`, une IPv4, une IPv6 entre
-   crochets, ou contient un point qui n'est ni le premier ni le dernier caractère. Sinon `Search`.
-   Le mot isolé (`intranet`) part donc en recherche, comme l'accepte la décision 1. `user@host.com`
-   part aussi en recherche : un `@` sans schéma est l'arme classique `banque.test@evil.test`
-   (rang 2).
+   `@` avant le premier `/`, `?` ou `#`, et si `Url::host()` donne :
+   - `Domain("localhost")` ;
+   - un `Domain` qui contient un point qui n'est ni le premier ni le dernier caractère ;
+   - une `Ipv6` (saisie entre crochets) ;
+   - une `Ipv4` **seulement si** le texte brut de l'hôte compte quatre nombres décimaux séparés par
+     des points. `Url` complète en effet `3.14` en `3.0.0.14` (rejoué) : `3.14` et `1.5` sont
+     des nombres, donc `Search`.
 
-Une saisie de la forme `scheme:` que la règle 4 refuse ne part **jamais** au moteur de recherche
-(décision 4). Aucune règle n'interroge le réseau (décision 1).
+   Sinon `Search`. Le mot isolé (`intranet`) part donc en recherche, comme l'accepte la décision 1.
+   `user@host.com` part aussi en recherche : un `@` sans schéma est l'arme classique
+   `banque.test@evil.test` (rang 2).
+
+Une saisie de la forme `scheme:` n'atteint jamais le moteur de recherche tant qu'elle ne contient
+aucun blanc (décision 4) : elle est soit `hôte:port` (règle 3), soit `ForbiddenScheme` (règle 5).
+
+Table de tests de la story (en plus de U1 à U3) : `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
+→ `Page` sur un hôte du même nom ; `nas:443` → `Page` ; `javascript:alert(1)`, `mailto:a@b.c`,
+`about:blank` → `ForbiddenScheme` ; `3.14`, `1.5` → `Search` ; `1.2.3.4`, `127.0.0.1:8080` → `Page` ;
+`http:banque.test@evil.test` → `Malformed`.
+
+Limite connue : `error: cannot borrow` et `c++: templates` donnent un schéma (`error`, `c++`) et
+non une recherche : `ForbiddenScheme`, avec une notice. C'est le prix de la décision 4. Le
+développeur qui colle une erreur de compilation doit la mettre entre guillemets ou la précéder d'un
+mot. Si cela gêne, une règle « schéma suivi d'une espace → recherche » est un amendement de #116, pas
+de cet ADR.
+
+Les identifiants dans une URL explicite (`https://user:mdp@hôte/`) restent acceptés par la règle 2 :
+l'utilisateur les a écrits en entier. Seule la forme tronquée `http:x@y` (règle 4) est refusée.
 
 ### 2. Moteur de recherche : modèle d'URL `https` validé dans le domaine
 
@@ -85,11 +112,12 @@ Le modèle doit satisfaire quatre conditions :
 - `{query}` y figure **exactement une fois**, et dans la **requête** (U5). Sinon `Placeholder` ;
 - la requête est donc présente, par construction.
 
-`SearchEngine::url_for(&SearchQuery) -> WebUrl` remplace `{query}` par
+`SearchEngine::url_for(&SearchQuery) -> Result<WebUrl, SearchEngineError>` remplace `{query}` par
 `form_urlencoded::byte_serialize` (U6 ; espace → `+`). L'hôte et le schéma viennent du modèle
-validé, et la requête est encodée : le résultat est donc une `WebUrl` `https` du même hôte. Un test
-de propriété le vérifie. La fonction ne peut pas échouer. Si l'analyse finale échouait malgré tout,
-l'erreur remonterait en `SearchEngineError`, sans panique.
+validé, et la requête est encodée : le résultat attendu est donc une `WebUrl` `https` du même hôte. Un test
+de propriété le vérifie. La fonction renvoie tout de même un `Result` : l'analyse finale passe par
+`WebUrl::parse`, et son échec, impossible par construction, serait `SearchEngineError::Malformed`
+plutôt qu'une panique. `Browser::submit_address` le rapporte comme `AddressNotice::Malformed`.
 
 Vigie ne fournit aucun moteur par défaut (décision 2). La documentation donne un exemple avec
 `example.org`, jamais un vrai moteur.
@@ -110,8 +138,15 @@ Vigie ne fournit aucun moteur par défaut (décision 2). La documentation donne 
   Directory demande d'ignorer un chemin relatif ; la règle est lue dans la spécification par la
   story qui l'implémente (non vérifié ici). La résolution est une fonction pure
   `config_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf>`, testée sans I/O.
-- Le fichier pèse **64 Kio au plus**. La taille est lue avant tout, puis un fichier plus gros est
-  refusé sans être lu en entier (`TooLarge`). Format :
+- Le fichier pèse **64 Kio au plus** et doit être un **fichier régulier**. L'adaptateur applique
+  `fs::metadata` (qui suit les liens) avant l'ouverture : un répertoire, une FIFO ou un périphérique
+  (`/dev/zero`) donne `Unreadable`, sans ouverture. Après l'ouverture, `File::metadata` revérifie
+  `is_file()`. La **lecture elle-même est bornée** par `Read::take(MAX + 1)` : si plus de `MAX`
+  octets sont lus, `TooLarge`. La taille des métadonnées n'est qu'un refus rapide, pas la borne,
+  puisqu'un fichier peut grossir entre la vérification et la lecture. Limite résiduelle : un
+  fichier remplacé par une FIFO entre `metadata` et `open` bloquerait l'ouverture. Elle suppose un
+  attaquant qui écrit déjà dans `$XDG_CONFIG_HOME` ; on l'accepte et elle est notée dans la story.
+  Format :
 
   ```toml
   [search]
@@ -134,14 +169,14 @@ Vigie ne fournit aucun moteur par défaut (décision 2). La documentation donne 
   - `Page(url)` : `load` dans l'onglet actif. S'il n'y a aucun onglet, `open_page` (décision 6) ;
   - `Search(q)` avec un moteur : même chose, avec `url_for(q)` ;
   - `Search(_)` sans moteur, ou toute `AddressError` : **aucun appel moteur**. On enregistre un
-    `AddressNotice` (`Empty`, `ForbiddenScheme`, `Malformed`, `NoSearchEngine`).
+    `AddressNotice` (`Empty`, `ForbiddenScheme`, `Malformed`, `NoSearchEngine`, `InputTooLong`).
   - Un refus de saisie n'est pas une `BrowseError`. C'est une issue normale, affichée à
     l'utilisateur et jamais journalisée comme une erreur. Seul un échec du moteur donne
     `BrowseError::Engine`.
 - La notice s'efface à la saisie suivante qui aboutit, et au changement d'onglet actif.
-- Projection `Browser::address_bar() -> AddressBar { text: Option<AddressText>, notice:
-  Option<AddressNotice> }`. `text` vaut `WebUrl::as_str()` de l'onglet actif (U4 : ASCII, punycode,
-  bidi encodé), tronqué à 8 192 octets avec `…`. La raison est le rang 4 : une page peut pousser
+- Projection `Browser::address_bar() -> AddressBar { text: Option<AddressText>, truncated: bool,
+  notice: Option<AddressNotice> }`. `text` vaut `WebUrl::as_str()` de l'onglet actif (U4 : ASCII, punycode,
+  bidi encodé), tronqué à 8 192 octets avec `…` ; `AddressBar` porte alors `truncated: bool`. La raison est le rang 4 : une page peut pousser
   une URL de plusieurs Mio par `pushState`, et elle serait renvoyée à l'interface à chaque rendu.
 
 ### 5. Protocole interface ↔ cœur (amende ADR-0006 §2)
@@ -153,11 +188,15 @@ Vigie ne fournit aucun moteur par défaut (décision 2). La documentation donne 
   49 Kio. La borne reste vérifiée **avant** l'analyse. Alternative écartée : une borne par
   commande. Elle obligerait à lire `cmd` avant de connaître la borne, donc à analyser avant de
   borner.
-- Au-delà de 8 192 octets de texte décodé : nouvelle variante `UiMessageError::InputTooLong`.
+- Au-delà de 8 192 octets de texte décodé (même mesure que `AddressInput`, §1) : nouvelle variante
+  `UiMessageError::InputTooLong`. Le shell la traduit en `AddressNotice::InputTooLong` : l'utilisateur
+  voit un message, la saisie n'est pas perdue en silence. `maxlength="8192"` compte des caractères :
+  5 000 `é` (10 000 octets) passent le HTML et sont refusés par le cœur avec cette notice.
 - Un champ inconnu donne `Malformed`, pas `Unknown` : on aligne l'ADR sur le code et sur serde
   (#109, point 1).
-- Le rendu devient `vigie.render({"tabs":[…],"address":"…"|null,"notice":"…"|null})`. `notice` est
-  un code fermé (`empty`, `forbidden_scheme`, `malformed`, `no_search_engine`). Le texte en
+- Le rendu devient `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null})`.
+  `notice` est un code fermé (`empty`, `forbidden_scheme`, `malformed`, `no_search_engine`,
+  `input_too_long`). Le texte en
   français vit dans `chrome.html` : aucun texte libre ne passe par le pont.
 
 ### 6. Saisie en cours face à `UrlChanged` : l'interface garde le brouillon, le cœur fait foi pour l'adresse
@@ -166,6 +205,8 @@ Vigie ne fournit aucun moteur par défaut (décision 2). La documentation donne 
 - À chaque rendu, le champ prend la valeur `address`, **sauf** s'il a le focus et que son contenu
   diffère de la dernière adresse rendue (brouillon « sale »). Changer d'onglet suppose un clic
   ailleurs, donc la perte du focus : l'adresse du nouvel onglet s'affiche alors.
+- Si `truncated` est vrai et que le brouillon n'est pas « sale », Entrée n'envoie rien : le champ
+  contient une adresse coupée par `…`, qui ne serait pas l'adresse de la page.
 - Après Entrée, le brouillon redevient « propre », et le rendu suivant affiche l'adresse réelle.
 - Le champ est un `<input>` placé **hors** de la liste reconstruite par `replaceChildren()` (#111).
   Il est rempli par `.value` (texte, jamais HTML) et porte `maxlength="8192"` en défense
@@ -190,6 +231,11 @@ part.
 - Limite connue : un nom d'hôte sans point autre que `localhost` (`intranet`, `nas`) part en
   recherche s'il est saisi sans schéma ni port. L'utilisateur tape `https://nas` ou `nas:443`.
   Cette limite est assumée (décision 1).
+- Suivi (issue à ouvrir) : `WebUrl` dérive `Debug` (`web_url.rs:11`), donc `Destination::Page`
+  imprime l'URL entière, jeton compris. Le `Debug` masqué d'`AddressInput` ne protège rien tant que
+  `WebUrl` n'est pas masqué lui aussi, ou que `Destination` ne l'est pas.
+- Le brouillon « sale » (§6) dépend du focus de l'`<input>`. Si W2 se confirme (pas de `blur` quand
+  le clic va dans une vue de page), la barre reste figée sur le brouillon : à revoir après #119.
 - Sans moteur configuré, la première recherche affiche une explication et non un résultat. C'est
   assumé (décision 2).
 - Non vérifié : W1, W2, et la règle XDG sur les chemins relatifs, lue par la story de configuration.
