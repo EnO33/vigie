@@ -137,7 +137,7 @@ fn search(text: &str) -> Destination {
     Destination::Search(SearchQuery(text.to_owned()))
 }
 
-/// Règles 2 et 4 : une adresse écrite en `http(s)` ne devient jamais une recherche.
+/// Règle 2 : une adresse écrite en `http(s)` ne devient jamais une recherche.
 fn page(parsed: Result<WebUrl, WebUrlError>) -> Result<WebUrl, AddressError> {
     match parsed {
         Ok(url) if no_credentials(&url) => Ok(url),
@@ -169,6 +169,9 @@ fn host_port_host(text: &str) -> Option<&str> {
     let (host, rest) = if text.starts_with('[') {
         let end = text.find(']')?;
         let (host, rest) = text.split_at(end.checked_add(1)?);
+        // Règle 3 : seuls les IPv6 entre crochets.
+        let inner = host.strip_prefix('[')?.strip_suffix(']')?;
+        inner.parse::<std::net::Ipv6Addr>().ok()?;
         (host, rest.strip_prefix(':')?)
     } else {
         text.split_once(':')?
@@ -285,8 +288,14 @@ mod tests {
             ("3.14", Search),
             ("0127.0.0.1", Search),
             ("evil.test\\banque.test:443", Search),
+            ("sms:12345", Page("https://sms:12345/")),
+            ("vigie:1", Page("https://vigie:1/")),
+            ("1.5", Search),
+            ("127.0.0.1:8080", Page("https://127.0.0.1:8080/")),
+            ("http:/\\banque.test@evil.test", Want::Err(m)),
+            ("[TODO]:1", Search),
+            ("[a b]:80", Search),
         ];
-        assert!(table.len() >= 30);
         for (text, want) in table {
             let got = run(text);
             match (&want, &got) {
@@ -327,6 +336,7 @@ mod tests {
         out.push(format!("{e:?} {e}"));
         assert!(out.iter().all(|s| !s.contains("SECRET")), "{out:?}");
         assert_eq!(out[0], "AddressInput(6 octets)");
+        assert_eq!(out[1], "SearchQuery(6 octets)");
     }
 
     proptest! {
