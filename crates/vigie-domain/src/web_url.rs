@@ -47,6 +47,15 @@ impl WebUrl {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
+
+    /// Hôte seul : sans schéma, identifiants, port, chemin, requête ni fragment.
+    ///
+    /// Pour `http`/`https`, `url` garantit un hôte non vide ; le repli sur `""`
+    /// n'est donc jamais atteint. Un hôte IDN est rendu en punycode.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        self.0.host_str().unwrap_or_default()
+    }
 }
 
 impl fmt::Display for WebUrl {
@@ -88,6 +97,18 @@ mod tests {
                 }),
                 "{input}"
             );
+        }
+    }
+
+    #[test]
+    fn host_drops_everything_but_the_host() {
+        for (input, host) in [
+            ("https://banque.test@evil.test/x?y#z", "evil.test"),
+            ("https://user:secret@h.test:8443/p", "h.test"),
+            ("https://Bücher.example/", "xn--bcher-kva.example"),
+            ("http://[::1]:8080/", "[::1]"),
+        ] {
+            assert_eq!(WebUrl::parse(input).unwrap().host(), host, "{input}");
         }
     }
 
