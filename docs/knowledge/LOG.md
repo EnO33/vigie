@@ -2,6 +2,18 @@
 
 Faits vérifiés, datés, sourcés. Plus récent en haut.
 
+## 2026-11-30 — barre d'URL : notification `uri` et focus clavier entre vues (story #119)
+
+Mesuré sous Xvfb (WebKitGTK 2.54.3, wry 0.57.3, tao 0.37.3), détail et commandes dans `docs/knowledge/moteur/barre-url.md` :
+`connect_uri_notify` se déclenche une fois, avec la nouvelle URL, sur `pushState`, `replaceState`, `#fragment` et
+Précédent/Suivant du même document, mais **pas** à suivre seule pour les chargements : pour un `load_url` de l'hôte avec serveur lent, elle part
+**avant `Started`, 2,5 s avant `Committed`** (l'ancienne page reste affichée) ; pour une navigation de la page, elle coïncide
+avec `Committed` (règle proposée : notification pour le même document, `Committed` pour les chargements) ;
+un clic XTest dans un `<input>` de test (`with_html`, pas `chrome.html`) de l'une ou l'autre vue donne le focus clavier à cette vue, sans
+`WebView::focus()` côté hôte ; 60 s de frappe dans ce même `<input>` : 0 `connect` `AF_INET*`, avec ou sans
+`set_enable_dns_prefetching(false)`. `document.hasFocus()` vaut `false` sans gestionnaire de fenêtres : ne pas s'y fier.
+Non vérifié : premier chargement, redirections, Précédent/Suivant entre documents, gestionnaire de fenêtres réel.
+
 ## 2026-11-30 — vue d'interface sous WebKitGTK 2.54.3 / wry 0.57.3 (story #87)
 
 Mesuré sous Xvfb, détail et commandes dans `docs/knowledge/moteur/interface.md` : `with_html` charge `about:blank`
