@@ -99,7 +99,6 @@ struct Fx {
     events: Events,
     port: u16,
     t: TabId,
-    views: usize,
 }
 
 fn ok(r: Result<(), PageEngineError>) -> Result<(), String> {
@@ -123,7 +122,6 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
         events,
         port,
         t,
-        views: 1,
     };
     settings_before_load(&mut fx)?;
     initial_and_load(&mut fx)?;
@@ -139,7 +137,6 @@ fn initial_and_load(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
-        ..
     } = fx;
     let t = *t;
     check(
@@ -187,7 +184,6 @@ fn history_and_reload(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
-        ..
     } = fx;
     let t = *t;
     let (a, b) = (url(*port, "/a")?, url(*port, "/b")?);
@@ -243,7 +239,6 @@ fn adversarial(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
-        ..
     } = fx;
     let t = *t;
     events.borrow_mut().clear();
@@ -294,7 +289,6 @@ fn webviews() -> Vec<webkit2gtk::WebView> {
     out
 }
 
-/// `comm` est tronqué à 15 caractères par le noyau (`WebKitWebProces`).
 /// Pids enfants du processus de test, via `/proc/self/task/*/children`.
 fn child_pids() -> Vec<String> {
     let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
@@ -307,16 +301,18 @@ fn child_pids() -> Vec<String> {
         .collect()
 }
 
+/// `comm` est tronqué à 15 caractères par le noyau (`WebKitWebProces`).
 fn kill_web_process() -> Result<(), String> {
-    let pid = child_pids()
-        .into_iter()
+    let pids = child_pids();
+    let pid = pids
+        .iter()
         .find(|p| {
             std::fs::read_to_string(format!("/proc/{p}/comm"))
-                .is_ok_and(|c| "WebKitWebProcess".starts_with(c.trim()) && c.trim().len() >= 15)
+                .is_ok_and(|c| c.trim() == "WebKitWebProces")
         })
-        .ok_or_else(|| format!("WebKitWebProcess introuvable parmi {:?}", child_pids()))?;
+        .ok_or_else(|| format!("WebKitWebProcess introuvable parmi {pids:?}"))?;
     let status = std::process::Command::new("kill")
-        .args(["-9", &pid])
+        .args(["-9", pid])
         .status()
         .map_err(|e| e.to_string())?;
     check(status.success(), "kill -9")
@@ -328,7 +324,6 @@ fn hardening(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
-        views,
     } = fx;
     let t = *t;
     // Isolation de l'hôte : aucun pont ipc/webkit, le titre est la seule voie.
@@ -343,6 +338,12 @@ fn hardening(fx: &mut Fx) -> Result<(), String> {
     )?;
     // Nouvelles fenêtres : signalées, refusées, aucune vue créée.
     events.borrow_mut().clear();
+    // Réglage de test seulement : sans geste utilisateur, WebKit bloque `window.open` avant le handler.
+    for wv in webviews() {
+        if let Some(s) = wv.settings() {
+            s.set_javascript_can_open_windows_automatically(true);
+        }
+    }
     ok(engine.load(t, &url(*port, "/popup")?))?;
     check(
         pump(TIMEOUT, || {
@@ -363,7 +364,7 @@ fn hardening(fx: &mut Fx) -> Result<(), String> {
         "lien target=_blank non signalé",
     )?;
     pump(Duration::from_secs(1), || false);
-    check(webviews().len() == *views, "vue créée")?;
+    check(webviews().len() == 1, "vue créée")?;
     // Perte du rendu : RendererLost, hôte vivant, reload possible.
     events.borrow_mut().clear();
     kill_web_process()?;
@@ -386,10 +387,9 @@ fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     ok(fx.engine.create_view(t))?;
     let wv = webviews().into_iter().next().ok_or("vue introuvable")?;
-    let s = wv.settings().ok_or("pas de réglages")?;
-    check(!s.enables_dns_prefetching(), "dns prefetching actif")?;
-    // WebKitGTK 2.54.3 : `set_enable_hyperlink_auditing` est déprécié et ne fait rien, le getter
-    // reste à `true` (avertissement du moteur) ; le critère #49 n'est pas vérifiable, voir la PR.
+    check(wv.settings().is_some(), "pas de réglages")?;
+    // WebKitGTK 2.54.3 : DNS prefetching et hyperlink auditing sont dépréciés, leurs getters ne
+    // prouvent rien. Effet réel non vérifié, critère 3 de #49 à amender.
     ok(fx.engine.close_view(t))
 }
 

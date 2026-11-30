@@ -120,7 +120,6 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
         })?;
         settings.set_enable_dns_prefetching(false);
         settings.set_enable_hyperlink_auditing(false);
-        settings.set_javascript_can_open_windows_automatically(true);
         let load_sink = Rc::clone(&self.sink);
         webview.connect_load_changed(move |wv, e| {
             if e == LoadEvent::Committed {
