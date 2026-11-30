@@ -119,6 +119,14 @@ mod tests {
                 "https://u:p@example.org/?q={query}",
                 SearchEngineError::Credentials,
             ),
+            (
+                "https://u@example.org/?q={query}",
+                SearchEngineError::Credentials,
+            ),
+            (
+                "https://:p@example.org/?q={query}",
+                SearchEngineError::Credentials,
+            ),
             ("https://example.org/?q=x", SearchEngineError::Placeholder),
             (
                 "https://example.org/?q={query}&r={query}",
