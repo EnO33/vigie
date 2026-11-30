@@ -1,7 +1,8 @@
 """Clics et frappes XTest vers l'affichage courant (libX11/libXtst via ctypes), pour les sondes de focus.
 
   xtest_input.py click X Y            déplace le pointeur à (X, Y) de la racine et clique (bouton 1)
-  xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ] : Maj n'est jamais appuyée), une touche toutes les 20 ms
+  xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 .] : Maj n'est jamais appuyée), une touche toutes les 20 ms
+  xtest_input.py enter                appuie sur Entrée
   xtest_input.py type-for SECONDES    tape « a » toutes les 100 ms pendant SECONDES, sans jamais appuyer sur Entrée
 """
 
@@ -32,15 +33,19 @@ def click(x, y):
     x11.XFlush(display)
 
 
-def press(char):
-    if not (char.isascii() and (char.islower() or char.isdigit() or char == " ")):
-        sys.exit(f"caractère non géré {char!r} : seulement [a-z0-9 ] (pas de Maj)")
-    code = x11.XKeysymToKeycode(display, ord(char))  # keysym ASCII latin-1 = code du caractère
+def press_keysym(keysym, name):
+    code = x11.XKeysymToKeycode(display, keysym)
     if code == 0:
-        sys.exit(f"pas de touche pour {char!r}")
+        sys.exit(f"pas de touche pour {name!r}")
     xtst.XTestFakeKeyEvent(display, code, 1, 0)
     xtst.XTestFakeKeyEvent(display, code, 0, 0)
     x11.XFlush(display)
+
+
+def press(char):
+    if not (char.isascii() and (char.islower() or char.isdigit() or char in " .")):
+        sys.exit(f"caractère non géré {char!r} : seulement [a-z0-9 .] (pas de Maj)")
+    press_keysym(ord(char), char)  # keysym ASCII latin-1 = code du caractère
 
 
 def main():
@@ -51,6 +56,8 @@ def main():
         for char in sys.argv[2]:
             press(char)
             time.sleep(0.02)
+    elif cmd == "enter" and len(sys.argv) == 2:
+        press_keysym(0xFF0D, "Return")
     elif cmd == "type-for" and len(sys.argv) == 3:
         end = time.monotonic() + float(sys.argv[2])
         while time.monotonic() < end:

@@ -25,4 +25,6 @@ harness = false
 workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+sha2.workspace = true
 tao.workspace = true
