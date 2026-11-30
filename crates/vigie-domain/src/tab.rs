@@ -6,6 +6,23 @@ use crate::{PageTitle, WebUrl};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(u64);
 
+impl TabId {
+    /// Reconstruit un identifiant depuis son entier (par exemple reçu de l'interface).
+    ///
+    /// Un `TabId` forgé n'est pas une preuve d'existence : toute opération de
+    /// [`TabStrip`] renvoie [`TabStripError::NotFound`] s'il ne désigne aucun onglet.
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Entier sous-jacent, tel qu'attendu par [`TabId::from_raw`].
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// Un onglet ouvert.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tab {
@@ -317,5 +334,45 @@ mod tests {
             strip.set_title(ids[0], title("T")),
             Err(TabStripError::NotFound(ids[0]))
         );
+    }
+
+    #[test]
+    fn raw_round_trips_for_any_value() {
+        for n in [0, 1, 2, 42, u64::from(u32::MAX), u64::MAX - 1, u64::MAX] {
+            assert_eq!(TabId::from_raw(n).get(), n);
+        }
+    }
+
+    #[test]
+    fn from_raw_of_open_tab_equals_it() {
+        let (_, ids) = strip_with(&["a", "b"]);
+        for id in ids {
+            assert_eq!(TabId::from_raw(id.get()), id);
+        }
+    }
+
+    #[test]
+    fn forged_id_on_empty_strip_is_not_found() {
+        let mut strip = TabStrip::new();
+        let id = TabId::from_raw(42);
+        let err = TabStripError::NotFound(id);
+        assert_eq!(strip.activate(id), Err(err.clone()));
+        assert_eq!(strip.set_title(id, title("T")), Err(err.clone()));
+        assert_eq!(strip.set_url(id, url("a")), Err(err.clone()));
+        assert_eq!(strip.close(id), Err(err));
+    }
+
+    #[test]
+    fn forged_max_id_on_populated_strip_is_not_found() {
+        let (mut strip, ids) = strip_with(&["a", "b"]);
+        let before = strip.clone();
+        let id = TabId::from_raw(u64::MAX);
+        let err = TabStripError::NotFound(id);
+        assert_eq!(strip.activate(id), Err(err.clone()));
+        assert_eq!(strip.set_title(id, title("T")), Err(err.clone()));
+        assert_eq!(strip.set_url(id, url("a")), Err(err.clone()));
+        assert_eq!(strip.close(id), Err(err));
+        assert_eq!(strip, before);
+        assert_eq!(active_id(&strip), Some(ids[1]));
     }
 }
