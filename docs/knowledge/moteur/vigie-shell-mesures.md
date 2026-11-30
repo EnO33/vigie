@@ -99,6 +99,59 @@ Limite : le blocage de `file:` depuis une page `http` est aussi une règle propr
 pas le gestionnaire de navigation de cette règle pour `file:`. Pour `data:`, WebKit l'autorise normalement dans une
 page `http` : le blocage est attribuable au gestionnaire (`policy.rs`), par inférence (non isolé par un test sans gestionnaire).
 
+## 7. Avec l'interface (epic #84, story #96)
+
+Mesures sur `target/release/vigie-shell` au commit `fd87c4f21165739d0258f710b7b03907ff34f180` (`main` après #112, interface
+composée), même machine et même WebKitGTK **2.54.3** (wry 0.57.3, tao 0.37.3) que ci-dessus, le 2026-11-30. Commandes
+lancées depuis la racine ; l'interface fait partie du binaire mesuré (pas d'option pour la désactiver).
+
+| Critère | Commande | Résultat | Seuil |
+|---|---|---|---|
+| Démarrage | `tools/engine/measure-scenarios.sh startup` | 10 essais : médiane **277 ms**, min 271, max 293 | médiane < 1 s : **tenu** |
+| Réseau | `tools/engine/measure-scenarios.sh nonet` | 60 s sans URL, interface affichée : `network_calls=0` | 0 connexion `AF_INET`/`AF_INET6` : **tenu** |
+| Crash du rendu | `tools/engine/measure-scenarios.sh crash` | processus de rendu tué, shell vivant (`S`), titre lisible | inchangé |
+| Bascule | `tools/engine/measure-scenarios.sh switch` | voir ci-dessous | < 100 ms : **tenu** |
+| Mémoire | `tools/engine/measure-scenarios.sh memory --tabs N` | voir ci-dessous | aucun (décision 3 du PO) |
+
+**Écart de démarrage.** 271 ms médiane sans interface (§1), 277 ms avec : +6 ms, min identique (271 ms), dispersion de 22 ms.
+L'écart est dans le bruit de la mesure ; sa cause n'est **pas cherchée**. Le marqueur est émis au premier `LoadFinished`
+de la page : que la vue d'interface soit chargée à ce moment n'est **pas vérifié**.
+
+**Réseau et vue d'interface.** Aucune connexion `AF_INET`/`AF_INET6` pendant les 60 s avec l'interface affichée : aucune
+ressource n'est donc chargée depuis le réseau, par aucune vue, interface comprise. La capture (`strace -f`) ne rattache pas
+les appels à une vue : l'attribution à la vue d'interface vient de ce que le total est nul. La page d'interface porte aussi une CSP
+`default-src 'none'` (`crates/vigie-adapter-wry/assets/chrome.html`), non testée ici.
+
+**Bascule d'onglet (`switch`).** 10 onglets (l'onglet 1 sur une page de fond rouge `#f00`, les 9 autres vides), 20 bascules
+alternées entre l'onglet 1 et l'onglet 10. La méthode diffère de celle de `interface.md` §5 : l'adaptateur n'expose pas la vue
+interne (pas de crochet `draw`), et ajouter un crochet de mesure au code de production sortait de la story. Le script pilote donc
+le binaire réel de l'extérieur (`tools/engine/ui_drive.py`, XTest + `XGetImage`) : t0 juste après le clic envoyé (`XFlush`), t1 quand le
+pixel au centre de la zone des pages prend la couleur attendue, lu sur le serveur X. Cela mesure
+clic → IPC → cœur → `hide`/`show` → pixel : une **borne haute** de la latence perçue, là où §5 (médiane 11,40 ms, sans interface)
+donnait une borne basse jusqu'au premier `draw`.
+
+- vers la page rouge (le rouge n'apparaît qu'après `show`) : médiane **3,96 ms**, min 3,52, max 4,37 (10 bascules) ;
+- vers l'onglet vide : médiane 2,29 ms, min 2,11, max 2,43 (10 bascules). Un onglet vide s'affiche **en noir** (pixel `000000`
+  mesuré), pas en blanc. Le noir apparaît dès le `hide` de l'onglet quitté : cette direction est une borne basse, le seuil s'applique à la direction « page » ;
+- 20 bascules : médiane 2,98 ms, min 2,11, max 4,37. Seuil de 100 ms : **non atteint**, pas de commentaire à poster sur #84.
+
+Limite : Xvfb sans gestionnaire de fenêtres ni compositeur, 1 essai de 20 bascules (un seul lancement) ; le pixel lu est celui du serveur X, pas ce qu'un écran afficherait.
+
+**Mémoire (`memory --tabs N`).** RSS = somme des `VmRSS` (`/proc/<pid>/status`) du shell et de tous ses descendants
+(`/proc/<pid>/task/*/children`). Stabilisée : deux relevés à 2 s d'intervalle diffèrent de moins de 1 % (30 s au plus). Un seul lancement par N.
+
+| Onglets | RSS totale | Stabilisée | Processus | `WebKitWebProcess` |
+|---|---|---|---|---|
+| 1 | 678 044 ko (662 Mo) | oui | 5 | 2 |
+| 10 | 1 113 448 ko (1 087 Mo) | oui | 14 | 2 |
+
+Une somme de RSS compte plusieurs fois les bibliothèques partagées : c'est une borne haute de la mémoire réellement occupée. Le nombre de
+`WebKitWebProcess` (2, quel que soit N) est celui observé ; pourquoi 2 (une vue d'interface et un processus partagé par les pages ?) n'est **pas vérifié**.
+Les 9 onglets supplémentaires coûtent 435 404 ko, soit environ 48 Mo par onglet vide ; une page vide n'est pas représentative d'une vraie page.
+
+Calculs (médiane/min/max, somme des RSS, critère de stabilisation) : `tools/engine/measure-calc.sh`, testés par `tools/engine/measure-calc_test.sh`.
+Le pilotage X11 reste lancé à la main (ADR-0005 §7).
+
 ## Synthèse
 
-Aucun critère rouge : aucune issue `type:bug` ni `prio:p0` ouverte par cette story.
+Aucun critère rouge (§1 à §7) : aucune issue `type:bug` ni `prio:p0` ouverte par cette story.

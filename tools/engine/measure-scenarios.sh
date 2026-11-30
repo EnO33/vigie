@@ -5,16 +5,19 @@
 #   measure-scenarios.sh real <url>         60 s de trafic d'une vraie page, destinations rattachées à un nom
 #   measure-scenarios.sh crash              kill -9 du WebKitWebProcess
 #   measure-scenarios.sh disk               fichiers écrits, cookie/localStorage en clair ?
+#   measure-scenarios.sh switch            20 bascules entre l'onglet 1 (page rouge) et l'onglet 10 (vide), clics XTest
+#   measure-scenarios.sh memory --tabs N    RSS du shell et de ses descendants avec N onglets, après stabilisation
 #   measure-scenarios.sh iframes            iframes file: et data: dans une page locale
 # Prérequis : cargo build --release -p vigie-shell ; xvfb-run, strace, python3. Lancé depuis la racine du dépôt.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
+source tools/engine/measure-calc.sh
 BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
 if [ "${1:-}" != --inner ]; then
-  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|real <url>|crash|disk|iframes" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|real <url>|crash|disk|iframes|switch|memory --tabs N" >&2; exit 2; }
   exec xvfb-run -a "$ROOT/tools/engine/measure-scenarios.sh" --inner "$@"
 fi
 shift
@@ -48,6 +51,15 @@ wait_ready() { local i; for i in $(seq 100); do grep -qxF VIGIE_SPIKE_READY "$1"
 has_title() { local i; for i in $(seq 50); do python3 -I tools/engine/find_window_title.py "$1" && return 0; sleep 0.1; done; return 1; }
 
 M=tools/engine/measure-shell.sh
+
+# start_ui : sert une page de fond rouge, lance le shell dessus (SHELL_PID) et attend le marqueur.
+start_ui() {
+  printf '<title>Vigie rouge</title><body style="margin:0;background:#f00">' >"$TMP/site/red.html"; serve
+  "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html" >"$TMP/out" 2>"$TMP/err" &
+  SHELL_PID=$!
+  wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; cat "$TMP/err" >&2; exit 1; }
+  sleep 1
+}
 case "$1" in
   startup)
     printf '<title>Vigie mesure</title><p>ok</p>' >"$TMP/site/index.html"; serve
@@ -88,6 +100,29 @@ case "$1" in
     find "$home" -type f | sed "s|^$home|\$HOME|; s/^/fichier=/"
     echo "cookie_en_clair=$(grep -rlF "$cookie" "$home" | wc -l)"
     echo "localstorage_en_clair=$(grep -rlF "$ls_value" "$home" | wc -l)" ;;
+  switch)
+    start_ui
+    source tools/engine/measure-shell.sh
+    provenance Cargo.lock python3 -I tools/engine/ui_drive.py switch 10 20
+    python3 -I tools/engine/ui_drive.py switch 10 20 >"$TMP/switch" || { echo "pilotage XTest en échec" >&2; exit 1; }
+    kill "$SHELL_PID" 2>/dev/null || true
+    for d in page vide; do
+      echo "switch_$d $(stats $(awk -v d="$d" '$1 == d { print $2 }' "$TMP/switch"))"
+    done
+    echo "switch_tout $(stats $(awk '{ print $2 }' "$TMP/switch"))"
+    median=$(stats $(awk '$1 == "page" { print $2 }' "$TMP/switch") | sed 's/^median=\([^ ]*\).*/\1/')
+    echo "switch_seuil_100ms_depasse=$(awk -v m="$median" 'BEGIN { print (m >= 100) ? "oui" : "non" }')" ;;
+  memory)
+    [ "${2:-}" = --tabs ] && [[ ${3:-} =~ ^[1-9][0-9]*$ ]] || { echo "usage: memory --tabs N" >&2; exit 2; }
+    start_ui
+    source tools/engine/measure-shell.sh
+    provenance Cargo.lock python3 -I tools/engine/ui_drive.py open "$3"
+    python3 -I tools/engine/ui_drive.py open "$3" >/dev/null || { echo "pilotage XTest en échec" >&2; exit 1; }
+    echo "onglets=$3"
+    echo "memory $(rss_settled "$SHELL_PID")"
+    echo "processus_total=$(descendants "$SHELL_PID" | wc -l)"
+    echo "webkitwebprocess=$(for p in $(descendants "$SHELL_PID"); do cat /proc/$p/comm 2>/dev/null; done | grep -c '^WebKitWebProces')"
+    kill "$SHELL_PID" 2>/dev/null || true ;;
   iframes)
     probe="$TMP/probe.txt"; echo FILE-PROBE >"$probe"
     printf '<script>parent.postMessage("http","*")</script>' >"$TMP/site/child.html"

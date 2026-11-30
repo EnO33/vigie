@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Test des calculs purs de measure-calc.sh (pas des mesures).
+set -uo pipefail
+cd "$(dirname "$0")"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+bash -n measure-calc.sh || fail "bash -n"
+source ./measure-calc.sh
+
+[ "$(stats 3 1 2)" = "median=2.00 min=1.00 max=3.00 n=3" ] || fail "médiane impaire"
+[ "$(stats 4.5 1 2 10)" = "median=3.25 min=1.00 max=10.00 n=4" ] || fail "médiane paire"
+[ "$(stats 7)" = "median=7.00 min=7.00 max=7.00 n=1" ] || fail "un seul"
+stats >/dev/null && fail "aucune valeur doit échouer"
+
+stable 1000 1009 || fail "0,9 % est stable"
+stable 1000 991 || fail "-0,9 % est stable"
+stable 1000 1010 && fail "1 % n'est pas stable"
+stable 0 0 && fail "RSS nulle n'est pas stable"
+
+sleep 30 & child=$!
+bash -c 'sleep 30 & wait' & parent=$!
+trap 'kill $child $parent 2>/dev/null' EXIT
+sleep 0.3
+d=$(descendants "$parent")
+[ "$(wc -l <<<"$d")" -eq 2 ] || fail "descendants : $d"
+solo=$(rss_tree_kb "$child")
+tree=$(rss_tree_kb "$parent")
+[ "$solo" -gt 0 ] || fail "RSS d'un processus"
+[ "$tree" -gt "$solo" ] || fail "la somme doit inclure le descendant ($tree <= $solo)"
+[ "$(rss_tree_kb 999999999)" -eq 0 ] || fail "pid absent"
+echo OK
