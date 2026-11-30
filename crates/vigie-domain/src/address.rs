@@ -118,7 +118,11 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         Ok(url) if no_credentials(&url) => return Ok(Destination::Page(url)),
         Ok(_) => return Err(AddressError::Malformed),
         Err(WebUrlError::ForbiddenScheme { .. }) => return Err(AddressError::ForbiddenScheme),
-        Err(WebUrlError::Malformed(_)) => {}
+        Err(WebUrlError::Malformed(_)) => {
+            if let Some(refusal) = refused_scheme(text) {
+                return Err(refusal);
+            }
+        }
     }
     // 6
     if text.contains(|c: char| c.is_whitespace() || c == '\\') {
@@ -145,6 +149,25 @@ fn page(parsed: Result<WebUrl, WebUrlError>) -> Result<WebUrl, AddressError> {
     }
 }
 
+/// Saisie `schéma:…` sans blanc : elle ne part jamais au moteur de recherche (ADR-0007 §1, décision 4).
+fn refused_scheme(text: &str) -> Option<AddressError> {
+    let (scheme, _) = text.split_once(':')?;
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    if !valid || text.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(
+        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            AddressError::Malformed
+        } else {
+            AddressError::ForbiddenScheme
+        },
+    )
+}
+
+// Défensif : l'hôte de la règle 3 exclut `@`, mais le contrôle reste peu coûteux.
 fn no_credentials(url: &WebUrl) -> bool {
     let u = url.as_url();
     u.username().is_empty() && u.password().is_none_or(str::is_empty)
@@ -295,6 +318,13 @@ mod tests {
             ("http:/\\banque.test@evil.test", Want::Err(m)),
             ("[TODO]:1", Search),
             ("[a b]:80", Search),
+            ("ftp:", Want::Err(f)),
+            ("ws://[x", Want::Err(f)),
+            ("http:[::1", Want::Err(m)),
+            ("https:", Want::Err(m)),
+            ("http:%", Want::Err(m)),
+            ("ftp://[::1", Want::Err(f)),
+            ("http:exa mple.com", Search),
         ];
         for (text, want) in table {
             let got = run(text);
@@ -341,7 +371,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn classify_never_panics_and_keeps_invariants(text in "\\PC{0,2048}") {
+        fn classify_never_panics_and_keeps_invariants(text in "[\\PC\\t\\n\\r\\u{7}\\u{202E}]{0,2048}") {
             let input = AddressInput::new(&text).unwrap();
             match classify(&input) {
                 Ok(Destination::Page(u)) => {
@@ -350,6 +380,7 @@ mod tests {
                 Ok(Destination::Search(q)) => {
                     prop_assert!(!q.as_str().is_empty());
                     prop_assert!(Url::parse(q.as_str()).is_err());
+                    prop_assert_eq!(refused_scheme(q.as_str()), None);
                 }
                 Err(_) => {}
             }
