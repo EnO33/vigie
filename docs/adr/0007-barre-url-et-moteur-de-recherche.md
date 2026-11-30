@@ -56,7 +56,9 @@ l'emporte :
 1. Saisie vide : `Err(AddressError::Empty)`.
 2. La saisie commence par `http://` ou `https://` (casse ignorée) : `WebUrl::parse`. Un échec donne
    `Err(AddressError::Malformed)` et n'est jamais converti en recherche, puisque l'utilisateur a
-   écrit une adresse.
+   écrit une adresse. Si l'`Url` **analysée** a un `username()` ou un `password()` non vide :
+   `Err(Malformed)`. Les `/` et `\` en trop que `url` saute (`https:////banque.test@evil.test`, U7)
+   ne contournent donc rien, et aucun mot de passe n'est affiché ni transmis à l'interface.
 3. **Forme `hôte:port`, testée sur le texte brut avant `Url::parse`.** La saisie est de la forme
    `hôte:port[/…|?…|#…]` si `hôte` est non vide, sans blanc ni `:`, `@`, `\`, `/`, `?`, `#` (ou une
    IPv6 entre crochets), et si `port` fait 1 à 5 chiffres décimaux. Elle est alors une adresse sans
@@ -75,7 +77,9 @@ l'emporte :
    en trop ne le contournent pas.
 5. `Url::parse` réussit avec un autre schéma : `Err(AddressError::ForbiddenScheme)` (décision 4 de
    #116). La variante ne porte **pas** le schéma : il fait partie de la saisie.
-6. La saisie contient un blanc (`char::is_whitespace`) : `Search`.
+6. La saisie contient un blanc (`char::is_whitespace`) ou un `\` : `Search`. Le `\` sans schéma
+   n'est pas une adresse : `url` le lirait comme un `/` et ferait de `evil.test\banque.test:443` une
+   `Page` sur `evil.test` (U7).
 7. Adresse sans schéma : on préfixe `https://` (décision 3, jamais `http://`) et on applique
    `WebUrl::parse`. Le résultat est `Page` si l'analyse réussit, si l'`Url` analysée n'a ni
    `username()` ni `password()` (sinon `Search` : `user@host.com` et `//banque.test@evil.test`, qui
@@ -97,10 +101,10 @@ aucun blanc (décision 4) : elle est soit `hôte:port` (règle 3), soit `Forbidd
 
 Table de tests de la story (en plus de U1 à U3) : `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
 → `Page` sur un hôte du même nom ; `nas:443` → `Page` ; `10:30`, `3:16`, `1.5:80` → `Search` ;
-`evil.test\banque.test:443` → pas `Page` sur `evil.test` ; `0127.0.0.1` → `Search` ; `javascript:alert(1)`, `mailto:a@b.c`,
+`evil.test\banque.test:443` → `Search` ; `0127.0.0.1` → `Search` ; `javascript:alert(1)`, `mailto:a@b.c`,
 `about:blank` → `ForbiddenScheme` ; `3.14`, `1.5` → `Search` ; `1.2.3.4`, `127.0.0.1:8080` → `Page` ;
-`http:banque.test@evil.test`, `https:/banque.test@evil.test`, `http:/\banque.test@evil.test` →
-`Malformed` ; `user@host.com`, `//banque.test@evil.test` → `Search`.
+`http:banque.test@evil.test`, `https:/banque.test@evil.test`, `http:/\banque.test@evil.test`,
+`https:////banque.test@evil.test`, `https://user:mdp@h.test/` → `Malformed` ; `user@host.com`, `//banque.test@evil.test` → `Search`.
 
 Limite connue : `error: cannot borrow` et `c++: templates` donnent un schéma (`error`, `c++`) et
 non une recherche : `ForbiddenScheme`, avec une notice. C'est le prix de la décision 4. Le
@@ -109,8 +113,10 @@ mot. Même cas pour `std::vec`. À l'inverse, `main.rs` et `node.js` donnent une
 domaine de premier niveau) : accepté par la décision 1. Si cela gêne, une règle « schéma suivi d'une espace → recherche » est un amendement de #116, pas
 de cet ADR.
 
-Les identifiants dans une URL explicite (`https://user:mdp@hôte/`) restent acceptés par la règle 2 :
-l'utilisateur les a écrits en entier. Seules les formes tronquées avec identifiant (`http:x@y`, `https:/x@y`, règle 4) sont refusées.
+Les identifiants sont refusés partout (règles 2, 4 et 7) : un `user@hôte` est l'arme du
+détournement d'affichage (rang 2) et un mot de passe n'a pas à s'afficher dans la barre ni à
+traverser le pont vers l'interface (rang 3). Limite : une URL de page qui change d'elle-même
+(`UrlChanged`) n'est pas filtrée par cette règle ; c'est le sujet de #130.
 
 ### 2. Moteur de recherche : modèle d'URL `https` validé dans le domaine
 
@@ -120,7 +126,9 @@ Le modèle doit satisfaire quatre conditions :
 
 - c'est une URL `https` (une URL `http` donne `NotHttps`, toute autre erreur `Malformed`) ;
 - il ne contient ni identifiant ni mot de passe (`Credentials`) ;
-- `{query}` y figure **exactement une fois**, et dans la **requête** (U5). Sinon `Placeholder` ;
+- `{query}` y figure **exactement une fois** dans la chaîne sérialisée entière **et** cette occurrence
+  est dans `Url::query()` (U5). `url` garde `{query}` tel quel dans le fragment :
+  `https://ex.org/s?q={query}#{query}` donne deux occurrences, donc `Placeholder`. Sinon `Placeholder` ;
 - la requête est donc présente, par construction.
 
 `SearchEngine::url_for(&SearchQuery) -> Result<WebUrl, SearchEngineError>` remplace `{query}` par
