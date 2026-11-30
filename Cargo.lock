@@ -2227,6 +2227,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vigie-shell"
+version = "0.1.0"
+dependencies = [
+ "tao",
+ "thiserror 2.0.21",
+ "vigie-adapter-wry",
+ "vigie-app",
+ "vigie-domain",
+]
+
+[[package]]
 name = "walkdir"
 version = "2.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
