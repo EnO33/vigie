@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use vigie_domain::{TabId, TabStrip, TabStripError, WebUrl};
 
 use crate::ports::{HistoryStep, PageEngine, PageEngineError, PageEvent, PageEventKind};
+use crate::tab_bar::{TabLabel, TabRow, page_label};
+use crate::ui_command::UiCommand;
 
 /// Titre de fenêtre quand aucun onglet n'a ni titre ni adresse.
 const APP_TITLE: &str = "Vigie";
@@ -186,13 +188,43 @@ impl Browser {
     pub fn window_title(&self) -> String {
         self.tabs
             .active()
-            .and_then(|tab| {
-                tab.title()
-                    .map(vigie_domain::PageTitle::as_str)
-                    .or_else(|| tab.url().map(WebUrl::host))
-            })
+            .and_then(page_label)
             .unwrap_or(APP_TITLE)
             .to_owned()
+    }
+
+    /// Lignes de la barre, dans l'ordre des onglets.
+    #[must_use]
+    pub fn tab_bar(&self) -> Vec<TabRow> {
+        let active = self.active_id();
+        self.tabs
+            .tabs()
+            .iter()
+            .map(|tab| TabRow {
+                id: tab.id(),
+                label: TabLabel::from(tab),
+                active: active == Some(tab.id()),
+                renderer_lost: self.renderer_lost(tab.id()),
+            })
+            .collect()
+    }
+
+    /// Exécute une demande de l'interface en déléguant au cas d'usage correspondant.
+    ///
+    /// # Errors
+    ///
+    /// Celles du cas d'usage délégué ; un onglet absent donne `Tabs(NotFound)` sans appel moteur.
+    pub fn handle(
+        &mut self,
+        engine: &mut dyn PageEngine,
+        command: UiCommand,
+    ) -> Result<(), BrowseError> {
+        match command {
+            UiCommand::Activate(tab) => self.activate(engine, tab),
+            UiCommand::Close(tab) => self.close_tab(engine, tab),
+            UiCommand::Reload(tab) => self.reload(engine, tab),
+            UiCommand::NewTab => self.open_blank(engine).map(|_| ()),
+        }
     }
 
     /// Barre d'onglets, en lecture seule.
@@ -695,5 +727,110 @@ mod tests {
         assert_eq!(browser.active_id(), Some(a));
         assert_eq!(fake.visible, HashSet::from([a]));
         assert_eq!(fake.views, HashSet::from([a]));
+    }
+
+    fn labels(browser: &Browser) -> Vec<String> {
+        browser
+            .tab_bar()
+            .iter()
+            .map(|r| r.label.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn tab_bar_labels_and_active_flag() {
+        let (mut browser, mut fake, [a, b, _]) = three();
+        browser
+            .on_page_event(
+                &mut fake,
+                event(a, PageEventKind::TitleChanged(title("Titre"))),
+            )
+            .unwrap();
+        browser
+            .on_page_event(
+                &mut fake,
+                event(b, PageEventKind::UrlChanged(url("https://u:p@h.test/x"))),
+            )
+            .unwrap();
+        assert_eq!(labels(&browser), ["Titre", "h.test", "Nouvel onglet"]);
+        let flags: Vec<_> = browser.tab_bar().iter().map(|r| r.active).collect();
+        assert_eq!(flags, [false, true, false]);
+    }
+
+    #[test]
+    fn tab_bar_renderer_lost_until_reload() {
+        let (mut browser, mut fake, [_, b, _]) = three();
+        browser
+            .on_page_event(&mut fake, event(b, PageEventKind::RendererLost))
+            .unwrap();
+        let lost: Vec<_> = browser.tab_bar().iter().map(|r| r.renderer_lost).collect();
+        assert_eq!(lost, [false, true, false]);
+        browser.handle(&mut fake, UiCommand::Reload(b)).unwrap();
+        assert!(browser.tab_bar().iter().all(|r| !r.renderer_lost));
+    }
+
+    #[test]
+    fn tab_bar_label_is_raw_page_title() {
+        let (mut browser, mut fake, t) = blank();
+        let raw = "<img src=x onerror=alert(1)>";
+        browser
+            .on_page_event(&mut fake, event(t, PageEventKind::TitleChanged(title(raw))))
+            .unwrap();
+        assert_eq!(labels(&browser), [raw]);
+    }
+
+    #[test]
+    fn empty_tab_bar_then_new_tab() {
+        let mut browser = Browser::new();
+        let mut fake = FakePageEngine::default();
+        assert_eq!(browser.tab_bar(), vec![]);
+        browser.handle(&mut fake, UiCommand::NewTab).unwrap();
+        assert_eq!(labels(&browser), ["Nouvel onglet"]);
+    }
+
+    #[test]
+    fn handle_delegates_every_command() {
+        let (mut browser, mut fake, [a, b, _]) = three();
+        // `match` exhaustif : ajouter une variante casse la compilation ici.
+        let cases = [
+            UiCommand::Activate(a),
+            UiCommand::Reload(a),
+            UiCommand::Close(a),
+            UiCommand::NewTab,
+        ];
+        for command in cases {
+            fake.calls.clear();
+            browser.handle(&mut fake, command).unwrap();
+            let expected = match command {
+                UiCommand::Activate(t) => vec![EngineCall::Hide(b), EngineCall::Show(t)],
+                UiCommand::Reload(t) => vec![EngineCall::Reload(t)],
+                UiCommand::Close(t) => vec![EngineCall::CloseView(t), EngineCall::Show(b)],
+                UiCommand::NewTab => {
+                    let n = browser.active_id().unwrap();
+                    vec![
+                        EngineCall::CreateView(n),
+                        EngineCall::Hide(b),
+                        EngineCall::Show(n),
+                    ]
+                }
+            };
+            assert_eq!(fake.calls, expected);
+        }
+    }
+
+    #[test]
+    fn handle_unknown_tab_changes_nothing() {
+        let (mut browser, mut fake, _) = three();
+        let before = browser.tab_bar();
+        let expected = Err(BrowseError::Tabs(TabStripError::NotFound(ghost())));
+        for command in [
+            UiCommand::Activate(ghost()),
+            UiCommand::Close(ghost()),
+            UiCommand::Reload(ghost()),
+        ] {
+            assert_eq!(browser.handle(&mut fake, command), expected);
+        }
+        assert_eq!(fake.calls, vec![]);
+        assert_eq!(browser.tab_bar(), before);
     }
 }
