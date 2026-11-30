@@ -62,13 +62,11 @@ fn report(message: &dyn std::fmt::Display) {
 
 /// Remet un événement à la boucle ; renvoie `false` (et journalise) si elle est fermée.
 fn forward<E>(send: impl FnOnce(ShellEvent) -> Result<(), E>, event: ShellEvent) -> bool {
-    match send(event) {
-        Ok(()) => true,
-        Err(_) => {
-            report(&"boucle d'événements fermée");
-            false
-        }
+    if send(event).is_ok() {
+        return true;
     }
+    report(&"boucle d'événements fermée");
+    false
 }
 
 /// Place la barre et les pages dans la fenêtre ; un échec est signalé sans arrêter le shell.
