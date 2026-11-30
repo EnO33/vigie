@@ -1,0 +1,198 @@
+//! Événements de la boucle et projection affichée : logique pure, testable sans display.
+
+use vigie_adapter_wry::UiMessageError;
+use vigie_app::browse::{BrowseError, Browser};
+use vigie_app::ports::{PageEngine, PageEvent};
+use vigie_app::tab_bar::TabRow;
+use vigie_app::ui_command::UiCommand;
+
+/// Ce qui réveille la boucle : le moteur de pages ou l'interface.
+#[derive(Debug)]
+pub(crate) enum ShellEvent {
+    /// Notification d'une vue de page.
+    Page(PageEvent),
+    /// Message de la barre, déjà décodé (ou rejeté).
+    Ui(Result<UiCommand, UiMessageError>),
+}
+
+/// Échec du traitement d'un événement ; la boucle le journalise et continue.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum EventError {
+    /// Message de l'interface rejeté (sans son contenu).
+    #[error(transparent)]
+    Message(#[from] UiMessageError),
+    /// Échec du cas d'usage.
+    #[error(transparent)]
+    Browse(#[from] BrowseError),
+}
+
+/// Applique l'événement au navigateur.
+///
+/// # Errors
+///
+/// [`EventError`] : message invalide ou échec du cas d'usage.
+pub(crate) fn apply(
+    browser: &mut Browser,
+    engine: &mut dyn PageEngine,
+    event: ShellEvent,
+) -> Result<(), EventError> {
+    match event {
+        ShellEvent::Page(event) => browser.on_page_event(engine, event)?,
+        ShellEvent::Ui(command) => browser.handle(engine, command?)?,
+    }
+    Ok(())
+}
+
+/// Dernière barre et dernier titre effectivement affichés.
+#[derive(Debug, Default)]
+pub(crate) struct Shown {
+    rows: Option<Vec<TabRow>>,
+    title: Option<String>,
+}
+
+impl Shown {
+    /// N'appelle `render` / `set_title` que si la valeur diffère de la dernière affichée ;
+    /// un rendu en échec n'est pas mémorisé, donc retenté au prochain événement.
+    ///
+    /// # Errors
+    ///
+    /// Celle de `render`.
+    pub(crate) fn refresh<E>(
+        &mut self,
+        browser: &Browser,
+        render: impl FnOnce(&[TabRow]) -> Result<(), E>,
+        set_title: impl FnOnce(&str),
+    ) -> Result<(), E> {
+        let title = browser.window_title();
+        if self.title.as_ref() != Some(&title) {
+            set_title(&title);
+            self.title = Some(title);
+        }
+        let rows = browser.tab_bar();
+        if self.rows.as_ref() != Some(&rows) {
+            render(&rows)?;
+            self.rows = Some(rows);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use vigie_app::ports::{HistoryStep, PageEngineError};
+    use vigie_domain::{TabId, WebUrl};
+
+    use super::*;
+
+    struct Fake;
+
+    impl PageEngine for Fake {
+        fn create_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn load(&mut self, _: TabId, _: &WebUrl) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn history(&mut self, _: TabId, _: HistoryStep) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn reload(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn close_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn show_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn hide_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn set_page_area(&mut self, _: vigie_app::ports::PageArea) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ui_commands_open_activate_and_close_tabs() {
+        let (mut browser, mut engine) = (Browser::new(), Fake);
+        let first = browser.open_blank(&mut engine).unwrap();
+        apply(
+            &mut browser,
+            &mut engine,
+            ShellEvent::Ui(Ok(UiCommand::NewTab)),
+        )
+        .unwrap();
+        assert_eq!(browser.tab_bar().len(), 2);
+        apply(
+            &mut browser,
+            &mut engine,
+            ShellEvent::Ui(Ok(UiCommand::Activate(first))),
+        )
+        .unwrap();
+        assert!(browser.tab_bar().first().is_some_and(|r| r.active));
+        for row in browser.tab_bar() {
+            apply(
+                &mut browser,
+                &mut engine,
+                ShellEvent::Ui(Ok(UiCommand::Close(row.id))),
+            )
+            .unwrap();
+        }
+        assert_eq!(browser.tab_bar().len(), 0);
+        assert_eq!(browser.window_title(), "Vigie");
+    }
+
+    #[test]
+    fn invalid_message_is_an_error_and_changes_nothing() {
+        let (mut browser, mut engine) = (Browser::new(), Fake);
+        let err = UiMessageError::Malformed;
+        let shown = apply(&mut browser, &mut engine, ShellEvent::Ui(Err(err)));
+        assert!(matches!(shown, Err(EventError::Message(_))));
+        assert_eq!(browser.tab_bar().len(), 0);
+    }
+
+    #[test]
+    fn refresh_renders_and_titles_only_on_change() {
+        let (mut browser, mut engine, mut shown) = (Browser::new(), Fake, Shown::default());
+        let (renders, titles) = (Cell::new(0), Cell::new(0));
+        let mut refresh = |current: &Browser| {
+            shown
+                .refresh(
+                    current,
+                    |_| {
+                        renders.set(renders.get() + 1);
+                        Ok::<(), ()>(())
+                    },
+                    |_| titles.set(titles.get() + 1),
+                )
+                .unwrap();
+        };
+        refresh(&browser);
+        refresh(&browser);
+        assert_eq!((renders.get(), titles.get()), (1, 1));
+        browser.open_blank(&mut engine).unwrap();
+        refresh(&browser);
+        assert_eq!(renders.get(), 2);
+    }
+
+    #[test]
+    fn failed_render_is_retried() {
+        let (browser, mut shown) = (Browser::new(), Shown::default());
+        assert!(shown.refresh(&browser, |_| Err(()), |_| {}).is_err());
+        let ok = Cell::new(false);
+        shown
+            .refresh(
+                &browser,
+                |_| {
+                    ok.set(true);
+                    Ok::<(), ()>(())
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert!(ok.get());
+    }
+}

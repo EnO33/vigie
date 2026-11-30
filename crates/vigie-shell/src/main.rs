@@ -1,6 +1,7 @@
-//! Racine de composition minimale : une fenêtre tao, une vue, une page (ADR-0005 §2, §5).
+//! Racine de composition : une fenêtre tao, la barre d'onglets et les vues de page (ADR-0006).
 
 mod args;
+mod events;
 mod ready;
 
 use std::io::{self, Write};
@@ -12,12 +13,13 @@ use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tao::window::{Window, WindowBuilder};
-use vigie_adapter_wry::{EnvironmentError, WryPageEngine, X11Environment};
+use vigie_adapter_wry::{ChromeError, EnvironmentError, WryChrome, WryPageEngine, X11Environment};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::layout::layout;
-use vigie_app::ports::{PageEngine, PageEvent};
+use vigie_app::ports::{PageArea, PageAreaError, PageEngine};
 
 use crate::args::{ArgsError, parse_args};
+use crate::events::{ShellEvent, Shown, apply};
 use crate::ready::{ReadyMarker, emit};
 
 /// Erreur racine : une variante par code de sortie.
@@ -31,6 +33,10 @@ enum ShellError {
     Window(#[from] OsError),
     #[error(transparent)]
     Browse(#[from] BrowseError),
+    #[error(transparent)]
+    Chrome(#[from] ChromeError),
+    #[error("mise en page : {0}")]
+    Layout(#[from] PageAreaError),
 }
 
 impl ShellError {
@@ -38,7 +44,9 @@ impl ShellError {
         match self {
             Self::Args(_) => ExitCode::from(2),
             Self::Environment(_) => ExitCode::from(3),
-            Self::Window(_) | Self::Browse(_) => ExitCode::FAILURE,
+            Self::Window(_) | Self::Browse(_) | Self::Chrome(_) | Self::Layout(_) => {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -48,11 +56,18 @@ fn report(message: &dyn std::fmt::Display) {
     writeln!(io::stderr(), "vigie-shell : {message}").ok();
 }
 
-/// Place la zone des pages dans la fenêtre ; un échec est signalé sans arrêter le shell.
-fn fit_pages(engine: &mut impl PageEngine, size: PhysicalSize<u32>) {
+/// Place la barre et les pages dans la fenêtre ; un échec est signalé sans arrêter le shell.
+fn fit(
+    engine: &mut impl PageEngine,
+    set_chrome: impl FnOnce(PageArea) -> Result<(), ChromeError>,
+    size: PhysicalSize<u32>,
+) {
     match layout(size.width, size.height) {
         Ok(l) => {
             if let Err(error) = engine.set_page_area(l.pages) {
+                report(&error);
+            }
+            if let Err(error) = set_chrome(l.chrome) {
                 report(&error);
             }
         }
@@ -62,9 +77,10 @@ fn fit_pages(engine: &mut impl PageEngine, size: PhysicalSize<u32>) {
 
 /// Tout ce que la boucle d'événements possède.
 struct Shell {
-    event_loop: EventLoop<PageEvent>,
+    event_loop: EventLoop<ShellEvent>,
     window: Rc<Window>,
     engine: WryPageEngine<Rc<Window>>,
+    chrome: WryChrome<Rc<Window>>,
     browser: Browser,
     marker: ReadyMarker,
 }
@@ -73,28 +89,45 @@ fn start() -> Result<Shell, ShellError> {
     let args = parse_args(std::env::args_os().skip(1))?;
     // Avant `EventLoop::new()` : tao panique sans display.
     let env = X11Environment::check()?;
-    let event_loop = EventLoopBuilder::<PageEvent>::with_user_event().build();
+    let event_loop = EventLoopBuilder::<ShellEvent>::with_user_event().build();
     let mut browser = Browser::new();
     let window = Rc::new(
         WindowBuilder::new()
             .with_title(browser.window_title())
             .build(&event_loop)?,
     );
-    let proxy = event_loop.create_proxy();
+    let size = window.inner_size();
+    let areas = layout(size.width, size.height)?;
+    let (page_proxy, ui_proxy) = (event_loop.create_proxy(), event_loop.create_proxy());
     let mut engine = WryPageEngine::new(
-        env,
+        env.clone(),
         Rc::clone(&window),
         Rc::new(move |event| {
             // Boucle déjà fermée : plus personne à notifier.
-            proxy.send_event(event).ok();
+            if page_proxy.send_event(ShellEvent::Page(event)).is_err() {
+                report(&"boucle d'événements fermée");
+            }
         }),
     );
+    // La zone des pages avant la première vue (#81).
+    engine
+        .set_page_area(areas.pages)
+        .map_err(BrowseError::from)?;
     match &args.url {
         Some(url) => browser.open_page(&mut engine, url)?,
         None => browser.open_blank(&mut engine)?,
     };
-    // Les vues naissent à la taille par défaut de l'adaptateur, pas à celle de la fenêtre.
-    fit_pages(&mut engine, window.inner_size());
+    let chrome = WryChrome::new(
+        env,
+        Rc::clone(&window),
+        areas.chrome,
+        Rc::new(move |command| {
+            if ui_proxy.send_event(ShellEvent::Ui(command)).is_err() {
+                report(&"boucle d'événements fermée");
+            }
+        }),
+    )?;
+    chrome.render(&browser.tab_bar())?;
     let mut marker = ReadyMarker::new(args.ready_marker);
     if marker.on_start(args.url.is_some()) {
         // Un échec d'écriture sur stdout n'a nulle part où être signalé.
@@ -104,6 +137,7 @@ fn start() -> Result<Shell, ShellError> {
         event_loop,
         window,
         engine,
+        chrome,
         browser,
         marker,
     })
@@ -114,6 +148,7 @@ fn main() -> ExitCode {
         event_loop,
         window,
         mut engine,
+        chrome,
         mut browser,
         mut marker,
     } = match start() {
@@ -123,20 +158,33 @@ fn main() -> ExitCode {
             return error.exit_code();
         }
     };
+    let mut shown = Shown::default();
+    // Le premier rendu est déjà parti : on l'enregistre sans le rejouer.
+    shown
+        .refresh(&browser, |_| Ok::<(), ChromeError>(()), |_| {})
+        .ok();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         if let Event::UserEvent(event) = event {
-            if marker.on_event(&event.kind) {
+            if let ShellEvent::Page(page) = &event
+                && marker.on_event(&page.kind)
+            {
                 // Un échec d'écriture sur stdout n'a nulle part où être signalé.
                 emit(&mut io::stdout()).ok();
             }
-            if let Err(error) = browser.on_page_event(&mut engine, event) {
+            if let Err(error) = apply(&mut browser, &mut engine, event) {
                 report(&error);
             }
-            window.set_title(&browser.window_title());
+            if let Err(error) = shown.refresh(
+                &browser,
+                |rows| chrome.render(rows),
+                |title| window.set_title(title),
+            ) {
+                report(&error);
+            }
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(size) = event {
-                fit_pages(&mut engine, size);
+                fit(&mut engine, |area| chrome.set_area(area), size);
             } else if matches!(event, WindowEvent::CloseRequested) {
                 *flow = ControlFlow::Exit;
             }
@@ -184,16 +232,35 @@ mod tests {
     }
 
     #[test]
-    fn fit_pages_sends_the_layout_pages_area() {
+    fn fit_sends_the_layout_areas() {
         let mut engine = Recorder::default();
-        fit_pages(&mut engine, PhysicalSize::new(1024, 768));
-        assert_eq!(engine.0, [layout(1024, 768).unwrap().pages]);
+        let mut chrome = None;
+        fit(
+            &mut engine,
+            |a| {
+                chrome = Some(a);
+                Ok(())
+            },
+            PhysicalSize::new(1024, 768),
+        );
+        let l = layout(1024, 768).unwrap();
+        assert_eq!(engine.0, [l.pages]);
+        assert_eq!(chrome, Some(l.chrome));
     }
 
     #[test]
-    fn fit_pages_sends_nothing_for_a_too_narrow_window() {
+    fn fit_sends_nothing_for_a_too_narrow_window() {
         let mut engine = Recorder::default();
-        fit_pages(&mut engine, PhysicalSize::new(200, 768));
+        let mut called = false;
+        fit(
+            &mut engine,
+            |_| {
+                called = true;
+                Ok(())
+            },
+            PhysicalSize::new(200, 768),
+        );
         assert_eq!(engine.0.len(), 0);
+        assert!(!called);
     }
 }
