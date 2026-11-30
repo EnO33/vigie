@@ -3,8 +3,6 @@
 use vigie_app::ports::PageEventKind;
 use vigie_domain::{PageTitle, WebUrl};
 use webkit2gtk::LoadEvent;
-// shortcut: sans appelant avant #49 (`dead_code`, `#[allow]` interdit) ; retirer ce `cfg` avec #49.
-#[cfg(test)]
 use wry::NewWindowResponse;
 
 /// `http(s)` et exactement `about:blank` ; tout le reste est refusé.
@@ -34,8 +32,6 @@ pub(crate) fn load_event(e: LoadEvent) -> Option<PageEventKind> {
     }
 }
 
-// shortcut: voir l'import ci-dessus.
-#[cfg(test)]
 /// Toute nouvelle fenêtre est refusée ; l'URL demandée est seulement signalée.
 pub(crate) fn new_window(url: &str) -> (NewWindowResponse, PageEventKind) {
     (
