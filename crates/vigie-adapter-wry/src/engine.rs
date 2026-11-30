@@ -4,7 +4,9 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use vigie_app::ports::{HistoryStep, PageEngine, PageEngineError, PageEvent, PageEventKind};
+use vigie_app::ports::{
+    HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
+};
 use vigie_domain::{TabId, WebUrl};
 use webkit2gtk::glib::{ObjectExt, SignalHandlerId};
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
@@ -27,6 +29,7 @@ pub struct WryPageEngine<W: HasWindowHandle> {
     window: W,
     sink: Sink,
     size: PhysicalSize<u32>,
+    origin: (u32, u32),
 }
 
 /// Une vue et son signal `web-process-terminated`, déconnecté avant la destruction de la vue.
@@ -78,9 +81,9 @@ fn checked_size(size: PhysicalSize<u32>) -> Result<PhysicalSize<u32>, PageEngine
     Ok(size)
 }
 
-fn bounds(size: PhysicalSize<u32>) -> Rect {
+fn bounds(origin: (u32, u32), size: PhysicalSize<u32>) -> Rect {
     Rect {
-        position: LogicalPosition::new(0, 0).into(),
+        position: LogicalPosition::new(origin.0, origin.1).into(),
         size: size.into(),
     }
 }
@@ -93,6 +96,7 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
             window,
             sink,
             size: DEFAULT_SIZE,
+            origin: (0, 0),
         }
     }
 
@@ -103,10 +107,19 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
     /// [`PageEngineError::Engine`] si la taille est nulle ou si wry refuse les nouvelles bornes.
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), PageEngineError> {
         let size = checked_size(size)?;
+        self.apply((0, 0), size)
+    }
+
+    fn apply(
+        &mut self,
+        origin: (u32, u32),
+        size: PhysicalSize<u32>,
+    ) -> Result<(), PageEngineError> {
+        self.origin = origin;
         self.size = size;
         self.views
             .values()
-            .try_for_each(|v| v.webview.set_bounds(bounds(size)))
+            .try_for_each(|v| v.webview.set_bounds(bounds(origin, size)))
             .map_err(|e| engine_error(&e))
     }
 
@@ -122,7 +135,7 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
                 new_window_sink(PageEvent { tab, kind });
                 response
             })
-            .with_bounds(bounds(self.size))
+            .with_bounds(bounds(self.origin, self.size))
             .build_as_child(&self.window)
             .map_err(|e| engine_error(&e))?;
         let webview = view.webview();
@@ -215,6 +228,25 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
             .remove(&tab)
             .map(drop)
             .ok_or(PageEngineError::UnknownView(tab))
+    }
+
+    fn show_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.view(tab)?
+            .set_visible(true)
+            .map_err(|e| engine_error(&e))
+    }
+
+    fn hide_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.view(tab)?
+            .set_visible(false)
+            .map_err(|e| engine_error(&e))
+    }
+
+    fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
+        self.apply(
+            (area.x(), area.y()),
+            PhysicalSize::new(area.width(), area.height()),
+        )
     }
 }
 

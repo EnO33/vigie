@@ -13,7 +13,9 @@ use tao::dpi::PhysicalSize;
 use tao::event_loop::EventLoop;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::{EnvironmentError, WryPageEngine, X11Environment};
-use vigie_app::ports::{HistoryStep, PageEngine, PageEngineError, PageEvent, PageEventKind};
+use vigie_app::ports::{
+    HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
+};
 use vigie_domain::{PageTitle, TabId, TabStrip, WebUrl};
 use webkit2gtk::glib::{LogLevels, ObjectExt, log_set_always_fatal};
 use webkit2gtk::{SettingsExt, WebViewExt};
@@ -142,6 +144,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     adversarial(&mut fx)?;
     hardening(&mut fx)?;
     self_closed_view(&mut fx)?;
+    visibility_and_area(&mut fx)?;
     closed_view(&mut fx)
 }
 
@@ -457,6 +460,46 @@ fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
             .all(|e| !(e.tab == t2 && e.kind == PageEventKind::RendererLost)),
         "RendererLost pour un onglet fermé",
     )
+}
+
+/// `show_view`, `hide_view` et `set_page_area` agissent sur la vraie `WebKitWebView`.
+fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
+    let mut strip = TabStrip::new();
+    strip.open(url(fx.port, "/")?).map_err(|e| e.to_string())?;
+    let t3 = strip.open(url(fx.port, "/")?).map_err(|e| e.to_string())?;
+    let engine = &mut fx.engine;
+    let unknown = Err(PageEngineError::UnknownView(t3));
+    check(engine.show_view(t3) == unknown, "show_view inconnue")?;
+    check(engine.hide_view(t3) == unknown, "hide_view inconnue")?;
+    let known = webviews();
+    ok(engine.create_view(t3))?;
+    let wv = webviews()
+        .into_iter()
+        .find(|w| !known.contains(w))
+        .ok_or("vue t3 introuvable")?;
+    ok(engine.hide_view(t3))?;
+    check(
+        !gtk::prelude::WidgetExt::is_visible(&wv),
+        "hide_view sans effet",
+    )?;
+    ok(engine.show_view(t3))?;
+    check(
+        gtk::prelude::WidgetExt::is_visible(&wv),
+        "show_view sans effet",
+    )?;
+    let area = PageArea::new(300, 0, 500, 400).map_err(|e| e.to_string())?;
+    ok(engine.set_page_area(area))?;
+    check(
+        pump(TIMEOUT, || {
+            let a = gtk::prelude::WidgetExt::allocation(&wv);
+            (a.width(), a.height()) == (500, 400)
+        }),
+        &format!(
+            "zone des pages non appliquée : {:?}",
+            gtk::prelude::WidgetExt::allocation(&wv)
+        ),
+    )?;
+    ok(engine.close_view(t3))
 }
 
 fn closed_view(fx: &mut Fx) -> Result<(), String> {

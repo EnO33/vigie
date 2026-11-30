@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use vigie_domain::{TabId, WebUrl};
 
-use super::{HistoryStep, PageEngine, PageEngineError};
+use super::{HistoryStep, PageArea, PageEngine, PageEngineError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EngineCall {
@@ -13,12 +13,17 @@ pub(crate) enum EngineCall {
     History(TabId, HistoryStep),
     Reload(TabId),
     CloseView(TabId),
+    Show(TabId),
+    Hide(TabId),
+    SetArea(PageArea),
 }
 
 /// Fake en mémoire : mêmes règles d'erreur qu'un vrai moteur.
 #[derive(Default)]
 pub(crate) struct FakePageEngine {
     pub(crate) views: HashSet<TabId>,
+    pub(crate) visible: HashSet<TabId>,
+    pub(crate) area: Option<PageArea>,
     pub(crate) calls: Vec<EngineCall>,
     forced: BTreeMap<usize, PageEngineError>,
 }
@@ -83,6 +88,27 @@ impl PageEngine for FakePageEngine {
         self.require(tab)?;
         self.record(EngineCall::CloseView(tab))?;
         self.views.remove(&tab);
+        self.visible.remove(&tab);
+        Ok(())
+    }
+
+    fn show_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.require(tab)?;
+        self.record(EngineCall::Show(tab))?;
+        self.visible.insert(tab);
+        Ok(())
+    }
+
+    fn hide_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.require(tab)?;
+        self.record(EngineCall::Hide(tab))?;
+        self.visible.remove(&tab);
+        Ok(())
+    }
+
+    fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
+        self.record(EngineCall::SetArea(area))?;
+        self.area = Some(area);
         Ok(())
     }
 }
