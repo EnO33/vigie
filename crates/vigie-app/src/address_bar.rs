@@ -190,6 +190,7 @@ mod tests {
             .unwrap();
         assert_eq!(browser.address_bar().notice, None);
 
+        refuse(&mut browser, &mut fake);
         let second = browser.open_blank(&mut fake).unwrap();
         assert_eq!(browser.address_bar().notice, None);
         refuse(&mut browser, &mut fake);
