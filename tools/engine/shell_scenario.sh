@@ -60,7 +60,7 @@ run() {
         python3 -I "$here/resize_window.py" "Vigie page locale" 200 600 || rc=1
         for i in $(seq 50); do grep -q "fenêtre trop étroite" "$err" && break; sleep 0.1; done
         grep -q "fenêtre trop étroite" "$err" || rc=1
-        has_layout 800 600 || true
+        has_layout 800 600 || rc=1
         kill -0 "$shell_pid" || rc=1
       fi
     fi
