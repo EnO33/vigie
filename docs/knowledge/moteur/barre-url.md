@@ -100,9 +100,8 @@ xvfb-run -a target/debug/examples/probe w1slow
   `Committed` pour les **chargements** (c'est ce que publie la production, `engine.rs:130`). Les deux portent la même URL
   lors d'un chargement initié par la page : dédoublonner une URL égale à la dernière affichée. Distinguer un changement de
   même document d'un chargement à la réception de la notification n'a **pas** été mesuré : à prouver avant #126.
-- **Non vérifié** : la notification du **tout premier** chargement (le rappel est branché après `build_as_child`, il
-  manque ce cas) ; les redirections HTTP ; Précédent/Suivant **entre documents** ; un changement de `title` seul.
-  Pas d'événement de notification supplémentaire observé pour `replaceState` avec la même URL (non testé).
+- **Non vérifié** : les redirections HTTP ; un changement de `title` seul ; `replaceState` avec la même URL (pas
+  d'événement supplémentaire observé, non testé) ; l'échec de chargement ; `with_url`.
 - **Mesuré par #126** (annexe de l'issue, puis scénario X11 `url_changes` à travers `WryPageEngine`) : Précédent/Suivant
   hôte entre documents et tout premier `load_url` sont mesurés. Notification `uri` pendant un appel hôte :
   `is_loading() == true` ; changement lancé par la page : `false`. Règle retenue : émettre sur notification si

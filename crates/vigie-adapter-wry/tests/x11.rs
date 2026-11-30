@@ -369,6 +369,31 @@ fn url_changes(fx: &mut Fx) -> Result<(), String> {
     pump(Duration::from_millis(500), || false);
     log("historique hôte", events);
     check(url_changed(events).len() == 2, "doublon à l'historique")?;
+    url_changes_slow(fx, start)
+}
+
+/// Fin du scénario `url_changes` : chargement hôte lent puis `about:blank`.
+fn url_changes_slow(fx: &mut Fx, start: Instant) -> Result<(), String> {
+    let Fx {
+        engine,
+        events,
+        port,
+        t,
+    } = fx;
+    let t = *t;
+    let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
+    let log = |what: &str, evs: &Events| {
+        writeln!(
+            std::io::stderr(),
+            "{:>5}ms {what}: {:?}",
+            start.elapsed().as_millis(),
+            evs.borrow()
+                .iter()
+                .map(|e| e.kind.clone())
+                .collect::<Vec<_>>()
+        )
+        .ok();
+    };
     // Chargement hôte lent : rien avant Committed.
     events.borrow_mut().clear();
     ok(engine.load(t, &url(*port, "/slow")?))?;
@@ -379,11 +404,21 @@ fn url_changes(fx: &mut Fx) -> Result<(), String> {
         pump(TIMEOUT, || url_changed(events) == [at("/slow")]),
         "UrlChanged après Committed",
     )?;
+    pump(Duration::from_millis(500), || false);
+    check(
+        url_changed(events) == [at("/slow")],
+        "doublon après Committed",
+    )?;
     log("slow committed", events);
     // about:blank ne produit rien.
     events.borrow_mut().clear();
     ok(engine.load(t, &url(*port, "/blank")?))?;
-    pump(Duration::from_millis(1500), || false);
+    // 2e LoadFinished : la page a bien navigué vers about:blank.
+    check(
+        pump(TIMEOUT, || count(events, &PageEventKind::LoadFinished) >= 2),
+        "navigation vers about:blank",
+    )?;
+    pump(Duration::from_millis(500), || false);
     log("about:blank", events);
     check(
         url_changed(events) == [at("/blank")],

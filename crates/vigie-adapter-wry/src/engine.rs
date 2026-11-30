@@ -173,11 +173,10 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
             };
         let load_sink = Rc::clone(&self.sink);
         let load_tracker = Rc::clone(&tracker);
-        let load_emit = emit;
         webview.connect_load_changed(move |wv, e| {
             // Le suivi précède l'événement de chargement : `UrlChanged` avant `LoadFinished`.
             if e == LoadEvent::Committed {
-                load_emit(&load_sink, &load_tracker, UrlSignal::Committed, wv);
+                emit(&load_sink, &load_tracker, UrlSignal::Committed, wv);
             }
             if let Some(kind) = policy::load_event(e) {
                 load_sink(PageEvent { tab, kind });
@@ -185,12 +184,11 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
         });
         let notify_sink = Rc::clone(&self.sink);
         let notify_tracker = Rc::clone(&tracker);
-        let notify_emit = emit;
         webview.connect_uri_notify(move |wv| {
             let signal = UrlSignal::UriNotify {
                 loading: wv.is_loading(),
             };
-            notify_emit(&notify_sink, &notify_tracker, signal, wv);
+            emit(&notify_sink, &notify_tracker, signal, wv);
         });
         let stop_sink = Rc::clone(&self.sink);
         webview.connect_is_loading_notify(move |wv| {
@@ -244,11 +242,7 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
     }
 
     fn load(&mut self, tab: TabId, url: &WebUrl) -> Result<(), PageEngineError> {
-        let view = self
-            .views
-            .get(&tab)
-            .ok_or(PageEngineError::UnknownView(tab))?;
-        view.webview
+        self.view(tab)?
             .load_url(url.as_str())
             .map_err(|e| engine_error(&e))
     }
