@@ -3,8 +3,11 @@
 
 use std::collections::HashSet;
 
-use vigie_domain::{TabId, TabStrip, TabStripError, WebUrl};
+use vigie_domain::{
+    AddressInput, Destination, SearchEngine, TabId, TabStrip, TabStripError, WebUrl, classify,
+};
 
+use crate::address_bar::{AddressBar, AddressNotice, AddressText};
 use crate::ports::{HistoryStep, PageEngine, PageEngineError, PageEvent, PageEventKind};
 use crate::tab_bar::{TabLabel, TabRow, page_label};
 use crate::ui_command::UiCommand;
@@ -28,6 +31,8 @@ pub enum BrowseError {
 pub struct Browser {
     tabs: TabStrip,
     renderer_lost: HashSet<TabId>,
+    search: Option<SearchEngine>,
+    notice: Option<AddressNotice>,
 }
 
 impl Browser {
@@ -35,6 +40,74 @@ impl Browser {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Fixe le moteur de recherche ; sans lui, une recherche est refusée.
+    #[must_use]
+    pub fn with_search_engine(mut self, search: Option<SearchEngine>) -> Self {
+        self.search = search;
+        self
+    }
+
+    /// Valide la barre d'URL : charge l'adresse ou la recherche dans l'onglet actif (ou dans un
+    /// nouvel onglet s'il n'y en a aucun). Un refus n'appelle pas le moteur : il laisse une
+    /// notice et renvoie `Ok(())`.
+    ///
+    /// # Errors
+    ///
+    /// [`BrowseError::Engine`] si le moteur échoue ; la notice reste inchangée.
+    pub fn submit_address(
+        &mut self,
+        engine: &mut dyn PageEngine,
+        input: &AddressInput,
+    ) -> Result<(), BrowseError> {
+        let url = match classify(input) {
+            Ok(Destination::Page(url)) => url,
+            Ok(Destination::Search(query)) => {
+                let Some(search) = &self.search else {
+                    self.notice = Some(AddressNotice::NoSearchEngine);
+                    return Ok(());
+                };
+                search.url_for(&query)
+            }
+            Err(refusal) => {
+                self.notice = Some(refusal.into());
+                return Ok(());
+            }
+        };
+        // `open_page` change d'onglet actif donc efface la notice : on la rend si le moteur échoue.
+        let previous = self.notice;
+        let result = match self.active_id() {
+            Some(tab) => engine.load(tab, &url).map_err(BrowseError::from),
+            None => self.open_page(engine, &url).map(|_| ()),
+        };
+        self.notice = if result.is_ok() { None } else { previous };
+        result
+    }
+
+    /// Enregistre [`AddressNotice::InputTooLong`] : la saisie n'a pas pu devenir une
+    /// [`AddressInput`]. Aucun appel au moteur.
+    pub fn input_too_long(&mut self) {
+        self.notice = Some(AddressNotice::InputTooLong);
+    }
+
+    /// Barre d'URL de l'onglet actif ; l'adresse est tronquée à [`AddressInput::MAX_LEN`] octets.
+    #[must_use]
+    pub fn address_bar(&self) -> AddressBar {
+        let shown = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.url())
+            .map(|url| AddressText::from_url(url.as_str()));
+        let (text, truncated) = match shown {
+            Some((text, truncated)) => (Some(text), truncated),
+            None => (None, false),
+        };
+        AddressBar {
+            text,
+            truncated,
+            notice: self.notice,
+        }
     }
 
     /// Ouvre un onglet et y charge `url`. L'URL de l'onglet arrive par `UrlChanged`
@@ -80,6 +153,7 @@ impl Browser {
             self.rollback(tab, previous);
             return Err(error.into());
         }
+        self.notice = None;
         Ok(tab)
     }
 
@@ -97,7 +171,9 @@ impl Browser {
             return Ok(());
         }
         Self::switch(engine, previous, tab)?;
-        Ok(self.tabs.activate(tab)?)
+        self.tabs.activate(tab)?;
+        self.notice = None;
+        Ok(())
     }
 
     /// Ferme la vue puis l'onglet, et affiche le nouvel actif s'il a changé.
@@ -224,6 +300,7 @@ impl Browser {
             UiCommand::Close(tab) => self.close_tab(engine, tab),
             UiCommand::Reload(tab) => self.reload(engine, tab),
             UiCommand::NewTab => self.open_blank(engine).map(|_| ()),
+            UiCommand::Go(input) => self.submit_address(engine, &input),
         }
     }
 
@@ -238,6 +315,9 @@ impl Browser {
         let was_active = self.active_id() == Some(tab);
         self.tabs.close(tab)?;
         self.renderer_lost.remove(&tab);
+        if was_active {
+            self.notice = None;
+        }
         if let (true, Some(next)) = (was_active, self.active_id()) {
             engine.show_view(next)?;
         }
@@ -797,10 +877,11 @@ mod tests {
             UiCommand::Reload(a),
             UiCommand::Close(a),
             UiCommand::NewTab,
+            UiCommand::Go(AddressInput::new("example.com").unwrap()),
         ];
         for command in cases {
             fake.calls.clear();
-            browser.handle(&mut fake, command).unwrap();
+            browser.handle(&mut fake, command.clone()).unwrap();
             let expected = match command {
                 UiCommand::Activate(t) => vec![EngineCall::Hide(b), EngineCall::Show(t)],
                 UiCommand::Reload(t) => vec![EngineCall::Reload(t)],
@@ -812,6 +893,10 @@ mod tests {
                         EngineCall::Hide(b),
                         EngineCall::Show(n),
                     ]
+                }
+                UiCommand::Go(_) => {
+                    let n = browser.active_id().unwrap();
+                    vec![EngineCall::Load(n, url("https://example.com/"))]
                 }
             };
             assert_eq!(fake.calls, expected);
