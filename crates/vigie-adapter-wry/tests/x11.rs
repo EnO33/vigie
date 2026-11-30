@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gtk::prelude::{Cast, ContainerExt};
@@ -14,11 +15,15 @@ use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::{EnvironmentError, WryPageEngine, X11Environment};
 use vigie_app::ports::{HistoryStep, PageEngine, PageEngineError, PageEvent, PageEventKind};
 use vigie_domain::{PageTitle, TabId, TabStrip, WebUrl};
+use webkit2gtk::glib::{LogLevels, log_set_always_fatal};
 use webkit2gtk::{SettingsExt, WebViewExt};
 
 type Events = Rc<RefCell<Vec<PageEvent>>>;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Le serveur local a reçu le `POST /pinged` d'un `<a ping>`.
+static PINGED: AtomicBool = AtomicBool::new(false);
 
 fn page(path: &str) -> &'static str {
     match path {
@@ -34,6 +39,11 @@ fn page(path: &str) -> &'static str {
             "window.open(\"https://a.test/\")",
             "</script>"
         ),
+        "/ping" => concat!(
+            "<a id=l ping=\"/pinged\" href=\"/a\">x</a>",
+            "<script>document.getElementById(\"l\").click()</script>"
+        ),
+        "/close" => "<script>setTimeout(() => window.close(), 200)</script>",
         "/iso" => concat!(
             "<script>try { window.postMessage(\"x\", \"*\") } catch (e) {}",
             "document.title = [typeof window.ipc, typeof (window.webkit && window.webkit.messageHandlers)].join(\",\")",
@@ -54,6 +64,9 @@ fn serve() -> Result<u16, String> {
             let n = stream.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).into_owned();
             let path = req.split_whitespace().nth(1).unwrap_or("/");
+            if req.starts_with("POST /pinged") {
+                PINGED.store(true, Ordering::SeqCst);
+            }
             let body = page(path);
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -128,6 +141,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     history_and_reload(&mut fx)?;
     adversarial(&mut fx)?;
     hardening(&mut fx)?;
+    self_closed_view(&mut fx)?;
     closed_view(&mut fx)
 }
 
@@ -336,6 +350,13 @@ fn hardening(fx: &mut Fx) -> Result<(), String> {
         }),
         "isolation : ipc ou messageHandlers présent",
     )?;
+    // Hyperlink auditing : `set_enable_hyperlink_auditing(false)` est sans effet (WebKitGTK 2.54.3),
+    // le `ping` part. Valeur observée fixée ici ; la valeur attendue relève de l'architecte (#49, critère 3).
+    ok(engine.load(t, &url(*port, "/ping")?))?;
+    check(
+        pump(TIMEOUT, || PINGED.load(Ordering::SeqCst)),
+        "ping non reçu : le comportement observé a changé, réviser #49 critère 3",
+    )?;
     // Nouvelles fenêtres : signalées, refusées, aucune vue créée.
     events.borrow_mut().clear();
     // Réglage de test seulement : sans geste utilisateur, WebKit bloque `window.open` avant le handler.
@@ -391,6 +412,36 @@ fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
     // WebKitGTK 2.54.3 : DNS prefetching et hyperlink auditing sont dépréciés, leurs getters ne
     // prouvent rien. Effet réel non vérifié, critère 3 de #49 à amender.
     ok(fx.engine.close_view(t))
+}
+
+/// Une page qui se ferme (`window.close()`, wry détruit la vue) puis `close_view` : ni CRITICAL
+/// `GLib` (rendu fatal ici), ni `RendererLost` pour l'onglet fermé.
+fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
+    // Deux ouvertures : le second identifiant diffère de celui de `fx.t`.
+    let mut strip = TabStrip::new();
+    strip.open(url(fx.port, "/")?).map_err(|e| e.to_string())?;
+    let t2 = strip.open(url(fx.port, "/")?).map_err(|e| e.to_string())?;
+    let before = webviews().len();
+    ok(fx.engine.create_view(t2))?;
+    check(
+        pump(TIMEOUT, || webviews().len() > before),
+        "vue t2 absente",
+    )?;
+    ok(fx.engine.load(t2, &url(fx.port, "/close")?))?;
+    check(
+        pump(TIMEOUT, || webviews().len() == before),
+        "la page ne s'est pas fermée",
+    )?;
+    log_set_always_fatal(LogLevels::LEVEL_ERROR | LogLevels::LEVEL_CRITICAL);
+    ok(fx.engine.close_view(t2))?;
+    pump(Duration::from_secs(1), || false);
+    check(
+        fx.events
+            .borrow()
+            .iter()
+            .all(|e| !(e.tab == t2 && e.kind == PageEventKind::RendererLost)),
+        "RendererLost pour un onglet fermé",
+    )
 }
 
 fn closed_view(fx: &mut Fx) -> Result<(), String> {

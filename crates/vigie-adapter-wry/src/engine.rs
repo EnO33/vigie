@@ -1,5 +1,6 @@
 //! `WryPageEngine` : une vue wry par onglet, événements remontés au puits (ADR-0005 §2, §3, §5).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -28,10 +29,21 @@ pub struct WryPageEngine<W: HasWindowHandle> {
     size: PhysicalSize<u32>,
 }
 
-/// Une vue et son signal `web-process-terminated`, déconnecté avant le drop (`close_view`).
+/// Une vue et son signal `web-process-terminated`, déconnecté avant la destruction de la vue.
 struct View {
-    view: WebView,
-    terminated: SignalHandlerId,
+    webview: WebView,
+    terminated: Option<SignalHandlerId>,
+    /// Faux dès que la vue est détruite (par exemple `window.close()` côté wry) : ses handlers
+    /// ont alors disparu et un `disconnect` déclencherait un GLib-CRITICAL.
+    alive: Rc<Cell<bool>>,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        if let (true, Some(id)) = (self.alive.get(), self.terminated.take()) {
+            self.webview.webview().disconnect(id);
+        }
+    }
 }
 
 /// Réglages de confidentialité de chaque vue (ADR-0005 §5).
@@ -94,7 +106,7 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
         self.size = size;
         self.views
             .values()
-            .try_for_each(|v| v.view.set_bounds(bounds(size)))
+            .try_for_each(|v| v.webview.set_bounds(bounds(size)))
             .map_err(|e| engine_error(&e))
     }
 
@@ -150,13 +162,20 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
                 kind: PageEventKind::RendererLost,
             });
         });
-        Ok(View { view, terminated })
+        let alive = Rc::new(Cell::new(true));
+        let destroyed = Rc::clone(&alive);
+        gtk::prelude::WidgetExt::connect_destroy(&webview, move |_| destroyed.set(false));
+        Ok(View {
+            webview: view,
+            terminated: Some(terminated),
+            alive,
+        })
     }
 
     fn view(&self, tab: TabId) -> Result<&WebView, PageEngineError> {
         self.views
             .get(&tab)
-            .map(|v| &v.view)
+            .map(|v| &v.webview)
             .ok_or(PageEngineError::UnknownView(tab))
     }
 }
@@ -192,13 +211,10 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
 
     fn close_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
         // Retirée de la table avant le drop : `Drop` détruit la vue de façon synchrone (ADR-0005 §5).
-        let view = self
-            .views
+        self.views
             .remove(&tab)
-            .ok_or(PageEngineError::UnknownView(tab))?;
-        view.view.webview().disconnect(view.terminated);
-        drop(view.view);
-        Ok(())
+            .map(drop)
+            .ok_or(PageEngineError::UnknownView(tab))
     }
 }
 
