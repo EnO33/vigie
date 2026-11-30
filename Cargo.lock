@@ -2202,6 +2202,8 @@ version = "0.1.0"
 dependencies = [
  "gdkx11",
  "gtk",
+ "serde",
+ "serde_json",
  "tao",
  "thiserror 2.0.21",
  "vigie-app",

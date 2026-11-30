@@ -3,6 +3,8 @@
 mod engine;
 mod environment;
 mod policy;
+mod ui_protocol;
 
 pub use engine::WryPageEngine;
 pub use environment::{EnvironmentError, X11Environment};
+pub use ui_protocol::{MAX_MESSAGE_LEN, UiMessageError, decode, encode_render};
