@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-C6RH0DhZt/HjxTk+I+AvOaysJOFge94Yvz2wDZ8knDw='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-ZRdww9qEer/FFaEiOBPAeBhwR3dDaM95d8NMVQoXsvA='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -11,10 +11,18 @@
   li.active { background: #fff; font-weight: bold; }
   button { font: inherit; cursor: pointer; }
   button.tab { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  form { margin: 0; padding: 8px 8px 0; }
+  #address { box-sizing: border-box; width: 100%; font: inherit; padding: 6px 8px; border: 1px solid #6b6b6b; border-radius: 4px; background: #fff; color: #222; }
+  #address:focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
+  #notice { margin: 0; padding: 4px 8px 0; min-height: 1.2em; font-size: 13px; color: #8a1c1c; }
   #new { margin: 4px; width: calc(100% - 8px); }
 </style>
 </head>
 <body>
+<form id="bar" autocomplete="off">
+<input id="address" type="text" maxlength="8192" autocomplete="off" spellcheck="false" aria-label="Adresse ou recherche">
+</form>
+<p id="notice" role="status"></p>
 <ul id="tabs"></ul>
 <button id="new" type="button">Nouvel onglet</button>
 <script data-vigie>
@@ -29,14 +37,41 @@ const button = (text, onclick, className, name) => {
   b.onclick = onclick;
   return b;
 };
+const input = document.getElementById("address");
+const noticeLine = document.getElementById("notice");
+const NOTICES = {
+  empty: "Saisissez une adresse ou une recherche.",
+  forbidden_scheme: "Adresse refusée : seuls http et https sont admis.",
+  malformed: "Adresse invalide.",
+  no_search_engine: "Aucun moteur de recherche : renseignez la clé [search] template dans ~/.config/vigie/config.toml.",
+  input_too_long: "Saisie trop longue.",
+};
+let lastAddress = "";
+let truncated = false;
+let sent = false;
+document.getElementById("bar").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (truncated && input.value === lastAddress) return;
+  sent = true;
+  window.ipc.postMessage(JSON.stringify({ cmd: "go", text: input.value }));
+});
 window.vigie = {
   render(state) {
+    const address = state.address ?? "";
+    const dirty = document.activeElement === input && input.value !== lastAddress;
+    // Brouillon gardé : frappe en cours, ou envoi refusé par une notice (à corriger).
+    if (sent ? state.notice == null : !dirty) input.value = address;
+    lastAddress = address;
+    truncated = state.truncated === true;
+    sent = false;
+    const notice = typeof state.notice === "string" && Object.hasOwn(NOTICES, state.notice) ? NOTICES[state.notice] : "";
+    noticeLine.textContent = notice;
     const list = document.getElementById("tabs");
     list.replaceChildren();
     for (const row of state.tabs) {
       const item = document.createElement("li");
       item.className = row.active ? "active" : "";
-      const tab = button(row.label, () => send("activate", row.id), "tab");
+      const tab = button(row.label, () => { input.blur(); send("activate", row.id); }, "tab");
       if (row.active) tab.setAttribute("aria-current", "true");
       item.appendChild(tab);
       if (row.lost) {

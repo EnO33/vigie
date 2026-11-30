@@ -20,7 +20,7 @@ use vigie_app::ports::{
 };
 use vigie_app::tab_bar::{TabLabel, TabRow};
 use vigie_app::ui_command::UiCommand;
-use vigie_domain::{PageTitle, TabId, TabStrip, WebUrl};
+use vigie_domain::{AddressInput, PageTitle, TabId, TabStrip, WebUrl};
 use webkit2gtk::glib::{LogLevels, ObjectExt, log_set_always_fatal};
 use webkit2gtk::{SettingsExt, WebViewExt};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
@@ -893,8 +893,260 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     hostile_labels(&mut ui)?;
     let rows = close_click(&mut ui)?;
     malformed_and_navigation(&ui, &rows)?;
+    address_typing(&ui)?;
+    address_rendering(&ui)?;
+    address_after_send(&ui)?;
+    address_notices(&ui)?;
+    tab_click_blurs(&ui)?;
     set_area_resizes(&ui)?;
     page_cannot_reach_bridge(env, &mut ui, port)
+}
+
+const XTEST: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tools/engine/xtest_input.py"
+);
+
+/// Un geste `XTest` (`click X Y`, `type TEXTE`, `enter`) vers l'affichage courant.
+fn xtest(args: &[&str]) -> Result<(), String> {
+    let status = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(XTEST)
+        .args(args)
+        .status()
+        .map_err(|e| e.to_string())?;
+    check(status.success(), "geste XTest")
+}
+
+/// Rend `state` (JSON) dans la vue, comme le fait `WryChrome::render` ; synchrone.
+fn render_state(ui: &Ui, state: &str) -> Result<(), String> {
+    chrome_js(&ui.chrome, &format!("vigie.render({state}); 1")).map(|_| ())
+}
+
+fn address_value(ui: &Ui) -> Result<String, String> {
+    chrome_js(&ui.chrome, "document.getElementById('address').value")
+}
+
+fn notice_text(ui: &Ui) -> Result<String, String> {
+    chrome_js(&ui.chrome, "document.getElementById('notice').textContent")
+}
+
+/// Envoie `Entrée` et laisse le temps à un éventuel message d'arriver.
+fn press_enter() -> Result<(), String> {
+    xtest(&["enter"])?;
+    pump(Duration::from_millis(500), || false);
+    Ok(())
+}
+
+/// Clic `XTest` dans le champ (en haut de la colonne, fenêtre en (0, 0) sous Xvfb sans gestionnaire).
+fn focus_field(ui: &Ui) -> Result<(), String> {
+    xtest(&["click", "100", "24"])?;
+    let start = Instant::now();
+    while chrome_js(&ui.chrome, "document.activeElement.id")? != "\"address\"" {
+        check(start.elapsed() < TIMEOUT, "le champ n'a pas le focus")?;
+        pump(Duration::from_millis(50), || false);
+    }
+    Ok(())
+}
+
+/// Donne le focus au champ par script et y met `text` (le focus réel par clic est testé à part).
+fn draft(ui: &Ui, text: &str) -> Result<(), String> {
+    chrome_js(
+        &ui.chrome,
+        &format!(
+            "{{ const i = document.getElementById('address'); i.focus(); i.value = {text:?}; }} 1"
+        ),
+    )
+    .map(|_| ())
+}
+
+/// Frappe et Entrée par `XTest` : un seul `Go`, et rien avant Entrée.
+fn address_typing(ui: &Ui) -> Result<(), String> {
+    render_state(
+        ui,
+        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
+    )?;
+    focus_field(ui)?;
+    xtest(&["type", "example.com"])?;
+    pump(Duration::from_millis(300), || false);
+    check(address_value(ui)? == "\"example.com\"", "texte tapé")?;
+    no_message(ui, "message avant Entrée")?;
+    press_enter()?;
+    let expected = AddressInput::new("example.com").map_err(|e| e.to_string())?;
+    check(
+        ui.received.borrow().as_slice() == [Ok(UiCommand::Go(expected))],
+        "un seul Go example.com",
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
+/// Retire le focus du champ d'adresse.
+fn blur_field(ui: &Ui) -> Result<(), String> {
+    chrome_js(&ui.chrome, "document.getElementById('address').blur(); 1").map(|_| ())
+}
+
+/// Après un envoi : sans notice le brouillon redevient propre (focus gardé), avec une notice il
+/// est gardé même sans focus. Chaque cas échoue si la règle `sent` de `chrome.html` saute.
+fn address_after_send(ui: &Ui) -> Result<(), String> {
+    let state = |notice: &str| {
+        format!(r#"{{"tabs":[],"address":"https://a.test/","truncated":false,"notice":{notice}}}"#)
+    };
+    // (a) envoi, le champ garde le focus, rendu sans notice : adresse affichée.
+    render_state(ui, &state("null"))?;
+    focus_field(ui)?;
+    xtest(&["type", "x"])?;
+    press_enter()?;
+    ui.received.borrow_mut().clear();
+    render_state(ui, &state("null"))?;
+    check(
+        address_value(ui)? == "\"https://a.test/\"",
+        "après envoi sans notice, brouillon remplacé malgré le focus",
+    )?;
+    // (b) envoi, focus perdu, rendu avec notice : brouillon gardé.
+    render_state(ui, &state("null"))?;
+    focus_field(ui)?;
+    xtest(&["type", "x"])?;
+    press_enter()?;
+    ui.received.borrow_mut().clear();
+    blur_field(ui)?;
+    render_state(ui, &state("\"no_search_engine\""))?;
+    check(
+        address_value(ui)? != "\"https://a.test/\"",
+        "après envoi avec notice, brouillon perdu sans focus",
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
+/// Brouillon, adresse tronquée, notice, texte hostile et codes de notice.
+fn address_rendering(ui: &Ui) -> Result<(), String> {
+    let at = |address: &str, extra: &str| {
+        format!(r#"{{"tabs":[],"address":{address},"truncated":false,"notice":null{extra}}}"#)
+    };
+    // Brouillon : gardé avec le focus, remplacé sans focus.
+    render_state(ui, &at("null", ""))?;
+    draft(ui, "brouillon")?;
+    render_state(ui, &at("\"https://a.test/\"", ""))?;
+    check(
+        address_value(ui)? == "\"brouillon\"",
+        "brouillon gardé avec le focus",
+    )?;
+    blur_field(ui)?;
+    render_state(ui, &at("\"https://a.test/\"", ""))?;
+    check(
+        address_value(ui)? == "\"https://a.test/\"",
+        "adresse affichée sans focus",
+    )?;
+    // Rendu des onglets pendant la frappe : focus et valeur intacts.
+    draft(ui, "abc")?;
+    render_state(
+        ui,
+        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","truncated":false,"notice":null}"#,
+    )?;
+    check(
+        chrome_js(&ui.chrome, "document.activeElement.id")? == "\"address\"",
+        "focus gardé",
+    )?;
+    check(address_value(ui)? == "\"abc\"", "valeur gardée")?;
+    // Adresse tronquée : Entrée muet tant que le champ n'est pas modifié.
+    blur_field(ui)?;
+    render_state(
+        ui,
+        r#"{"tabs":[],"address":"https://a.test/long","truncated":true,"notice":null}"#,
+    )?;
+    focus_field(ui)?;
+    press_enter()?;
+    check(
+        ui.received.borrow().is_empty(),
+        "Go envoyé pour une adresse tronquée",
+    )?;
+    xtest(&["type", "x"])?;
+    press_enter()?;
+    check(
+        ui.received.borrow().len() == 1,
+        "pas de Go après modification",
+    )?;
+    ui.received.borrow_mut().clear();
+    // Notice après envoi : brouillon gardé et phrase affichée.
+    render_state(
+        ui,
+        r#"{"tabs":[],"address":"https://a.test/","truncated":false,"notice":"no_search_engine"}"#,
+    )?;
+    check(
+        {
+            let v = address_value(ui)?;
+            v.contains('x') && v != "\"https://a.test/\""
+        },
+        "brouillon gardé avec la notice",
+    )?;
+    check(
+        notice_text(ui)?.contains("[search] template"),
+        "phrase de notice",
+    )?;
+    check(
+        notice_text(ui)?.contains("~/.config/vigie/config.toml"),
+        "fichier de config",
+    )?;
+    Ok(())
+}
+
+/// Texte hostile en adresse, les cinq codes, `null` et code inconnu.
+fn address_notices(ui: &Ui) -> Result<(), String> {
+    blur_field(ui)?;
+    render_state(
+        ui,
+        r#"{"tabs":[],"address":"<img src=x onerror=alert(1)>","truncated":false,"notice":null}"#,
+    )?;
+    check(dom_count(ui, "img")? == "0", "élément img créé")?;
+    check(
+        address_value(ui)? == "\"<img src=x onerror=alert(1)>\"",
+        "texte brut dans le champ",
+    )?;
+    for code in [
+        "empty",
+        "forbidden_scheme",
+        "malformed",
+        "no_search_engine",
+        "input_too_long",
+    ] {
+        render_state(
+            ui,
+            &format!(r#"{{"tabs":[],"address":null,"truncated":false,"notice":"{code}"}}"#),
+        )?;
+        check(notice_text(ui)? != "\"\"", code)?;
+    }
+    for notice in ["null", "\"constructor\"", "\"<b>x</b>\""] {
+        render_state(
+            ui,
+            &format!(r#"{{"tabs":[],"address":null,"truncated":false,"notice":{notice}}}"#),
+        )?;
+        check(notice_text(ui)? == "\"\"", notice)?;
+    }
+    Ok(())
+}
+
+/// Le clic sur un onglet retire le focus du champ : l'adresse du nouvel onglet s'affiche.
+fn tab_click_blurs(ui: &Ui) -> Result<(), String> {
+    render_state(
+        ui,
+        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","truncated":false,"notice":null}"#,
+    )?;
+    draft(ui, "brouillon")?;
+    let id = chrome_js(
+        &ui.chrome,
+        "document.querySelector('button.tab').click(); document.activeElement.id",
+    )?;
+    check(id != "\"address\"", "le champ garde le focus après le clic")?;
+    ui.received.borrow_mut().clear();
+    render_state(
+        ui,
+        r#"{"tabs":[],"address":"https://b.test/","truncated":false,"notice":null}"#,
+    )?;
+    check(
+        address_value(ui)? == "\"https://b.test/\"",
+        "adresse du nouvel onglet",
+    )
 }
 
 /// `set_area` change la taille réelle de la vue (lue dans la page).

@@ -12,8 +12,9 @@ use vigie_app::address_bar::AddressBar;
 use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
+use webkit2gtk::{SettingsExt, WebViewExt};
 use wry::raw_window_handle::HasWindowHandle;
-use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewExtUnix};
 
 use crate::engine::{ViewConfig, bounds};
 use crate::environment::X11Environment;
@@ -134,6 +135,11 @@ impl<W: HasWindowHandle> WryChrome<W> {
         webview
             .set_bounds(bounds(Some(area)))
             .map_err(|e| build_error(&e))?;
+        // Même réglage que les vues de page (`engine.rs`) : aucune résolution DNS anticipée.
+        let settings = webview.webview().settings().ok_or(ChromeError::Build {
+            reason: "réglages de la vue indisponibles".to_owned(),
+        })?;
+        settings.set_enable_dns_prefetching(false);
         view.set(webview).ok();
         Ok(Self {
             view,
@@ -246,6 +252,24 @@ mod tests {
         assert!(CHROME_HTML.contains("script-src 'sha256-"));
         assert!(!CHROME_HTML.contains("unsafe-eval"));
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
+    }
+
+    #[test]
+    fn csp_hash_matches_script() {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+        let open = "<script data-vigie>";
+        let start = CHROME_HTML.find(open).map(|i| i + open.len());
+        let end = CHROME_HTML.find("</script>");
+        let script = start
+            .zip(end)
+            .and_then(|(s, e)| CHROME_HTML.get(s..e))
+            .unwrap_or_default();
+        let digest = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script));
+        assert!(
+            CHROME_HTML.contains(&format!("script-src 'sha256-{digest}'")),
+            "empreinte attendue : {digest}"
+        );
     }
 
     #[test]

@@ -22,6 +22,8 @@ tao = { version = "=0.37.3", default-features = false, features = ["rwh_06", "x1
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 gtk = "=0.18.2"
 gdkx11 = "=0.18.2"
+sha2 = "=0.11.1"
+base64 = "0.23.1"
 
 # ---------------------------------------------------------------------------
 # Politique de qualité : PROTÉGÉE (board uniquement). Équivalent de `strict: true`.
