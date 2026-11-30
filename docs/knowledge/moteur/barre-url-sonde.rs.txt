@@ -1,0 +1,154 @@
+//! Sonde jetable de la story #119 (recherche) : jamais fusionnée dans `src/`.
+#![allow(clippy::all, clippy::pedantic, clippy::restriction, clippy::nursery)]
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tao::event_loop::EventLoop;
+use tao::window::{Window, WindowBuilder};
+use vigie_adapter_wry::X11Environment;
+use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
+use wry::dpi::{LogicalPosition, LogicalSize};
+use wry::{Rect, WebView, WebViewBuilder, WebViewExtUnix};
+
+fn pump(ms: u64, mut done: impl FnMut() -> bool) -> bool {
+    let s = Instant::now();
+    while s.elapsed() < Duration::from_millis(ms) {
+        if done() { return true; }
+        gtk::main_iteration_do(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    done()
+}
+
+fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
+    Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(w, h).into() }
+}
+
+fn js(wv: &WebView, code: &str) -> Option<String> {
+    let out: Arc<Mutex<Option<String>>> = Arc::default();
+    let o = out.clone();
+    wv.evaluate_script_with_callback(code, move |s| *o.lock().unwrap() = Some(s)).unwrap();
+    pump(3000, || out.lock().unwrap().is_some());
+    let r = out.lock().unwrap().clone();
+    r
+}
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// Serveur HTTP local : `/` et `/b` renvoient une page ; compte les requêtes. Retourne le port.
+fn serve() -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut st in l.incoming().flatten() {
+            let mut b = [0u8; 2048];
+            drop(st.read(&mut b));
+            let body = "<!doctype html><title>p</title><p>page</p>";
+            drop(st.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()));
+        }
+    });
+    port
+}
+
+fn watch(wv: &WebView, log: &Log, t0: Instant) {
+    let l = log.clone();
+    wv.webview().connect_uri_notify(move |w| l.lock().unwrap().push(format!("{:>5}ms uri-notify uri()={:?}", t0.elapsed().as_millis(), w.uri().map(|g| g.to_string()))));
+    let l = log.clone();
+    wv.webview().connect_load_changed(move |w, e| {
+        let n = match e { LoadEvent::Started => "Started", LoadEvent::Redirected => "Redirected", LoadEvent::Committed => "Committed", LoadEvent::Finished => "Finished", _ => "?" };
+        l.lock().unwrap().push(format!("{:>5}ms load {n} uri()={:?}", t0.elapsed().as_millis(), w.uri().map(|g| g.to_string())));
+    });
+}
+
+/// W1 : la notification `uri` et ses voisines.
+fn w1(win: &Window) {
+    let port = serve();
+    let log: Log = Arc::default();
+    let t0 = Instant::now();
+    let wv = WebViewBuilder::new().with_incognito(true).with_url(format!("http://127.0.0.1:{port}/")).build_as_child(win).unwrap();
+    watch(&wv, &log, t0);
+    pump(5000, || log.lock().unwrap().iter().any(|l| l.contains("Finished")));
+    pump(300, || false);
+    let steps = [
+        ("history.pushState({}, '', '/p1')", "pushState"),
+        ("history.replaceState({}, '', '/p2')", "replaceState"),
+        ("location.hash = '#h'", "location.hash = '#h'"),
+        ("history.back()", "back (vers /p2, même document)"),
+        ("history.back()", "back (vers /, même document)"),
+        ("history.forward()", "forward (vers /p2)"),
+        ("location.href = '/b'", "chargement normal vers /b"),
+    ];
+    for (code, name) in steps {
+        log.lock().unwrap().push(format!("------ {name}"));
+        drop(js(&wv, &format!("{code}; 'ok'")));
+        pump(800, || false);
+    }
+    for l in log.lock().unwrap().iter() { println!("{l}"); }
+}
+
+const FIELD: &str = "<!doctype html><title>t</title><body style=\"margin:0\"><input id=i style=\"position:absolute;left:10px;top:10px;width:200px;height:30px\">";
+
+fn spawn_driver(args: &[&str]) {
+    let mut c = std::process::Command::new("python3").args(["-I", "tools/engine/xtest_input.py"]).args(args).spawn().unwrap();
+    pump(60_000, || c.try_wait().unwrap().is_some());
+}
+
+fn state(name: &str, wv: &WebView) {
+    let r = js(wv, "JSON.stringify([document.activeElement.id, document.hasFocus(), document.getElementById('i').value])");
+    println!("  {name:<5} [activeElement.id, hasFocus, value] = {}", r.unwrap_or_else(|| "non répondu".into()));
+}
+
+/// W2 : focus clavier entre la vue d'interface (0..300) et la vue de page (300..1000).
+fn w2(win: &Window, host_focus: bool) {
+    let ui = WebViewBuilder::new().with_incognito(true).with_html(FIELD.to_owned()).with_bounds(rect(0, 0, 300, 600)).build_as_child(win).unwrap();
+    let page = WebViewBuilder::new().with_incognito(true).with_html(FIELD.to_owned()).with_bounds(rect(300, 0, 700, 600)).build_as_child(win).unwrap();
+    ui.set_bounds(rect(0, 0, 300, 600)).unwrap();
+    page.set_bounds(rect(300, 0, 700, 600)).unwrap();
+    pump(1500, || false);
+    println!("initial :");
+    state("ui", &ui); state("page", &page);
+    let steps: [(&str, &WebView, &str, i32, &str); 3] = [
+        ("clic ui + « abc »", &ui, "abc", 50, "ui"),
+        ("clic page + « xyz »", &page, "xyz", 350, "page"),
+        ("clic ui + « def »", &ui, "def", 50, "ui"),
+    ];
+    for (name, target, text, x, _) in steps {
+        if host_focus { target.focus().unwrap(); pump(200, || false); }
+        spawn_driver(&["click", &x.to_string(), "25"]);
+        pump(300, || false);
+        spawn_driver(&["type", text]);
+        pump(300, || false);
+        println!("{name} :");
+        state("ui", &ui); state("page", &page);
+    }
+}
+
+/// W3 : frappe de 60 s dans l'`<input>` de la vue d'interface, sans Entrée. Pour `measure.sh network`.
+fn w3(win: &Window, dns_off: bool) {
+    let ui = WebViewBuilder::new().with_incognito(true).with_html(FIELD.to_owned()).with_bounds(rect(0, 0, 300, 600)).build_as_child(win).unwrap();
+    ui.set_bounds(rect(0, 0, 300, 600)).unwrap();
+    if dns_off { WebViewExt::settings(&ui.webview()).unwrap().set_enable_dns_prefetching(false); }
+    pump(1500, || false);
+    println!("VIGIE_SPIKE_READY");
+    use std::io::Write; std::io::stdout().flush().unwrap();
+    spawn_driver(&["click", "50", "25"]);
+    let mut c = std::process::Command::new("python3").args(["-I", "tools/engine/xtest_input.py", "type-for", "60"]).spawn().unwrap();
+    pump(70_000, || c.try_wait().unwrap().is_some());
+    println!("valeur.len = {:?}", js(&ui, "document.getElementById('i').value.length"));
+}
+
+fn main() {
+    let _ = X11Environment::check().expect("x11");
+    let el = EventLoop::new();
+    let win = WindowBuilder::new().with_inner_size(LogicalSize::new(1000.0, 600.0)).with_position(LogicalPosition::new(0.0, 0.0)).with_decorations(false).build(&el).unwrap();
+    pump(500, || false);
+    match std::env::args().nth(1).unwrap_or_default().as_str() {
+        "w1" => w1(&win),
+        "w2" => w2(&win, false),
+        "w2focus" => w2(&win, true),
+        "w3" => w3(&win, false),
+        "w3dnsoff" => w3(&win, true),
+        o => eprintln!("scénario inconnu : {o}"),
+    }
+}
