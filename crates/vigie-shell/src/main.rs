@@ -115,7 +115,9 @@ fn start() -> Result<Shell, ShellError> {
     let mut engine = WryPageEngine::new(
         env.clone(),
         Rc::clone(&window),
-        Rc::new(move |event| forward(|e| page_proxy.send_event(e), ShellEvent::Page(event))),
+        Rc::new(move |event| {
+            forward(|e| page_proxy.send_event(e), ShellEvent::Page(event));
+        }),
     );
     // La zone des pages avant la première vue (#81).
     engine.set_page_area(areas.pages)?;
@@ -127,7 +129,9 @@ fn start() -> Result<Shell, ShellError> {
         env,
         Rc::clone(&window),
         areas.chrome,
-        Rc::new(move |command| forward(|e| ui_proxy.send_event(e), ShellEvent::Ui(command))),
+        Rc::new(move |command| {
+            forward(|e| ui_proxy.send_event(e), ShellEvent::Ui(command));
+        }),
     )?;
     chrome.render(&browser.tab_bar())?;
     let mut marker = ReadyMarker::new(args.ready_marker);
