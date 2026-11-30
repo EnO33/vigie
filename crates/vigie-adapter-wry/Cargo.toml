@@ -21,3 +21,6 @@ harness = false
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tao.workspace = true
