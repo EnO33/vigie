@@ -15,7 +15,7 @@ TMP=""
 
 if [ "${1:-}" != --inner ]; then
   [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|real <url>|crash|disk|iframes" >&2; exit 2; }
-  exec xvfb-run -a "$0" --inner "$@"
+  exec xvfb-run -a "$ROOT/tools/engine/measure-scenarios.sh" --inner "$@"
 fi
 shift
 
@@ -56,9 +56,8 @@ case "$1" in
     "$M" network --duration 60 -- "$BIN" --ready-marker ;;
   real)
     [ $# -eq 2 ] || { echo "usage: real <url>" >&2; exit 2; }
-    echo "env_command=strace -f -e trace=network -s 512 -o TRACE timeout -s INT 60 $BIN --ready-marker $2"
-    echo "env_webkit2gtk=$(pkg-config --modversion webkit2gtk-4.1)"
-    echo "env_commit=$(git rev-parse HEAD)"
+    source tools/engine/measure-shell.sh
+    provenance Cargo.lock strace -f -e trace=network -s 512 -o TRACE timeout -s INT 60 "$BIN" --ready-marker "$2"
     strace -f -e trace=network -s 512 -o "$TMP/trace" timeout -s INT 60 "$BIN" --ready-marker "$2" >"$TMP/out" 2>/dev/null || true
     grep -qxF VIGIE_SPIKE_READY "$TMP/out" || { echo "page non chargée (pas de marqueur)" >&2; exit 1; }
     python3 -I tools/engine/net_attribution.py "$TMP/trace" ;;

@@ -9,7 +9,7 @@ la racine du dépôt ; les scripts sont dans `tools/engine/`.
 WebKitGTK `pkg-config --modversion webkit2gtk-4.1` = **2.54.3**, wry **0.57.3**, tao **0.37.3** (`Cargo.lock`).
 Ce n'est pas une machine de bureau : les durées valent pour cet environnement seulement.
 
-Le reviewer relance : `tools/engine/measure-scenarios.sh startup` (ou `--runs 3`) et `tools/engine/measure-scenarios.sh nonet`.
+Le reviewer relance : `tools/engine/measure-scenarios.sh startup` (10 démarrages, nombre fixe) et `tools/engine/measure-scenarios.sh nonet`.
 
 ## 1. Démarrage — vert
 
@@ -20,7 +20,7 @@ tools/engine/measure-shell.sh startup --runs 10 -- target/release/vigie-shell --
 ```
 
 Résultat : `startup_median_ms=271`, `startup_min_ms=270`, `startup_max_ms=282`. Seuil de l'epic : médiane < 1 s → **tenu**.
-Le marqueur est émis au premier `LoadFinished` (page locale, donc sans latence réseau).
+Le marqueur est émis au premier `LoadFinished` (page locale, donc sans latence réseau). Il sort aussi sur une URL injoignable (`http://127.0.0.1:1/`) : le scénario vérifie donc le serveur avant.
 
 ## 2. Zéro connexion non initiée — vert
 
@@ -40,9 +40,11 @@ tools/engine/measure-scenarios.sh real https://www.debian.org/
 ```
 
 Chacun lance `strace -f -e trace=network -s 512` pendant 60 s (`timeout -s INT 60`), puis
-`tools/engine/net_attribution.py` rattache chaque `connect` à un nom : les réponses DNS lues dans les tampons
+`tools/engine/net_attribution.py` rattache chaque destination (`connect`, `sendto`, `sendmsg`, `sendmmsg`, IPv4 et
+IPv6 ; test : `net_attribution_test.sh`) à un nom : les réponses DNS lues dans les tampons
 `recvfrom` (port 53) donnent IP → nom demandé. Les `connect` de port 0 (sondage de route de `getaddrinfo`, aucun
-paquet) et la boucle locale (résolveur Docker `127.0.0.11:53`) sont écartés.
+paquet) et la boucle locale (résolveur Docker `127.0.0.11:53`) sont écartés. Plusieurs noms sur une même IP (CDN)
+sont tous listés. Un résolveur non loopback (`resolv.conf` hors Docker) apparaîtrait `NON-RATTACHEE` sur le port 53.
 
 | Page | Destination | Nom rattaché |
 |---|---|---|
@@ -74,10 +76,10 @@ tools/engine/measure-scenarios.sh disk
 `HOME` et `XDG_{CONFIG,DATA,CACHE,STATE}_HOME` pointent vers un répertoire vide ; la page pose un cookie
 (`document.cookie`) et une valeur `localStorage` uniques, le titre « Vigie stocke » prouve que le script a tourné ;
 fermeture par `SIGTERM` (pas de fermeture de fenêtre par l'utilisateur : non mesuré). `find "$HOME" -type f` :
-13 fichiers, **tous** sous `$HOME/ca/mesa_shader_cache_db/` (cache de shaders du pilote graphique Mesa,
-`mesa_cache.db`/`mesa_cache.idx`), aucun fichier de WebKit (ni cookies, ni stockage local, ni cache HTTP).
+13 fichiers sur la première exécution, tous des caches système (Mesa : `$HOME/ca/mesa_shader_cache_db/` ; le
+reviewer en a compté 108 avec fontconfig et `dconf/user` : le nombre dépend de l'environnement), aucun fichier de WebKit (ni cookies, ni stockage local, ni cache HTTP).
 `grep -rF` du cookie et de la valeur `localStorage` : **0** fichier chacun. F5 confirmé sur ce scénario.
-Limite : le cache Mesa dépend du pilote et ne contient pas de données de page ; il n'a pas été analysé plus loin.
+Limite : les caches système dépendent du pilote et ne contient pas de données de page ; il n'a pas été analysé plus loin.
 
 ## 6. Iframes `file:` et `data:` — couvertes
 

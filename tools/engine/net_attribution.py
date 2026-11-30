@@ -1,7 +1,7 @@
 """Rattache chaque destination réseau d'une trace `strace -f -e trace=network -s 512` à un nom d'hôte.
 
 Usage : net_attribution.py TRACE. Méthode : les réponses DNS lues par `recvfrom` (UDP, port 53)
-donnent IP → nom demandé ; chaque `connect` AF_INET/AF_INET6 vers un port non nul (port 0 = sondage
+donnent IP → nom demandé ; chaque `connect`/`sendto`/`sendmsg`/`sendmmsg` AF_INET/AF_INET6 vers un port non nul (port 0 = sondage
 de route par getaddrinfo, aucun paquet) hors boucle locale est alors rattaché à ce nom.
 Sortie : `dest=IP:PORT nom` ou `dest=IP:PORT NON-RATTACHEE`. Limite : -s 512 tronque une réponse
 trop longue ; une réponse tronquée donne des destinations non rattachées, à examiner à la main.
@@ -13,9 +13,11 @@ import re
 import sys
 
 RECV = re.compile(r'recvfrom\(\d+, ("(?:[^"\\]|\\.)*")(\.\.\.)?, \d+, \d+, \{sa_family=AF_INET6?, sin6?_port=htons\(53\)')
-CONNECT = re.compile(
-    r'connect\(\d+, \{sa_family=AF_INET(6)?, sin6?_port=htons\((\d+)\)(?:, sin6_flowinfo=htonl\(\d+\))?, '
-    r'(?:sin_addr=inet_addr\("([^"]+)"\)|sin6_addr=inet_pton\(AF_INET6, "([^"]+)"\))'
+SEND = re.compile(r"^\d+ +(?:connect|sendto|sendmsg|sendmmsg)\(")
+# Adresse inet d'une trace strace 6.13 : `sin_addr=inet_addr("IP")` ou `inet_pton(AF_INET6, "IP", &sin6_addr)`.
+ADDR = re.compile(
+    r'sa_family=AF_INET6?, sin6?_port=htons\((\d+)\)(?:, sin6_flowinfo=htonl\(\d+\))?, '
+    r'(?:sin_addr=inet_addr\("([^"]+)"\)|inet_pton\(AF_INET6, "([^"]+)", &sin6_addr\))'
 )
 
 
@@ -66,16 +68,18 @@ def main(path):
             except (ValueError, IndexError, SyntaxError):
                 continue
             for ip in ips:
-                names[ip] = qname
+                if qname not in names.setdefault(ip, []):
+                    names[ip].append(qname)
             continue
-        m = CONNECT.search(line)
-        if m:
-            ip, port = m.group(3) or m.group(4), m.group(2)
+        if not SEND.match(line):
+            continue
+        for m in ADDR.finditer(line):
+            port, ip = m.group(1), m.group(2) or m.group(3)
             if port != "0" and not ipaddress.ip_address(ip).is_loopback and (ip, port) not in dests:
                 dests.append((ip, port))
     for ip, port in sorted(dests):
         host = f"[{ip}]" if ":" in ip else ip
-        print(f"dest={host}:{port} {names.get(ip, 'NON-RATTACHEE')}")
+        print(f"dest={host}:{port} {' '.join(names.get(ip, ['NON-RATTACHEE']))}")
 
 
 main(sys.argv[1])
