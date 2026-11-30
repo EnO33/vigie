@@ -51,14 +51,14 @@ impl Drop for View {
 
 /// Réglages de confidentialité de chaque vue (ADR-0005 §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ViewConfig {
-    incognito: bool,
-    devtools: bool,
-    downloads: bool,
+pub(crate) struct ViewConfig {
+    pub(crate) incognito: bool,
+    pub(crate) devtools: bool,
+    pub(crate) downloads: bool,
 }
 
 impl ViewConfig {
-    const SECURE: Self = Self {
+    pub(crate) const SECURE: Self = Self {
         incognito: true,
         devtools: false,
         downloads: false,
@@ -72,7 +72,7 @@ fn engine_error(e: &wry::Error) -> PageEngineError {
 }
 
 /// Bornes wry d'une zone ; la taille par défaut tant qu'aucune zone n'est posée.
-fn bounds(area: Option<PageArea>) -> Rect {
+pub(crate) fn bounds(area: Option<PageArea>) -> Rect {
     let (x, y, size) = area.map_or((0, 0, DEFAULT_SIZE), |a| {
         (a.x(), a.y(), PhysicalSize::new(a.width(), a.height()))
     });

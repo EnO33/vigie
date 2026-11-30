@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-0XJRqQXNgRib8AADP+S58QVb1GRdYTB9oHxvOqusSkQ='">
+<title>Vigie</title>
+<style>
+  body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
+  ul { list-style: none; margin: 0; padding: 4px; }
+  li { display: flex; align-items: center; gap: 4px; padding: 2px; border-radius: 4px; }
+  li.active { background: #fff; font-weight: bold; }
+  button { font: inherit; cursor: pointer; }
+  button.tab { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #new { margin: 4px; width: calc(100% - 8px); }
+</style>
+</head>
+<body>
+<ul id="tabs"></ul>
+<button id="new" type="button">Nouvel onglet</button>
+<script data-vigie>
+"use strict";
+const send = (cmd, tab) => window.ipc.postMessage(JSON.stringify(tab === undefined ? { cmd } : { cmd, tab }));
+const button = (text, onclick, className, name) => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = text;
+  if (name) b.setAttribute("aria-label", name);
+  b.className = className || "";
+  b.onclick = onclick;
+  return b;
+};
+window.vigie = {
+  render(rows) {
+    const list = document.getElementById("tabs");
+    list.replaceChildren();
+    for (const row of rows) {
+      const item = document.createElement("li");
+      item.className = row.active ? "active" : "";
+      const tab = button(row.label, () => send("activate", row.id), "tab");
+      if (row.active) tab.setAttribute("aria-current", "true");
+      item.appendChild(tab);
+      if (row.lost) {
+        const mark = document.createElement("span");
+        mark.textContent = "⚠";
+        mark.setAttribute("role", "img");
+        mark.setAttribute("aria-label", "Onglet perdu");
+        item.appendChild(mark);
+        item.appendChild(button("Recharger", () => send("reload", row.id), "reload", "Recharger " + row.label));
+      }
+      item.appendChild(button("Fermer", () => send("close", row.id), "close", "Fermer " + row.label));
+      list.appendChild(item);
+    }
+  },
+};
+document.getElementById("new").onclick = () => send("new_tab");
+</script>
+</body>
+</html>
