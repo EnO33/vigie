@@ -7,12 +7,14 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gtk::prelude::{Cast, ContainerExt};
 use tao::dpi::PhysicalSize;
 use tao::event_loop::EventLoop;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::{EnvironmentError, WryPageEngine, X11Environment};
 use vigie_app::ports::{HistoryStep, PageEngine, PageEngineError, PageEvent, PageEventKind};
 use vigie_domain::{PageTitle, TabId, TabStrip, WebUrl};
+use webkit2gtk::{SettingsExt, WebViewExt};
 
 type Events = Rc<RefCell<Vec<PageEvent>>>;
 
@@ -24,6 +26,17 @@ fn page(path: &str) -> &'static str {
             "<title>f</title><script>",
             "location = \"ftp://127.0.0.1:1/\";",
             "setTimeout(() => { document.title = location.href }, 500)",
+            "</script>"
+        ),
+        "/popup" => concat!(
+            "<title>p</title><a id=l target=_blank href=\"https://a.test/blank\">x</a><script>",
+            "document.getElementById(\"l\").click();",
+            "window.open(\"https://a.test/\")",
+            "</script>"
+        ),
+        "/iso" => concat!(
+            "<script>try { window.postMessage(\"x\", \"*\") } catch (e) {}",
+            "document.title = [typeof window.ipc, typeof (window.webkit && window.webkit.messageHandlers)].join(\",\")",
             "</script>"
         ),
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
@@ -86,6 +99,7 @@ struct Fx {
     events: Events,
     port: u16,
     t: TabId,
+    views: usize,
 }
 
 fn ok(r: Result<(), PageEngineError>) -> Result<(), String> {
@@ -109,10 +123,13 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
         events,
         port,
         t,
+        views: 1,
     };
+    settings_before_load(&mut fx)?;
     initial_and_load(&mut fx)?;
     history_and_reload(&mut fx)?;
     adversarial(&mut fx)?;
+    hardening(&mut fx)?;
     closed_view(&mut fx)
 }
 
@@ -122,6 +139,7 @@ fn initial_and_load(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     check(
@@ -169,6 +187,7 @@ fn history_and_reload(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     let (a, b) = (url(*port, "/a")?, url(*port, "/b")?);
@@ -224,6 +243,7 @@ fn adversarial(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     events.borrow_mut().clear();
@@ -254,6 +274,123 @@ fn adversarial(fx: &mut Fx) -> Result<(), String> {
         }),
         "titre hostile nettoyé",
     )
+}
+
+/// Les `WebKitWebView` vivantes : wry les place dans leurs propres fenêtres GTK.
+fn webviews() -> Vec<webkit2gtk::WebView> {
+    fn walk(w: &gtk::Widget, out: &mut Vec<webkit2gtk::WebView>) {
+        if let Ok(v) = w.clone().downcast::<webkit2gtk::WebView>() {
+            out.push(v);
+        } else if let Ok(c) = w.clone().downcast::<gtk::Container>() {
+            for ch in &c.children() {
+                walk(ch, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for w in &gtk::Window::list_toplevels() {
+        walk(w, &mut out);
+    }
+    out
+}
+
+/// `comm` est tronqué à 15 caractères par le noyau (`WebKitWebProces`).
+/// Pids enfants du processus de test, via `/proc/self/task/*/children`.
+fn child_pids() -> Vec<String> {
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+        return Vec::new();
+    };
+    tasks
+        .flatten()
+        .filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok())
+        .flat_map(|c| c.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+        .collect()
+}
+
+fn kill_web_process() -> Result<(), String> {
+    let pid = child_pids()
+        .into_iter()
+        .find(|p| {
+            std::fs::read_to_string(format!("/proc/{p}/comm"))
+                .is_ok_and(|c| "WebKitWebProcess".starts_with(c.trim()) && c.trim().len() >= 15)
+        })
+        .ok_or_else(|| format!("WebKitWebProcess introuvable parmi {:?}", child_pids()))?;
+    let status = std::process::Command::new("kill")
+        .args(["-9", &pid])
+        .status()
+        .map_err(|e| e.to_string())?;
+    check(status.success(), "kill -9")
+}
+
+fn hardening(fx: &mut Fx) -> Result<(), String> {
+    let Fx {
+        engine,
+        events,
+        port,
+        t,
+        views,
+    } = fx;
+    let t = *t;
+    // Isolation de l'hôte : aucun pont ipc/webkit, le titre est la seule voie.
+    events.borrow_mut().clear();
+    ok(engine.load(t, &url(*port, "/iso")?))?;
+    let expected = PageTitle::parse("undefined,undefined").map_err(|e| e.to_string())?;
+    check(
+        pump(TIMEOUT, || {
+            has(events, &PageEventKind::TitleChanged(expected.clone()))
+        }),
+        "isolation : ipc ou messageHandlers présent",
+    )?;
+    // Nouvelles fenêtres : signalées, refusées, aucune vue créée.
+    events.borrow_mut().clear();
+    ok(engine.load(t, &url(*port, "/popup")?))?;
+    check(
+        pump(TIMEOUT, || {
+            has(
+                events,
+                &PageEventKind::NewWindowRequested(WebUrl::parse("https://a.test/").ok()),
+            )
+        }),
+        &format!("NewWindowRequested absent : {:?}", events.borrow()),
+    )?;
+    check(
+        pump(TIMEOUT, || {
+            has(
+                events,
+                &PageEventKind::NewWindowRequested(WebUrl::parse("https://a.test/blank").ok()),
+            )
+        }),
+        "lien target=_blank non signalé",
+    )?;
+    pump(Duration::from_secs(1), || false);
+    check(webviews().len() == *views, "vue créée")?;
+    // Perte du rendu : RendererLost, hôte vivant, reload possible.
+    events.borrow_mut().clear();
+    kill_web_process()?;
+    check(
+        pump(TIMEOUT, || has(events, &PageEventKind::RendererLost)),
+        "RendererLost absent",
+    )?;
+    events.borrow_mut().clear();
+    ok(engine.reload(t))?;
+    check(
+        pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
+        "reload après RendererLost",
+    )
+}
+
+/// Les réglages sont posés dès `create_view`, avant tout `load`.
+fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
+    let t = TabStrip::new()
+        .open(url(fx.port, "/")?)
+        .map_err(|e| e.to_string())?;
+    ok(fx.engine.create_view(t))?;
+    let wv = webviews().into_iter().next().ok_or("vue introuvable")?;
+    let s = wv.settings().ok_or("pas de réglages")?;
+    check(!s.enables_dns_prefetching(), "dns prefetching actif")?;
+    // WebKitGTK 2.54.3 : `set_enable_hyperlink_auditing` est déprécié et ne fait rien, le getter
+    // reste à `true` (avertissement du moteur) ; le critère #49 n'est pas vérifiable, voir la PR.
+    ok(fx.engine.close_view(t))
 }
 
 fn closed_view(fx: &mut Fx) -> Result<(), String> {
