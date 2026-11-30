@@ -24,7 +24,8 @@ dépôt). Les sorties sont recopiées ci-dessous.
 | # | Fait | Preuve |
 |---|---|---|
 | U1 | `Url::parse("localhost:8080")` et `Url::parse("example.com:443")` réussissent, avec pour **schéma** `localhost` et `example.com`. `WebUrl::parse` les refuserait donc en `ForbiddenScheme`. | exécution : `"localhost:8080" => Ok(("localhost", "localhost:8080"))` |
-| U2 | `example.com`, `example.com/chemin`, `[::1]:8080`, `127.0.0.1`, `127.0.0.1:8080/x`, `intranet`, `localhost`, `Bücher.example`, `user@host.com`, `//example.com` et toute saisie qui contient une espace donnent `Err(RelativeUrlWithoutBase)`. | exécution |
+| U2 | `example.com`, `example.com/chemin`, `[::1]:8080`, `127.0.0.1`, `127.0.0.1:8080/x`, `intranet`, `localhost`, `Bücher.example`, `user@host.com`, `//example.com` donnent `Err(RelativeUrlWithoutBase)`. Une saisie avec espace n'est pas toujours dans ce cas : `error: cannot borrow` donne `Ok`, schéma `error` (rejoué). | exécution |
+| U7 | Rejoués avec `url = "=2.5.9"` : `https:/banque.test@evil.test`, `http:/\banque.test@evil.test` et `https:////banque.test@evil.test` donnent l'hôte `evil.test` et l'identifiant `banque.test` : `url` saute les `/` et `\` en trop après le schéma. `https://10:30` donne l'hôte `0.0.0.10`, `https://3:16` `0.0.0.3`, `https://1.5:80` `1.0.0.5`, `https://0127.0.0.1` `87.0.0.1` (octal). `https://evil.test\banque.test:443` donne l'hôte `evil.test` sans port. `std::vec` donne le schéma `std`. | exécution |
 | U3 | `http:example.com` et `https:/example.com` sont acceptés et normalisés en `http://example.com/` et `https://example.com/`. `C:\x` est lu comme le schéma `c`. `about:blank`, `mailto:…` et `vigie:` sont des schémas valides. `https://exa mple.com` donne `IdnaError`, et `https://` donne `EmptyHost`. | exécution |
 | U4 | `Url::as_str()` est toujours en ASCII. Un hôte IDN sort en punycode (`https://аpple.com/` donne `https://xn--pple-43d.com/`). U+202E, `<`, `>` et `"` dans le chemin, la requête ou le fragment sont encodés en pourcent. | exécution |
 | U5 | Dans un modèle, `{query}` est conservé tel quel dans la **requête** (`https://ex.org/s?q={query}&x=1`). Dans le **chemin**, il est encodé (`/%7Bquery%7D`). | exécution |
@@ -41,7 +42,7 @@ dépôt). Les sorties sont recopiées ci-dessous.
 
 Le module `vigie_domain::address` porte trois types :
 
-- `AddressInput` : texte saisi, **8 192 octets au plus**, mesurés sur le texte reçu **avant** tout
+- `AddressInput` : texte saisi, **`AddressInput::MAX_LEN` = 8 192 octets au plus** (constante unique du domaine, réutilisée par `ui_protocol`), mesurés sur le texte reçu **avant** tout
   retrait d'espaces. La borne du protocole (§5) porte sur le même texte décodé : une seule mesure,
   deux endroits qui la vérifient. Au-delà, `AddressInput::new` renvoie `AddressInputError::TooLong { len }`. Son `Debug` ne montre
   que la longueur, jamais le contenu (rang 3 : une URL collée peut contenir un jeton).
@@ -57,49 +58,59 @@ l'emporte :
    `Err(AddressError::Malformed)` et n'est jamais converti en recherche, puisque l'utilisateur a
    écrit une adresse.
 3. **Forme `hôte:port`, testée sur le texte brut avant `Url::parse`.** La saisie est de la forme
-   `hôte:port[/…|?…|#…]` si `hôte` est non vide, sans blanc ni `:`, `@`, `/`, `?`, `#` (ou une IPv6
-   entre crochets), et si `port` fait 1 à 5 chiffres décimaux. Elle est alors une adresse sans
-   schéma, au sens de la règle 7, **avec port explicite** : un hôte sans point est accepté
-   (`nas:443`, `localhost:8080`, U1). Si l'analyse échoue : `Err(Malformed)`, jamais `Search`.
-   `javascript:1`, `tel:112` et `vigie:1` ont cette forme : ils donnent donc `https://javascript:1/`,
-   `https://tel:112/`…, c'est-à-dire une connexion `https` vers un hôte de ce nom, jamais un
-   schéma exécuté ni une recherche. La règle ne dépend plus du repli de la règle 7.
-4. `Url::parse` réussit avec un schéma `http`/`https` (`http:example.com`, U3) : si la partie avant
-   le premier `/`, `?` ou `#` qui suit le schéma contient un `@`, `Err(Malformed)` (on ne suit pas
-   `http:banque.test@evil.test`, dont l'hôte réel est `evil.test`) ; sinon `Page`.
+   `hôte:port[/…|?…|#…]` si `hôte` est non vide, sans blanc ni `:`, `@`, `\`, `/`, `?`, `#` (ou une
+   IPv6 entre crochets), et si `port` fait 1 à 5 chiffres décimaux. Elle est alors une adresse sans
+   schéma, au sens de la règle 7, **avec port explicite** : on préfixe `https://`, on analyse, et
+   l'hôte passe par la **même vérification d'hôte que la règle 7** (voir ci-dessous), sauf que
+   l'exigence d'un point est levée : `nas:443` et `localhost:8080` (U1) sont des `Page`. Un hôte
+   numérique qui n'a pas quatre nombres décimaux n'est jamais `Page` : `10:30`, `3:16` et `1.5:80`
+   (U7) donnent `Search`, sans risque puisqu'un schéma ne commence pas par un chiffre. Si l'analyse
+   échoue : `Err(Malformed)`, jamais `Search`. `javascript:1`, `tel:112` et `vigie:1` ont cette
+   forme : ils donnent `https://javascript:1/`, `https://tel:112/`…, c'est-à-dire une connexion
+   `https` vers un hôte de ce nom, jamais un schéma exécuté ni une recherche.
+4. `Url::parse` réussit avec un schéma `http`/`https` (`http:example.com`, U3) : si l'`Url`
+   **analysée** a un `username()` ou un `password()` non vide, `Err(Malformed)` : on ne suit pas
+   `http:banque.test@evil.test`, ni `https:/banque.test@evil.test` (U7), dont l'hôte réel est
+   `evil.test`. Sinon `Page`. Le contrôle porte sur l'`Url`, pas sur le texte, donc les `/` et `\`
+   en trop ne le contournent pas.
 5. `Url::parse` réussit avec un autre schéma : `Err(AddressError::ForbiddenScheme)` (décision 4 de
    #116). La variante ne porte **pas** le schéma : il fait partie de la saisie.
 6. La saisie contient un blanc (`char::is_whitespace`) : `Search`.
 7. Adresse sans schéma : on préfixe `https://` (décision 3, jamais `http://`) et on applique
-   `WebUrl::parse`. Le résultat est `Page` si l'analyse réussit, si la saisie ne contient pas de
-   `@` avant le premier `/`, `?` ou `#`, et si `Url::host()` donne :
+   `WebUrl::parse`. Le résultat est `Page` si l'analyse réussit, si l'`Url` analysée n'a ni
+   `username()` ni `password()` (sinon `Search` : `user@host.com` et `//banque.test@evil.test`, qui
+   donne l'hôte `evil.test` (U7), sont l'arme classique, rang 2), et si la **vérification d'hôte**
+   passe. Elle est une seule fonction `hôte_acceptable(url, texte brut de l'hôte, port explicite)`,
+   partagée avec la règle 3, sur `Url::host()` :
    - `Domain("localhost")` ;
-   - un `Domain` qui contient un point qui n'est ni le premier ni le dernier caractère ;
+   - un `Domain` qui contient un point qui n'est ni le premier ni le dernier caractère, ou, avec
+     port explicite, n'importe quel `Domain` ;
    - une `Ipv6` (saisie entre crochets) ;
    - une `Ipv4` **seulement si** le texte brut de l'hôte compte quatre nombres décimaux séparés par
-     des points. `Url` complète en effet `3.14` en `3.0.0.14` (rejoué) : `3.14` et `1.5` sont
-     des nombres, donc `Search`.
+     des points, **sans zéro en tête** (`url` lit `0127.0.0.1` en octal, U7). `Url` complète en
+     effet `3.14` en `3.0.0.14` : `3.14` et `1.5` sont des nombres, donc `Search`.
 
    Sinon `Search`. Le mot isolé (`intranet`) part donc en recherche, comme l'accepte la décision 1.
-   `user@host.com` part aussi en recherche : un `@` sans schéma est l'arme classique
-   `banque.test@evil.test` (rang 2).
 
 Une saisie de la forme `scheme:` n'atteint jamais le moteur de recherche tant qu'elle ne contient
 aucun blanc (décision 4) : elle est soit `hôte:port` (règle 3), soit `ForbiddenScheme` (règle 5).
 
 Table de tests de la story (en plus de U1 à U3) : `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
-→ `Page` sur un hôte du même nom ; `nas:443` → `Page` ; `javascript:alert(1)`, `mailto:a@b.c`,
+→ `Page` sur un hôte du même nom ; `nas:443` → `Page` ; `10:30`, `3:16`, `1.5:80` → `Search` ;
+`evil.test\banque.test:443` → pas `Page` sur `evil.test` ; `0127.0.0.1` → `Search` ; `javascript:alert(1)`, `mailto:a@b.c`,
 `about:blank` → `ForbiddenScheme` ; `3.14`, `1.5` → `Search` ; `1.2.3.4`, `127.0.0.1:8080` → `Page` ;
-`http:banque.test@evil.test` → `Malformed`.
+`http:banque.test@evil.test`, `https:/banque.test@evil.test`, `http:/\banque.test@evil.test` →
+`Malformed` ; `user@host.com`, `//banque.test@evil.test` → `Search`.
 
 Limite connue : `error: cannot borrow` et `c++: templates` donnent un schéma (`error`, `c++`) et
 non une recherche : `ForbiddenScheme`, avec une notice. C'est le prix de la décision 4. Le
 développeur qui colle une erreur de compilation doit la mettre entre guillemets ou la précéder d'un
-mot. Si cela gêne, une règle « schéma suivi d'une espace → recherche » est un amendement de #116, pas
+mot. Même cas pour `std::vec`. À l'inverse, `main.rs` et `node.js` donnent une `Page` (DNS vers un vrai
+domaine de premier niveau) : accepté par la décision 1. Si cela gêne, une règle « schéma suivi d'une espace → recherche » est un amendement de #116, pas
 de cet ADR.
 
 Les identifiants dans une URL explicite (`https://user:mdp@hôte/`) restent acceptés par la règle 2 :
-l'utilisateur les a écrits en entier. Seule la forme tronquée `http:x@y` (règle 4) est refusée.
+l'utilisateur les a écrits en entier. Seules les formes tronquées avec identifiant (`http:x@y`, `https:/x@y`, règle 4) sont refusées.
 
 ### 2. Moteur de recherche : modèle d'URL `https` validé dans le domaine
 
@@ -170,13 +181,15 @@ Vigie ne fournit aucun moteur par défaut (décision 2). La documentation donne 
   - `Search(q)` avec un moteur : même chose, avec `url_for(q)` ;
   - `Search(_)` sans moteur, ou toute `AddressError` : **aucun appel moteur**. On enregistre un
     `AddressNotice` (`Empty`, `ForbiddenScheme`, `Malformed`, `NoSearchEngine`, `InputTooLong`).
+  - `UiMessageError::InputTooLong` (§5) n'a pas de `AddressInput` valide : `Browser` aura besoin
+    d'une méthode qui enregistre une notice sans passer par `submit_address` (à prévoir dans #123/#128).
   - Un refus de saisie n'est pas une `BrowseError`. C'est une issue normale, affichée à
     l'utilisateur et jamais journalisée comme une erreur. Seul un échec du moteur donne
     `BrowseError::Engine`.
 - La notice s'efface à la saisie suivante qui aboutit, et au changement d'onglet actif.
 - Projection `Browser::address_bar() -> AddressBar { text: Option<AddressText>, truncated: bool,
   notice: Option<AddressNotice> }`. `text` vaut `WebUrl::as_str()` de l'onglet actif (U4 : ASCII, punycode,
-  bidi encodé), tronqué à 8 192 octets avec `…` ; `AddressBar` porte alors `truncated: bool`. La raison est le rang 4 : une page peut pousser
+  bidi encodé), tronqué à `AddressInput::MAX_LEN` octets avec `…` ; `AddressBar` porte alors `truncated: bool`. Une adresse tronquée puis éditée dépasse toujours la borne (8 192 + `…`, soit 8 195 octets) : elle donne `InputTooLong`. La raison est le rang 4 : une page peut pousser
   une URL de plusieurs Mio par `pushState`, et elle serait renvoyée à l'interface à chaque rendu.
 
 ### 5. Protocole interface ↔ cœur (amende ADR-0006 §2)
@@ -188,7 +201,7 @@ Vigie ne fournit aucun moteur par défaut (décision 2). La documentation donne 
   49 Kio. La borne reste vérifiée **avant** l'analyse. Alternative écartée : une borne par
   commande. Elle obligerait à lire `cmd` avant de connaître la borne, donc à analyser avant de
   borner.
-- Au-delà de 8 192 octets de texte décodé (même mesure que `AddressInput`, §1) : nouvelle variante
+- Au-delà de `AddressInput::MAX_LEN` octets de texte décodé (même mesure que `AddressInput`, §1) : nouvelle variante
   `UiMessageError::InputTooLong`. Le shell la traduit en `AddressNotice::InputTooLong` : l'utilisateur
   voit un message, la saisie n'est pas perdue en silence. `maxlength="8192"` compte des caractères :
   5 000 `é` (10 000 octets) passent le HTML et sont refusés par le cœur avec cette notice.
@@ -204,10 +217,13 @@ Vigie ne fournit aucun moteur par défaut (décision 2). La documentation donne 
 - Le brouillon ne quitte jamais la vue d'interface avant Entrée (rang 1). Le cœur n'en connaît rien.
 - À chaque rendu, le champ prend la valeur `address`, **sauf** s'il a le focus et que son contenu
   diffère de la dernière adresse rendue (brouillon « sale »). Changer d'onglet suppose un clic
-  ailleurs, donc la perte du focus : l'adresse du nouvel onglet s'affiche alors.
+  ailleurs, donc la perte du focus : l'adresse du nouvel onglet s'affiche alors. **Non vérifié** :
+  qu'un clic sur un bouton de `chrome.html` retire le focus à l'`<input>` (à ajouter à #119).
 - Si `truncated` est vrai et que le brouillon n'est pas « sale », Entrée n'envoie rien : le champ
   contient une adresse coupée par `…`, qui ne serait pas l'adresse de la page.
-- Après Entrée, le brouillon redevient « propre », et le rendu suivant affiche l'adresse réelle.
+- Après Entrée, le brouillon redevient « propre », et le rendu suivant affiche l'adresse réelle,
+  **sauf** si une notice de refus est posée (`NoSearchEngine`, `InputTooLong`, `Malformed`…) : le
+  brouillon est alors gardé, pour que l'utilisateur le corrige au lieu de le retaper.
 - Le champ est un `<input>` placé **hors** de la liste reconstruite par `replaceChildren()` (#111).
   Il est rempli par `.value` (texte, jamais HTML) et porte `maxlength="8192"` en défense
   supplémentaire (en caractères, la borne en octets reste au cœur).
@@ -231,7 +247,7 @@ part.
 - Limite connue : un nom d'hôte sans point autre que `localhost` (`intranet`, `nas`) part en
   recherche s'il est saisi sans schéma ni port. L'utilisateur tape `https://nas` ou `nas:443`.
   Cette limite est assumée (décision 1).
-- Suivi (issue à ouvrir) : `WebUrl` dérive `Debug` (`web_url.rs:11`), donc `Destination::Page`
+- Suivi (#130) : `WebUrl` dérive `Debug` (`web_url.rs:11`), donc `Destination::Page`
   imprime l'URL entière, jeton compris. Le `Debug` masqué d'`AddressInput` ne protège rien tant que
   `WebUrl` n'est pas masqué lui aussi, ou que `Destination` ne l'est pas.
 - Le brouillon « sale » (§6) dépend du focus de l'`<input>`. Si W2 se confirme (pas de `blur` quand
