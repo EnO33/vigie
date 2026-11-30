@@ -15,7 +15,7 @@ use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::{EnvironmentError, WryPageEngine, X11Environment};
 use vigie_app::ports::{HistoryStep, PageEngine, PageEngineError, PageEvent, PageEventKind};
 use vigie_domain::{PageTitle, TabId, TabStrip, WebUrl};
-use webkit2gtk::glib::{LogLevels, log_set_always_fatal};
+use webkit2gtk::glib::{LogLevels, ObjectExt, log_set_always_fatal};
 use webkit2gtk::{SettingsExt, WebViewExt};
 
 type Events = Rc<RefCell<Vec<PageEvent>>>;
@@ -433,6 +433,21 @@ fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
         "la page ne s'est pas fermée",
     )?;
     log_set_always_fatal(LogLevels::LEVEL_ERROR | LogLevels::LEVEL_CRITICAL);
+    ok(fx.engine.close_view(t2))?;
+    // Un rendu signalé perdu pendant la destruction de la vue ne doit plus remonter : la
+    // déconnexion précède `destroy`.
+    let known = webviews();
+    ok(fx.engine.create_view(t2))?;
+    let created = webviews()
+        .into_iter()
+        .find(|w| !known.contains(w))
+        .ok_or("vue t2 introuvable")?;
+    gtk::prelude::WidgetExt::connect_destroy(&created, |w| {
+        w.emit_by_name::<()>(
+            "web-process-terminated",
+            &[&webkit2gtk::WebProcessTerminationReason::Crashed],
+        );
+    });
     ok(fx.engine.close_view(t2))?;
     pump(Duration::from_secs(1), || false);
     check(
