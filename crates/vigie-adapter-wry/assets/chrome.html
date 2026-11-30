@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-ylplVqzRRvLIeZCgkYtUwXWnbPUDifWU0diW6GSm19Y='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-0XJRqQXNgRib8AADP+S58QVb1GRdYTB9oHxvOqusSkQ='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -20,10 +20,11 @@
 <script data-vigie>
 "use strict";
 const send = (cmd, tab) => window.ipc.postMessage(JSON.stringify(tab === undefined ? { cmd } : { cmd, tab }));
-const button = (text, onclick, className) => {
+const button = (text, onclick, className, name) => {
   const b = document.createElement("button");
   b.type = "button";
   b.textContent = text;
+  if (name) b.setAttribute("aria-label", name);
   b.className = className || "";
   b.onclick = onclick;
   return b;
@@ -35,14 +36,18 @@ window.vigie = {
     for (const row of rows) {
       const item = document.createElement("li");
       item.className = row.active ? "active" : "";
-      item.appendChild(button(row.label, () => send("activate", row.id), "tab"));
+      const tab = button(row.label, () => send("activate", row.id), "tab");
+      if (row.active) tab.setAttribute("aria-current", "true");
+      item.appendChild(tab);
       if (row.lost) {
         const mark = document.createElement("span");
         mark.textContent = "⚠";
+        mark.setAttribute("role", "img");
+        mark.setAttribute("aria-label", "Onglet perdu");
         item.appendChild(mark);
-        item.appendChild(button("Recharger", () => send("reload", row.id), "reload"));
+        item.appendChild(button("Recharger", () => send("reload", row.id), "reload", "Recharger " + row.label));
       }
-      item.appendChild(button("Fermer", () => send("close", row.id), "close"));
+      item.appendChild(button("Fermer", () => send("close", row.id), "close", "Fermer " + row.label));
       list.appendChild(item);
     }
   },

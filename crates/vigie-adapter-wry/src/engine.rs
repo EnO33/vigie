@@ -51,14 +51,14 @@ impl Drop for View {
 
 /// Réglages de confidentialité de chaque vue (ADR-0005 §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ViewConfig {
-    incognito: bool,
-    devtools: bool,
-    downloads: bool,
+pub(crate) struct ViewConfig {
+    pub(crate) incognito: bool,
+    pub(crate) devtools: bool,
+    pub(crate) downloads: bool,
 }
 
 impl ViewConfig {
-    const SECURE: Self = Self {
+    pub(crate) const SECURE: Self = Self {
         incognito: true,
         devtools: false,
         downloads: false,

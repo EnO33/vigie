@@ -5,16 +5,16 @@
 //! message reçu ici est hostile jusqu'à `ui_protocol::decode`, et son contenu n'est jamais
 //! journalisé.
 
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
 use wry::raw_window_handle::HasWindowHandle;
-use wry::{NewWindowResponse, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
-use crate::engine::bounds;
+use crate::engine::{ViewConfig, bounds};
 use crate::environment::X11Environment;
 use crate::ui_protocol::{UiMessageError, decode, encode_render};
 
@@ -45,18 +45,46 @@ pub enum ChromeError {
 
 /// Seul le chargement initial (`about:blank`, ADR-0006 G1) est admis : le premier appel passe.
 #[derive(Debug, Default)]
-struct InitialLoadOnly(AtomicBool);
+struct InitialLoadOnly(Cell<bool>);
 
 impl InitialLoadOnly {
     fn admit(&self) -> bool {
-        !self.0.swap(true, Ordering::SeqCst)
+        !self.0.replace(true)
+    }
+}
+
+/// Dernier rendu demandé avant la fin du chargement : wry jette les callbacks des scripts mis
+/// en file et les rejoue dès `Committed`, avant que le script de la page ait défini
+/// `window.vigie`. On garde donc le dernier script et on l'envoie à `Finished`.
+#[derive(Debug, Default)]
+struct Loading {
+    loaded: Cell<bool>,
+    pending: RefCell<Option<String>>,
+}
+
+impl Loading {
+    /// `Some(script)` si la page est chargée et que `script` peut partir ; sinon le garde.
+    fn submit(&self, script: String) -> Option<String> {
+        if self.loaded.get() {
+            Some(script)
+        } else {
+            *self.pending.borrow_mut() = Some(script);
+            None
+        }
+    }
+
+    /// Marque la page chargée ; renvoie le script gardé, s'il y en a un.
+    fn finish(&self) -> Option<String> {
+        self.loaded.set(true);
+        self.pending.borrow_mut().take()
     }
 }
 
 /// Vue d'interface wry, enfant de la fenêtre fournie par le shell.
 pub struct WryChrome<W: HasWindowHandle> {
     // La vue se droppe avant sa fenêtre parente.
-    view: WebView,
+    view: Rc<OnceCell<WebView>>,
+    loading: Rc<Loading>,
     _window: W,
 }
 
@@ -74,56 +102,87 @@ impl<W: HasWindowHandle> WryChrome<W> {
         sink: Sink,
     ) -> Result<Self, ChromeError> {
         let first_load = InitialLoadOnly::default();
-        let view = WebViewBuilder::new()
+        let loading = Rc::new(Loading::default());
+        let view: Rc<OnceCell<WebView>> = Rc::default();
+        let (on_load, on_load_view) = (Rc::clone(&loading), Rc::downgrade(&view));
+        let webview = WebViewBuilder::new()
             .with_html(CHROME_HTML)
-            .with_incognito(true)
-            .with_devtools(false)
-            .with_download_started_handler(|_, _| false)
+            .with_incognito(ViewConfig::SECURE.incognito)
+            .with_devtools(ViewConfig::SECURE.devtools)
+            .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_navigation_handler(move |_| first_load.admit())
+            .with_on_page_load_handler(move |event, _| {
+                if !matches!(event, PageLoadEvent::Finished) {
+                    return;
+                }
+                if let Some(script) = on_load.finish() {
+                    // Échec ignoré : le prochain `render` renvoie l'erreur.
+                    on_load_view
+                        .upgrade()
+                        .and_then(|v| v.get().map(|w| w.evaluate_script(&script)))
+                        .transpose()
+                        .ok();
+                }
+            })
             .with_ipc_handler(move |request| sink(decode(request.body())))
             .with_bounds(bounds(Some(area)))
             .build_as_child(&window)
             .map_err(|e| build_error(&e))?;
         // `with_bounds` seul laisse une allocation fausse sous la taille naturelle de GTK (#97).
-        view.set_bounds(bounds(Some(area)))
+        webview
+            .set_bounds(bounds(Some(area)))
             .map_err(|e| build_error(&e))?;
+        view.set(webview).ok();
         Ok(Self {
             view,
+            loading,
             _window: window,
         })
     }
 
-    /// Affiche les onglets (texte seul : ADR-0006 §3).
+    fn view(&self) -> Result<&WebView, ChromeError> {
+        self.view.get().ok_or(ChromeError::Build {
+            reason: "vue absente".to_owned(),
+        })
+    }
+
+    /// Affiche les onglets (texte seul : ADR-0006 §3). Avant la fin du chargement, le dernier
+    /// rendu est gardé et envoyé à ce moment.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Encode`] ou [`ChromeError::Script`].
     pub fn render(&self, rows: &[TabRow]) -> Result<(), ChromeError> {
-        let script = encode_render(rows)?;
-        self.view
-            .evaluate_script(&script)
-            .map_err(|e| ChromeError::Script {
-                reason: e.to_string(),
-            })
+        match self.loading.submit(encode_render(rows)?) {
+            Some(script) => self
+                .view()?
+                .evaluate_script(&script)
+                .map_err(|e| script_error(&e)),
+            None => Ok(()),
+        }
     }
 
     /// Évalue `js` dans l'interface et transmet le résultat (JSON) à `callback` ; sert aux
-    /// scénarios X11, qui lisent le DOM et simulent des clics.
+    /// scénarios X11, qui lisent le DOM et simulent des clics, et à eux seuls : le shell n'a
+    /// aucune raison de l'appeler. Refusé avant la fin du chargement, car wry jetterait le callback.
     ///
     /// # Errors
     ///
-    /// [`ChromeError::Script`] si wry échoue.
+    /// [`ChromeError::Script`] si wry échoue ou si la vue n'est pas chargée.
     pub fn evaluate_with_callback(
         &self,
         js: &str,
         callback: impl Fn(String) + Send + 'static,
     ) -> Result<(), ChromeError> {
-        self.view
+        if !self.loading.loaded.get() {
+            return Err(ChromeError::Script {
+                reason: "vue pas encore chargée".to_owned(),
+            });
+        }
+        self.view()?
             .evaluate_script_with_callback(js, callback)
-            .map_err(|e| ChromeError::Script {
-                reason: e.to_string(),
-            })
+            .map_err(|e| script_error(&e))
     }
 
     /// Place la vue d'interface.
@@ -132,9 +191,15 @@ impl<W: HasWindowHandle> WryChrome<W> {
     ///
     /// [`ChromeError::Build`] si wry échoue.
     pub fn set_area(&self, area: PageArea) -> Result<(), ChromeError> {
-        self.view
+        self.view()?
             .set_bounds(bounds(Some(area)))
             .map_err(|e| build_error(&e))
+    }
+}
+
+fn script_error(e: &wry::Error) -> ChromeError {
+    ChromeError::Script {
+        reason: e.to_string(),
     }
 }
 
@@ -188,6 +253,16 @@ mod tests {
         assert!(gate.admit());
         assert!(!gate.admit());
         assert!(!gate.admit());
+    }
+
+    #[test]
+    fn render_before_load_is_kept_until_finished() {
+        let l = Loading::default();
+        assert_eq!(l.submit("a".into()), None);
+        assert_eq!(l.submit("b".into()), None);
+        assert_eq!(l.finish(), Some("b".to_owned()));
+        assert_eq!(l.finish(), None);
+        assert_eq!(l.submit("c".into()), Some("c".to_owned()));
     }
 
     #[test]

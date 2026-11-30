@@ -611,17 +611,26 @@ fn row(strip: &mut TabStrip, title: &str) -> Result<TabRow, String> {
     })
 }
 
-/// Évalue `js` dans la vue d'interface et renvoie son résultat (JSON).
+/// Évalue `js` dans la vue d'interface et renvoie son résultat (JSON) ; réessaie tant que la vue
+/// n'est pas chargée (`evaluate_with_callback` le refuse alors).
 fn chrome_js(chrome: &WryChrome<Shared>, js: &str) -> Result<String, String> {
     let out = Arc::new(Mutex::new(None));
-    let slot = Arc::clone(&out);
-    chrome
-        .evaluate_with_callback(js, move |v| {
+    let start = Instant::now();
+    loop {
+        let slot = Arc::clone(&out);
+        let sent = chrome.evaluate_with_callback(js, move |v| {
             if let Ok(mut s) = slot.lock() {
                 *s = Some(v);
             }
-        })
-        .map_err(|e| e.to_string())?;
+        });
+        match sent {
+            Ok(()) => break,
+            Err(e) => {
+                check(start.elapsed() < TIMEOUT, &e.to_string())?;
+                pump(Duration::from_millis(50), || false);
+            }
+        }
+    }
     check(
         pump(TIMEOUT, || out.lock().is_ok_and(|s| s.is_some())),
         "pas de résultat du script",
@@ -630,8 +639,11 @@ fn chrome_js(chrome: &WryChrome<Shared>, js: &str) -> Result<String, String> {
     value.ok_or_else(|| "résultat absent".to_owned())
 }
 
-/// Interface seule, affichée 10 s : à lancer sous `strace -f -e trace=connect` (0 `connect` `AF_INET*`).
-fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
+/// Fenêtre de 300×600 et interface, qui envoie ses messages à `sink`.
+fn open_chrome(
+    env: X11Environment,
+    sink: Rc<dyn Fn(Result<UiCommand, UiMessageError>)>,
+) -> Result<(WryChrome<Shared>, Rc<Window>), String> {
     let event_loop = EventLoop::new();
     let window = Rc::new(
         WindowBuilder::new()
@@ -640,7 +652,13 @@ fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
     );
     let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
     let chrome =
-        WryChrome::new(env, Shared(window), area, Rc::new(|_| {})).map_err(|e| e.to_string())?;
+        WryChrome::new(env, Shared(Rc::clone(&window)), area, sink).map_err(|e| e.to_string())?;
+    Ok((chrome, window))
+}
+
+/// Interface seule, affichée 10 s : à lancer sous `strace -f -e trace=connect` (0 `connect` `AF_INET*`).
+fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
+    let (chrome, _window) = open_chrome(env, Rc::new(|_| {}))?;
     let mut strip = TabStrip::new();
     chrome
         .render(&[row(&mut strip, "un onglet")?])
@@ -681,33 +699,33 @@ fn no_message(ui: &Ui, what: &str) -> Result<(), String> {
 
 fn run_chrome(env: &X11Environment) -> Result<(), String> {
     let port = serve()?;
-    let event_loop = EventLoop::new();
-    let window = Rc::new(
-        WindowBuilder::new()
-            .build(&event_loop)
-            .map_err(|err| err.to_string())?,
-    );
     let received: Received = Rc::default();
     let sink = Rc::clone(&received);
-    let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
-    let chrome = WryChrome::new(
-        env.clone(),
-        Shared(Rc::clone(&window)),
-        area,
-        Rc::new(move |m| sink.borrow_mut().push(m)),
-    )
-    .map_err(|e| e.to_string())?;
+    let (chrome, window) = open_chrome(env.clone(), Rc::new(move |m| sink.borrow_mut().push(m)))?;
     let mut ui = Ui {
         chrome,
         received,
         window,
         strip: TabStrip::new(),
     };
-    pump(Duration::from_secs(1), || false);
+    // Aucune pause : `render` juste après `new` doit s'afficher (le shell fait de même).
     hostile_labels(&mut ui)?;
     let rows = close_click(&mut ui)?;
     malformed_and_navigation(&ui, &rows)?;
+    set_area_resizes(&ui)?;
     page_cannot_reach_bridge(env, &mut ui, port)
+}
+
+/// `set_area` change la taille réelle de la vue (lue dans la page).
+fn set_area_resizes(ui: &Ui) -> Result<(), String> {
+    let area = PageArea::new(0, 0, 250, 400).map_err(|e| e.to_string())?;
+    ui.chrome.set_area(area).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    while chrome_js(&ui.chrome, "innerWidth + 'x' + innerHeight")? != "\"250x400\"" {
+        check(start.elapsed() < TIMEOUT, "taille de la vue après set_area")?;
+        pump(Duration::from_millis(50), || false);
+    }
+    Ok(())
 }
 
 fn hostile_labels(ui: &mut Ui) -> Result<(), String> {
