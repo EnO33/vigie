@@ -316,7 +316,7 @@ mod tests {
     fn empty_area_is_refused() {
         assert_eq!(PageArea::new(0, 0, 0, 5), Err(PageAreaError::Empty));
         assert_eq!(PageArea::new(0, 0, 5, 0), Err(PageAreaError::Empty));
-        let a = PageArea::new(1, 2, 3, 4).unwrap();
-        assert_eq!((a.x(), a.y(), a.width(), a.height()), (1, 2, 3, 4));
+        let a = PageArea::new(7, 11, 13, 17).unwrap();
+        assert_eq!((a.x(), a.y(), a.width(), a.height()), (7, 11, 13, 17));
     }
 }
