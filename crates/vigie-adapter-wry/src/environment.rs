@@ -4,7 +4,10 @@ use gdkx11::X11Display;
 use gtk::glib::prelude::ObjectExt;
 
 /// Jeton : GTK est initialisé et le display par défaut est X11.
-#[derive(Debug)]
+///
+/// `Clone` : le moteur et la vue d'interface en détiennent chacun une copie ; le champ privé
+/// empêche toujours de le forger.
+#[derive(Debug, Clone)]
 pub struct X11Environment {
     _private: (),
 }

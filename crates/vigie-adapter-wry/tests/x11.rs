@@ -6,18 +6,23 @@ use std::net::TcpListener;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gtk::prelude::{Cast, ContainerExt};
 use tao::event_loop::EventLoop;
 use tao::window::{Window, WindowBuilder};
-use vigie_adapter_wry::{EnvironmentError, WryPageEngine, X11Environment};
+use vigie_adapter_wry::UiMessageError;
+use vigie_adapter_wry::{EnvironmentError, WryChrome, WryPageEngine, X11Environment};
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
+use vigie_app::tab_bar::{TabLabel, TabRow};
+use vigie_app::ui_command::UiCommand;
 use vigie_domain::{PageTitle, TabId, TabStrip, WebUrl};
 use webkit2gtk::glib::{LogLevels, ObjectExt, log_set_always_fatal};
 use webkit2gtk::{SettingsExt, WebViewExt};
+use wry::raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
 
 type Events = Rc<RefCell<Vec<PageEvent>>>;
 
@@ -49,6 +54,11 @@ fn page(path: &str) -> &'static str {
             "<script>try { window.postMessage(\"x\", \"*\") } catch (e) {}",
             "document.title = [typeof window.ipc, typeof (window.webkit && window.webkit.messageHandlers)].join(\",\")",
             "</script>"
+        ),
+        "/ipc" => concat!(
+            "<script>window.ipc?.postMessage('{\"cmd\":\"new_tab\"}');",
+            "window.webkit?.messageHandlers?.ipc?.postMessage('{\"cmd\":\"new_tab\"}');",
+            "document.title = \"done\"</script>"
         ),
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         _ => "<title>Vigie test</title><p>ok</p>",
@@ -576,6 +586,228 @@ fn closed_view(fx: &mut Fx) -> Result<(), String> {
     check(engine.close_view(t) == gone, "close après close")
 }
 
+/// Fenêtre partagée entre le moteur de pages et la vue d'interface.
+struct Shared(Rc<Window>);
+
+impl HasWindowHandle for Shared {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.0.window_handle()
+    }
+}
+
+type Received = Rc<RefCell<Vec<Result<UiCommand, UiMessageError>>>>;
+
+fn row(strip: &mut TabStrip, title: &str) -> Result<TabRow, String> {
+    let id = strip.open_blank().map_err(|e| e.to_string())?;
+    strip
+        .set_title(id, PageTitle::parse(title).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let tab = strip.tabs().last().ok_or("onglet absent")?;
+    Ok(TabRow {
+        id,
+        label: TabLabel::from(tab),
+        active: false,
+        renderer_lost: false,
+    })
+}
+
+/// Évalue `js` dans la vue d'interface et renvoie son résultat (JSON).
+fn chrome_js(chrome: &WryChrome<Shared>, js: &str) -> Result<String, String> {
+    let out = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&out);
+    chrome
+        .evaluate_with_callback(js, move |v| {
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(v);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    check(
+        pump(TIMEOUT, || out.lock().is_ok_and(|s| s.is_some())),
+        "pas de résultat du script",
+    )?;
+    let value = out.lock().map_err(|e| e.to_string())?.take();
+    value.ok_or_else(|| "résultat absent".to_owned())
+}
+
+/// Interface seule, affichée 10 s : à lancer sous `strace -f -e trace=connect` (0 `connect` `AF_INET*`).
+fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
+    let event_loop = EventLoop::new();
+    let window = Rc::new(
+        WindowBuilder::new()
+            .build(&event_loop)
+            .map_err(|err| err.to_string())?,
+    );
+    let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
+    let chrome =
+        WryChrome::new(env, Shared(window), area, Rc::new(|_| {})).map_err(|e| e.to_string())?;
+    let mut strip = TabStrip::new();
+    chrome
+        .render(&[row(&mut strip, "un onglet")?])
+        .map_err(|e| e.to_string())?;
+    pump(Duration::from_secs(10), || false);
+    Ok(())
+}
+
+/// Fenêtre, interface et ce qu'elle a envoyé au puits.
+struct Ui {
+    chrome: WryChrome<Shared>,
+    received: Received,
+    window: Rc<Window>,
+    strip: TabStrip,
+}
+
+fn dom_count(ui: &Ui, selector: &str) -> Result<String, String> {
+    chrome_js(
+        &ui.chrome,
+        &format!("document.querySelectorAll({selector:?}).length"),
+    )
+}
+
+/// `render` est asynchrone : attend `n` lignes.
+fn wait_rows(ui: &Ui, n: usize) -> Result<(), String> {
+    let start = Instant::now();
+    while dom_count(ui, "li")? != n.to_string() {
+        check(start.elapsed() < TIMEOUT, "lignes rendues")?;
+        pump(Duration::from_millis(50), || false);
+    }
+    Ok(())
+}
+
+fn no_message(ui: &Ui, what: &str) -> Result<(), String> {
+    pump(Duration::from_millis(500), || false);
+    check(ui.received.borrow().is_empty(), what)
+}
+
+fn run_chrome(env: &X11Environment) -> Result<(), String> {
+    let port = serve()?;
+    let event_loop = EventLoop::new();
+    let window = Rc::new(
+        WindowBuilder::new()
+            .build(&event_loop)
+            .map_err(|err| err.to_string())?,
+    );
+    let received: Received = Rc::default();
+    let sink = Rc::clone(&received);
+    let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
+    let chrome = WryChrome::new(
+        env.clone(),
+        Shared(Rc::clone(&window)),
+        area,
+        Rc::new(move |m| sink.borrow_mut().push(m)),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut ui = Ui {
+        chrome,
+        received,
+        window,
+        strip: TabStrip::new(),
+    };
+    pump(Duration::from_secs(1), || false);
+    hostile_labels(&mut ui)?;
+    let rows = close_click(&mut ui)?;
+    malformed_and_navigation(&ui, &rows)?;
+    page_cannot_reach_bridge(env, &mut ui, port)
+}
+
+fn hostile_labels(ui: &mut Ui) -> Result<(), String> {
+    let hostile = [
+        "<img src=x onerror=\"window.ipc.postMessage('{\\\"cmd\\\":\\\"new_tab\\\"}')\">",
+        "</li><script>window.ipc.postMessage('{\"cmd\":\"new_tab\"}')</script>",
+    ];
+    let mut rows = Vec::new();
+    for label in hostile {
+        rows.push(row(&mut ui.strip, label)?);
+    }
+    ui.chrome.render(&rows).map_err(|e| e.to_string())?;
+    wait_rows(ui, rows.len())?;
+    check(
+        dom_count(ui, "img,script:not([data-vigie])")? == "0",
+        "élément injecté par un libellé",
+    )?;
+    for (n, r) in rows.iter().enumerate() {
+        let shown = chrome_js(
+            &ui.chrome,
+            &format!("document.querySelectorAll('button.tab')[{n}].textContent"),
+        )?;
+        check(shown == format!("{:?}", r.label.as_str()), "texte affiché")?;
+    }
+    no_message(ui, "message reçu après rendu hostile")
+}
+
+/// Clic sur « fermer » de l'onglet 3 ; renvoie les lignes affichées.
+fn close_click(ui: &mut Ui) -> Result<Vec<TabRow>, String> {
+    let mut rows = Vec::new();
+    for n in 0..4 {
+        rows.push(row(&mut ui.strip, &format!("t{n}"))?);
+    }
+    let third = rows.get(3).ok_or("onglet 3")?.id;
+    check(third == TabId::from_raw(5), "ids attendus")?;
+    ui.chrome.render(&rows).map_err(|e| e.to_string())?;
+    wait_rows(ui, rows.len())?;
+    chrome_js(
+        &ui.chrome,
+        "document.querySelectorAll('li')[3].querySelector('button.close').click(); 1",
+    )?;
+    check(
+        pump(TIMEOUT, || !ui.received.borrow().is_empty()),
+        "clic fermer sans message",
+    )?;
+    check(
+        ui.received.borrow().as_slice() == [Ok(UiCommand::Close(third))],
+        "message de fermeture",
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(rows)
+}
+
+/// Message hors format : erreur typée sans panique ; navigation refusée, rendu toujours vivant.
+fn malformed_and_navigation(ui: &Ui, rows: &[TabRow]) -> Result<(), String> {
+    chrome_js(&ui.chrome, "window.ipc.postMessage(\"n'importe quoi\"); 1")?;
+    check(
+        pump(TIMEOUT, || !ui.received.borrow().is_empty()),
+        "message mal formé sans écho",
+    )?;
+    check(
+        ui.received.borrow().as_slice() == [Err(UiMessageError::Malformed)],
+        "Malformed attendu",
+    )?;
+    ui.received.borrow_mut().clear();
+    chrome_js(&ui.chrome, "location = \"https://a.test/\"; 1")?;
+    pump(Duration::from_secs(1), || false);
+    ui.chrome.render(rows).map_err(|e| e.to_string())?;
+    wait_rows(ui, rows.len())?;
+    check(
+        chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
+        "la vue a quitté about:blank",
+    )?;
+    no_message(ui, "message inattendu")
+}
+
+/// Une page de la même fenêtre n'atteint pas le pont de l'interface.
+fn page_cannot_reach_bridge(env: &X11Environment, ui: &mut Ui, port: u16) -> Result<(), String> {
+    let events: Events = Rc::default();
+    let page_sink = Rc::clone(&events);
+    let mut engine = WryPageEngine::new(
+        env.clone(),
+        Shared(Rc::clone(&ui.window)),
+        Rc::new(move |ev| page_sink.borrow_mut().push(ev)),
+    );
+    let t = ui.strip.open_blank().map_err(|e| e.to_string())?;
+    ok(engine.create_view(t))?;
+    ok(engine.set_page_area(PageArea::new(300, 0, 700, 600).map_err(|e| e.to_string())?))?;
+    ok(engine.show_view(t))?;
+    ok(engine.load(t, &url(port, "/ipc")?))?;
+    let done = PageTitle::parse("done").map_err(|e| e.to_string())?;
+    check(
+        pump(TIMEOUT, || {
+            has(&events, &PageEventKind::TitleChanged(done.clone()))
+        }),
+        "page /ipc exécutée",
+    )?;
+    no_message(ui, "la page a atteint le pont de l'interface")
+}
+
 fn main() -> ExitCode {
     let require = std::env::var("VIGIE_REQUIRE_X11").is_ok_and(|v| v == "1");
     let has_display = std::env::var_os("DISPLAY").is_some();
@@ -589,7 +821,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     match (X11Environment::check(), has_display) {
-        (Ok(env), true) => match run_engine(env) {
+        (Ok(env), true) if std::env::var_os("VIGIE_CHROME_IDLE").is_some() => {
+            run_chrome_idle(env).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS)
+        }
+        (Ok(env), true) => match run_chrome(&env).and_then(|()| run_engine(env)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(msg) => {
                 writeln!(std::io::stderr(), "scénario moteur en échec : {msg}").ok();

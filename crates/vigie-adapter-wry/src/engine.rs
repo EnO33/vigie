@@ -72,7 +72,7 @@ fn engine_error(e: &wry::Error) -> PageEngineError {
 }
 
 /// Bornes wry d'une zone ; la taille par défaut tant qu'aucune zone n'est posée.
-fn bounds(area: Option<PageArea>) -> Rect {
+pub(crate) fn bounds(area: Option<PageArea>) -> Rect {
     let (x, y, size) = area.map_or((0, 0, DEFAULT_SIZE), |a| {
         (a.x(), a.y(), PhysicalSize::new(a.width(), a.height()))
     });
