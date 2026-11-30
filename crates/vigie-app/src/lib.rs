@@ -11,3 +11,5 @@ pub mod browse;
 pub mod configure_provider;
 pub mod layout;
 pub mod ports;
+pub mod tab_bar;
+pub mod ui_command;
