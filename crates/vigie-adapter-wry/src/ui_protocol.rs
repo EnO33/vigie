@@ -3,12 +3,14 @@
 //! Tout message venant de l'interface est hostile tant qu'il n'est pas décodé.
 
 use serde::{Deserialize, Serialize};
+use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
-use vigie_domain::TabId;
+use vigie_domain::{AddressInput, AddressInputError, TabId};
 
-/// Taille maximale, en octets, d'un message de l'interface.
-pub const MAX_MESSAGE_LEN: usize = 256;
+/// Taille maximale, en octets, d'un message de l'interface : une saisie de
+/// [`AddressInput::MAX_LEN`] octets, tous échappés en `\u00XX`, tient dans la borne.
+pub const MAX_MESSAGE_LEN: usize = 65_536;
 
 /// Échec de décodage ou d'encodage ; ne contient jamais le message brut.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -25,6 +27,9 @@ pub enum UiMessageError {
     /// Commande inconnue.
     #[error("commande inconnue")]
     Unknown,
+    /// Saisie de la barre d'URL plus longue que [`AddressInput::MAX_LEN`].
+    #[error("saisie trop longue")]
+    InputTooLong,
     /// Échec de sérialisation du rendu.
     #[error("échec d'encodage du rendu")]
     Encode,
@@ -43,8 +48,41 @@ enum WireCommand {
         tab: u64,
     },
     NewTab {},
+    Go {
+        text: String,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireNotice {
+    Empty,
+    ForbiddenScheme,
+    Malformed,
+    NoSearchEngine,
+    InputTooLong,
+}
+
+impl From<AddressNotice> for WireNotice {
+    fn from(notice: AddressNotice) -> Self {
+        match notice {
+            AddressNotice::Empty => Self::Empty,
+            AddressNotice::ForbiddenScheme => Self::ForbiddenScheme,
+            AddressNotice::Malformed => Self::Malformed,
+            AddressNotice::NoSearchEngine => Self::NoSearchEngine,
+            AddressNotice::InputTooLong => Self::InputTooLong,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireRender<'a> {
+    tabs: Vec<WireRow<'a>>,
+    address: Option<&'a str>,
+    truncated: bool,
+    notice: Option<WireNotice>,
 }
 
 #[derive(Serialize)]
@@ -60,6 +98,7 @@ struct WireRow<'a> {
 /// # Errors
 ///
 /// [`UiMessageError::TooLong`] avant toute analyse si `raw` dépasse [`MAX_MESSAGE_LEN`] ;
+/// [`UiMessageError::InputTooLong`] pour une saisie `go` au-delà de [`AddressInput::MAX_LEN`] ;
 /// [`UiMessageError::Unknown`] pour une commande inconnue ;
 /// [`UiMessageError::Malformed`] pour tout le reste.
 pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
@@ -72,6 +111,10 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         WireCommand::Close { tab } => Ok(UiCommand::Close(TabId::from_raw(tab))),
         WireCommand::Reload { tab } => Ok(UiCommand::Reload(TabId::from_raw(tab))),
         WireCommand::NewTab {} => Ok(UiCommand::NewTab),
+        WireCommand::Go { text } => match AddressInput::new(&text) {
+            Ok(input) => Ok(UiCommand::Go(input)),
+            Err(AddressInputError::TooLong { .. }) => Err(UiMessageError::InputTooLong),
+        },
         WireCommand::Unknown => Err(UiMessageError::Unknown),
     }
 }
@@ -81,16 +124,21 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
 /// # Errors
 ///
 /// [`UiMessageError::Encode`] si la sérialisation échoue.
-pub fn encode_render(rows: &[TabRow]) -> Result<String, UiMessageError> {
-    let wire: Vec<WireRow<'_>> = rows
-        .iter()
-        .map(|row| WireRow {
-            id: row.id.get(),
-            label: row.label.as_str(),
-            active: row.active,
-            lost: row.renderer_lost,
-        })
-        .collect();
+pub fn encode_render(rows: &[TabRow], bar: &AddressBar) -> Result<String, UiMessageError> {
+    let wire = WireRender {
+        tabs: rows
+            .iter()
+            .map(|row| WireRow {
+                id: row.id.get(),
+                label: row.label.as_str(),
+                active: row.active,
+                lost: row.renderer_lost,
+            })
+            .collect(),
+        address: bar.text.as_ref().map(AddressText::as_str),
+        truncated: bar.truncated,
+        notice: bar.notice.map(WireNotice::from),
+    };
     let json = serde_json::to_string(&wire).map_err(|_| UiMessageError::Encode)?;
     Ok(format!("vigie.render({json});"))
 }
@@ -98,8 +146,13 @@ pub fn encode_render(rows: &[TabRow]) -> Result<String, UiMessageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vigie_app::address_bar::AddressNotice;
+    use vigie_app::browse::Browser;
+    use vigie_app::ports::{
+        HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
+    };
     use vigie_app::tab_bar::TabLabel;
-    use vigie_domain::{PageTitle, TabStrip};
+    use vigie_domain::{AddressInput, PageTitle, TabStrip, WebUrl};
 
     fn id(n: u64) -> TabId {
         TabId::from_raw(n)
@@ -183,6 +236,164 @@ mod tests {
         }
     }
 
+    fn go(text: &str) -> String {
+        format!(
+            r#"{{"cmd":"go","text":{}}}"#,
+            serde_json::to_string(text).unwrap()
+        )
+    }
+
+    #[test]
+    fn go_decodes() {
+        let expected = UiCommand::Go(AddressInput::new("example.com").unwrap());
+        assert_eq!(decode(r#"{"cmd":"go","text":"example.com"}"#), Ok(expected));
+        assert!(matches!(decode(&go("")), Ok(UiCommand::Go(_))));
+    }
+
+    #[test]
+    fn go_malformed() {
+        for raw in [
+            r#"{"cmd":"go"}"#,
+            r#"{"cmd":"go","text":3}"#,
+            r#"{"cmd":"go","text":null}"#,
+            r#"{"cmd":"go","text":"a","x":1}"#,
+        ] {
+            assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
+        }
+    }
+
+    #[test]
+    fn go_length_limits() {
+        assert_eq!(
+            decode(&go(&"a".repeat(8193))),
+            Err(UiMessageError::InputTooLong)
+        );
+        let escaped = go(&"\u{1}".repeat(8192));
+        assert!(escaped.len() > 49_000 && escaped.len() <= MAX_MESSAGE_LEN);
+        assert!(matches!(decode(&escaped), Ok(UiCommand::Go(_))));
+    }
+
+    #[test]
+    fn go_errors_never_echo_input() {
+        let long = format!("SECRET{}", "a".repeat(8200));
+        for raw in [
+            go(&long),
+            r#"{"cmd":"go","text":SECRET}"#.to_owned(),
+            r#"{"cmd":"go","text":"a","SECRET":1}"#.to_owned(),
+        ] {
+            let shown = decode(&raw).map(|_| ()).unwrap_err().to_string();
+            assert!(!shown.contains("SECRET"), "{shown}");
+        }
+    }
+
+    #[derive(Deserialize, PartialEq, Debug)]
+    struct OwnedRender {
+        tabs: Vec<OwnedRow>,
+        address: Option<String>,
+        truncated: bool,
+        notice: Option<String>,
+    }
+
+    fn render_back(rows: &[TabRow], bar: &AddressBar) -> OwnedRender {
+        let out = encode_render(rows, bar).unwrap();
+        let json = out
+            .strip_prefix("vigie.render(")
+            .and_then(|s| s.strip_suffix(");"))
+            .unwrap();
+        serde_json::from_str(json).unwrap()
+    }
+
+    struct Fake;
+
+    impl PageEngine for Fake {
+        fn create_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn load(&mut self, _: TabId, _: &WebUrl) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn history(&mut self, _: TabId, _: HistoryStep) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn reload(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn close_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn show_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn hide_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn set_page_area(&mut self, _: PageArea) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+    }
+
+    /// Barre réelle d'un onglet dont l'URL est `url` (`AddressText` n'a pas de constructeur public).
+    fn bar_at(url: &str) -> AddressBar {
+        let (mut browser, mut engine) = (Browser::new(), Fake);
+        let tab = browser.open_blank(&mut engine).unwrap();
+        let kind = PageEventKind::UrlChanged(WebUrl::parse(url).unwrap());
+        browser
+            .on_page_event(&mut engine, PageEvent { tab, kind })
+            .unwrap();
+        browser.address_bar()
+    }
+
+    fn bar(notice: Option<AddressNotice>) -> AddressBar {
+        AddressBar {
+            text: None,
+            truncated: false,
+            notice,
+        }
+    }
+
+    #[test]
+    fn address_bar_round_trips() {
+        let mut with = bar_at("https://a.test/?q=%22%3C/script%3E");
+        with.notice = Some(AddressNotice::Malformed);
+        let full = render_back(&[], &with);
+        assert_eq!(
+            full.address.as_deref(),
+            Some("https://a.test/?q=%22%3C/script%3E")
+        );
+        assert!(!full.truncated);
+        assert_eq!(full.notice.as_deref(), Some("malformed"));
+        let none = render_back(&[], &bar(None));
+        assert_eq!(
+            (none.address, none.truncated, none.notice),
+            (None, false, None)
+        );
+    }
+
+    #[test]
+    fn truncated_flag_is_rendered() {
+        let long = format!("https://a.test/{}", "a".repeat(AddressInput::MAX_LEN));
+        let bar = bar_at(&long);
+        assert!(bar.truncated);
+        let back = render_back(&[], &bar);
+        assert!(back.truncated);
+        assert!(back.address.is_some_and(|a| a.ends_with('…')));
+    }
+
+    #[test]
+    fn notice_codes_are_closed() {
+        let cases = [
+            (AddressNotice::Empty, "empty"),
+            (AddressNotice::ForbiddenScheme, "forbidden_scheme"),
+            (AddressNotice::Malformed, "malformed"),
+            (AddressNotice::NoSearchEngine, "no_search_engine"),
+            (AddressNotice::InputTooLong, "input_too_long"),
+        ];
+        for (notice, code) in cases {
+            let back = render_back(&[], &bar(Some(notice)));
+            assert_eq!(back.notice.as_deref(), Some(code));
+        }
+    }
+
     fn row(label: &str, active: bool, lost: bool) -> TabRow {
         let mut strip = TabStrip::new();
         let tab_id = strip.open_blank().unwrap();
@@ -207,14 +418,17 @@ mod tests {
 
     #[test]
     fn empty_list_renders_empty_array() {
-        assert_eq!(encode_render(&[]).as_deref(), Ok("vigie.render([]);"));
+        assert_eq!(
+            encode_render(&[], &bar(None)).as_deref(),
+            Ok(r#"vigie.render({"tabs":[],"address":null,"truncated":false,"notice":null});"#)
+        );
     }
 
     #[test]
     fn render_maps_fields() {
-        let out = encode_render(&[row("Hello", true, false)]).unwrap();
+        let out = encode_render(&[row("Hello", true, false)], &bar(None)).unwrap();
         let expected = format!(
-            r#"vigie.render([{{"id":{},"label":"Hello","active":true,"lost":false}}]);"#,
+            r#"vigie.render({{"tabs":[{{"id":{},"label":"Hello","active":true,"lost":false}}],"address":null,"truncated":false,"notice":null}});"#,
             id(0).get()
         );
         assert_eq!(out, expected);
@@ -225,12 +439,7 @@ mod tests {
         let label = "</script><img src=x onerror=alert(1)>\"\\";
         let hostile = row(label, false, true);
         let tab_id = hostile.id.get();
-        let out = encode_render(&[hostile]).unwrap();
-        let json = out
-            .strip_prefix("vigie.render(")
-            .and_then(|s| s.strip_suffix(");"))
-            .unwrap();
-        let back: Vec<OwnedRow> = serde_json::from_str(json).unwrap();
+        let back = render_back(&[hostile], &bar(None)).tabs;
         assert_eq!(
             back,
             [OwnedRow {

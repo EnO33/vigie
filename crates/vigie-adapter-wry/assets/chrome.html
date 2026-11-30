@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-0XJRqQXNgRib8AADP+S58QVb1GRdYTB9oHxvOqusSkQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-C6RH0DhZt/HjxTk+I+AvOaysJOFge94Yvz2wDZ8knDw='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -30,10 +30,10 @@ const button = (text, onclick, className, name) => {
   return b;
 };
 window.vigie = {
-  render(rows) {
+  render(state) {
     const list = document.getElementById("tabs");
     list.replaceChildren();
-    for (const row of rows) {
+    for (const row of state.tabs) {
       const item = document.createElement("li");
       item.className = row.active ? "active" : "";
       const tab = button(row.label, () => send("activate", row.id), "tab");

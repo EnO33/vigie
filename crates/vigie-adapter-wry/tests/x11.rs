@@ -14,6 +14,7 @@ use tao::event_loop::EventLoop;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::UiMessageError;
 use vigie_adapter_wry::{EnvironmentError, WryChrome, WryPageEngine, X11Environment};
+use vigie_app::address_bar::AddressBar;
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
@@ -769,6 +770,14 @@ impl HasWindowHandle for Shared {
 
 type Received = Rc<RefCell<Vec<Result<UiCommand, UiMessageError>>>>;
 
+fn no_address() -> AddressBar {
+    AddressBar {
+        text: None,
+        truncated: false,
+        notice: None,
+    }
+}
+
 fn row(strip: &mut TabStrip, title: &str) -> Result<TabRow, String> {
     let id = strip.open_blank().map_err(|e| e.to_string())?;
     strip
@@ -833,7 +842,7 @@ fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
     let (chrome, _window) = open_chrome(env, Rc::new(|_| {}))?;
     let mut strip = TabStrip::new();
     chrome
-        .render(&[row(&mut strip, "un onglet")?])
+        .render(&[row(&mut strip, "un onglet")?], &no_address())
         .map_err(|e| e.to_string())?;
     pump(Duration::from_secs(10), || false);
     Ok(())
@@ -909,7 +918,9 @@ fn hostile_labels(ui: &mut Ui) -> Result<(), String> {
     for label in hostile {
         rows.push(row(&mut ui.strip, label)?);
     }
-    ui.chrome.render(&rows).map_err(|e| e.to_string())?;
+    ui.chrome
+        .render(&rows, &no_address())
+        .map_err(|e| e.to_string())?;
     wait_rows(ui, rows.len())?;
     check(
         dom_count(ui, "img,script:not([data-vigie])")? == "0",
@@ -933,7 +944,9 @@ fn close_click(ui: &mut Ui) -> Result<Vec<TabRow>, String> {
     }
     let third = rows.get(3).ok_or("onglet 3")?.id;
     check(third == TabId::from_raw(5), "ids attendus")?;
-    ui.chrome.render(&rows).map_err(|e| e.to_string())?;
+    ui.chrome
+        .render(&rows, &no_address())
+        .map_err(|e| e.to_string())?;
     wait_rows(ui, rows.len())?;
     chrome_js(
         &ui.chrome,
@@ -965,7 +978,9 @@ fn malformed_and_navigation(ui: &Ui, rows: &[TabRow]) -> Result<(), String> {
     ui.received.borrow_mut().clear();
     chrome_js(&ui.chrome, "location = \"https://a.test/\"; 1")?;
     pump(Duration::from_secs(1), || false);
-    ui.chrome.render(rows).map_err(|e| e.to_string())?;
+    ui.chrome
+        .render(rows, &no_address())
+        .map_err(|e| e.to_string())?;
     wait_rows(ui, rows.len())?;
     check(
         chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",

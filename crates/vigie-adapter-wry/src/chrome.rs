@@ -8,6 +8,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
+use vigie_app::address_bar::AddressBar;
 use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
@@ -147,14 +148,14 @@ impl<W: HasWindowHandle> WryChrome<W> {
         })
     }
 
-    /// Affiche les onglets (texte seul : ADR-0006 §3). Avant la fin du chargement, le dernier
+    /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement, le dernier
     /// rendu est gardé et envoyé à ce moment.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Encode`] ou [`ChromeError::Script`].
-    pub fn render(&self, rows: &[TabRow]) -> Result<(), ChromeError> {
-        match self.loading.submit(encode_render(rows)?) {
+    pub fn render(&self, rows: &[TabRow], bar: &AddressBar) -> Result<(), ChromeError> {
+        match self.loading.submit(encode_render(rows, bar)?) {
             Some(script) => self
                 .view()?
                 .evaluate_script(&script)
