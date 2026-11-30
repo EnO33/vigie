@@ -103,7 +103,8 @@ impl Browser {
     /// # Errors
     ///
     /// [`BrowseError::Tabs`] si l'onglet n'existe pas, [`BrowseError::Engine`] si le moteur
-    /// échoue ; si `close_view` échoue, l'onglet reste dans la barre.
+    /// échoue. Si `close_view` échoue, l'onglet reste dans la barre. Si l'affichage du nouvel
+    /// actif échoue, l'onglet est déjà fermé et le voisin est actif mais sa vue reste cachée.
     pub fn close_tab(
         &mut self,
         engine: &mut dyn PageEngine,
@@ -145,7 +146,8 @@ impl Browser {
     ///
     /// # Errors
     ///
-    /// [`BrowseError::Engine`] si l'affichage du nouvel actif échoue après `ViewClosed`.
+    /// [`BrowseError::Engine`] si l'affichage du nouvel actif échoue après `ViewClosed` ;
+    /// l'onglet est alors déjà retiré et le nouvel actif a une vue cachée.
     pub fn on_page_event(
         &mut self,
         engine: &mut dyn PageEngine,
@@ -310,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn open_blank_creates_view_only() {
+    fn open_blank_shows_new_view_and_hides_previous() {
         let (mut browser, mut fake, t) = blank();
         assert_eq!(
             fake.calls,
@@ -642,6 +644,28 @@ mod tests {
         assert_eq!(browser.close_tab(&mut fake, b), Err(engine_error("boom")));
         assert_eq!(browser.tabs().tabs().len(), 3);
         assert_eq!(browser.active_id(), Some(b));
+    }
+
+    #[test]
+    fn show_failure_after_close_reports_error_and_keeps_new_state() {
+        let (mut browser, mut fake, [_, b, c]) = three();
+        fake.fail_call(1, "show"); // close_view(b), show(c)
+        assert_eq!(browser.close_tab(&mut fake, b), Err(engine_error("show")));
+        assert_eq!(browser.active_id(), Some(c));
+        assert_eq!(browser.tabs().tabs().len(), 2);
+        assert!(!fake.visible.contains(&c));
+    }
+
+    #[test]
+    fn show_failure_after_view_closed_reports_error() {
+        let (mut browser, mut fake, [_, b, c]) = three();
+        fake.fail_next("show");
+        assert_eq!(
+            browser.on_page_event(&mut fake, event(b, PageEventKind::ViewClosed)),
+            Err(engine_error("show"))
+        );
+        assert_eq!(browser.active_id(), Some(c));
+        assert_eq!(browser.tabs().tabs().len(), 2);
     }
 
     #[test]
