@@ -61,8 +61,10 @@ run_mutants_on_diff() {
     step "mutation (code modifié)"
     # Sous Xvfb : la colle GTK de l'adaptateur wry n'est testée qu'avec un display (#52).
     # Le cookie xauth va dans un fichier temporaire, pas dans le worktree.
+    # VIGIE_REQUIRE_X11=1 : sans elle, tests/x11.rs de l'adaptateur se saute et ses mutants
+    # restent MISSED (PR #67).
     if command -v xvfb-run >/dev/null; then
-      xvfb-run -a -f "$(mktemp)" \
+      VIGIE_REQUIRE_X11=1 xvfb-run -a -f "$(mktemp)" \
         cargo mutants --in-diff "$diff_file" --workspace --exclude 'xtask/**'
     else
       echo "xvfb-run absent : mutation sans display (la colle GTK sera MISSED)"
