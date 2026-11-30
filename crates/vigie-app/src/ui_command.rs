@@ -1,9 +1,9 @@
 //! Protocole fermé des demandes de l'interface au navigateur.
 
-use vigie_domain::TabId;
+use vigie_domain::{AddressInput, TabId};
 
 /// Ce que la barre d'onglets peut demander ; liste fermée, sans sérialisation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiCommand {
     /// Rendre l'onglet actif.
     Activate(TabId),
@@ -13,4 +13,6 @@ pub enum UiCommand {
     Reload(TabId),
     /// Ouvrir un onglet vide.
     NewTab,
+    /// Valider la barre d'URL.
+    Go(AddressInput),
 }

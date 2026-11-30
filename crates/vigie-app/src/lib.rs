@@ -6,6 +6,7 @@
 //! - [`layout`] : mise en page de la fenêtre (barre à gauche, pages à droite).
 //! - [`configure_provider`] : premier cas d'usage, exemple de référence pour la factory.
 
+pub mod address_bar;
 pub mod ai;
 pub mod browse;
 pub mod configure_provider;
