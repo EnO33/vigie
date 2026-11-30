@@ -7,13 +7,15 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use std::rc::Rc;
 
+use tao::dpi::PhysicalSize;
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::{EnvironmentError, WryPageEngine, X11Environment};
 use vigie_app::browse::{BrowseError, Browser};
-use vigie_app::ports::PageEvent;
+use vigie_app::layout::layout;
+use vigie_app::ports::{PageEngine, PageEvent};
 
 use crate::args::{ArgsError, parse_args};
 use crate::ready::{ReadyMarker, emit};
@@ -44,6 +46,18 @@ impl ShellError {
 /// Écrit un message sur stderr ; un échec d'écriture n'a nulle part où être signalé.
 fn report(message: &dyn std::fmt::Display) {
     writeln!(io::stderr(), "vigie-shell : {message}").ok();
+}
+
+/// Place la zone des pages dans la fenêtre ; un échec est signalé sans arrêter le shell.
+fn fit_pages(engine: &mut impl PageEngine, size: PhysicalSize<u32>) {
+    match layout(size.width, size.height) {
+        Ok(l) => {
+            if let Err(error) = engine.set_page_area(l.pages) {
+                report(&error);
+            }
+        }
+        Err(error) => report(&error),
+    }
 }
 
 /// Tout ce que la boucle d'événements possède.
@@ -80,9 +94,7 @@ fn start() -> Result<Shell, ShellError> {
         None => browser.open_blank(&mut engine)?,
     };
     // Les vues naissent à la taille par défaut de l'adaptateur, pas à celle de la fenêtre.
-    if let Err(error) = engine.resize(window.inner_size()) {
-        report(&error);
-    }
+    fit_pages(&mut engine, window.inner_size());
     let mut marker = ReadyMarker::new(args.ready_marker);
     if marker.on_start(args.url.is_some()) {
         // Un échec d'écriture sur stdout n'a nulle part où être signalé.
@@ -124,12 +136,64 @@ fn main() -> ExitCode {
             window.set_title(&browser.window_title());
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(size) = event {
-                if let Err(error) = engine.resize(size) {
-                    report(&error);
-                }
+                fit_pages(&mut engine, size);
             } else if matches!(event, WindowEvent::CloseRequested) {
                 *flow = ControlFlow::Exit;
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use vigie_app::ports::{HistoryStep, PageArea, PageEngineError};
+    use vigie_domain::{TabId, WebUrl};
+
+    use super::*;
+
+    /// Double qui enregistre les zones reçues ; le reste du port ne sert pas ici.
+    #[derive(Default)]
+    struct Recorder(Vec<PageArea>);
+
+    impl PageEngine for Recorder {
+        fn create_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn load(&mut self, _: TabId, _: &WebUrl) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn history(&mut self, _: TabId, _: HistoryStep) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn reload(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn close_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn show_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn hide_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
+            self.0.push(area);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fit_pages_sends_the_layout_pages_area() {
+        let mut engine = Recorder::default();
+        fit_pages(&mut engine, PhysicalSize::new(1024, 768));
+        assert_eq!(engine.0, [layout(1024, 768).unwrap().pages]);
+    }
+
+    #[test]
+    fn fit_pages_sends_nothing_for_a_too_narrow_window() {
+        let mut engine = Recorder::default();
+        fit_pages(&mut engine, PhysicalSize::new(200, 768));
+        assert_eq!(engine.0.len(), 0);
+    }
 }

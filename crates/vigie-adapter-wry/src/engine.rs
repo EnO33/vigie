@@ -10,7 +10,7 @@ use vigie_app::ports::{
 use vigie_domain::{TabId, WebUrl};
 use webkit2gtk::glib::{ObjectExt, SignalHandlerId};
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
-use wry::dpi::{LogicalPosition, PhysicalSize};
+use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{Rect, WebView, WebViewBuilder, WebViewExtUnix};
 
@@ -19,7 +19,7 @@ use crate::policy;
 
 type Sink = Rc<dyn Fn(PageEvent)>;
 
-/// Taille de zone cliente tant que le shell n'a pas appelé [`WryPageEngine::resize`].
+/// Taille des vues tant que le shell n'a pas appelé `set_page_area`.
 const DEFAULT_SIZE: PhysicalSize<u32> = PhysicalSize::new(1024, 768);
 
 /// Moteur de pages basé sur wry, parent fourni par le shell.
@@ -28,8 +28,8 @@ pub struct WryPageEngine<W: HasWindowHandle> {
     views: BTreeMap<TabId, View>,
     window: W,
     sink: Sink,
-    size: PhysicalSize<u32>,
-    origin: (u32, u32),
+    /// Zone courante ; `None` avant le premier `set_page_area`.
+    area: Option<PageArea>,
 }
 
 /// Une vue et son signal `web-process-terminated`, déconnecté avant la destruction de la vue.
@@ -71,21 +71,20 @@ fn engine_error(e: &wry::Error) -> PageEngineError {
     }
 }
 
-/// Une taille nulle fait planter Xlib (`BadValue`, fatal) : refusée avant wry.
-fn checked_size(size: PhysicalSize<u32>) -> Result<PhysicalSize<u32>, PageEngineError> {
-    if size.width == 0 || size.height == 0 {
-        return Err(PageEngineError::Engine {
-            reason: "zone cliente vide".to_owned(),
-        });
-    }
-    Ok(size)
-}
-
-fn bounds(origin: (u32, u32), size: PhysicalSize<u32>) -> Rect {
+/// Bornes wry d'une zone ; la taille par défaut tant qu'aucune zone n'est posée.
+fn bounds(area: Option<PageArea>) -> Rect {
+    let (x, y, size) = area.map_or((0, 0, DEFAULT_SIZE), |a| {
+        (a.x(), a.y(), PhysicalSize::new(a.width(), a.height()))
+    });
     Rect {
-        position: LogicalPosition::new(origin.0, origin.1).into(),
+        position: PhysicalPosition::new(x, y).into(),
         size: size.into(),
     }
+}
+
+/// Vrai si la zone diffère de celle déjà appliquée.
+fn area_changed(current: Option<PageArea>, new: PageArea) -> bool {
+    current != Some(new)
 }
 
 impl<W: HasWindowHandle> WryPageEngine<W> {
@@ -95,32 +94,8 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
             views: BTreeMap::new(),
             window,
             sink,
-            size: DEFAULT_SIZE,
-            origin: (0, 0),
+            area: None,
         }
-    }
-
-    /// Adapte toutes les vues à la nouvelle zone cliente.
-    ///
-    /// # Errors
-    ///
-    /// [`PageEngineError::Engine`] si la taille est nulle ou si wry refuse les nouvelles bornes.
-    pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), PageEngineError> {
-        let size = checked_size(size)?;
-        self.apply((0, 0), size)
-    }
-
-    fn apply(
-        &mut self,
-        origin: (u32, u32),
-        size: PhysicalSize<u32>,
-    ) -> Result<(), PageEngineError> {
-        self.origin = origin;
-        self.size = size;
-        self.views
-            .values()
-            .try_for_each(|v| v.webview.set_bounds(bounds(origin, size)))
-            .map_err(|e| engine_error(&e))
     }
 
     fn build_view(&self, tab: TabId) -> Result<View, PageEngineError> {
@@ -135,9 +110,14 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
                 new_window_sink(PageEvent { tab, kind });
                 response
             })
-            .with_bounds(bounds(self.origin, self.size))
+            .with_bounds(bounds(self.area))
             .build_as_child(&self.window)
             .map_err(|e| engine_error(&e))?;
+        // Sous la taille naturelle de GTK, `with_bounds` seul laisse une allocation fausse (#97).
+        view.set_bounds(bounds(self.area))
+            .map_err(|e| engine_error(&e))?;
+        // `with_visible(false)` ne démappe pas la fenêtre X11 (rectangle noir, #97) : masquer après coup.
+        view.set_visible(false).map_err(|e| engine_error(&e))?;
         let webview = view.webview();
         // Réglages posés avant tout `load_url` ; sans eux, la vue est jetée.
         let settings = webview.settings().ok_or_else(|| PageEngineError::Engine {
@@ -243,10 +223,17 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
     }
 
     fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
-        self.apply(
-            (area.x(), area.y()),
-            PhysicalSize::new(area.width(), area.height()),
-        )
+        if !area_changed(self.area, area) {
+            return Ok(());
+        }
+        let rect = bounds(Some(area));
+        self.views
+            .values()
+            .try_for_each(|v| v.webview.set_bounds(rect))
+            .map_err(|e| engine_error(&e))?;
+        // Mémorisée après succès.
+        self.area = Some(area);
+        Ok(())
     }
 }
 
@@ -276,13 +263,20 @@ mod tests {
     }
 
     #[test]
-    fn empty_size_is_refused() {
-        for (w, h) in [(0, 0), (0, 5), (5, 0)] {
-            assert!(checked_size(PhysicalSize::new(w, h)).is_err(), "{w}x{h}");
-        }
-        assert_eq!(
-            checked_size(PhysicalSize::new(1, 1)),
-            Ok(PhysicalSize::new(1, 1))
-        );
+    fn page_area_converts_to_rect() {
+        let rect = bounds(Some(PageArea::new(300, 0, 724, 768).unwrap()));
+        assert_eq!(rect.position, PhysicalPosition::new(300_u32, 0_u32).into());
+        assert_eq!(rect.size, PhysicalSize::new(724_u32, 768_u32).into());
+    }
+
+    #[test]
+    fn same_area_is_not_applied_twice() {
+        let a = PageArea::new(300, 0, 724, 768).unwrap();
+        assert!(area_changed(None, a));
+        assert!(!area_changed(Some(a), a));
+        assert!(area_changed(
+            Some(a),
+            PageArea::new(300, 0, 500, 768).unwrap()
+        ));
     }
 }
