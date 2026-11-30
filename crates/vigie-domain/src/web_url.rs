@@ -53,6 +53,15 @@ impl WebUrl {
         &self.0
     }
 
+    /// Même adresse avec la requête remplacée.
+    ///
+    /// `set_query` ne touche ni au schéma ni à l'hôte : l'invariant de `WebUrl` est conservé.
+    pub(crate) fn with_query(&self, query: &str) -> Self {
+        let mut url = self.0.clone();
+        url.set_query(Some(query));
+        Self(url)
+    }
+
     /// Hôte seul : sans schéma, identifiants, port, chemin, requête ni fragment.
     ///
     /// Pour `http`/`https`, `url` garantit un hôte non vide ; le repli sur `""`
