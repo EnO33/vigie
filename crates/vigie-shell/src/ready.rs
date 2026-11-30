@@ -40,11 +40,6 @@ pub(crate) fn emit(out: &mut impl Write) -> io::Result<()> {
     out.flush()
 }
 
-/// Émet sur stdout ; un échec d'écriture n'a nulle part où être signalé.
-pub(crate) fn emit_stdout() {
-    emit(&mut io::stdout()).ok();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

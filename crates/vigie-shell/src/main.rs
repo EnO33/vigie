@@ -16,7 +16,7 @@ use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::ports::PageEvent;
 
 use crate::args::{ArgsError, parse_args};
-use crate::ready::{ReadyMarker, emit_stdout};
+use crate::ready::{ReadyMarker, emit};
 
 /// Erreur racine : une variante par code de sortie.
 #[derive(Debug, thiserror::Error)]
@@ -85,7 +85,8 @@ fn start() -> Result<Shell, ShellError> {
     }
     let mut marker = ReadyMarker::new(args.ready_marker);
     if marker.on_start(args.url.is_some()) {
-        emit_stdout();
+        // Un échec d'écriture sur stdout n'a nulle part où être signalé.
+        emit(&mut io::stdout()).ok();
     }
     Ok(Shell {
         event_loop,
@@ -114,7 +115,8 @@ fn main() -> ExitCode {
         *flow = ControlFlow::Wait;
         if let Event::UserEvent(event) = event {
             if marker.on_event(&event.kind) {
-                emit_stdout();
+                // Un échec d'écriture sur stdout n'a nulle part où être signalé.
+                emit(&mut io::stdout()).ok();
             }
             browser.on_page_event(event);
             window.set_title(&browser.window_title());
