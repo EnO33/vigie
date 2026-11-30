@@ -7,6 +7,20 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 here=$(pwd)/tools/engine
 
+# has_layout W H : sous la fenêtre de titre « Vigie page locale », la barre occupe 300 px à gauche
+# et la vue de page le reste (largeur W - 300), sur toute la hauteur H.
+has_layout() {
+  local i
+  for i in $(seq 50); do
+    python3 -I "$here/window_tree.py" | awk -v w="$1" -v h="$2" '
+      $1 == 2 && $2 == 0 && $4 == 300 && $5 == h { bar = 1 }
+      $1 == 2 && $2 == 300 && $4 == w - 300 && $5 == h { page = 1 }
+      END { exit !(bar && page) }' && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
 run() {
   local site out err srv shell_pid i port rc=1
   site=$(mktemp -d) out=$(mktemp) err=$(mktemp)
@@ -31,9 +45,28 @@ run() {
       if python3 -I "$here/find_window_title.py" "Vigie page locale"; then rc=0; break; fi
       sleep 0.1
     done
+    # Barre et page affichées, puis redimensionnements (bornes relevées dans l'arbre X11).
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+      size=$(python3 -I "$here/window_tree.py" | awk '$1 == 1 { print $4, $5 }')
+      # shellcheck disable=SC2086
+      if has_layout ${size:-0 0}; then
+        rc=0
+        for size in "1280 800" "800 600"; do
+          python3 -I "$here/resize_window.py" "Vigie page locale" $size || rc=1
+          has_layout $size || rc=1
+        done
+        # Fenêtre trop étroite : journalisée, vues inchangées, processus vivant.
+        python3 -I "$here/resize_window.py" "Vigie page locale" 200 600 || rc=1
+        for i in $(seq 50); do grep -q "fenêtre trop étroite" "$err" && break; sleep 0.1; done
+        grep -q "fenêtre trop étroite" "$err" || rc=1
+        has_layout 800 600 || rc=1
+        kill -0 "$shell_pid" || rc=1
+      fi
+    fi
   fi
   if [ "$rc" -ne 0 ]; then
-    echo "scénario vigie-shell en échec (marqueur ou titre absent)" >&2
+    echo "scénario vigie-shell en échec (marqueur, titre, barre, bornes ou fenêtre étroite)" >&2
     cat "$err" >&2
   fi
   kill "$shell_pid" "$srv" 2>/dev/null || true
