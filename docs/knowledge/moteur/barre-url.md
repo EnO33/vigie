@@ -103,6 +103,12 @@ xvfb-run -a target/debug/examples/probe w1slow
 - **Non vérifié** : la notification du **tout premier** chargement (le rappel est branché après `build_as_child`, il
   manque ce cas) ; les redirections HTTP ; Précédent/Suivant **entre documents** ; un changement de `title` seul.
   Pas d'événement de notification supplémentaire observé pour `replaceState` avec la même URL (non testé).
+- **Mesuré par #126** (annexe de l'issue, puis scénario X11 `url_changes` à travers `WryPageEngine`) : Précédent/Suivant
+  hôte entre documents et tout premier `load_url` sont mesurés. Notification `uri` pendant un appel hôte :
+  `is_loading() == true` ; changement lancé par la page : `false`. Règle retenue : émettre sur notification si
+  `is_loading()` est faux, sur `notify::is-loading` passant à faux et sur `Committed`, dédoublonné contre la dernière URI.
+  WebKit saute les entrées `pushState` sans geste utilisateur lors d'un Précédent hôte : le scénario crée ses entrées
+  d'historique par `load()`.
 
 ## W2. Focus clavier entre la vue d'interface et la vue de page
 
