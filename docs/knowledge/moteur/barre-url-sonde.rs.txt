@@ -42,10 +42,14 @@ fn serve() -> u16 {
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for mut st in l.incoming().flatten() {
-            let mut b = [0u8; 2048];
-            drop(st.read(&mut b));
-            let body = "<!doctype html><title>p</title><p>page</p>";
-            drop(st.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()));
+            std::thread::spawn(move || {
+                let mut b = [0u8; 2048];
+                let n = st.read(&mut b).unwrap_or(0);
+                // chemins /slow* : réponse après 2,5 s (le reste est instantané)
+                if String::from_utf8_lossy(&b[..n]).starts_with("GET /slow") { std::thread::sleep(Duration::from_millis(2500)); }
+                let body = "<!doctype html><title>p</title><p>page</p>";
+                drop(st.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()));
+            });
         }
     });
     port
@@ -87,6 +91,28 @@ fn w1(win: &Window) {
     for l in log.lock().unwrap().iter() { println!("{l}"); }
 }
 
+/// W1 bis : chargement lent lancé par la page (`location.href`) ou par l'hôte (`load_url`), puis échec de connexion.
+fn w1slow(win: &Window) {
+    let port = serve();
+    let log: Log = Arc::default();
+    let t0 = Instant::now();
+    let wv = WebViewBuilder::new().with_incognito(true).with_url(format!("http://127.0.0.1:{port}/")).build_as_child(win).unwrap();
+    watch(&wv, &log, t0);
+    pump(5000, || log.lock().unwrap().iter().any(|l| l.contains("Finished")));
+    pump(300, || false);
+    log.lock().unwrap().push("------ location.href lent (page) vers /slow1".into());
+    drop(js(&wv, "location.href = '/slow1'; 'ok'"));
+    pump(4500, || false);
+    log.lock().unwrap().push("------ load_url lent (hôte) vers /slow2".into());
+    wv.load_url(&format!("http://127.0.0.1:{port}/slow2")).unwrap();
+    log.lock().unwrap().push(format!("{:>5}ms (retour de load_url)", t0.elapsed().as_millis()));
+    pump(4500, || false);
+    log.lock().unwrap().push("------ load_url vers un port refusé".into());
+    wv.load_url("http://127.0.0.1:1/x").unwrap();
+    pump(2500, || false);
+    for l in log.lock().unwrap().iter() { println!("{l}"); }
+}
+
 const FIELD: &str = "<!doctype html><title>t</title><body style=\"margin:0\"><input id=i style=\"position:absolute;left:10px;top:10px;width:200px;height:30px\">";
 
 fn spawn_driver(args: &[&str]) {
@@ -108,12 +134,12 @@ fn w2(win: &Window, host_focus: bool) {
     pump(1500, || false);
     println!("initial :");
     state("ui", &ui); state("page", &page);
-    let steps: [(&str, &WebView, &str, i32, &str); 3] = [
-        ("clic ui + « abc »", &ui, "abc", 50, "ui"),
-        ("clic page + « xyz »", &page, "xyz", 350, "page"),
-        ("clic ui + « def »", &ui, "def", 50, "ui"),
+    let steps: [(&str, &WebView, &str, i32); 3] = [
+        ("clic ui + « abc »", &ui, "abc", 50),
+        ("clic page + « xyz »", &page, "xyz", 350),
+        ("clic ui + « def »", &ui, "def", 50),
     ];
-    for (name, target, text, x, _) in steps {
+    for (name, target, text, x) in steps {
         if host_focus { target.focus().unwrap(); pump(200, || false); }
         spawn_driver(&["click", &x.to_string(), "25"]);
         pump(300, || false);
@@ -145,6 +171,7 @@ fn main() {
     pump(500, || false);
     match std::env::args().nth(1).unwrap_or_default().as_str() {
         "w1" => w1(&win),
+        "w1slow" => w1slow(&win),
         "w2" => w2(&win, false),
         "w2focus" => w2(&win, true),
         "w3" => w3(&win, false),
