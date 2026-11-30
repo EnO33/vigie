@@ -11,7 +11,7 @@ use std::rc::Rc;
 use tao::dpi::PhysicalSize;
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::{ChromeError, EnvironmentError, WryChrome, WryPageEngine, X11Environment};
 use vigie_app::browse::{BrowseError, Browser};
@@ -60,11 +60,13 @@ fn report(message: &dyn std::fmt::Display) {
     writeln!(io::stderr(), "vigie-shell : {message}").ok();
 }
 
-/// Remet un événement à la boucle ; si elle est fermée, l'échec est journalisé.
-fn forward(proxy: &EventLoopProxy<ShellEvent>, event: ShellEvent) {
-    if proxy.send_event(event).is_err() {
+/// Remet un événement à la boucle ; renvoie `false` (et journalise) si elle est fermée.
+fn forward<E>(send: impl FnOnce(ShellEvent) -> Result<(), E>, event: ShellEvent) -> bool {
+    let delivered = send(event).is_ok();
+    if !delivered {
         report(&"boucle d'événements fermée");
     }
+    delivered
 }
 
 /// Place la barre et les pages dans la fenêtre ; un échec est signalé sans arrêter le shell.
@@ -113,7 +115,7 @@ fn start() -> Result<Shell, ShellError> {
     let mut engine = WryPageEngine::new(
         env.clone(),
         Rc::clone(&window),
-        Rc::new(move |event| forward(&page_proxy, ShellEvent::Page(event))),
+        Rc::new(move |event| forward(|e| page_proxy.send_event(e), ShellEvent::Page(event))),
     );
     // La zone des pages avant la première vue (#81).
     engine.set_page_area(areas.pages)?;
@@ -125,7 +127,7 @@ fn start() -> Result<Shell, ShellError> {
         env,
         Rc::clone(&window),
         areas.chrome,
-        Rc::new(move |command| forward(&ui_proxy, ShellEvent::Ui(command))),
+        Rc::new(move |command| forward(|e| ui_proxy.send_event(e), ShellEvent::Ui(command))),
     )?;
     chrome.render(&browser.tab_bar())?;
     let mut marker = ReadyMarker::new(args.ready_marker);
@@ -229,6 +231,13 @@ mod tests {
             self.0.push(area);
             Ok(())
         }
+    }
+
+    #[test]
+    fn forward_reports_whether_the_loop_took_the_event() {
+        let blank = || ShellEvent::Ui(Err(vigie_adapter_wry::UiMessageError::Malformed));
+        assert!(forward(|_| Ok::<(), ()>(()), blank()));
+        assert!(!forward(|_| Err(()), blank()));
     }
 
     #[test]
