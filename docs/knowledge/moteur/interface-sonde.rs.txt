@@ -1,0 +1,368 @@
+//! Sonde jetable de la story #87 (recherche) : jamais fusionnée dans `src/`.
+#![allow(clippy::all, clippy::pedantic, clippy::restriction, clippy::nursery)]
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use tao::event_loop::EventLoop;
+use tao::window::{Window, WindowBuilder};
+use vigie_adapter_wry::X11Environment;
+use webkit2gtk::{LoadEvent, WebViewExt};
+use wry::dpi::{LogicalPosition, LogicalSize};
+use wry::{Rect, WebView, WebViewBuilder, WebViewExtUnix};
+
+fn pump(ms: u64, mut done: impl FnMut() -> bool) -> bool {
+    let s = Instant::now();
+    while s.elapsed() < Duration::from_millis(ms) {
+        if done() { return true; }
+        gtk::main_iteration_do(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    done()
+}
+
+fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
+    Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(w, h).into() }
+}
+
+/// Évalue du JS et attend le résultat (JSON) ; `None` si le callback n'est jamais appelé.
+fn js(wv: &WebView, code: &str) -> Option<String> {
+    let out: Arc<Mutex<Option<String>>> = Arc::default();
+    let o = out.clone();
+    wv.evaluate_script_with_callback(code, move |s| *o.lock().unwrap() = Some(s)).unwrap();
+    pump(3000, || out.lock().unwrap().is_some());
+    let r = out.lock().unwrap().clone();
+    r
+}
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn builder_logging(log: &Log, html: &str, decide: impl Fn(&str) -> bool + 'static) -> WebViewBuilder<'static> {
+    let l = log.clone();
+    WebViewBuilder::new()
+        .with_incognito(true)
+        .with_html(html.to_owned())
+        .with_navigation_handler(move |u| {
+            let d = decide(&u);
+            l.lock().unwrap().push(format!("nav({u}) -> {d}"));
+            d
+        })
+}
+
+fn track_loads(wv: &WebView, log: &Log, t0: Instant) {
+    let l = log.clone();
+    wv.webview().connect_load_changed(move |w, e| {
+        let name = match e { LoadEvent::Started => "Started", LoadEvent::Redirected => "Redirected", LoadEvent::Committed => "Committed", LoadEvent::Finished => "Finished", _ => "?" };
+        l.lock().unwrap().push(format!("load {name} uri={:?} +{}ms", w.uri().map(|g| g.to_string()), t0.elapsed().as_millis()));
+    });
+}
+
+fn q1(win: &Window) {
+    let log: Log = Arc::default();
+    let html = "<title>t</title><script>document.title = 'origin=' + location.origin + ' href=' + location.href</script>";
+    let t0 = Instant::now();
+    let wv = builder_logging(&log, html, |_| true).build_as_child(win).unwrap();
+    track_loads(&wv, &log, t0);
+    pump(4000, || wv.webview().title().map_or(false, |t| t.starts_with("origin=")));
+    println!("webview.uri() = {:?}", wv.webview().uri().map(|g| g.to_string()));
+    println!("title (script) = {:?}", wv.webview().title().map(|g| g.to_string()));
+    println!("wry url() = {:?}", wv.url());
+    for l in log.lock().unwrap().iter() { println!("  {l}"); }
+}
+
+fn q2(win: &Window) {
+    let log: Log = Arc::default();
+    let first = Arc::new(AtomicBool::new(true));
+    let f = first.clone();
+    let html = "<title>ui</title><p id=p>ui</p>";
+    let wv = builder_logging(&log, html, move |_| f.swap(false, Ordering::SeqCst)).build_as_child(win).unwrap();
+    track_loads(&wv, &log, Instant::now());
+    pump(4000, || log.lock().unwrap().iter().any(|l| l.contains("Finished")));
+    let steps = [
+        ("location=", "try { location = 'https://a.test/'; 'ok' } catch (e) { 'err:' + e.name }"),
+        ("a.click", "try { var a = document.createElement('a'); a.href = 'https://a.test/l'; document.body.appendChild(a); a.click(); 'ok' } catch (e) { 'err:' + e.name }"),
+        ("a#frag", "try { var b = document.createElement('a'); b.href = '#frag'; document.body.appendChild(b); b.click(); 'ok' } catch (e) { 'err:' + e.name }"),
+        ("pushState", "try { history.pushState({}, '', '/x'); 'ok href=' + location.href } catch (e) { 'err:' + e.name }"),
+        ("pushState abs", "try { history.pushState({}, '', 'https://a.test/x'); 'ok' } catch (e) { 'err:' + e.name }"),
+        ("location.replace", "try { location.replace('https://a.test/r'); 'ok' } catch (e) { 'err:' + e.name }"),
+        ("form.submit", "try { var f = document.createElement('form'); f.action = 'https://a.test/f'; document.body.appendChild(f); f.submit(); 'ok' } catch (e) { 'err:' + e.name }"),
+    ];
+    for (n, code) in steps {
+        let r = js(&wv, code);
+        pump(700, || false);
+        println!("{n}: js={r:?} uri={:?}", wv.webview().uri().map(|g| g.to_string()));
+    }
+    println!("vue vivante : p.textContent = {:?}", js(&wv, "document.getElementById('p').textContent"));
+    for l in log.lock().unwrap().iter() { println!("  {l}"); }
+}
+
+const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'";
+
+fn sha(script: &str) -> String {
+    let o = std::process::Command::new("python3").args(["-I", "-c", "import sys,hashlib,base64;print(base64.b64encode(hashlib.sha256(sys.argv[1].encode()).digest()).decode())", script]).output().unwrap();
+    String::from_utf8(o.stdout).unwrap().trim().to_owned()
+}
+
+fn q3(win: &Window, variant: &str) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits: Log = Arc::default();
+    let h = hits.clone();
+    std::thread::spawn(move || {
+        for mut st in listener.incoming().flatten() {
+            let mut b = [0u8; 2048];
+            let n = st.read(&mut b).unwrap_or(0);
+            let req = String::from_utf8_lossy(&b[..n]).into_owned();
+            h.lock().unwrap().push(req.split_whitespace().nth(1).unwrap_or("?").to_owned());
+            st.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n").ok();
+        }
+    });
+    let act = |tag: &str| format!("document.title += '{tag};'; fetch('http://127.0.0.1:{port}/{tag}-fetch').catch(()=>{{}}); fetch('https://a.test/{tag}-ext').catch(()=>{{}}); var i = new Image(); i.src = 'http://127.0.0.1:{port}/{tag}-img'; document.body.appendChild(i);");
+    let inline = act("inline");
+    let meta = match variant {
+        "none" => String::new(),
+        "csp" => format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"),
+        "sha" => format!("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{}'\">", sha(&inline)),
+        v => panic!("variante {v}"),
+    };
+    let html = format!("<!doctype html><html><head>{meta}<title>t;</title></head><body><script>{inline}</script></body></html>");
+    let log: Log = Arc::default();
+    let wv = builder_logging(&log, &html, |_| true).build_as_child(win).unwrap();
+    let l = log.clone();
+    wv.webview().connect_title_notify(move |w| l.lock().unwrap().push(format!("title={:?}", w.title().map(|g| g.to_string()))));
+    track_loads(&wv, &log, Instant::now());
+    wv.evaluate_script(&act("pre")).unwrap(); // avant Committed : mis en file
+    pump(4000, || log.lock().unwrap().iter().any(|l| l.contains("Finished")));
+    pump(500, || false);
+    let post = js(&wv, &format!("{} 'ret'", act("post")));
+    println!("callback post = {post:?}");
+    pump(1500, || false);
+    println!("title final = {:?}", wv.webview().title().map(|g| g.to_string()));
+    println!("hits serveur local = {:?}", hits.lock().unwrap());
+    for l in log.lock().unwrap().iter() { println!("  {l}"); }
+}
+
+fn q4(win: &Window) {
+    let log: Log = Arc::default();
+    let html = format!("<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\"><title>t</title>");
+    let wv = builder_logging(&log, &html, |_| true).build_as_child(win).unwrap();
+    pump(4000, || log.lock().unwrap().iter().any(|l| l.contains("nav")));
+    pump(500, || false);
+    let samples = [
+        "a\u{2028}b\u{2029}c",
+        "x</script>y",
+        "q\"r\\s",
+        "\u{2028}</script>\"\\\u{2029}",
+        "<img src=x onerror=alert(1)> \n\t\u{0}\u{1f}\u{7f}\u{202e} é 😀",
+    ];
+    let mut all = true;
+    for s in samples {
+        let lit = serde_json::to_string(&vec![serde_json::json!({"label": s})]).unwrap();
+        let raw = lit.contains('\u{2028}') || lit.contains('\u{2029}') || lit.contains("</script>");
+        let r = js(&wv, &format!("try {{ var v = {lit}; JSON.stringify(v[0].label) }} catch (e) {{ 'ERR:' + e.name + ':' + e.message }}"));
+        let back: Option<String> = r.as_deref().and_then(|j| serde_json::from_str::<String>(j).ok()).and_then(|j| serde_json::from_str::<String>(&j).ok());
+        let ok = back.as_deref() == Some(s);
+        all &= ok;
+        println!("{} littéral_brut_dangereux={raw} octets={} -> {r:.80?} identique={ok}", serde_json::to_string(s).unwrap().escape_unicode().to_string().len().min(0) + 0, lit.len());
+        println!("   entrée={:?}", s);
+    }
+    println!("tous identiques = {all}");
+    // le même littéral dans un appel evaluate_script sans callback, effet de bord observable
+    let lit = serde_json::to_string(&vec![serde_json::json!({"label": "a\u{2028}</script>\"\\"})]).unwrap();
+    wv.evaluate_script(&format!("document.title = {lit}[0].label")).unwrap();
+    pump(800, || false);
+    println!("title via evaluate_script = {:?}", wv.webview().title().map(|g| g.to_string()));
+}
+
+type Rgb = (u8, u8, u8);
+
+struct Shot { data: Vec<u8>, stride: usize }
+
+/// Capture de l'écran (racine X) par cairo ; `None` si GDK refuse.
+fn shot(x: i32, y: i32, w: i32, h: i32) -> Option<Shot> {
+    use gtk::gdk::prelude::GdkContextExt;
+    let root = gtk::gdk::Display::default()?.default_screen().root_window()?;
+    let mut surf = gtk::cairo::ImageSurface::create(gtk::cairo::Format::Rgb24, w, h).ok()?;
+    {
+        let cr = gtk::cairo::Context::new(&surf).ok()?;
+        GdkContextExt::set_source_window(&cr, &root, -f64::from(x), -f64::from(y));
+        cr.paint().ok()?;
+    }
+    surf.flush();
+    let stride = surf.stride() as usize;
+    let data = surf.data().ok()?.to_vec();
+    Some(Shot { data, stride })
+}
+
+fn px(pb: &Shot, x: i32, y: i32) -> Rgb {
+    let i = y as usize * pb.stride + x as usize * 4; // BGRx
+    (pb.data[i + 2], pb.data[i + 1], pb.data[i])
+}
+
+fn solid(c: &str) -> String {
+    format!("<!doctype html><body style=\"margin:0;background:{c}\"><title>{c}</title>")
+}
+
+fn load_all(views: &[&WebView]) {
+    pump(5000, || views.iter().all(|v| v.webview().estimated_load_progress() >= 1.0 && !v.webview().is_loading()));
+    pump(600, || false);
+}
+
+fn stats(label: &str, mut v: Vec<f64>) {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!("{label}: n={} min={:.2}ms médiane={:.2}ms max={:.2}ms", v.len(), v[0], (v[v.len() / 2 - 1] + v[v.len() / 2]) / 2.0, v[v.len() - 1]);
+}
+
+fn q5(win: &Window) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let area = rect(300, 0, 400, 300);
+    let build = |c: &str| WebViewBuilder::new().with_incognito(true).with_html(solid(c)).with_bounds(area).build_as_child(win).unwrap();
+    let a = build("#ff0000");
+    a.set_bounds(area).unwrap();
+    let b = build("#0000ff");
+    b.set_bounds(area).unwrap();
+    load_all(&[&a, &b]);
+    let origin = win.inner_position().unwrap();
+    let (cx, cy) = (origin.x + 500, origin.y + 150);
+    let colour = || { let o = std::process::Command::new("import").args(["-window", "root", "-crop", &format!("1x1+{cx}+{cy}"), "txt:-"]).output().unwrap();
+        let t = String::from_utf8_lossy(&o.stdout).into_owned();
+        if t.contains("#FFFF00000000") { "ROUGE(A)" } else if t.contains("#00000000FFFF") { "BLEU(B)" } else if t.contains("#000000000000") { "NOIR" } else { "autre" } };
+    println!("fenêtre inner_position = ({}, {})", origin.x, origin.y);
+    println!("A et B visibles (B créée en dernier) : {}", colour());
+    a.set_visible(false).unwrap(); pump(400, || false);
+    println!("A masquée : {}", colour());
+    a.set_visible(true).unwrap(); pump(400, || false);
+    println!("A réaffichée, B toujours visible : {}", colour());
+    b.set_visible(false).unwrap(); pump(400, || false);
+    println!("B masquée : {}", colour());
+    b.set_visible(true).unwrap(); pump(400, || false);
+    println!("B réaffichée, A toujours visible : {}", colour());
+    // bascule : une vue visible à la fois
+    a.set_visible(true).unwrap(); b.set_visible(false).unwrap(); pump(400, || false);
+    let views = [(&a, "ROUGE(A)"), (&b, "BLEU(B)")];
+    let drawn: Vec<Rc<Cell<Option<Instant>>>> = views.iter().map(|_| Rc::new(Cell::new(None))).collect();
+    for ((v, _), d) in views.iter().zip(&drawn) {
+        let d = d.clone();
+        v.webview().connect_draw(move |_, _| { if d.get().is_none() { d.set(Some(Instant::now())); } gtk::glib::Propagation::Proceed });
+    }
+    let (mut calls, mut draws, mut wrong) = (vec![], vec![], 0);
+    for i in 0..20 {
+        let (hide, show) = if i % 2 == 0 { (0, 1) } else { (1, 0) };
+        drawn[show].set(None);
+        let t0 = Instant::now();
+        views[hide].0.set_visible(false).unwrap();
+        views[show].0.set_visible(true).unwrap();
+        let t1 = Instant::now();
+        let mut t_draw = None;
+        pump(2000, || {
+            if t_draw.is_none() { t_draw = drawn[show].get(); }
+            t_draw.is_some()
+        });
+        pump(150, || false);
+        if colour() != views[show].1 { wrong += 1; }
+        calls.push((t1 - t0).as_secs_f64() * 1e3);
+        if let Some(d) = t_draw { draws.push((d - t0).as_secs_f64() * 1e3); }
+    }
+    stats("durée des appels hide+show", calls);
+    if !draws.is_empty() { stats("jusqu'au premier draw de la vue affichée", draws); } else { println!("aucun draw observé"); }
+    println!("bascules dont l'état final est faux : {wrong}/20");
+}
+
+fn q6(win: &Window) {
+    use tao::platform::unix::WindowExtUnix;
+    let origin = win.inner_position().unwrap();
+    println!("tao inner_position = ({}, {}), inner_size = {:?}, scale = {}", origin.x, origin.y, win.inner_size(), win.scale_factor());
+    let gw = win.gtk_window();
+    println!("gtk window allocation = {:?}", gw.allocation());
+    println!("gtk default_vbox allocation = {:?}", win.default_vbox().map(|v| v.allocation()));
+    let xpix = |x: i32, y: i32| -> String {
+        let o = std::process::Command::new("import").args(["-window", "root", "-crop", &format!("1x1+{x}+{y}"), "txt:-"]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().nth(1).unwrap_or("?").split_whitespace().skip(1).take(2).collect::<Vec<_>>().join(" ")
+    };
+    let report = |tag: &str, wv: &WebView, x: i32, w: i32| {
+        let a = wv.webview().allocation();
+        let org = wv.webview().window().map(|g| g.origin());
+        let row: Vec<String> = [x - 5, x + 2, x + 10, x + 14, x + w / 2, x + w - 2, x + w + 5].iter().map(|&c| format!("{c}:{}", xpix(c, 250))).collect();
+        println!("   [{tag}] alloc={a:?} gdk origin={org:?}\n      pixels(y=250) {}", row.join(" | "));
+    };
+    for (x, w) in [(300, 150), (300, 300), (0, 150)] {
+        println!("-- vue demandée x={x} w={w} h=500 (page rouge)");
+        let wv = WebViewBuilder::new().with_incognito(true).with_html(solid("#ff0000")).with_bounds(rect(x, 0, w as u32, 500)).build_as_child(win).unwrap();
+        load_all(&[&wv]);
+        report("après with_bounds", &wv, x, w);
+        wv.set_bounds(rect(x, 0, w as u32, 500)).unwrap();
+        pump(800, || false);
+        report("après set_bounds identique", &wv, x, w);
+        drop(wv);
+        pump(300, || false);
+    }
+    // set_bounds après création
+    let wv = WebViewBuilder::new().with_incognito(true).with_html(solid("#ff0000")).with_bounds(rect(0, 0, 100, 100)).build_as_child(win).unwrap();
+    load_all(&[&wv]);
+    wv.set_bounds(rect(300, 0, 300, 500)).unwrap();
+    pump(600, || false);
+    let pb = shot(origin.x, origin.y + 250, 1000, 1).unwrap();
+    let reds: Vec<i32> = (0..1000).filter(|&c| px(&pb, c, 0) == (255, 0, 0)).collect();
+    println!("-- set_bounds(300,0,300,500) après coup : premier rouge={:?} dernier={:?} allocation={:?}", reds.first(), reds.last(), wv.webview().allocation());
+}
+
+fn q7(win: &Window) {
+    let area = rect(300, 0, 300, 500);
+    let xpix = |x: i32| -> String {
+        let o = std::process::Command::new("import").args(["-window", "root", "-crop", &format!("1x1+{x}+250"), "txt:-"]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().nth(1).unwrap_or("?").split_whitespace().nth(2).unwrap_or("?").to_owned()
+    };
+    for set_before in [false, true] {
+        let wv = WebViewBuilder::new().with_incognito(true).with_visible(false).with_html(solid("#ff0000")).with_bounds(area).build_as_child(win).unwrap();
+        if set_before { wv.set_bounds(area).unwrap(); }
+        load_all(&[&wv]);
+        println!("-- née masquée, set_bounds avant show={set_before} : x=450 -> {} (grisé = invisible)", xpix(450));
+        wv.set_visible(true).unwrap();
+        pump(600, || false);
+        println!("   après set_visible(true) : x=302 -> {} x=450 -> {} x=598 -> {} x=605 -> {}", xpix(302), xpix(450), xpix(598), xpix(605));
+        wv.set_bounds(area).unwrap();
+        pump(600, || false);
+        println!("   après set_bounds : x=302 -> {} x=450 -> {} x=598 -> {} x=605 -> {} alloc={:?}", xpix(302), xpix(450), xpix(598), xpix(605), wv.webview().allocation());
+        drop(wv);
+        pump(300, || false);
+    }
+}
+
+fn q8(win: &Window) {
+    let area = rect(300, 0, 300, 500);
+    let xpix = |x: i32| -> String {
+        let o = std::process::Command::new("import").args(["-window", "root", "-crop", &format!("1x1+{x}+250"), "txt:-"]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().nth(1).unwrap_or("?").split_whitespace().nth(2).unwrap_or("?").to_owned()
+    };
+    let wv = WebViewBuilder::new().with_incognito(true).with_html(solid("#ff0000")).with_bounds(area).build_as_child(win).unwrap();
+    wv.set_bounds(area).unwrap();
+    wv.set_visible(false).unwrap();
+    load_all(&[&wv]);
+    println!("créée visible puis set_visible(false) aussitôt : x=450 -> {} (fond=#F6F6F5F5F4F4)", xpix(450));
+    wv.set_visible(true).unwrap();
+    pump(600, || false);
+    println!("puis set_visible(true) : x=450 -> {}", xpix(450));
+}
+
+fn main() {
+    let env = X11Environment::check().expect("x11");
+    let _ = env;
+    let el = EventLoop::new();
+    let win = WindowBuilder::new().with_inner_size(LogicalSize::new(1000.0, 600.0)).build(&el).unwrap();
+    pump(500, || false);
+    let which = std::env::args().nth(1).unwrap_or_default();
+    match which.as_str() {
+        "q1" => q1(&win),
+        "q2" => q2(&win),
+        "q4" => q4(&win),
+        "q5" => q5(&win),
+        "q6" => q6(&win),
+        "q7" => q7(&win),
+        "q8" => q8(&win),
+        "q3" => q3(&win, &std::env::args().nth(2).unwrap_or_default()),
+        other => eprintln!("scénario inconnu : {other}"),
+    }
+}

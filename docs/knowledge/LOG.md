@@ -2,6 +2,16 @@
 
 Faits vérifiés, datés, sourcés. Plus récent en haut.
 
+## 2026-11-30 — vue d'interface sous WebKitGTK 2.54.3 / wry 0.57.3 (story #87)
+
+Mesuré sous Xvfb, détail et commandes dans `docs/knowledge/moteur/interface.md` : `with_html` charge `about:blank`
+(origine `null`), le handler de navigation n'y reçoit qu'un appel (règle « premier appel admis ») ; `evaluate_script`
+s'exécute sous `script-src 'none'` et un `fetch`/`<img>` qu'il crée est bloqué (0 `connect` `AF_INET*`) ; le littéral
+`serde_json` avec U+2028/U+2029/`</script>` s'exécute et rend la chaîne exacte ; `set_visible` bascule en 0,48 ms
+(médiane, n = 20) et le premier `draw` suit à 11,40 ms ; l'écart x = 313 et la vue noire à 150 px viennent de
+l'absence de `size_allocate` à la création (corrigé par un `set_bounds` après `build_as_child`) ; `with_visible(false)`
+ne masque pas la fenêtre X. Écarts avec l'ADR-0006 signalés sur #84.
+
 ## 2026-11-26 — spike moteur : toolkits d'interface (chrome webview ou UI native Rust)
 
 Sources : `R` = `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. Versions et dates : `cargo info`
