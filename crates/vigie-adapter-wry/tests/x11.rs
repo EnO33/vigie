@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gtk::prelude::{Cast, ContainerExt};
-use tao::dpi::PhysicalSize;
 use tao::event_loop::EventLoop;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::{EnvironmentError, WryPageEngine, X11Environment};
@@ -156,13 +155,9 @@ fn initial_and_load(fx: &mut Fx) -> Result<(), String> {
         t,
     } = fx;
     let t = *t;
-    check(
-        engine.resize(PhysicalSize::new(0, 0)).is_err(),
-        "resize nul accepté",
-    )?;
     // F4 : pas de chargement initial.
     ok(engine.create_view(t))?;
-    ok(engine.resize(PhysicalSize::new(800, 600)))?;
+    ok(engine.set_page_area(PageArea::new(0, 0, 800, 600).map_err(|e| e.to_string())?))?;
     pump(Duration::from_secs(1), || false);
     check(events.borrow().is_empty(), "événement sans load")?;
     check(
@@ -477,6 +472,10 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
         .into_iter()
         .find(|w| !known.contains(w))
         .ok_or("vue t3 introuvable")?;
+    check(
+        !gtk::prelude::WidgetExt::is_visible(&wv),
+        "vue visible avant show_view",
+    )?;
     ok(engine.hide_view(t3))?;
     check(
         !gtk::prelude::WidgetExt::is_visible(&wv),
@@ -499,7 +498,53 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
             gtk::prelude::WidgetExt::allocation(&wv)
         ),
     )?;
-    ok(engine.close_view(t3))
+    // Relevé consigné dans la PR (critère `WebView::bounds()`).
+    let wide = PageArea::new(300, 0, 724, 768).map_err(|e| e.to_string())?;
+    ok(engine.set_page_area(wide))?;
+    pump(Duration::from_secs(1), || false);
+    let a = gtk::prelude::WidgetExt::allocation(&wv);
+    writeln!(
+        std::io::stderr(),
+        "bounds: x={} y={} w={} h={}",
+        a.x(),
+        a.y(),
+        a.width(),
+        a.height()
+    )
+    .ok();
+    ok(engine.close_view(t3))?;
+    show_one_of_two(fx)
+}
+
+/// `show_view(a)`, `hide_view(a)`, `show_view(b)` : seule `b` reste visible.
+fn show_one_of_two(fx: &mut Fx) -> Result<(), String> {
+    // Les deux premiers identifiants sont ceux de `fx.t` et de la vue précédente.
+    let mut strip = TabStrip::new();
+    for _ in 0..2 {
+        strip.open(url(fx.port, "/")?).map_err(|e| e.to_string())?;
+    }
+    let a = strip.open(url(fx.port, "/")?).map_err(|e| e.to_string())?;
+    let b = strip.open(url(fx.port, "/b")?).map_err(|e| e.to_string())?;
+    let engine = &mut fx.engine;
+    let known = webviews();
+    ok(engine.create_view(a))?;
+    let wa = webviews()
+        .into_iter()
+        .find(|w| !known.contains(w))
+        .ok_or("vue a introuvable")?;
+    let before_b = webviews();
+    ok(engine.create_view(b))?;
+    let wb = webviews()
+        .into_iter()
+        .find(|w| !before_b.contains(w))
+        .ok_or("vue b introuvable")?;
+    ok(engine.show_view(a))?;
+    ok(engine.hide_view(a))?;
+    ok(engine.show_view(b))?;
+    let visible = |w: &webkit2gtk::WebView| gtk::prelude::WidgetExt::is_visible(w);
+    check(visible(&wb) && !visible(&wa), "seule b doit être visible")?;
+    ok(engine.close_view(a))?;
+    ok(engine.close_view(b))
 }
 
 fn closed_view(fx: &mut Fx) -> Result<(), String> {
