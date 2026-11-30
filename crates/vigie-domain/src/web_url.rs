@@ -48,6 +48,11 @@ impl WebUrl {
         self.0.as_str()
     }
 
+    /// `Url` sous-jacente, pour les contrôles du module `address`.
+    pub(crate) fn as_url(&self) -> &Url {
+        &self.0
+    }
+
     /// Hôte seul : sans schéma, identifiants, port, chemin, requête ni fragment.
     ///
     /// Pour `http`/`https`, `url` garantit un hôte non vide ; le repli sur `""`
