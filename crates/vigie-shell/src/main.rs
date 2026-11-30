@@ -118,7 +118,9 @@ fn main() -> ExitCode {
                 // Un échec d'écriture sur stdout n'a nulle part où être signalé.
                 emit(&mut io::stdout()).ok();
             }
-            browser.on_page_event(event);
+            if let Err(error) = browser.on_page_event(&mut engine, event) {
+                report(&error);
+            }
             window.set_title(&browser.window_title());
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(size) = event {
