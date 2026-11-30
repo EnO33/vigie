@@ -133,7 +133,7 @@ fn start() -> Result<Shell, ShellError> {
             forward(|e| ui_proxy.send_event(e), ShellEvent::Ui(command));
         }),
     )?;
-    chrome.render(&browser.tab_bar())?;
+    chrome.render(&browser.tab_bar(), &browser.address_bar())?;
     let mut marker = ReadyMarker::new(args.ready_marker);
     if marker.on_start(args.url.is_some()) {
         // Un échec d'écriture sur stdout n'a nulle part où être signalé.
@@ -183,7 +183,7 @@ fn main() -> ExitCode {
             }
             if let Err(error) = shown.refresh(
                 &browser,
-                |rows| chrome.render(rows),
+                |rows| chrome.render(rows, &browser.address_bar()),
                 |title| window.set_title(title),
             ) {
                 report(&error);
