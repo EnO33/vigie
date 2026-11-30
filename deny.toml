@@ -6,6 +6,16 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Portée "all" : les avis unsound/unmaintained des dépendances transitives arrêtent aussi
+# les gates. Sans réglage, cargo-deny 0.22.0 ne les remontait pas (essais de #66).
+unmaintained = "all"
+unsound = "all"
+# Exceptions tirées par wry 0.57.x (pile gtk-rs 0.18). À lever à la montée vers wry 0.58.x
+# (gtk 0.19, glib ^0.22), éligible à partir du 2026-12-03. Révision au plus tard le 2026-12-31.
+ignore = [
+  { id = "RUSTSEC-2024-0429", reason = "glib 0.18.5 via wry 0.57.x : VariantStrIter n'est appelé ni par Vigie ni par wry, webkit2gtk, gtk, gdk, gdkx11 (#66). Corrigé à partir de glib 0.20." },
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error 1.0.4 (unmaintained) via glib-macros et gtk3-macros 0.18 (proc-macro), exécuté à la compilation seulement (#66). À revoir à la montée vers wry 0.58.x." },
+]
 
 [licenses]
 version = 2
