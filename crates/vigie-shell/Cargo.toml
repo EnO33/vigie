@@ -1,0 +1,17 @@
+[package]
+name = "vigie-shell"
+description = "Racine de composition : fenêtre tao, une vue, une page."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tao.workspace = true
+vigie-domain = { path = "../vigie-domain", version = "0.1.0" }
+vigie-app = { path = "../vigie-app", version = "0.1.0" }
+vigie-adapter-wry = { path = "../vigie-adapter-wry", version = "0.1.0" }
+
+[lints]
+workspace = true
