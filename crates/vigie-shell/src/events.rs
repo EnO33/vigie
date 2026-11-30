@@ -81,6 +81,7 @@ impl Shown {
 mod tests {
     use std::cell::Cell;
 
+    use vigie_adapter_wry::decode;
     use vigie_app::ports::{HistoryStep, PageEngineError};
     use vigie_domain::{TabId, WebUrl};
 
@@ -143,6 +144,23 @@ mod tests {
         }
         assert_eq!(browser.tab_bar().len(), 0);
         assert_eq!(browser.window_title(), "Vigie");
+    }
+
+    /// Chemin de l'IPC : texte brut de la vue → `decode` de l'adaptateur → `apply`.
+    #[test]
+    fn raw_ipc_messages_open_then_activate_the_first_tab() {
+        let (mut browser, mut engine) = (Browser::new(), Fake);
+        let first = browser.open_blank(&mut engine).unwrap();
+        for raw in [
+            r#"{"cmd":"new_tab"}"#.to_owned(),
+            format!(r#"{{"cmd":"activate","tab":{}}}"#, first.get()),
+        ] {
+            apply(&mut browser, &mut engine, ShellEvent::Ui(decode(&raw))).unwrap();
+        }
+        let rows = browser.tab_bar();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.iter().filter(|r| r.active).count(), 1);
+        assert!(rows.first().is_some_and(|r| r.active && r.id == first));
     }
 
     #[test]

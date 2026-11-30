@@ -1,6 +1,6 @@
 [package]
 name = "vigie-shell"
-description = "Racine de composition : fenêtre tao, une vue, une page."
+description = "Racine de composition : fenêtre tao, barre d'onglets et vues de page."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

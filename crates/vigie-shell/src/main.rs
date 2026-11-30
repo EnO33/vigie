@@ -11,12 +11,12 @@ use std::rc::Rc;
 use tao::dpi::PhysicalSize;
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::{ChromeError, EnvironmentError, WryChrome, WryPageEngine, X11Environment};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::layout::layout;
-use vigie_app::ports::{PageArea, PageAreaError, PageEngine};
+use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError};
 
 use crate::args::{ArgsError, parse_args};
 use crate::events::{ShellEvent, Shown, apply};
@@ -34,6 +34,8 @@ enum ShellError {
     #[error(transparent)]
     Browse(#[from] BrowseError),
     #[error(transparent)]
+    Engine(#[from] PageEngineError),
+    #[error(transparent)]
     Chrome(#[from] ChromeError),
     #[error("mise en page : {0}")]
     Layout(#[from] PageAreaError),
@@ -44,9 +46,11 @@ impl ShellError {
         match self {
             Self::Args(_) => ExitCode::from(2),
             Self::Environment(_) => ExitCode::from(3),
-            Self::Window(_) | Self::Browse(_) | Self::Chrome(_) | Self::Layout(_) => {
-                ExitCode::FAILURE
-            }
+            Self::Window(_)
+            | Self::Browse(_)
+            | Self::Engine(_)
+            | Self::Chrome(_)
+            | Self::Layout(_) => ExitCode::FAILURE,
         }
     }
 }
@@ -54,6 +58,13 @@ impl ShellError {
 /// Écrit un message sur stderr ; un échec d'écriture n'a nulle part où être signalé.
 fn report(message: &dyn std::fmt::Display) {
     writeln!(io::stderr(), "vigie-shell : {message}").ok();
+}
+
+/// Remet un événement à la boucle ; si elle est fermée, l'échec est journalisé.
+fn forward(proxy: &EventLoopProxy<ShellEvent>, event: ShellEvent) {
+    if proxy.send_event(event).is_err() {
+        report(&"boucle d'événements fermée");
+    }
 }
 
 /// Place la barre et les pages dans la fenêtre ; un échec est signalé sans arrêter le shell.
@@ -102,17 +113,10 @@ fn start() -> Result<Shell, ShellError> {
     let mut engine = WryPageEngine::new(
         env.clone(),
         Rc::clone(&window),
-        Rc::new(move |event| {
-            // Boucle déjà fermée : plus personne à notifier.
-            if page_proxy.send_event(ShellEvent::Page(event)).is_err() {
-                report(&"boucle d'événements fermée");
-            }
-        }),
+        Rc::new(move |event| forward(&page_proxy, ShellEvent::Page(event))),
     );
     // La zone des pages avant la première vue (#81).
-    engine
-        .set_page_area(areas.pages)
-        .map_err(BrowseError::from)?;
+    engine.set_page_area(areas.pages)?;
     match &args.url {
         Some(url) => browser.open_page(&mut engine, url)?,
         None => browser.open_blank(&mut engine)?,
@@ -121,11 +125,7 @@ fn start() -> Result<Shell, ShellError> {
         env,
         Rc::clone(&window),
         areas.chrome,
-        Rc::new(move |command| {
-            if ui_proxy.send_event(ShellEvent::Ui(command)).is_err() {
-                report(&"boucle d'événements fermée");
-            }
-        }),
+        Rc::new(move |command| forward(&ui_proxy, ShellEvent::Ui(command))),
     )?;
     chrome.render(&browser.tab_bar())?;
     let mut marker = ReadyMarker::new(args.ready_marker);
