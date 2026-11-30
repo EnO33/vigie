@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-vvkZUbAVxfzhFjZ/681DjbJM07kh7Usm0+AtYofM9aE='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-ZRdww9qEer/FFaEiOBPAeBhwR3dDaM95d8NMVQoXsvA='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -38,6 +38,7 @@ const button = (text, onclick, className, name) => {
   return b;
 };
 const input = document.getElementById("address");
+const noticeLine = document.getElementById("notice");
 const NOTICES = {
   empty: "Saisissez une adresse ou une recherche.",
   forbidden_scheme: "Adresse refusée : seuls http et https sont admis.",
@@ -64,7 +65,7 @@ window.vigie = {
     truncated = state.truncated === true;
     sent = false;
     const notice = typeof state.notice === "string" && Object.hasOwn(NOTICES, state.notice) ? NOTICES[state.notice] : "";
-    document.getElementById("notice").textContent = notice;
+    noticeLine.textContent = notice;
     const list = document.getElementById("tabs");
     list.replaceChildren();
     for (const row of state.tabs) {

@@ -893,9 +893,9 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     hostile_labels(&mut ui)?;
     let rows = close_click(&mut ui)?;
     malformed_and_navigation(&ui, &rows)?;
-    chrome_settings_present()?;
     address_typing(&ui)?;
     address_rendering(&ui)?;
+    address_after_send(&ui)?;
     address_notices(&ui)?;
     tab_click_blurs(&ui)?;
     set_area_resizes(&ui)?;
@@ -981,6 +981,44 @@ fn address_typing(ui: &Ui) -> Result<(), String> {
     Ok(())
 }
 
+/// Retire le focus du champ d'adresse.
+fn blur_field(ui: &Ui) -> Result<(), String> {
+    chrome_js(&ui.chrome, "document.getElementById('address').blur(); 1").map(|_| ())
+}
+
+/// Après un envoi : sans notice le brouillon redevient propre (focus gardé), avec une notice il
+/// est gardé même sans focus. Chaque cas échoue si la règle `sent` de `chrome.html` saute.
+fn address_after_send(ui: &Ui) -> Result<(), String> {
+    let state = |notice: &str| {
+        format!(r#"{{"tabs":[],"address":"https://a.test/","truncated":false,"notice":{notice}}}"#)
+    };
+    // (a) envoi, le champ garde le focus, rendu sans notice : adresse affichée.
+    render_state(ui, &state("null"))?;
+    focus_field(ui)?;
+    xtest(&["type", "x"])?;
+    press_enter()?;
+    ui.received.borrow_mut().clear();
+    render_state(ui, &state("null"))?;
+    check(
+        address_value(ui)? == "\"https://a.test/\"",
+        "après envoi sans notice, brouillon remplacé malgré le focus",
+    )?;
+    // (b) envoi, focus perdu, rendu avec notice : brouillon gardé.
+    render_state(ui, &state("null"))?;
+    focus_field(ui)?;
+    xtest(&["type", "x"])?;
+    press_enter()?;
+    ui.received.borrow_mut().clear();
+    blur_field(ui)?;
+    render_state(ui, &state("\"no_search_engine\""))?;
+    check(
+        address_value(ui)? != "\"https://a.test/\"",
+        "après envoi avec notice, brouillon perdu sans focus",
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
 /// Brouillon, adresse tronquée, notice, texte hostile et codes de notice.
 fn address_rendering(ui: &Ui) -> Result<(), String> {
     let at = |address: &str, extra: &str| {
@@ -994,7 +1032,7 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
         address_value(ui)? == "\"brouillon\"",
         "brouillon gardé avec le focus",
     )?;
-    chrome_js(&ui.chrome, "document.getElementById('address').blur(); 1")?;
+    blur_field(ui)?;
     render_state(ui, &at("\"https://a.test/\"", ""))?;
     check(
         address_value(ui)? == "\"https://a.test/\"",
@@ -1012,7 +1050,7 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
     )?;
     check(address_value(ui)? == "\"abc\"", "valeur gardée")?;
     // Adresse tronquée : Entrée muet tant que le champ n'est pas modifié.
-    chrome_js(&ui.chrome, "document.getElementById('address').blur(); 1")?;
+    blur_field(ui)?;
     render_state(
         ui,
         r#"{"tabs":[],"address":"https://a.test/long","truncated":true,"notice":null}"#,
@@ -1055,7 +1093,7 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
 
 /// Texte hostile en adresse, les cinq codes, `null` et code inconnu.
 fn address_notices(ui: &Ui) -> Result<(), String> {
-    chrome_js(&ui.chrome, "document.getElementById('address').blur(); 1")?;
+    blur_field(ui)?;
     render_state(
         ui,
         r#"{"tabs":[],"address":"<img src=x onerror=alert(1)>","truncated":false,"notice":null}"#,
@@ -1109,13 +1147,6 @@ fn tab_click_blurs(ui: &Ui) -> Result<(), String> {
         address_value(ui)? == "\"https://b.test/\"",
         "adresse du nouvel onglet",
     )
-}
-
-/// Réglages de la vue d'interface posés. Le getter de `enable-dns-prefetching` est déprécié et
-/// renvoie toujours FALSE (`WebKitGTK` 2.54.3) : l'effet réel reste non vérifié, comme pour #49.
-fn chrome_settings_present() -> Result<(), String> {
-    let wv = webviews().into_iter().next().ok_or("vue introuvable")?;
-    check(wv.settings().is_some(), "pas de réglages")
 }
 
 /// `set_area` change la taille réelle de la vue (lue dans la page).

@@ -136,9 +136,10 @@ impl<W: HasWindowHandle> WryChrome<W> {
             .set_bounds(bounds(Some(area)))
             .map_err(|e| build_error(&e))?;
         // Même réglage que les vues de page (`engine.rs`) : aucune résolution DNS anticipée.
-        if let Some(settings) = webview.webview().settings() {
-            settings.set_enable_dns_prefetching(false);
-        }
+        let settings = webview.webview().settings().ok_or(ChromeError::Build {
+            reason: "réglages de la vue indisponibles".to_owned(),
+        })?;
+        settings.set_enable_dns_prefetching(false);
         view.set(webview).ok();
         Ok(Self {
             view,
