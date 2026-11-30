@@ -498,20 +498,18 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
             gtk::prelude::WidgetExt::allocation(&wv)
         ),
     )?;
-    // Relevé consigné dans la PR (critère `WebView::bounds()`).
+    // Géométrie de la fenêtre X11 enfant que wry déplace (celle que lit `WebView::bounds()`).
     let wide = PageArea::new(300, 0, 724, 768).map_err(|e| e.to_string())?;
     ok(engine.set_page_area(wide))?;
-    pump(Duration::from_secs(1), || false);
-    let a = gtk::prelude::WidgetExt::allocation(&wv);
-    writeln!(
-        std::io::stderr(),
-        "bounds: x={} y={} w={} h={}",
-        a.x(),
-        a.y(),
-        a.width(),
-        a.height()
-    )
-    .ok();
+    let geometry = |w: &webkit2gtk::WebView| {
+        gtk::prelude::WidgetExt::toplevel(w)
+            .and_then(|t| gtk::prelude::WidgetExt::window(&t))
+            .map(|g| g.geometry())
+    };
+    check(
+        pump(TIMEOUT, || geometry(&wv) == Some((300, 0, 724, 768))),
+        &format!("géométrie X11 inattendue : {:?}", geometry(&wv)),
+    )?;
     ok(engine.close_view(t3))?;
     show_one_of_two(fx)
 }
@@ -559,6 +557,8 @@ fn closed_view(fx: &mut Fx) -> Result<(), String> {
         "history après close",
     )?;
     check(engine.reload(t) == gone, "reload après close")?;
+    check(engine.show_view(t) == gone, "show_view après close")?;
+    check(engine.hide_view(t) == gone, "hide_view après close")?;
     check(engine.close_view(t) == gone, "close après close")
 }
 

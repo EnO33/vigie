@@ -143,3 +143,57 @@ fn main() -> ExitCode {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use vigie_app::ports::{HistoryStep, PageArea, PageEngineError};
+    use vigie_domain::{TabId, WebUrl};
+
+    use super::*;
+
+    /// Double qui enregistre les zones reçues ; le reste du port ne sert pas ici.
+    #[derive(Default)]
+    struct Recorder(Vec<PageArea>);
+
+    impl PageEngine for Recorder {
+        fn create_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn load(&mut self, _: TabId, _: &WebUrl) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn history(&mut self, _: TabId, _: HistoryStep) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn reload(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn close_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn show_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn hide_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
+            self.0.push(area);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fit_pages_sends_the_layout_pages_area() {
+        let mut engine = Recorder::default();
+        fit_pages(&mut engine, PhysicalSize::new(1024, 768));
+        assert_eq!(engine.0, [layout(1024, 768).unwrap().pages]);
+    }
+
+    #[test]
+    fn fit_pages_sends_nothing_for_a_too_narrow_window() {
+        let mut engine = Recorder::default();
+        fit_pages(&mut engine, PhysicalSize::new(200, 768));
+        assert_eq!(engine.0.len(), 0);
+    }
+}

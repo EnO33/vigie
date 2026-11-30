@@ -10,7 +10,7 @@ use vigie_app::ports::{
 use vigie_domain::{TabId, WebUrl};
 use webkit2gtk::glib::{ObjectExt, SignalHandlerId};
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
-use wry::dpi::{LogicalPosition, PhysicalSize};
+use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{Rect, WebView, WebViewBuilder, WebViewExtUnix};
 
@@ -77,14 +77,14 @@ fn bounds(area: Option<PageArea>) -> Rect {
         (a.x(), a.y(), PhysicalSize::new(a.width(), a.height()))
     });
     Rect {
-        position: LogicalPosition::new(x, y).into(),
+        position: PhysicalPosition::new(x, y).into(),
         size: size.into(),
     }
 }
 
-/// Mémorise la zone ; faux si elle est inchangée (aucun appel wry nécessaire).
-fn area_changed(current: &mut Option<PageArea>, new: PageArea) -> bool {
-    current.replace(new) != Some(new)
+/// Vrai si la zone diffère de celle déjà appliquée.
+fn area_changed(current: Option<PageArea>, new: PageArea) -> bool {
+    current != Some(new)
 }
 
 impl<W: HasWindowHandle> WryPageEngine<W> {
@@ -219,13 +219,17 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
     }
 
     fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
-        if !area_changed(&mut self.area, area) {
+        if !area_changed(self.area, area) {
             return Ok(());
         }
+        let rect = bounds(Some(area));
         self.views
             .values()
-            .try_for_each(|v| v.webview.set_bounds(bounds(self.area)))
-            .map_err(|e| engine_error(&e))
+            .try_for_each(|v| v.webview.set_bounds(rect))
+            .map_err(|e| engine_error(&e))?;
+        // Mémorisée après succès : un échec se réessaie avec la même zone.
+        self.area = Some(area);
+        Ok(())
     }
 }
 
@@ -257,18 +261,17 @@ mod tests {
     #[test]
     fn page_area_converts_to_rect() {
         let rect = bounds(Some(PageArea::new(300, 0, 724, 768).unwrap()));
-        assert_eq!(rect.position, LogicalPosition::new(300_u32, 0_u32).into());
+        assert_eq!(rect.position, PhysicalPosition::new(300_u32, 0_u32).into());
         assert_eq!(rect.size, PhysicalSize::new(724_u32, 768_u32).into());
     }
 
     #[test]
     fn same_area_is_not_applied_twice() {
-        let mut current = None;
         let a = PageArea::new(300, 0, 724, 768).unwrap();
-        assert!(area_changed(&mut current, a));
-        assert!(!area_changed(&mut current, a));
+        assert!(area_changed(None, a));
+        assert!(!area_changed(Some(a), a));
         assert!(area_changed(
-            &mut current,
+            Some(a),
             PageArea::new(300, 0, 500, 768).unwrap()
         ));
     }
