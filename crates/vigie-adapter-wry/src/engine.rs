@@ -1,6 +1,6 @@
 //! `WryPageEngine` : une vue wry par onglet, événements remontés au puits (ADR-0005 §2, §3, §5).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -30,6 +30,40 @@ pub struct WryPageEngine<W: HasWindowHandle> {
     sink: Sink,
     /// Zone courante ; `None` avant le premier `set_page_area`.
     area: Option<PageArea>,
+}
+
+/// Ce qui fait avancer le suivi d'URL d'une vue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UrlSignal {
+    Committed,
+    /// Notification `uri` ; `loading` est `is_loading()` lu dans le rappel.
+    UriNotify {
+        loading: bool,
+    },
+    /// Notification `is-loading` passée à faux.
+    LoadingStopped,
+}
+
+/// Décide quand une URI devient `UrlChanged` (issue #126). Une notification `uri` pendant un
+/// chargement (`is_loading()` vrai) est une URL non validée : l'afficher usurperait la barre d'adresse.
+#[derive(Debug, Default)]
+struct UrlTracker {
+    last: Option<WebUrl>,
+}
+
+impl UrlTracker {
+    /// `uri` vaut `None` si l'URI n'est pas une `WebUrl` : rien n'est émis, `last` est conservée.
+    fn observe(&mut self, signal: UrlSignal, uri: Option<WebUrl>) -> Option<WebUrl> {
+        if signal == (UrlSignal::UriNotify { loading: true }) {
+            return None;
+        }
+        let uri = uri?;
+        if self.last.as_ref() == Some(&uri) {
+            return None;
+        }
+        self.last = Some(uri.clone());
+        Some(uri)
+    }
 }
 
 /// Une vue et son signal `web-process-terminated`, déconnecté avant la destruction de la vue.
@@ -125,17 +159,41 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
         })?;
         settings.set_enable_dns_prefetching(false);
         settings.set_enable_hyperlink_auditing(false);
-        let load_sink = Rc::clone(&self.sink);
-        webview.connect_load_changed(move |wv, e| {
-            if e == LoadEvent::Committed {
-                if let Some(url) = wv.uri().and_then(|u| policy::page_url(&u)) {
-                    load_sink(PageEvent {
+        let tracker = Rc::new(RefCell::new(UrlTracker::default()));
+        let emit =
+            move |sink: &Sink, state: &RefCell<UrlTracker>, signal, wv: &webkit2gtk::WebView| {
+                let uri = wv.uri().and_then(|u| policy::page_url(&u));
+                let changed = state.borrow_mut().observe(signal, uri);
+                if let Some(url) = changed {
+                    sink(PageEvent {
                         tab,
                         kind: PageEventKind::UrlChanged(url),
                     });
                 }
-            } else if let Some(kind) = policy::load_event(e) {
+            };
+        let load_sink = Rc::clone(&self.sink);
+        let load_tracker = Rc::clone(&tracker);
+        webview.connect_load_changed(move |wv, e| {
+            // Le suivi précède l'événement de chargement : `UrlChanged` avant `LoadFinished`.
+            if e == LoadEvent::Committed {
+                emit(&load_sink, &load_tracker, UrlSignal::Committed, wv);
+            }
+            if let Some(kind) = policy::load_event(e) {
                 load_sink(PageEvent { tab, kind });
+            }
+        });
+        let notify_sink = Rc::clone(&self.sink);
+        let notify_tracker = Rc::clone(&tracker);
+        webview.connect_uri_notify(move |wv| {
+            let signal = UrlSignal::UriNotify {
+                loading: wv.is_loading(),
+            };
+            emit(&notify_sink, &notify_tracker, signal, wv);
+        });
+        let stop_sink = Rc::clone(&self.sink);
+        webview.connect_is_loading_notify(move |wv| {
+            if !wv.is_loading() {
+                emit(&stop_sink, &tracker, UrlSignal::LoadingStopped, wv);
             }
         });
         let title_sink = Rc::clone(&self.sink);
@@ -240,6 +298,79 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn u(s: &str) -> Option<WebUrl> {
+        WebUrl::parse(s).ok()
+    }
+
+    fn tracker_at(s: &str) -> UrlTracker {
+        let mut t = UrlTracker::default();
+        t.observe(UrlSignal::Committed, u(s));
+        t
+    }
+
+    const IDLE: UrlSignal = UrlSignal::UriNotify { loading: false };
+    const BUSY: UrlSignal = UrlSignal::UriNotify { loading: true };
+
+    #[test]
+    fn same_document_change_is_emitted_once() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(IDLE, u("http://a.test/b")), u("http://a.test/b"));
+        assert_eq!(t.observe(IDLE, u("http://a.test/b")), None);
+        assert_eq!(
+            t.observe(IDLE, u("http://a.test/b#x")),
+            u("http://a.test/b#x")
+        );
+        assert_eq!(t.observe(IDLE, u("http://a.test/b")), u("http://a.test/b"));
+    }
+
+    #[test]
+    fn notification_while_loading_is_ignored_then_committed_emits_once() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(BUSY, u("http://a.test/slow")), None);
+        assert_eq!(
+            t.observe(UrlSignal::Committed, u("http://a.test/slow")),
+            u("http://a.test/slow")
+        );
+        assert_eq!(
+            t.observe(UrlSignal::LoadingStopped, u("http://a.test/slow")),
+            None
+        );
+    }
+
+    #[test]
+    fn first_load_is_not_shown_before_commit() {
+        let mut t = UrlTracker::default();
+        assert_eq!(t.observe(BUSY, u("http://a.test/")), None);
+    }
+
+    #[test]
+    fn host_same_document_navigation_is_caught_when_loading_stops() {
+        let mut t = tracker_at("http://a.test/p");
+        assert_eq!(t.observe(BUSY, u("http://a.test/p#f")), None);
+        assert_eq!(
+            t.observe(UrlSignal::LoadingStopped, u("http://a.test/p#f")),
+            u("http://a.test/p#f")
+        );
+    }
+
+    #[test]
+    fn aborted_load_is_caught_when_loading_stops() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(BUSY, u("http://a.test/c")), None);
+        assert_eq!(
+            t.observe(UrlSignal::LoadingStopped, u("http://a.test/c")),
+            u("http://a.test/c")
+        );
+    }
+
+    #[test]
+    fn non_web_url_emits_nothing_and_keeps_last() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(IDLE, None), None);
+        assert_eq!(t.observe(IDLE, u("http://a.test/")), None);
+        assert_eq!(t.observe(UrlSignal::Committed, None), None);
+    }
 
     #[test]
     fn engine_error_carries_display_only() {
