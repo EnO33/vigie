@@ -110,10 +110,14 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
                 new_window_sink(PageEvent { tab, kind });
                 response
             })
-            .with_visible(false)
             .with_bounds(bounds(self.area))
             .build_as_child(&self.window)
             .map_err(|e| engine_error(&e))?;
+        // Sous la taille naturelle de GTK, `with_bounds` seul laisse une allocation fausse (#97).
+        view.set_bounds(bounds(self.area))
+            .map_err(|e| engine_error(&e))?;
+        // `with_visible(false)` ne démappe pas la fenêtre X11 (rectangle noir, #97) : masquer après coup.
+        view.set_visible(false).map_err(|e| engine_error(&e))?;
         let webview = view.webview();
         // Réglages posés avant tout `load_url` ; sans eux, la vue est jetée.
         let settings = webview.settings().ok_or_else(|| PageEngineError::Engine {
@@ -227,7 +231,7 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
             .values()
             .try_for_each(|v| v.webview.set_bounds(rect))
             .map_err(|e| engine_error(&e))?;
-        // Mémorisée après succès : un échec se réessaie avec la même zone.
+        // Mémorisée après succès.
         self.area = Some(area);
         Ok(())
     }

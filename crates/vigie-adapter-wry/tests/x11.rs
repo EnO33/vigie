@@ -476,12 +476,26 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
         !gtk::prelude::WidgetExt::is_visible(&wv),
         "vue visible avant show_view",
     )?;
+    // Le conteneur X doit être démappé, pas seulement le widget (sinon rectangle noir).
+    let viewable = |w: &webkit2gtk::WebView| {
+        gtk::prelude::WidgetExt::toplevel(w)
+            .and_then(|t| gtk::prelude::WidgetExt::window(&t))
+            .is_some_and(|g| g.is_visible())
+    };
+    check(
+        pump(TIMEOUT, || !viewable(&wv)),
+        "fenêtre X11 mappée avant show_view",
+    )?;
     ok(engine.hide_view(t3))?;
     check(
         !gtk::prelude::WidgetExt::is_visible(&wv),
         "hide_view sans effet",
     )?;
     ok(engine.show_view(t3))?;
+    check(
+        pump(TIMEOUT, || viewable(&wv)),
+        "fenêtre X11 non mappée après show_view",
+    )?;
     check(
         gtk::prelude::WidgetExt::is_visible(&wv),
         "show_view sans effet",
