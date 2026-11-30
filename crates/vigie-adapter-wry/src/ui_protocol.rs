@@ -42,7 +42,7 @@ enum WireCommand {
     Reload {
         tab: u64,
     },
-    NewTab,
+    NewTab {},
     #[serde(other)]
     Unknown,
 }
@@ -67,13 +67,13 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         return Err(UiMessageError::TooLong { len: raw.len() });
     }
     let wire: WireCommand = serde_json::from_str(raw).map_err(|_| UiMessageError::Malformed)?;
-    Ok(match wire {
-        WireCommand::Activate { tab } => UiCommand::Activate(TabId::from_raw(tab)),
-        WireCommand::Close { tab } => UiCommand::Close(TabId::from_raw(tab)),
-        WireCommand::Reload { tab } => UiCommand::Reload(TabId::from_raw(tab)),
-        WireCommand::NewTab => UiCommand::NewTab,
-        WireCommand::Unknown => return Err(UiMessageError::Unknown),
-    })
+    match wire {
+        WireCommand::Activate { tab } => Ok(UiCommand::Activate(TabId::from_raw(tab))),
+        WireCommand::Close { tab } => Ok(UiCommand::Close(TabId::from_raw(tab))),
+        WireCommand::Reload { tab } => Ok(UiCommand::Reload(TabId::from_raw(tab))),
+        WireCommand::NewTab {} => Ok(UiCommand::NewTab),
+        WireCommand::Unknown => Err(UiMessageError::Unknown),
+    }
 }
 
 /// Produit l'appel JavaScript `vigie.render(<json>);` ; le JSON vient de `serde_json`.
@@ -142,6 +142,11 @@ mod tests {
             (r#"{"cmd":"NEW_TAB"}"#, UiMessageError::Unknown),
             (
                 r#"{"cmd":"activate","tab":3,"x":1}"#,
+                UiMessageError::Malformed,
+            ),
+            (r#"{"cmd":"new_tab","x":1}"#, UiMessageError::Malformed),
+            (
+                r#"{"cmd":"new_tab","js":"alert(1)"}"#,
                 UiMessageError::Malformed,
             ),
         ];
@@ -218,7 +223,9 @@ mod tests {
     #[test]
     fn hostile_label_round_trips() {
         let label = "</script><img src=x onerror=alert(1)>\"\\";
-        let out = encode_render(&[row(label, false, true)]).unwrap();
+        let hostile = row(label, false, true);
+        let tab_id = hostile.id.get();
+        let out = encode_render(&[hostile]).unwrap();
         let json = out
             .strip_prefix("vigie.render(")
             .and_then(|s| s.strip_suffix(");"))
@@ -227,7 +234,7 @@ mod tests {
         assert_eq!(
             back,
             [OwnedRow {
-                id: 0,
+                id: tab_id,
                 label: label.to_owned(),
                 active: false,
                 lost: true
