@@ -1,6 +1,6 @@
 [package]
 name = "vigie-adapter-sqlite"
-description = "Adaptateur SQLite : implémente le port History sur un fichier local en 0600."
+description = "SQLite adapter: implements the History port on a local 0600 file."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,4 +1,4 @@
-//! Tests d'intégration de l'adaptateur SQLite (ADR-0008 §5).
+//! Integration tests of the SQLite adapter (ADR-0008 §5).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use rusqlite::Connection;
 use vigie_adapter_sqlite::{SqliteHistory, data_path};
 use vigie_app::ports::{History, HistoryError};
-use vigie_domain::{HistoryUrl, PageTitle, VisitTime, WebUrl};
+use vigie_domain::{HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, WebUrl};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -26,7 +26,8 @@ impl Tmp {
     fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("vigie-sqlite-{}-{n}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        drop(fs::remove_dir_all(&dir)); // a leftover from a crashed run must not leak in
+        fs::create_dir(&dir).unwrap();
         Self(dir)
     }
     fn db(&self) -> PathBuf {
@@ -48,7 +49,7 @@ fn assert_no_path(error: HistoryError, tmp: &Tmp) {
     assert!(!error.to_string().contains(tmp.0.to_str().unwrap()));
 }
 
-/// Crée un fichier avec ce contenu, dans un répertoire du test.
+/// Creates a file with these bytes, in a test directory.
 fn raw_file(tmp: &Tmp, bytes: &[u8]) -> PathBuf {
     let path = tmp.db();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -83,7 +84,7 @@ fn open_creates_private_file_and_dir() {
         fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
         0o700
     );
-    // Rouvrir une base de Vigie fonctionne.
+    // Reopening a Vigie database works.
     drop(SqliteHistory::open(&path).unwrap());
 }
 
@@ -145,7 +146,7 @@ fn read_only_file_gives_read_only() {
     drop(SqliteHistory::open(&path).unwrap());
     fs::set_permissions(&path, Permissions::from_mode(0o400)).unwrap();
     if OpenOptions::new().write(true).open(&path).is_ok() {
-        return; // uid 0 : les droits ne s'appliquent pas, test sans objet.
+        return; // uid 0: permissions do not apply, test is moot.
     }
     let mut h = SqliteHistory::open(&path).unwrap();
     let error = h
@@ -200,5 +201,76 @@ fn hostile_text_is_stored_verbatim() {
 fn debug_has_no_path() {
     let tmp = Tmp::new();
     let h = SqliteHistory::open(&tmp.db()).unwrap();
-    assert!(!format!("{h:?}").contains(tmp.0.to_str().unwrap()));
+    let shown = format!("{h:?}");
+    assert!(shown.starts_with("SqliteHistory"));
+    assert!(!shown.contains(tmp.0.to_str().unwrap()));
+}
+
+#[test]
+fn foreign_database_with_default_ids_is_incompatible_and_untouched() {
+    for sql in [
+        "CREATE TABLE t(x); INSERT INTO t VALUES (1);",
+        "CREATE TABLE entry(x); INSERT INTO entry VALUES (1);",
+    ] {
+        let tmp = Tmp::new();
+        let path = raw_file(&tmp, b"");
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        let before = fs::read(&path).unwrap();
+        let error = open_err(&path);
+        assert_eq!(error, HistoryError::Incompatible);
+        assert_no_path(error, &tmp);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn empty_existing_file_is_initialised() {
+    let tmp = Tmp::new();
+    let path = raw_file(&tmp, b"");
+    let mut h = SqliteHistory::open(&path).unwrap();
+    h.record_visit(&url("https://example.com/"), VisitTime::from_millis(1))
+        .unwrap();
+}
+
+#[test]
+fn unwritable_parent_is_unavailable() {
+    let tmp = Tmp::new();
+    let parent = tmp.0.join("ro");
+    fs::create_dir(&parent).unwrap();
+    fs::set_permissions(&parent, Permissions::from_mode(0o500)).unwrap();
+    let path = parent.join("history.sqlite");
+    let probe = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(parent.join("probe"));
+    if probe.is_ok() {
+        return; // uid 0: permissions do not apply, test is moot.
+    }
+    assert_eq!(open_err(&path), HistoryError::Unavailable);
+    assert!(!path.exists());
+    fs::set_permissions(&parent, Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn parent_that_is_a_file_is_unavailable() {
+    let tmp = Tmp::new();
+    let blocker = tmp.0.join("file");
+    fs::write(&blocker, b"x").unwrap();
+    assert_eq!(
+        open_err(&blocker.join("history.sqlite")),
+        HistoryError::Unavailable
+    );
+}
+
+#[test]
+fn read_and_erase_are_not_delivered_yet() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let query = HistoryQuery::new("a").unwrap();
+    assert_eq!(h.search(&query, 10).unwrap_err(), HistoryError::Unavailable);
+    assert_eq!(
+        h.remove(HistoryEntryId::from_raw(1)).unwrap_err(),
+        HistoryError::Unavailable
+    );
+    assert_eq!(h.clear().unwrap_err(), HistoryError::Unavailable);
 }

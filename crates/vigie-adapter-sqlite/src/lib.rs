@@ -1,6 +1,6 @@
-//! Adaptateur SQLite du port [`History`] (ADR-0008 §5). Le format SQLite ne vit qu'ici.
+//! SQLite adapter for the [`History`] port (ADR-0008 §5). The SQLite format lives only here.
 //!
-//! Aucune erreur de `rusqlite` ne sort de ce crate : son `Display` peut contenir le chemin.
+//! No `rusqlite` error leaves this crate: its `Display` can contain the path.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -10,13 +10,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params};
 use vigie_app::ports::{History, HistoryError};
 use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime};
 
-/// `application_id` de Vigie : « VIG1 » en ASCII.
-const APPLICATION_ID: i64 = 1_447_642_929; // = 0x5649_4731, à garder égal à SCHEMA
-/// Version du schéma.
+/// Vigie's `application_id`: "VIG1" in ASCII (`0x5649_4731`).
+const APPLICATION_ID: i64 = 1_447_642_929;
+/// Schema version.
 const USER_VERSION: i64 = 1;
 
 const SCHEMA: &str = "\
@@ -25,12 +25,10 @@ const SCHEMA: &str = "\
         url TEXT NOT NULL UNIQUE, \
         title TEXT, \
         last_visit INTEGER NOT NULL);\
-    CREATE INDEX entry_last_visit ON entry(last_visit);\
-    PRAGMA application_id = 1447642929;\
-    PRAGMA user_version = 1;";
+    CREATE INDEX entry_last_visit ON entry(last_visit);";
 
-/// Chemin de `history.sqlite` selon XDG Base Directory : `$XDG_DATA_HOME/vigie/` s'il est absolu
-/// (relatif ou vide : ignoré), sinon `$HOME/.local/share/vigie/` si `HOME` est absolu, sinon `None`.
+/// Path of `history.sqlite` per the XDG Base Directory spec: `$XDG_DATA_HOME/vigie/` if absolute
+/// (relative or empty: ignored), else `$HOME/.local/share/vigie/` if `HOME` is absolute, else `None`.
 #[must_use]
 pub fn data_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let base = xdg
@@ -45,7 +43,7 @@ pub fn data_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     Some(base.join("vigie").join("history.sqlite"))
 }
 
-/// Historique stocké dans un fichier SQLite.
+/// History stored in a SQLite file.
 pub struct SqliteHistory {
     conn: Connection,
 }
@@ -56,7 +54,7 @@ impl fmt::Debug for SqliteHistory {
     }
 }
 
-/// Correspondance par code SQLite seulement : le message de `rusqlite` n'est jamais gardé.
+/// Maps by SQLite code only: the `rusqlite` message is never kept.
 fn map_error(error: &rusqlite::Error) -> HistoryError {
     match error.sqlite_error_code() {
         Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt) => HistoryError::Corrupt,
@@ -68,13 +66,13 @@ fn map_error(error: &rusqlite::Error) -> HistoryError {
 }
 
 impl SqliteHistory {
-    /// Ouvre la base, la crée en `0600` (répertoire en `0700`) si le fichier est absent.
-    /// Un fichier ou répertoire existant n'est jamais modifié.
+    /// Opens the database, creating it as `0600` (directory `0700`) if the file is absent.
+    /// An existing file or directory is never modified.
     ///
     /// # Errors
     ///
-    /// [`HistoryError::Corrupt`] si le fichier n'est pas une base, [`HistoryError::Incompatible`]
-    /// si elle n'est pas celle de Vigie ou d'une autre version, sinon l'erreur du stockage.
+    /// [`HistoryError::Corrupt`] if the file is not a database, [`HistoryError::Incompatible`]
+    /// if it is not Vigie's or is another version, else the storage error.
     pub fn open(path: &Path) -> Result<Self, HistoryError> {
         if let Some(parent) = path.parent() {
             DirBuilder::new()
@@ -93,10 +91,10 @@ impl SqliteHistory {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(_) => return Err(HistoryError::Unavailable),
         }
-        // Ni CREATE ni URI : le fichier existe déjà, avec les bons droits.
+        // Neither CREATE nor URI: the file already exists, with the right mode.
         let mut conn = Connection::open_with_flags(
             path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NO_MUTEX),
         )
         .map_err(|e| map_error(&e))?;
         Self::configure(&mut conn).map_err(|e| map_error(&e))?;
@@ -110,20 +108,39 @@ impl SqliteHistory {
     }
 
     fn check_schema(conn: &mut Connection) -> Result<(), HistoryError> {
+        match Self::identity(conn)? {
+            (0, 0) => Self::init_if_empty(conn),
+            (APPLICATION_ID, USER_VERSION) => Ok(()),
+            _ => Err(HistoryError::Incompatible),
+        }
+    }
+
+    fn identity(conn: &Connection) -> Result<(i64, i64), HistoryError> {
         let read = |name: &str| {
             conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0))
                 .map_err(|e| map_error(&e))
         };
-        let found = (read("application_id")?, read("user_version")?);
-        match found {
-            (0, 0) => {
-                let tx = conn.transaction().map_err(|e| map_error(&e))?;
-                tx.execute_batch(SCHEMA).map_err(|e| map_error(&e))?;
-                tx.commit().map_err(|e| map_error(&e))
-            }
-            (APPLICATION_ID, USER_VERSION) => Ok(()),
-            _ => Err(HistoryError::Incompatible),
+        Ok((read("application_id")?, read("user_version")?))
+    }
+
+    /// Writes the schema only into a truly empty database; anything else is foreign.
+    /// Re-checked under a write lock so two first launches cannot both initialise.
+    fn init_if_empty(conn: &mut Connection) -> Result<(), HistoryError> {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| map_error(&e))?;
+        let objects: i64 = tx
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+            .map_err(|e| map_error(&e))?;
+        if objects != 0 || Self::identity(&tx)? != (0, 0) {
+            return Err(HistoryError::Incompatible);
         }
+        tx.execute_batch(SCHEMA).map_err(|e| map_error(&e))?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)
+            .map_err(|e| map_error(&e))?;
+        tx.pragma_update(None, "user_version", USER_VERSION)
+            .map_err(|e| map_error(&e))?;
+        tx.commit().map_err(|e| map_error(&e))
     }
 }
 
@@ -150,7 +167,7 @@ impl History for SqliteHistory {
             .map_err(|e| map_error(&e))
     }
 
-    // Livrés par la story suivante (lecture et effacement).
+    // Delivered by the next story (reading and erasing).
     fn search(
         &self,
         _query: &HistoryQuery,
@@ -165,5 +182,55 @@ impl History for SqliteHistory {
 
     fn clear(&mut self) -> Result<(), HistoryError> {
         Err(HistoryError::Unavailable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use rusqlite::ffi;
+
+    use super::*;
+
+    fn sqlite_failure(code: i32) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(ffi::Error::new(code), None)
+    }
+
+    #[test]
+    fn map_error_covers_every_arm() {
+        let cases = [
+            (ffi::SQLITE_NOTADB, HistoryError::Corrupt),
+            (ffi::SQLITE_CORRUPT, HistoryError::Corrupt),
+            (ffi::SQLITE_READONLY, HistoryError::ReadOnly),
+            (ffi::SQLITE_BUSY, HistoryError::Busy),
+            (ffi::SQLITE_LOCKED, HistoryError::Busy),
+            (ffi::SQLITE_FULL, HistoryError::DiskFull),
+            (ffi::SQLITE_IOERR, HistoryError::Unavailable),
+        ];
+        for (code, expected) in cases {
+            assert_eq!(map_error(&sqlite_failure(code)), expected, "code {code}");
+        }
+        assert_eq!(
+            map_error(&rusqlite::Error::QueryReturnedNoRows),
+            HistoryError::Unavailable
+        );
+    }
+
+    #[test]
+    fn open_configures_secure_delete_and_busy_timeout() {
+        let dir = std::env::temp_dir().join(format!("vigie-sqlite-unit-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        let history = SqliteHistory::open(&dir.join("history.sqlite")).unwrap();
+        let pragma = |name: &str| -> i64 {
+            history
+                .conn
+                .pragma_query_value(None, name, |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(pragma("secure_delete"), 1);
+        assert_eq!(pragma("busy_timeout"), 100);
+        drop(history);
+        drop(fs::remove_dir_all(&dir));
     }
 }
