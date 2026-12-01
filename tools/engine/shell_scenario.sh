@@ -74,8 +74,64 @@ run() {
   return "$rc"
 }
 
+# Configuration : lancée avec XDG_CONFIG_HOME=$1 (config.toml éventuel), le shell démarre (le
+# marqueur sort), ne journalise rien de « vigie-shell : » si $1 = missing, et sinon une ligne « vigie-shell : » sans le
+# secret SECRET-TOKEN. Seule la non-fatalité est vérifiée (processus vivant), pas le code de sortie.
+config_case() {
+  local cfg out err pid i rc=1 mode=$1
+  cfg=$(mktemp -d) out=$(mktemp) err=$(mktemp)
+  mkdir -p "$cfg/vigie"
+  [ "$mode" = invalid ] && printf 'search_engine = "SECRET-TOKEN\n' >"$cfg/vigie/config.toml"
+  XDG_CONFIG_HOME=$cfg "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>"$err" &
+  pid=$!
+  for i in $(seq 100); do grep -qxF VIGIE_SPIKE_READY "$out" && break; sleep 0.1; done
+  if grep -qxF VIGIE_SPIKE_READY "$out"; then
+    kill -0 "$pid" && rc=0
+    if [ "$mode" = invalid ]; then
+      grep -q '^vigie-shell : ' "$err" || rc=1
+      ! grep -q SECRET-TOKEN "$err" || rc=1
+    else
+      ! grep -q '^vigie-shell : ' "$err" || rc=1
+    fi
+  fi
+  [ "$rc" -eq 0 ] || { echo "scénario configuration ($mode) en échec" >&2; cat "$err" >&2; }
+  kill "$pid" 2>/dev/null || true
+  rm -rf "$cfg" "$out" "$err"
+  return "$rc"
+}
+
+# Saisie « 127.0.0.1:PORT/b » + Entrée dans la barre : le schéma par défaut est https (décision 3
+# de #116) et le serveur local ne parle pas TLS ; on vérifie donc la tentative, pas la page : un
+# écouteur TCP brut reçoit un ClientHello TLS (premier octet 0x16) pour une connexion « https ».
+typed_case() {
+  local port out hello pid lis i rc=1
+  out=$(mktemp) hello=$(mktemp)
+  port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  python3 -I -c '
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1); s.settimeout(20)
+c, _ = s.accept(); c.settimeout(5)
+open(sys.argv[2], "wb").write(c.recv(1))' "$port" "$hello" &
+  lis=$!
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
+  pid=$!
+  for i in $(seq 100); do grep -qxF VIGIE_SPIKE_READY "$out" && break; sleep 0.1; done
+  sleep 1
+  python3 -I "$here/xtest_input.py" click 150 24
+  sleep 0.5
+  python3 -I "$here/xtest_input.py" type "127.0.0.1:$port/b"
+  python3 -I "$here/xtest_input.py" enter
+  wait "$lis" 2>/dev/null || true
+  [ "$(od -An -tx1 "$hello" | tr -d ' \n')" = 16 ] && rc=0
+  [ "$rc" -eq 0 ] || echo "scénario saisie d'adresse : pas de ClientHello https reçu" >&2
+  kill "$pid" "$lis" 2>/dev/null || true
+  rm -f "$out" "$hello"
+  return "$rc"
+}
+
 if [ "${1:-}" = --inner ]; then
-  run
+  run && config_case missing && config_case invalid && typed_case
 else
   cargo build -p vigie-shell --locked
   xvfb-run -a "$0" --inner

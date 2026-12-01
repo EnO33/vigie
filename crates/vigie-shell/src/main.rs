@@ -13,10 +13,11 @@ use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tao::window::{Window, WindowBuilder};
+use vigie_adapter_config::TomlSettings;
 use vigie_adapter_wry::{ChromeError, EnvironmentError, WryChrome, WryPageEngine, X11Environment};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::layout::layout;
-use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError};
+use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
 
 use crate::args::{ArgsError, parse_args};
 use crate::events::{ShellEvent, Shown, apply};
@@ -103,7 +104,14 @@ fn start() -> Result<Shell, ShellError> {
     // Avant `EventLoop::new()` : tao panique sans display.
     let env = X11Environment::check()?;
     let event_loop = EventLoopBuilder::<ShellEvent>::with_user_event().build();
-    let mut browser = Browser::new();
+    // Lue une seule fois, avant la fenêtre ; une configuration invalide n'est pas fatale.
+    let search = TomlSettings::from_env()
+        .search_engine()
+        .unwrap_or_else(|e| {
+            report(&e);
+            None
+        });
+    let mut browser = Browser::new().with_search_engine(search);
     let window = Rc::new(
         WindowBuilder::new()
             .with_title(browser.window_title())
@@ -167,7 +175,7 @@ fn main() -> ExitCode {
     let mut shown = Shown::default();
     // Le premier rendu est déjà parti : on l'enregistre sans le rejouer.
     shown
-        .refresh(&browser, |_| Ok::<(), ChromeError>(()), |_| {})
+        .refresh(&browser, |_, _| Ok::<(), ChromeError>(()), |_| {})
         .ok();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
@@ -183,7 +191,7 @@ fn main() -> ExitCode {
             }
             if let Err(error) = shown.refresh(
                 &browser,
-                |rows| chrome.render(rows, &browser.address_bar()),
+                |rows, bar| chrome.render(rows, bar),
                 |title| window.set_title(title),
             ) {
                 report(&error);

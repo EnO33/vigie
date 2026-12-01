@@ -12,6 +12,7 @@ tao.workspace = true
 vigie-domain = { path = "../vigie-domain", version = "0.1.0" }
 vigie-app = { path = "../vigie-app", version = "0.1.0" }
 vigie-adapter-wry = { path = "../vigie-adapter-wry", version = "0.1.0" }
+vigie-adapter-config = { version = "0.1.0", path = "../vigie-adapter-config" }
 
 [lints]
 workspace = true
