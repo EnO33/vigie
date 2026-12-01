@@ -4,9 +4,14 @@
 
 use serde::{Deserialize, Serialize};
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
+use vigie_app::browse::HistoryStatus;
+use vigie_app::history_view::HistoryView;
+use vigie_app::ports::HistoryError;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
-use vigie_domain::{AddressInput, AddressInputError, TabId};
+use vigie_domain::{
+    AddressInput, AddressInputError, HistoryEntryId, HistoryQuery, HistoryQueryError, TabId,
+};
 
 /// Taille maximale, en octets, d'un message de l'interface : une saisie de
 /// [`AddressInput::MAX_LEN`] octets, tous échappés en `\u00XX`, tient dans la borne.
@@ -30,6 +35,9 @@ pub enum UiMessageError {
     /// Saisie de la barre d'URL plus longue que [`AddressInput::MAX_LEN`].
     #[error("saisie trop longue")]
     InputTooLong,
+    /// Requête d'historique plus longue que [`HistoryQuery::MAX_LEN`].
+    #[error("requête trop longue")]
+    QueryTooLong,
     /// Échec de sérialisation du rendu.
     #[error("échec d'encodage du rendu")]
     Encode,
@@ -51,6 +59,17 @@ enum WireCommand {
     Go {
         text: String,
     },
+    HistorySearch {
+        query: String,
+    },
+    HistoryOpen {
+        entry: u64,
+    },
+    HistoryRemove {
+        entry: u64,
+    },
+    HistoryClear {},
+    HistoryClose {},
     #[serde(other)]
     Unknown,
 }
@@ -99,6 +118,7 @@ struct WireRow<'a> {
 ///
 /// [`UiMessageError::TooLong`] avant toute analyse si `raw` dépasse [`MAX_MESSAGE_LEN`] ;
 /// [`UiMessageError::InputTooLong`] pour une saisie `go` au-delà de [`AddressInput::MAX_LEN`] ;
+/// [`UiMessageError::QueryTooLong`] pour une requête `history_search` au-delà de [`HistoryQuery::MAX_LEN`] ;
 /// [`UiMessageError::Unknown`] pour une commande inconnue ;
 /// [`UiMessageError::Malformed`] pour tout le reste.
 pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
@@ -115,6 +135,18 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
             Ok(input) => Ok(UiCommand::Go(input)),
             Err(AddressInputError::TooLong { .. }) => Err(UiMessageError::InputTooLong),
         },
+        WireCommand::HistorySearch { query } => match HistoryQuery::new(&query) {
+            Ok(query) => Ok(UiCommand::HistorySearch(query)),
+            Err(HistoryQueryError::TooLong { .. }) => Err(UiMessageError::QueryTooLong),
+        },
+        WireCommand::HistoryOpen { entry } => {
+            Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(entry)))
+        }
+        WireCommand::HistoryRemove { entry } => {
+            Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(entry)))
+        }
+        WireCommand::HistoryClear {} => Ok(UiCommand::HistoryClear),
+        WireCommand::HistoryClose {} => Ok(UiCommand::HistoryClose),
         WireCommand::Unknown => Err(UiMessageError::Unknown),
     }
 }
@@ -143,16 +175,119 @@ pub fn encode_render(rows: &[TabRow], bar: &AddressBar) -> Result<String, UiMess
     Ok(format!("vigie.render({json});"))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireHistoryStatus {
+    Enabled,
+    Disabled,
+    Unavailable,
+}
+
+/// Why the history is unavailable. Closed codes, never the French `Display` text.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireReason {
+    Unavailable,
+    Corrupt,
+    Incompatible,
+    ReadOnly,
+    Busy,
+    DiskFull,
+    NotFound,
+}
+
+impl From<HistoryError> for WireReason {
+    fn from(error: HistoryError) -> Self {
+        match error {
+            HistoryError::Unavailable => Self::Unavailable,
+            HistoryError::Corrupt => Self::Corrupt,
+            HistoryError::Incompatible => Self::Incompatible,
+            HistoryError::ReadOnly => Self::ReadOnly,
+            HistoryError::Busy => Self::Busy,
+            HistoryError::DiskFull => Self::DiskFull,
+            HistoryError::NotFound => Self::NotFound,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireHistory<'a> {
+    open: bool,
+    status: Option<WireHistoryStatus>,
+    reason: Option<WireReason>,
+    rows: Vec<WireHistoryRow<'a>>,
+}
+
+#[derive(Serialize)]
+struct WireHistoryRow<'a> {
+    id: u64,
+    url: &'a str,
+    label: &'a str,
+}
+
+/// `serde_json` leaves U+2028/U+2029 raw; they only occur inside JSON strings, so replacing them
+/// with their escapes keeps the JSON valid and the script free of line terminators.
+fn escape_line_separators(json: &str) -> String {
+    json.replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// Produces the JavaScript call `vigie.renderHistory(<json>);`; the JSON comes from `serde_json`.
+/// `None` is a closed panel.
+///
+/// # Errors
+///
+/// [`UiMessageError::Encode`] if serialisation fails.
+pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageError> {
+    let wire = match view {
+        None => WireHistory {
+            open: false,
+            status: None,
+            reason: None,
+            rows: Vec::new(),
+        },
+        Some(view) => {
+            let (status, reason) = match view.status {
+                HistoryStatus::Enabled => (WireHistoryStatus::Enabled, None),
+                HistoryStatus::Disabled => (WireHistoryStatus::Disabled, None),
+                HistoryStatus::Unavailable(e) => {
+                    (WireHistoryStatus::Unavailable, Some(WireReason::from(e)))
+                }
+            };
+            WireHistory {
+                open: true,
+                status: Some(status),
+                reason,
+                rows: view
+                    .rows
+                    .iter()
+                    .map(|row| WireHistoryRow {
+                        id: row.id.get(),
+                        url: row.url.as_str(),
+                        label: row.label.as_str(),
+                    })
+                    .collect(),
+            }
+        }
+    };
+    let json = serde_json::to_string(&wire).map_err(|_| UiMessageError::Encode)?;
+    let json = escape_line_separators(&json);
+    Ok(format!("vigie.renderHistory({json});"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use vigie_app::address_bar::AddressNotice;
     use vigie_app::browse::Browser;
+    use vigie_app::history_view::HistoryRow;
     use vigie_app::ports::{
         HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
     };
     use vigie_app::tab_bar::TabLabel;
-    use vigie_domain::{AddressInput, PageTitle, TabStrip, WebUrl};
+    use vigie_domain::{
+        AddressInput, HistoryEntry, HistoryUrl, PageTitle, TabStrip, VisitTime, WebUrl,
+    };
 
     fn id(n: u64) -> TabId {
         TabId::from_raw(n)
@@ -457,5 +592,251 @@ mod tests {
     fn serde_json_does_not_escape_line_separators() {
         let json = serde_json::to_string("a\u{2028}b\u{2029}c").unwrap();
         assert_eq!(json, "\"a\u{2028}b\u{2029}c\"");
+    }
+
+    fn q(text: &str) -> String {
+        format!(
+            r#"{{"cmd":"history_search","query":{}}}"#,
+            serde_json::to_string(text).unwrap()
+        )
+    }
+
+    #[test]
+    fn history_commands_decode() {
+        let entry = |n| HistoryEntryId::from_raw(n);
+        let cases = [
+            (
+                r#"{"cmd":"history_search","query":"rust"}"#,
+                UiCommand::HistorySearch(HistoryQuery::new("rust").unwrap()),
+            ),
+            (
+                r#"{"cmd":"history_search","query":""}"#,
+                UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
+            ),
+            (
+                r#"{"cmd":"history_open","entry":3}"#,
+                UiCommand::HistoryOpen(entry(3)),
+            ),
+            (
+                r#"{"cmd":"history_remove","entry":4}"#,
+                UiCommand::HistoryRemove(entry(4)),
+            ),
+            (
+                r#"{"cmd":"history_open","entry":18446744073709551615}"#,
+                UiCommand::HistoryOpen(entry(u64::MAX)),
+            ),
+            (r#"{"cmd":"history_clear"}"#, UiCommand::HistoryClear),
+            (r#"{"cmd":"history_close"}"#, UiCommand::HistoryClose),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(decode(raw), Ok(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn history_malformed() {
+        for raw in [
+            r#"{"cmd":"history_open"}"#,
+            r#"{"cmd":"history_open","entry":-1}"#,
+            r#"{"cmd":"history_open","entry":"3"}"#,
+            r#"{"cmd":"history_open","entry":1e3}"#,
+            r#"{"cmd":"history_open","entry":1.5}"#,
+            r#"{"cmd":"history_open","entry":3,"x":1}"#,
+            r#"{"cmd":"history_remove","entry":null}"#,
+            r#"{"cmd":"history_remove"}"#,
+            r#"{"cmd":"history_search"}"#,
+            r#"{"cmd":"history_search","query":null}"#,
+            r#"{"cmd":"history_search","query":3}"#,
+            r#"{"cmd":"history_search","query":"a","x":1}"#,
+            r#"{"cmd":"history_clear","confirm":true}"#,
+            r#"{"cmd":"history_close","x":1}"#,
+        ] {
+            assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
+        }
+    }
+
+    #[test]
+    fn query_length_limit() {
+        assert!(matches!(
+            decode(&q(&"a".repeat(512))),
+            Ok(UiCommand::HistorySearch(_))
+        ));
+        assert_eq!(
+            decode(&q(&"a".repeat(513))),
+            Err(UiMessageError::QueryTooLong)
+        );
+    }
+
+    #[test]
+    fn query_errors_never_echo_input() {
+        let err = decode(&q(&format!("SECRET{}", "a".repeat(600)))).unwrap_err();
+        assert!(!err.to_string().contains("SECRET"));
+        assert!(!format!("{err:?}").contains("SECRET"));
+    }
+
+    #[derive(Deserialize, PartialEq, Debug)]
+    struct OwnedHistory {
+        open: bool,
+        status: Option<String>,
+        reason: Option<String>,
+        rows: Vec<OwnedHistoryRow>,
+    }
+
+    #[derive(Deserialize, PartialEq, Debug)]
+    struct OwnedHistoryRow {
+        id: u64,
+        url: String,
+        label: String,
+    }
+
+    fn history_back(view: Option<&HistoryView>) -> (String, OwnedHistory) {
+        let out = encode_history(view).unwrap();
+        let json = out
+            .strip_prefix("vigie.renderHistory(")
+            .and_then(|s| s.strip_suffix(");"))
+            .unwrap()
+            .to_owned();
+        let value = serde_json::from_str(&json).unwrap();
+        (json, value)
+    }
+
+    fn entry(n: u64, url: &str, title: Option<&str>) -> HistoryEntry {
+        HistoryEntry {
+            id: HistoryEntryId::from_raw(n),
+            url: HistoryUrl::from_web_url(&WebUrl::parse(url).unwrap()).unwrap(),
+            title: title.map(|t| PageTitle::parse(t).unwrap()),
+            last_visit: VisitTime::from_millis(1),
+        }
+    }
+
+    fn view(status: HistoryStatus, entries: &[HistoryEntry]) -> HistoryView {
+        HistoryView {
+            status,
+            rows: entries.iter().map(HistoryRow::from).collect(),
+        }
+    }
+
+    #[test]
+    fn closed_panel_encodes_empty() {
+        assert_eq!(
+            encode_history(None).as_deref(),
+            Ok(r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[]});"#)
+        );
+    }
+
+    #[test]
+    fn status_and_reason_codes_are_closed() {
+        use HistoryError::*;
+        let cases = [
+            (HistoryStatus::Enabled, "enabled", None),
+            (HistoryStatus::Disabled, "disabled", None),
+            (
+                HistoryStatus::Unavailable(Unavailable),
+                "unavailable",
+                Some("unavailable"),
+            ),
+            (
+                HistoryStatus::Unavailable(Corrupt),
+                "unavailable",
+                Some("corrupt"),
+            ),
+            (
+                HistoryStatus::Unavailable(Incompatible),
+                "unavailable",
+                Some("incompatible"),
+            ),
+            (
+                HistoryStatus::Unavailable(ReadOnly),
+                "unavailable",
+                Some("read_only"),
+            ),
+            (
+                HistoryStatus::Unavailable(Busy),
+                "unavailable",
+                Some("busy"),
+            ),
+            (
+                HistoryStatus::Unavailable(DiskFull),
+                "unavailable",
+                Some("disk_full"),
+            ),
+            (
+                HistoryStatus::Unavailable(NotFound),
+                "unavailable",
+                Some("not_found"),
+            ),
+        ];
+        for (status, code, reason) in cases {
+            let (_, v) = history_back(Some(&view(status, &[])));
+            assert!(v.open);
+            assert_eq!(v.status.as_deref(), Some(code));
+            assert_eq!(v.reason.as_deref(), reason);
+        }
+    }
+
+    #[test]
+    fn history_rows_map_fields() {
+        let v = view(
+            HistoryStatus::Enabled,
+            &[
+                entry(7, "https://a.test/x", Some("Hello")),
+                entry(8, "https://b.test/", None),
+            ],
+        );
+        let (_, back) = history_back(Some(&v));
+        let row = |id, url: &str, label: &str| OwnedHistoryRow {
+            id,
+            url: url.to_owned(),
+            label: label.to_owned(),
+        };
+        assert_eq!(
+            back.rows,
+            [
+                row(7, "https://a.test/x", "Hello"),
+                row(8, "https://b.test/", "b.test")
+            ]
+        );
+    }
+
+    #[test]
+    fn hostile_history_label_round_trips() {
+        let label = "</script><img src=x onerror=alert(1)>\"\\";
+        let v = view(
+            HistoryStatus::Enabled,
+            &[entry(1, "https://a.test/", Some(label))],
+        );
+        let (json, back) = history_back(Some(&v));
+        assert_eq!(back.rows.first().map(|r| r.label.as_str()), Some(label));
+        assert!(json.contains(r#"\"\\"#));
+    }
+
+    #[test]
+    fn line_separators_are_escaped() {
+        let raw = serde_json::to_string("a\u{2028}b\u{2029}").unwrap();
+        let escaped = escape_line_separators(&raw);
+        assert_eq!(escaped, r#""a\u2028b\u2029""#);
+        assert_eq!(
+            serde_json::from_str::<String>(&escaped).unwrap(),
+            "a\u{2028}b\u{2029}"
+        );
+    }
+
+    #[test]
+    fn full_panel_fits_and_is_recorded() {
+        let url = format!("https://a.test/{}", "a".repeat(1_000));
+        let title = "é".repeat(PageTitle::MAX_CHARS);
+        let entries: Vec<_> = (0..200).map(|n| entry(n, &url, Some(&title))).collect();
+        let out = encode_history(Some(&view(HistoryStatus::Enabled, &entries))).unwrap();
+        // Recorded size: 200 rows of ~1 KiB address and a title of the maximum length.
+        assert!(out.len() > 200 * 1_000, "{}", out.len());
+        assert!(out.len() < 1 << 20, "{}", out.len());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn decode_never_panics(raw in proptest::collection::vec(proptest::prelude::any::<char>(), 0..2048)) {
+            let raw: String = raw.into_iter().collect();
+            drop(decode(&raw));
+        }
     }
 }

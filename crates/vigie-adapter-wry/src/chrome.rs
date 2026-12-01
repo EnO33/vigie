@@ -6,9 +6,11 @@
 //! journalisé.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use vigie_app::address_bar::AddressBar;
+use vigie_app::history_view::HistoryView;
 use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
@@ -18,7 +20,7 @@ use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewExtU
 
 use crate::engine::{ViewConfig, bounds};
 use crate::environment::X11Environment;
-use crate::ui_protocol::{UiMessageError, decode, encode_render};
+use crate::ui_protocol::{UiMessageError, decode, encode_history, encode_render};
 
 type Sink = Rc<dyn Fn(Result<UiCommand, UiMessageError>)>;
 
@@ -58,27 +60,35 @@ impl InitialLoadOnly {
 /// Dernier rendu demandé avant la fin du chargement : wry jette les callbacks des scripts mis
 /// en file et les rejoue dès `Committed`, avant que le script de la page ait défini
 /// `window.vigie`. On garde donc le dernier script et on l'envoie à `Finished`.
+/// Which script a pending slot holds: the last one of each kind is kept, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Slot {
+    Render,
+    History,
+}
+
 #[derive(Debug, Default)]
 struct Loading {
     loaded: Cell<bool>,
-    pending: RefCell<Option<String>>,
+    pending: RefCell<BTreeMap<Slot, String>>,
 }
 
 impl Loading {
     /// `Some(script)` si la page est chargée et que `script` peut partir ; sinon le garde.
-    fn submit(&self, script: String) -> Option<String> {
+    fn submit(&self, slot: Slot, script: String) -> Option<String> {
         if self.loaded.get() {
             Some(script)
         } else {
-            *self.pending.borrow_mut() = Some(script);
+            self.pending.borrow_mut().insert(slot, script);
             None
         }
     }
 
-    /// Marque la page chargée ; renvoie le script gardé, s'il y en a un.
+    /// Marque la page chargée ; renvoie les scripts gardés (chacun finit par `;`), s'il y en a.
     fn finish(&self) -> Option<String> {
         self.loaded.set(true);
-        self.pending.borrow_mut().take()
+        let pending = std::mem::take(&mut *self.pending.borrow_mut());
+        (!pending.is_empty()).then(|| pending.into_values().collect())
     }
 }
 
@@ -161,7 +171,23 @@ impl<W: HasWindowHandle> WryChrome<W> {
     ///
     /// [`ChromeError::Encode`] ou [`ChromeError::Script`].
     pub fn render(&self, rows: &[TabRow], bar: &AddressBar) -> Result<(), ChromeError> {
-        match self.loading.submit(encode_render(rows, bar)?) {
+        match self.loading.submit(Slot::Render, encode_render(rows, bar)?) {
+            Some(script) => self
+                .view()?
+                .evaluate_script(&script)
+                .map_err(|e| script_error(&e)),
+            None => Ok(()),
+        }
+    }
+
+    /// Shows the history panel, or closes it with `None`. Before the page has loaded, the last
+    /// panel is kept and sent then, after the last render.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Encode`] or [`ChromeError::Script`].
+    pub fn render_history(&self, view: Option<&HistoryView>) -> Result<(), ChromeError> {
+        match self.loading.submit(Slot::History, encode_history(view)?) {
             Some(script) => self
                 .view()?
                 .evaluate_script(&script)
@@ -283,11 +309,20 @@ mod tests {
     #[test]
     fn render_before_load_is_kept_until_finished() {
         let l = Loading::default();
-        assert_eq!(l.submit("a".into()), None);
-        assert_eq!(l.submit("b".into()), None);
-        assert_eq!(l.finish(), Some("b".to_owned()));
+        assert_eq!(l.submit(Slot::Render, "a;".into()), None);
+        assert_eq!(l.submit(Slot::Render, "b;".into()), None);
+        assert_eq!(l.finish(), Some("b;".to_owned()));
         assert_eq!(l.finish(), None);
-        assert_eq!(l.submit("c".into()), Some("c".to_owned()));
+        assert_eq!(l.submit(Slot::Render, "c;".into()), Some("c;".to_owned()));
+    }
+
+    #[test]
+    fn history_does_not_replace_render_before_load() {
+        let l = Loading::default();
+        assert_eq!(l.submit(Slot::History, "h1;".into()), None);
+        assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        assert_eq!(l.submit(Slot::History, "h2;".into()), None);
+        assert_eq!(l.finish(), Some("r;h2;".to_owned()));
     }
 
     #[test]
