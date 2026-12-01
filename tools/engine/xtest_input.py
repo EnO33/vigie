@@ -1,7 +1,7 @@
 """Clics et frappes XTest vers l'affichage courant (libX11/libXtst via ctypes), pour les sondes de focus.
 
   xtest_input.py click X Y            déplace le pointeur à (X, Y) de la racine et clique (bouton 1)
-  xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 .] : Maj n'est jamais appuyée), une touche toutes les 20 ms
+  xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ./:] ; Maj n'est appuyée que pour « : »), une touche toutes les 20 ms
   xtest_input.py enter                appuie sur Entrée
   xtest_input.py type-for SECONDES    tape « a » toutes les 100 ms pendant SECONDES, sans jamais appuyer sur Entrée
 """
@@ -43,8 +43,15 @@ def press_keysym(keysym, name):
 
 
 def press(char):
-    if not (char.isascii() and (char.islower() or char.isdigit() or char in " .")):
-        sys.exit(f"caractère non géré {char!r} : seulement [a-z0-9 .] (pas de Maj)")
+    if not (char.isascii() and (char.islower() or char.isdigit() or char in " ./:")):
+        sys.exit(f"caractère non géré {char!r} : seulement [a-z0-9 ./:]")
+    if char == ":":
+        shift = x11.XKeysymToKeycode(display, 0xFFE1)  # Shift_L
+        xtst.XTestFakeKeyEvent(display, shift, 1, 0)
+        press_keysym(ord(";"), ";")
+        xtst.XTestFakeKeyEvent(display, shift, 0, 0)
+        x11.XFlush(display)
+        return
     press_keysym(ord(char), char)  # keysym ASCII latin-1 = code du caractère
 
 

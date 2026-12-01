@@ -1,6 +1,7 @@
 //! Événements de la boucle et projection affichée : logique pure, testable sans display.
 
 use vigie_adapter_wry::UiMessageError;
+use vigie_app::address_bar::AddressBar;
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::ports::{PageEngine, PageEvent};
 use vigie_app::tab_bar::TabRow;
@@ -38,15 +39,18 @@ pub(crate) fn apply(
 ) -> Result<(), EventError> {
     match event {
         ShellEvent::Page(event) => browser.on_page_event(engine, event)?,
+        // Saisie refusée : une notice dans la barre, pas une erreur (ADR-0007 §4).
+        ShellEvent::Ui(Err(UiMessageError::InputTooLong)) => browser.input_too_long(),
         ShellEvent::Ui(command) => browser.handle(engine, command?)?,
     }
     Ok(())
 }
 
-/// Dernière barre et dernier titre effectivement affichés.
+/// Derniers onglets, dernière barre d'URL et dernier titre effectivement affichés.
 #[derive(Debug, Default)]
 pub(crate) struct Shown {
     rows: Option<Vec<TabRow>>,
+    bar: Option<AddressBar>,
     title: Option<String>,
 }
 
@@ -60,7 +64,7 @@ impl Shown {
     pub(crate) fn refresh<E>(
         &mut self,
         browser: &Browser,
-        render: impl FnOnce(&[TabRow]) -> Result<(), E>,
+        render: impl FnOnce(&[TabRow], &AddressBar) -> Result<(), E>,
         set_title: impl FnOnce(&str),
     ) -> Result<(), E> {
         let title = browser.window_title();
@@ -68,10 +72,11 @@ impl Shown {
             set_title(&title);
             self.title = Some(title);
         }
-        let rows = browser.tab_bar();
-        if self.rows.as_ref() != Some(&rows) {
-            render(&rows)?;
+        let (rows, bar) = (browser.tab_bar(), browser.address_bar());
+        if self.rows.as_ref() != Some(&rows) || self.bar.as_ref() != Some(&bar) {
+            render(&rows, &bar)?;
             self.rows = Some(rows);
+            self.bar = Some(bar);
         }
         Ok(())
     }
@@ -180,7 +185,7 @@ mod tests {
             shown
                 .refresh(
                     current,
-                    |_| {
+                    |_, _| {
                         renders.set(renders.get() + 1);
                         Ok::<(), ()>(())
                     },
@@ -199,12 +204,12 @@ mod tests {
     #[test]
     fn failed_render_is_retried() {
         let (browser, mut shown) = (Browser::new(), Shown::default());
-        assert!(shown.refresh(&browser, |_| Err(()), |_| {}).is_err());
+        assert!(shown.refresh(&browser, |_, _| Err(()), |_| {}).is_err());
         let ok = Cell::new(false);
         shown
             .refresh(
                 &browser,
-                |_| {
+                |_, _| {
                     ok.set(true);
                     Ok::<(), ()>(())
                 },
@@ -212,5 +217,100 @@ mod tests {
             )
             .unwrap();
         assert!(ok.get());
+    }
+
+    #[test]
+    fn url_change_without_label_change_renders_again() {
+        let (mut browser, mut engine, mut shown) = (Browser::new(), Fake, Shown::default());
+        let tab = browser.open_blank(&mut engine).unwrap();
+        let renders = Cell::new(0);
+        let mut refresh = |b: &Browser| {
+            shown
+                .refresh(
+                    b,
+                    |_, _| {
+                        renders.set(renders.get() + 1);
+                        Ok::<(), ()>(())
+                    },
+                    |_| {},
+                )
+                .unwrap();
+        };
+        refresh(&browser);
+        refresh(&browser);
+        assert_eq!(renders.get(), 1);
+        let url = WebUrl::parse("https://example.org/a").unwrap();
+        let kind = vigie_app::ports::PageEventKind::UrlChanged(url);
+        let event = PageEvent { tab, kind };
+        apply(&mut browser, &mut engine, ShellEvent::Page(event)).unwrap();
+        refresh(&browser);
+        assert_eq!(renders.get(), 2);
+    }
+
+    #[test]
+    fn input_too_long_sets_a_notice_without_error_or_engine_call() {
+        let (mut browser, mut engine, mut shown) = (Browser::new(), Fake, Shown::default());
+        let renders = Cell::new(0);
+        let mut refresh = |b: &Browser| {
+            shown
+                .refresh(
+                    b,
+                    |_, _| {
+                        renders.set(renders.get() + 1);
+                        Ok::<(), ()>(())
+                    },
+                    |_| {},
+                )
+                .unwrap();
+        };
+        refresh(&browser);
+        let event = ShellEvent::Ui(Err(UiMessageError::InputTooLong));
+        apply(&mut browser, &mut engine, event).unwrap();
+        assert_eq!(browser.tab_bar().len(), 0);
+        assert!(browser.address_bar().notice.is_some());
+        refresh(&browser);
+        assert_eq!(renders.get(), 2);
+    }
+
+    #[test]
+    fn go_loads_through_the_engine() {
+        use vigie_domain::AddressInput;
+        #[derive(Default)]
+        struct Loads(Vec<String>);
+        impl PageEngine for Loads {
+            fn create_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+                Ok(())
+            }
+            fn load(&mut self, _: TabId, url: &WebUrl) -> Result<(), PageEngineError> {
+                self.0.push(url.as_str().to_owned());
+                Ok(())
+            }
+            fn history(&mut self, _: TabId, _: HistoryStep) -> Result<(), PageEngineError> {
+                Ok(())
+            }
+            fn reload(&mut self, _: TabId) -> Result<(), PageEngineError> {
+                Ok(())
+            }
+            fn close_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+                Ok(())
+            }
+            fn show_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+                Ok(())
+            }
+            fn hide_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+                Ok(())
+            }
+            fn set_page_area(
+                &mut self,
+                _: vigie_app::ports::PageArea,
+            ) -> Result<(), PageEngineError> {
+                Ok(())
+            }
+        }
+        let (mut browser, mut engine) = (Browser::new(), Loads::default());
+        let input = AddressInput::new("example.org/x").unwrap();
+        let event = ShellEvent::Ui(Ok(UiCommand::Go(input)));
+        apply(&mut browser, &mut engine, event).unwrap();
+        assert_eq!(engine.0, ["https://example.org/x"]);
     }
 }
