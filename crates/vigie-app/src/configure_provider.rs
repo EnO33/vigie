@@ -35,6 +35,33 @@ pub fn configure_provider<S: SecretStore>(
     Ok(())
 }
 
+/// Possible failures of [`remove_provider_key`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RemoveKeyError {
+    /// The (local) provider uses no key.
+    #[error("{0:?} does not use an API key")]
+    KeyNotRequired(ProviderKind),
+    /// The secret vault failed.
+    #[error(transparent)]
+    Store(#[from] SecretStoreError),
+}
+
+/// Removes a provider's key from the vault. Idempotent: no key is `Ok(())`.
+///
+/// # Errors
+///
+/// See [`RemoveKeyError`].
+pub fn remove_provider_key<S: SecretStore>(
+    store: &mut S,
+    provider: ProviderKind,
+) -> Result<(), RemoveKeyError> {
+    if !provider.requires_api_key() {
+        return Err(RemoveKeyError::KeyNotRequired(provider));
+    }
+    store.delete(provider)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +118,39 @@ mod tests {
             ))
         );
         assert_eq!(store.load(ProviderKind::Mistral).unwrap(), None);
+    }
+
+    #[test]
+    fn set_replace_remove_cycle() {
+        let mut store = FakeSecretStore::default();
+        let p = ProviderKind::Anthropic;
+        configure_provider(&mut store, p, "sk-1").unwrap();
+        configure_provider(&mut store, p, "sk-2").unwrap();
+        assert_eq!(store.load(p).unwrap().unwrap().expose(), "sk-2");
+        remove_provider_key(&mut store, p).unwrap();
+        assert_eq!(store.load(p).unwrap(), None);
+    }
+
+    #[test]
+    fn remove_is_idempotent_and_refuses_local() {
+        let mut store = FakeSecretStore::default();
+        assert_eq!(
+            remove_provider_key(&mut store, ProviderKind::Mistral),
+            Ok(())
+        );
+        assert_eq!(
+            remove_provider_key(&mut store, ProviderKind::Ollama),
+            Err(RemoveKeyError::KeyNotRequired(ProviderKind::Ollama))
+        );
+    }
+
+    #[test]
+    fn remove_propagates_store_failure() {
+        let mut store = FakeSecretStore::default();
+        store.fail_next(SecretStoreError::Failed);
+        assert_eq!(
+            remove_provider_key(&mut store, ProviderKind::OpenAi),
+            Err(RemoveKeyError::Store(SecretStoreError::Failed))
+        );
     }
 }

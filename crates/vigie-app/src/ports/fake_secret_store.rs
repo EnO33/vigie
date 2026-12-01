@@ -10,12 +10,18 @@ use crate::ai::{ApiKey, ProviderKind};
 pub(crate) struct FakeSecretStore {
     keys: HashMap<ProviderKind, ApiKey>,
     failure: Cell<Option<SecretStoreError>>,
+    loads: Cell<usize>,
 }
 
 impl FakeSecretStore {
     /// The next call, whichever it is, fails with `error` and changes nothing.
     pub(crate) fn fail_next(&self, error: SecretStoreError) {
         self.failure.set(Some(error));
+    }
+
+    /// How many times `load` was called.
+    pub(crate) fn loads(&self) -> usize {
+        self.loads.get()
     }
 
     fn enter(&self) -> Result<(), SecretStoreError> {
@@ -31,6 +37,7 @@ impl SecretStore for FakeSecretStore {
     }
 
     fn load(&self, provider: ProviderKind) -> Result<Option<ApiKey>, SecretStoreError> {
+        self.loads.set(self.loads.get().saturating_add(1));
         self.enter()?;
         Ok(self.keys.get(&provider).cloned())
     }
