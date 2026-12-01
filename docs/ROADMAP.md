@@ -1,30 +1,30 @@
 # Roadmap
 
-> Tenue par l'agent `product-owner`. Chaque ligne devient un epic GitHub (`type:epic`).
-> L'ordre est la priorité. Dérivée de `VISION.md`.
+> Maintained by the `product-owner` agent. Each line becomes a GitHub epic (`type:epic`).
+> The order is the priority. Derived from `VISION.md`.
 
-## M1 — Coquille
+## M1 — Shell
 
-1. **Spike moteur et toolkit UI** ([#11](https://github.com/EnO33/vigie/issues/11)) : comparer WebView2/wry, CEF (crate `cef`) et le toolkit de
-   l'interface (webview chrome vs UI native). Livrable : ADR-0004 avec prototype jetable mesuré
-   (démarrage, mémoire, multi-webview, contrôle de la télémétrie du moteur).
-2. **Port `PageEngine` + adaptateur retenu** ([#40](https://github.com/EnO33/vigie/issues/40)) : ouvrir une page, naviguer, événements titre/URL.
-3. **Modèle d'onglets → UI** ([#84](https://github.com/EnO33/vigie/issues/84)) : barre d'onglets verticale branchée sur `vigie-domain::tab`.
-4. **Barre d'URL** ([#116](https://github.com/EnO33/vigie/issues/116)) : saisie → `WebUrl` ou recherche (moteur de recherche configurable).
-5. **Historique local** ([#155](https://github.com/EnO33/vigie/issues/155)) : adaptateur SQLite, aucune donnée hors machine.
+1. **Engine and UI toolkit spike** ([#11](https://github.com/EnO33/vigie/issues/11)): compare WebView2/wry, CEF (crate `cef`) and the interface
+   toolkit (chrome webview vs native UI). Deliverable: ADR-0004 with a measured throwaway prototype
+   (startup, memory, multi-webview, control of the engine's telemetry).
+2. **`PageEngine` port + chosen adapter** ([#40](https://github.com/EnO33/vigie/issues/40)): open a page, navigate, title/URL events.
+3. **Tab model → UI** ([#84](https://github.com/EnO33/vigie/issues/84)): vertical tab bar wired to `vigie-domain::tab`.
+4. **URL bar** ([#116](https://github.com/EnO33/vigie/issues/116)): input → `WebUrl` or search (configurable search engine).
+5. **Local history** ([#155](https://github.com/EnO33/vigie/issues/155)): SQLite adapter, no data leaves the machine.
 
-## M2 — IA BYOK
+## M2 — BYOK AI
 
-6. **Trousseau** : adaptateur `SecretStore` sur le trousseau OS.
-7. **Port `LlmProvider`** + adaptateurs Anthropic, OpenAI, Mistral, Ollama (streaming).
-8. **Panneau IA** : conversation, choix du fournisseur, gestion des erreurs (clé invalide, quota).
+6. **Keychain**: `SecretStore` adapter on the OS keychain.
+7. **`LlmProvider` port** + Anthropic, OpenAI, Mistral, Ollama adapters (streaming).
+8. **AI panel**: conversation, provider choice, error handling (invalid key, quota).
 
-## M3 — Contexte
+## M3 — Context
 
-9. **Extraction de contenu** de l'onglet actif (texte lisible) traitée comme donnée non fiable.
-10. **Défense injection de prompt** : séparation stricte instructions / contenu, tests adverses.
-11. **Multi-onglets** et citations des sources.
+9. **Content extraction** from the active tab (readable text), treated as untrusted data.
+10. **Prompt-injection defence**: strict separation of instructions / content, adversarial tests.
+11. **Multiple tabs** and source citations.
 
-## M4 — Skills · M5 — Espaces
+## M4 — Skills · M5 — Spaces
 
-À détailler par le PO quand M3 sera terminé.
+To be detailed by the PO once M3 is done.

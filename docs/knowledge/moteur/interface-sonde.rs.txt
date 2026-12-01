@@ -1,4 +1,4 @@
-//! Sonde jetable de la story #87 (recherche) : jamais fusionnée dans `src/`.
+//! Throwaway probe for story #87 (research): never merged into `src/`.
 #![allow(clippy::all, clippy::pedantic, clippy::restriction, clippy::nursery)]
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +26,7 @@ fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
     Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(w, h).into() }
 }
 
-/// Évalue du JS et attend le résultat (JSON) ; `None` si le callback n'est jamais appelé.
+/// Evaluates JS and waits for the result (JSON); `None` if the callback is never called.
 fn js(wv: &WebView, code: &str) -> Option<String> {
     let out: Arc<Mutex<Option<String>>> = Arc::default();
     let o = out.clone();
@@ -133,7 +133,7 @@ fn q3(win: &Window, variant: &str) {
     let l = log.clone();
     wv.webview().connect_title_notify(move |w| l.lock().unwrap().push(format!("title={:?}", w.title().map(|g| g.to_string()))));
     track_loads(&wv, &log, Instant::now());
-    wv.evaluate_script(&act("pre")).unwrap(); // avant Committed : mis en file
+    wv.evaluate_script(&act("pre")).unwrap(); // before Committed: queued
     pump(4000, || log.lock().unwrap().iter().any(|l| l.contains("Finished")));
     pump(500, || false);
     let post = js(&wv, &format!("{} 'ret'", act("post")));
@@ -166,10 +166,10 @@ fn q4(win: &Window) {
         let ok = back.as_deref() == Some(s);
         all &= ok;
         println!("{} littéral_brut_dangereux={raw} octets={} -> {r:.80?} identique={ok}", serde_json::to_string(s).unwrap().escape_unicode().to_string().len().min(0) + 0, lit.len());
-        println!("   entrée={:?}", s);
+        println!("   input={:?}", s);
     }
     println!("tous identiques = {all}");
-    // le même littéral dans un appel evaluate_script sans callback, effet de bord observable
+    // the same literal in an evaluate_script call without a callback, observable side effect
     let lit = serde_json::to_string(&vec![serde_json::json!({"label": "a\u{2028}</script>\"\\"})]).unwrap();
     wv.evaluate_script(&format!("document.title = {lit}[0].label")).unwrap();
     pump(800, || false);
@@ -180,7 +180,7 @@ type Rgb = (u8, u8, u8);
 
 struct Shot { data: Vec<u8>, stride: usize }
 
-/// Capture de l'écran (racine X) par cairo ; `None` si GDK refuse.
+/// Screen capture (X root) through cairo; `None` if GDK refuses.
 fn shot(x: i32, y: i32, w: i32, h: i32) -> Option<Shot> {
     use gtk::gdk::prelude::GdkContextExt;
     let root = gtk::gdk::Display::default()?.default_screen().root_window()?;
@@ -230,7 +230,7 @@ fn q5(win: &Window) {
     let colour = || { let o = std::process::Command::new("import").args(["-window", "root", "-crop", &format!("1x1+{cx}+{cy}"), "txt:-"]).output().unwrap();
         let t = String::from_utf8_lossy(&o.stdout).into_owned();
         if t.contains("#FFFF00000000") { "ROUGE(A)" } else if t.contains("#00000000FFFF") { "BLEU(B)" } else if t.contains("#000000000000") { "NOIR" } else { "autre" } };
-    println!("fenêtre inner_position = ({}, {})", origin.x, origin.y);
+    println!("window inner_position = ({}, {})", origin.x, origin.y);
     println!("A et B visibles (B créée en dernier) : {}", colour());
     a.set_visible(false).unwrap(); pump(400, || false);
     println!("A masquée : {}", colour());
@@ -240,7 +240,7 @@ fn q5(win: &Window) {
     println!("B masquée : {}", colour());
     b.set_visible(true).unwrap(); pump(400, || false);
     println!("B réaffichée, A toujours visible : {}", colour());
-    // bascule : une vue visible à la fois
+    // switch: one view visible at a time
     a.set_visible(true).unwrap(); b.set_visible(false).unwrap(); pump(400, || false);
     let views = [(&a, "ROUGE(A)"), (&b, "BLEU(B)")];
     let drawn: Vec<Rc<Cell<Option<Instant>>>> = views.iter().map(|_| Rc::new(Cell::new(None))).collect();
@@ -267,7 +267,7 @@ fn q5(win: &Window) {
         if let Some(d) = t_draw { draws.push((d - t0).as_secs_f64() * 1e3); }
     }
     stats("durée des appels hide+show", calls);
-    if !draws.is_empty() { stats("jusqu'au premier draw de la vue affichée", draws); } else { println!("aucun draw observé"); }
+    if !draws.is_empty() { stats("jusqu'au premier draw de la vue affichée", draws); } else { println!("no draw observed"); }
     println!("bascules dont l'état final est faux : {wrong}/20");
 }
 
@@ -289,24 +289,24 @@ fn q6(win: &Window) {
         println!("   [{tag}] alloc={a:?} gdk origin={org:?}\n      pixels(y=250) {}", row.join(" | "));
     };
     for (x, w) in [(300, 150), (300, 300), (0, 150)] {
-        println!("-- vue demandée x={x} w={w} h=500 (page rouge)");
+        println!("-- requested view x={x} w={w} h=500 (red page)");
         let wv = WebViewBuilder::new().with_incognito(true).with_html(solid("#ff0000")).with_bounds(rect(x, 0, w as u32, 500)).build_as_child(win).unwrap();
         load_all(&[&wv]);
-        report("après with_bounds", &wv, x, w);
+        report("after with_bounds", &wv, x, w);
         wv.set_bounds(rect(x, 0, w as u32, 500)).unwrap();
         pump(800, || false);
-        report("après set_bounds identique", &wv, x, w);
+        report("after identical set_bounds", &wv, x, w);
         drop(wv);
         pump(300, || false);
     }
-    // set_bounds après création
+    // set_bounds after creation
     let wv = WebViewBuilder::new().with_incognito(true).with_html(solid("#ff0000")).with_bounds(rect(0, 0, 100, 100)).build_as_child(win).unwrap();
     load_all(&[&wv]);
     wv.set_bounds(rect(300, 0, 300, 500)).unwrap();
     pump(600, || false);
     let pb = shot(origin.x, origin.y + 250, 1000, 1).unwrap();
     let reds: Vec<i32> = (0..1000).filter(|&c| px(&pb, c, 0) == (255, 0, 0)).collect();
-    println!("-- set_bounds(300,0,300,500) après coup : premier rouge={:?} dernier={:?} allocation={:?}", reds.first(), reds.last(), wv.webview().allocation());
+    println!("-- set_bounds(300,0,300,500) afterwards: first red={:?} last={:?} allocation={:?}", reds.first(), reds.last(), wv.webview().allocation());
 }
 
 fn q7(win: &Window) {
@@ -319,13 +319,13 @@ fn q7(win: &Window) {
         let wv = WebViewBuilder::new().with_incognito(true).with_visible(false).with_html(solid("#ff0000")).with_bounds(area).build_as_child(win).unwrap();
         if set_before { wv.set_bounds(area).unwrap(); }
         load_all(&[&wv]);
-        println!("-- née masquée, set_bounds avant show={set_before} : x=450 -> {} (grisé = invisible)", xpix(450));
+        println!("-- born hidden, set_bounds before show={set_before}: x=450 -> {} (grey = invisible)", xpix(450));
         wv.set_visible(true).unwrap();
         pump(600, || false);
-        println!("   après set_visible(true) : x=302 -> {} x=450 -> {} x=598 -> {} x=605 -> {}", xpix(302), xpix(450), xpix(598), xpix(605));
+        println!("   after set_visible(true): x=302 -> {} x=450 -> {} x=598 -> {} x=605 -> {}", xpix(302), xpix(450), xpix(598), xpix(605));
         wv.set_bounds(area).unwrap();
         pump(600, || false);
-        println!("   après set_bounds : x=302 -> {} x=450 -> {} x=598 -> {} x=605 -> {} alloc={:?}", xpix(302), xpix(450), xpix(598), xpix(605), wv.webview().allocation());
+        println!("   after set_bounds: x=302 -> {} x=450 -> {} x=598 -> {} x=605 -> {} alloc={:?}", xpix(302), xpix(450), xpix(598), xpix(605), wv.webview().allocation());
         drop(wv);
         pump(300, || false);
     }
@@ -363,6 +363,6 @@ fn main() {
         "q7" => q7(&win),
         "q8" => q8(&win),
         "q3" => q3(&win, &std::env::args().nth(2).unwrap_or_default()),
-        other => eprintln!("scénario inconnu : {other}"),
+        other => eprintln!("unknown scenario: {other}"),
     }
 }

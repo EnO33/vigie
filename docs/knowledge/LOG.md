@@ -1,432 +1,432 @@
-# Journal de veille (tenu par `tech-watch`)
+# Tech watch log (kept by `tech-watch`)
 
-Faits vérifiés, datés, sourcés. Plus récent en haut.
+Verified, dated, sourced facts. Most recent first.
 
-## 2026-12-01 — historique local, SQLite (epic #155)
+## 2026-12-01 — local history, SQLite (epic #155)
 
-- `rusqlite` 0.43.0 (2026-11-15, MIT, MSRV 1.89) → `libsqlite3-sys` 0.40.0, SQLite embarqué 3.54.1. La feature par
-  défaut `ffi-sqlite-wasm-rs` ne vaut que pour `wasm32-unknown-unknown`.
-- `PRAGMA secure_delete = ON` : 0 occurrence d'une URL témoin après suppression et fermeture ; sans lui, 1 à 2.
-- Journal et WAL héritent des droits du fichier de base ; créer le fichier en `0600` avant SQLite suffit.
-- Le `Display` d'une erreur `CannotOpen` de rusqlite contient le chemin : ne jamais le propager.
-- `url` garde `user:pass@` dans `as_str()`. Détails : `historique/sqlite.md`, ADR-0008.
+- `rusqlite` 0.43.0 (2026-11-15, MIT, MSRV 1.89) → `libsqlite3-sys` 0.40.0, bundled SQLite 3.54.1. The default
+  feature `ffi-sqlite-wasm-rs` only applies to `wasm32-unknown-unknown`.
+- `PRAGMA secure_delete = ON`: 0 occurrences of a marker URL after deletion and closing; without it, 1 to 2.
+- The journal and the WAL inherit the permissions of the database file; creating the file as `0600` before SQLite is enough.
+- The `Display` of a rusqlite `CannotOpen` error contains the path: never propagate it.
+- `url` keeps `user:pass@` in `as_str()`. Details: `historique/sqlite.md`, ADR-0008.
 
-## 2026-11-30 — barre d'URL : notification `uri` et focus clavier entre vues (story #119)
+## 2026-11-30 — URL bar: `uri` notification and keyboard focus between views (story #119)
 
-Mesuré sous Xvfb (WebKitGTK 2.54.3, wry 0.57.3, tao 0.37.3), détail et commandes dans `docs/knowledge/moteur/barre-url.md` :
-`connect_uri_notify` se déclenche une fois, avec la nouvelle URL, sur `pushState`, `replaceState`, `#fragment` et
-Précédent/Suivant du même document, mais **pas** à suivre seule pour les chargements : pour un `load_url` de l'hôte avec serveur lent, elle part
-**avant `Started`, 2,5 s avant `Committed`** (l'ancienne page reste affichée) ; pour une navigation de la page, elle coïncide
-avec `Committed` (règle proposée : notification pour le même document, `Committed` pour les chargements) ;
-un clic XTest dans un `<input>` de test (`with_html`, pas `chrome.html`) de l'une ou l'autre vue donne le focus clavier à cette vue, sans
-`WebView::focus()` côté hôte ; 60 s de frappe dans ce même `<input>` : 0 `connect` `AF_INET*`, avec ou sans
-`set_enable_dns_prefetching(false)`. `document.hasFocus()` vaut `false` sans gestionnaire de fenêtres : ne pas s'y fier.
-Non vérifié : premier chargement, redirections, Précédent/Suivant entre documents, gestionnaire de fenêtres réel.
+Measured under Xvfb (WebKitGTK 2.54.3, wry 0.57.3, tao 0.37.3), details and commands in `docs/knowledge/moteur/barre-url.md`:
+`connect_uri_notify` fires once, with the new URL, on `pushState`, `replaceState`, `#fragment` and
+Back/Forward within the same document, but is **not** to be followed on its own for loads: for a host `load_url` with a slow server, it fires
+**before `Started`, 2.5 s before `Committed`** (the old page stays displayed); for a navigation by the page, it coincides
+with `Committed` (proposed rule: the notification for the same document, `Committed` for loads);
+an XTest click in a test `<input>` (`with_html`, not `chrome.html`) of either view gives keyboard focus to that view, without
+`WebView::focus()` on the host side; 60 s of typing in that same `<input>`: 0 `AF_INET*` `connect`, with or without
+`set_enable_dns_prefetching(false)`. `document.hasFocus()` is `false` without a window manager: do not rely on it.
+Not verified: first load, redirects, Back/Forward between documents, a real window manager.
 
-## 2026-11-30 — vue d'interface sous WebKitGTK 2.54.3 / wry 0.57.3 (story #87)
+## 2026-11-30 — interface view under WebKitGTK 2.54.3 / wry 0.57.3 (story #87)
 
-Mesuré sous Xvfb, détail et commandes dans `docs/knowledge/moteur/interface.md` : `with_html` charge `about:blank`
-(origine `null`), le handler de navigation n'y reçoit qu'un appel (règle « premier appel admis ») ; `evaluate_script`
-s'exécute sous `script-src 'none'` et un `fetch`/`<img>` qu'il crée est bloqué (0 `connect` `AF_INET*`) ; le littéral
-`serde_json` avec U+2028/U+2029/`</script>` s'exécute et rend la chaîne exacte ; `set_visible` bascule en 0,48 ms
-(médiane, n = 20) et le premier `draw` suit à 11,40 ms ; l'écart x = 313 et la vue noire à 150 px viennent de
-l'absence de `size_allocate` à la création (corrigé par un `set_bounds` après `build_as_child`) ; `with_visible(false)`
-ne masque pas la fenêtre X. Écarts avec l'ADR-0006 signalés sur #84.
+Measured under Xvfb, details and commands in `docs/knowledge/moteur/interface.md`: `with_html` loads `about:blank`
+(origin `null`), the navigation handler receives only one call there ("first call allowed" rule); `evaluate_script`
+runs under `script-src 'none'` and a `fetch`/`<img>` it creates is blocked (0 `AF_INET*` `connect`); the
+`serde_json` literal with U+2028/U+2029/`</script>` runs and renders the exact string; `set_visible` switches in 0.48 ms
+(median, n = 20) and the first `draw` follows at 11.40 ms; the x = 313 offset and the black view at 150 px come from
+the missing `size_allocate` at creation (fixed by a `set_bounds` after `build_as_child`); `with_visible(false)`
+does not hide the X window. Differences from ADR-0006 reported on #84.
 
-## 2026-11-26 — spike moteur : toolkits d'interface (chrome webview ou UI native Rust)
+## 2026-11-26 — engine spike: interface toolkits (webview chrome or native Rust UI)
 
-Sources : `R` = `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. Versions et dates : `cargo info`
-et API `crates.io/api/v1/crates/<crate>/versions` (date `created_at`, champ `yanked`). Seuil des 7 jours :
-publiée au plus tard le 2026-11-19. Rien n'a été compilé ni exécuté : tout est lu.
-Référence wry : **0.57.3** (2026-11-18, 8 jours), comme demandé. `cargo info wry` donne aujourd'hui
-0.58.2 (publiée aujourd'hui, donc non éligible) ; 0.58.1 est yankée ; 0.58.0 date du 2026-11-25 (non yankée,
-MSRV 1.92 contre 1.85 en 0.57.x, API crates.io) ; 0.57.4 date du 2026-11-25. Non évalué ici.
-Licences admises (`deny.toml`, `[licenses] allow`) : MIT, Apache-2.0 (± LLVM-exception), BSD-2/3-Clause,
-ISC, MPL-2.0, Unicode-3.0, Zlib. Le critère MSRV ne vaut que pour le crate de tête (`rust-version` de
-son `Cargo.toml`) ; celui des dépendances transitives n'a pas été relevé.
-Choix des trois candidats : egui/eframe, iced, Slint. Non examinés : gtk4 (MIT, 0.11.5, MSRV 1.92 d'après
-`cargo info`), qui ajouterait GTK 4 à côté du GTK 3 imposé par wry sous Linux, Xilem, Dioxus-native, etc.
+Sources: `R` = `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. Versions and dates: `cargo info`
+and the `crates.io/api/v1/crates/<crate>/versions` API (`created_at` date, `yanked` field). 7-day threshold:
+published on 2026-11-19 at the latest. Nothing was compiled or run: everything was read.
+wry reference: **0.57.3** (2026-11-18, 8 days), as requested. `cargo info wry` gives today
+0.58.2 (published today, so not eligible); 0.58.1 is yanked; 0.58.0 dates from 2026-11-25 (not yanked,
+MSRV 1.92 against 1.85 in 0.57.x, crates.io API); 0.57.4 dates from 2026-11-25. Not evaluated here.
+Allowed licences (`deny.toml`, `[licenses] allow`): MIT, Apache-2.0 (± LLVM-exception), BSD-2/3-Clause,
+ISC, MPL-2.0, Unicode-3.0, Zlib. The MSRV criterion only applies to the top-level crate (`rust-version` in
+its `Cargo.toml`); that of the transitive dependencies was not recorded.
+Choice of the three candidates: egui/eframe, iced, Slint. Not examined: gtk4 (MIT, 0.11.5, MSRV 1.92 according to
+`cargo info`), which would add GTK 4 next to the GTK 3 that wry requires on Linux, Xilem, Dioxus-native, etc.
 
-### Option (B) — UI native Rust : trois candidats
+### Option (B) — native Rust UI: three candidates
 
-Contrainte wry (`R/wry-0.57.3/src/lib.rs` l. 1573) : `build_as_child<W: HasWindowHandle>(self, window: &'a W)`,
-`raw-window-handle` **0.6** avec `std` (`Cargo.toml` l. 149-151). Sous Linux (doc l. 1558-1566) : X11
-uniquement (panique hors X11 : voir l'entrée « 2026-11-26 — spike moteur : réglages réseau et modèle de
-processus », puce « Vues multiples ») ; `gtk::init` et `gtk::main_iteration_do` avec la boucle
-d'événements ; pas de redimensionnement automatique, appeler `WebView::set_bounds` (l. 1539, doc de `build`). Alternative Wayland+X11 citée par la doc : `build_gtk` avec `gtk::Fixed`.
-Le `W` est implicitement `Sized`, mais `impl<H: HasWindowHandle + ?Sized> HasWindowHandle for &H`
-(`R/raw-window-handle-0.6.2/src/borrowed.rs` l. 166) : `build_as_child(&w)` avec `w: &dyn Window` donne
-`W = &dyn Window`, qui est `Sized`. Aucun adaptateur n'est nécessaire (lu, pas compilé).
+wry constraint (`R/wry-0.57.3/src/lib.rs` l. 1573): `build_as_child<W: HasWindowHandle>(self, window: &'a W)`,
+`raw-window-handle` **0.6** with `std` (`Cargo.toml` l. 149-151). On Linux (doc l. 1558-1566): X11
+only (panics outside X11: see the entry "2026-11-26 — engine spike: network settings and process
+model", bullet "Multiple views"); `gtk::init` and `gtk::main_iteration_do` with the event
+loop; no automatic resizing, call `WebView::set_bounds` (l. 1539, doc of `build`). Wayland+X11 alternative cited by the docs: `build_gtk` with `gtk::Fixed`.
+`W` is implicitly `Sized`, but `impl<H: HasWindowHandle + ?Sized> HasWindowHandle for &H`
+(`R/raw-window-handle-0.6.2/src/borrowed.rs` l. 166): `build_as_child(&w)` with `w: &dyn Window` gives
+`W = &dyn Window`, which is `Sized`. No adapter is needed (read, not compiled).
 
-| | eframe 0.37.0 | iced 0.14.0 | Slint 1.19.0 (1.19.1 non éligible) |
+| | eframe 0.37.0 | iced 0.14.0 | Slint 1.19.0 (1.19.1 not eligible) |
 |---|---|---|---|
-| Publiée | 2026-10-15 (42 j) | 2025-12-07 (354 j) | 1.19.0 : 2026-11-16 (10 j) ; 1.19.1 : 2026-11-24 (2 j), non éligible |
-| Licence | Tête : `MIT OR Apache-2.0`. Admise sans `default_fonts` (voir « Condition de licence ») | Tête : `MIT`. Licences transitives : **non vérifié** | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` (champ `license` crates.io de 1.19.0, identique en 1.19.1) : **éliminé (licence)** |
-| MSRV (crate de tête) | 1.95 | 1.88 | 1.95 (champ `rust_version` crates.io de 1.19.0) |
-| `raw-window-handle` | 0.6.2, `eframe-0.37.0/Cargo.toml` l. 169-170 | 0.6, `iced_runtime-0.14.0/Cargo.toml` l. 57-58 | 0.6 derrière la feature `raw-window-handle-06`, absente de `default` (`slint-1.19.1/Cargo.toml.orig` l. 95-97 ; 1.19.0 non lue) |
-| `HasWindowHandle` | **implémenté directement** : `impl HasWindowHandle for Frame` (`eframe-0.37.0/src/epi.rs` l. 750) et pour `CreationContext` (l. 101) | pas sur un type de l'application : `window::run(id, f: impl FnOnce(&dyn Window) -> T + Send + 'static)` (`iced_runtime-0.14.0/src/window.rs` l. 463-466), `trait Window: HasWindowHandle + HasDisplayHandle` (l. 196) | `slint::WindowHandle: HasWindowHandle` (`i-slint-core-1.19.1/api.rs` l. 412-419 ; 1.19.0 non lue) |
-| X11 | feature `x11` l. 113-121 de `eframe-0.37.0/Cargo.toml`, dans `default` (`cargo info`) | `x11` et `wayland` dans `default` (`cargo info`) | non examiné (éliminé) |
-| GTK initialisé | **non vérifié** (aucun code d'eframe ne touche GTK) | idem | non examiné |
-| Vue enfant CEF | **non examiné** (aucune lecture de `cef` pour ce critère) | non examiné | non examiné (éliminé) |
-| Exemple public avec vue web enfant | aucun : `emilk/egui/examples` (API GitHub) n'en contient pas : « non vérifié » | aucun dans `iced-rs/iced/examples` : « non vérifié » | aucun dans `slint-ui/slint/examples` : « non vérifié » |
+| Published | 2026-10-15 (42 d) | 2025-12-07 (354 d) | 1.19.0: 2026-11-16 (10 d); 1.19.1: 2026-11-24 (2 d), not eligible |
+| Licence | Top-level: `MIT OR Apache-2.0`. Allowed without `default_fonts` (see "Licence condition") | Top-level: `MIT`. Transitive licences: **not verified** | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` (crates.io `license` field of 1.19.0, identical in 1.19.1): **eliminated (licence)** |
+| MSRV (top-level crate) | 1.95 | 1.88 | 1.95 (crates.io `rust_version` field of 1.19.0) |
+| `raw-window-handle` | 0.6.2, `eframe-0.37.0/Cargo.toml` l. 169-170 | 0.6, `iced_runtime-0.14.0/Cargo.toml` l. 57-58 | 0.6 behind the `raw-window-handle-06` feature, absent from `default` (`slint-1.19.1/Cargo.toml.orig` l. 95-97; 1.19.0 not read) |
+| `HasWindowHandle` | **implemented directly**: `impl HasWindowHandle for Frame` (`eframe-0.37.0/src/epi.rs` l. 750) and for `CreationContext` (l. 101) | not on an application type: `window::run(id, f: impl FnOnce(&dyn Window) -> T + Send + 'static)` (`iced_runtime-0.14.0/src/window.rs` l. 463-466), `trait Window: HasWindowHandle + HasDisplayHandle` (l. 196) | `slint::WindowHandle: HasWindowHandle` (`i-slint-core-1.19.1/api.rs` l. 412-419; 1.19.0 not read) |
+| X11 | `x11` feature l. 113-121 of `eframe-0.37.0/Cargo.toml`, in `default` (`cargo info`) | `x11` and `wayland` in `default` (`cargo info`) | not examined (eliminated) |
+| GTK initialised | **not verified** (no eframe code touches GTK) | same | not examined |
+| CEF child view | **not examined** (no reading of `cef` for this criterion) | not examined | not examined (eliminated) |
+| Public example with a child web view | none: `emilk/egui/examples` (GitHub API) contains none: "not verified" | none in `iced-rs/iced/examples`: "not verified" | none in `slint-ui/slint/examples`: "not verified" |
 
-Faits liés :
-- Les exemples `wry-0.57.3/examples/winit.rs` (l. 22-24 `build_as_child(&window)`, l. 57-67 `gtk::main_iteration_do`,
-  l. 84 `gtk::init()`) et `multiwebview.rs` (l. 29-62 : quatre `build_as_child` dans une fenêtre) montrent le schéma
-  avec winit 0.30 (`wry` dev-dependency `winit = "0.30"`). `egui-winit-0.37.0` dépend de `winit` 0.30.13
-  (`Cargo.toml` l. 133-134), iced_winit 0.14.1 de `winit` 0.30 avec `rwh_06` (`Cargo.toml` l. 91-93). Même
-  famille de winit, mais **aucune combinaison toolkit + wry n'a été compilée** : non vérifié.
-- iced : `window::run` exige `Send + 'static` et renvoie le résultat par `Task<T>` avec `T: Send`. Un
-  `wry::WebView` enveloppe des objets GTK ; je n'ai pas prouvé par compilation qu'il est `!Send`
-  (aucun `unsafe impl Send` pour `WebView` dans `lib.rs`, seul `RequestAsyncResponder` l. 446 en a un). Si c'est
-  le cas, il faut le construire dans la closure et le ranger dans un `thread_local`. Non vérifié, mais c'est
-  un frottement que eframe n'a pas (`Frame` est utilisable directement, sans passer par une closure `Send`).
-  Ce repli suppose aussi que la closure de `window::run` tourne dans le thread où `gtk::init` a été appelé
-  (doc wry l. 1569-1572) : **non vérifié : thread d'exécution de `window::run` dans `iced_winit`.**
-- Wayland : `build_as_child` n'y fonctionne pas (doc l. 1558-1559). eframe et iced activent Wayland par défaut
-  (eframe : `default` l. 61-72 de `Cargo.toml`, qui contient `wayland` **et** `winit/default`, dont le
-  `default` active `wayland` : `winit-0.30.13/Cargo.toml` l. 73-79 ; iced : `default`) ; Slint non examiné.
-  Désactiver la feature `wayland` n'empêche donc pas Wayland : GDK choisit son backend seul, et wry
-  panique (`webkitgtk/mod.rs` l. 158, `downcast_ref::<X11Display>().unwrap()`). Pistes, **toutes non
-  vérifiées** : côté eframe, `NativeOptions::event_loop_builder` (`eframe-0.37.0/src/epi.rs` l. 354) avec
-  `EventLoopBuilderExtX11::with_x11` (`winit-0.30.13/src/platform/x11.rs` l. 116) ; côté GDK, forcer le
-  backend X11 avant `gtk::init` (ex. `GDK_BACKEND=x11`).
-- Exemple wry `winit.rs` l. 84-91 : après `gtk::init()`, il vérifie `is_wayland()` puis appelle
-  `winit::platform::x11::register_xlib_error_hook` pour ignorer le code d'erreur X 170. Le prototype
-  eframe doit trancher s'il en a besoin : non vérifié.
+Related facts:
+- The examples `wry-0.57.3/examples/winit.rs` (l. 22-24 `build_as_child(&window)`, l. 57-67 `gtk::main_iteration_do`,
+  l. 84 `gtk::init()`) and `multiwebview.rs` (l. 29-62: four `build_as_child` in one window) show the pattern
+  with winit 0.30 (`wry` dev-dependency `winit = "0.30"`). `egui-winit-0.37.0` depends on `winit` 0.30.13
+  (`Cargo.toml` l. 133-134), iced_winit 0.14.1 on `winit` 0.30 with `rwh_06` (`Cargo.toml` l. 91-93). Same
+  winit family, but **no toolkit + wry combination was compiled**: not verified.
+- iced: `window::run` requires `Send + 'static` and returns the result through `Task<T>` with `T: Send`. A
+  `wry::WebView` wraps GTK objects; I did not prove by compiling that it is `!Send`
+  (no `unsafe impl Send` for `WebView` in `lib.rs`, only `RequestAsyncResponder` l. 446 has one). If that is
+  the case, it must be built inside the closure and stored in a `thread_local`. Not verified, but it is
+  friction that eframe does not have (`Frame` can be used directly, without going through a `Send` closure).
+  This fallback also assumes that the `window::run` closure runs on the thread where `gtk::init` was called
+  (wry doc l. 1569-1572): **not verified: execution thread of `window::run` in `iced_winit`.**
+- Wayland: `build_as_child` does not work there (doc l. 1558-1559). eframe and iced enable Wayland by default
+  (eframe: `default` l. 61-72 of `Cargo.toml`, which contains `wayland` **and** `winit/default`, whose
+  `default` enables `wayland`: `winit-0.30.13/Cargo.toml` l. 73-79; iced: `default`); Slint not examined.
+  Disabling the `wayland` feature therefore does not prevent Wayland: GDK picks its backend on its own, and wry
+  panics (`webkitgtk/mod.rs` l. 158, `downcast_ref::<X11Display>().unwrap()`). Leads, **all not
+  verified**: on the eframe side, `NativeOptions::event_loop_builder` (`eframe-0.37.0/src/epi.rs` l. 354) with
+  `EventLoopBuilderExtX11::with_x11` (`winit-0.30.13/src/platform/x11.rs` l. 116); on the GDK side, force the
+  X11 backend before `gtk::init` (e.g. `GDK_BACKEND=x11`).
+- wry example `winit.rs` l. 84-91: after `gtk::init()`, it checks `is_wayland()` then calls
+  `winit::platform::x11::register_xlib_error_hook` to ignore X error code 170. The eframe
+  prototype must decide whether it needs it: not verified.
 
-### Option (A) — chrome en webview : isolation interface / page
+### Option (A) — webview chrome: interface / page isolation
 
-API wry 0.57.3 (`src/lib.rs`) :
-- `with_ipc_handler` (l. 1177) : réception des messages `window.ipc.postMessage(..)`. Sous Linux, le canal
-  JS n'existe que si le handler est fourni : `src/webkitgtk/mod.rs` l. 314-316 (`ipc_enabled = ipc_handler.is_some()`,
-  `attach_ipc_handler` seulement si `Some`), l. 731-758, `register_script_message_handler("ipc")` l. 757 ; l. 351-352 : `window.ipc` n'est injecté
-  (`w.init(..)`) que si `ipc_enabled`, c'est la preuve de l'absence de pont sans handler).
-  Donc : **seule la vue d'interface reçoit `with_ipc_handler`** ; les vues de page sont construites sans
-  (`ipc_handler: None` par défaut, l. 865) et n'ont pas ce pont sous WebKitGTK. Vérifié pour WebKitGTK ;
-  WebView2 et WKWebView : non lus.
-- Événements des pages sans JS : callbacks Rust posés sur chaque vue de page, `with_navigation_handler`
-  (l. 1309, `Fn(String) -> bool`, peut refuser ; voir le schéma plus bas pour la vue d'interface), `with_on_page_load_handler` (l. 1448),
+wry 0.57.3 API (`src/lib.rs`):
+- `with_ipc_handler` (l. 1177): receives `window.ipc.postMessage(..)` messages. On Linux, the JS
+  channel only exists if the handler is provided: `src/webkitgtk/mod.rs` l. 314-316 (`ipc_enabled = ipc_handler.is_some()`,
+  `attach_ipc_handler` only if `Some`), l. 731-758, `register_script_message_handler("ipc")` l. 757; l. 351-352: `window.ipc` is injected
+  (`w.init(..)`) only if `ipc_enabled`, which is the proof that there is no bridge without a handler).
+  Therefore: **only the interface view receives `with_ipc_handler`**; page views are built without it
+  (`ipc_handler: None` by default, l. 865) and do not have this bridge under WebKitGTK. Verified for WebKitGTK;
+  WebView2 and WKWebView: not read.
+- Page events without JS: Rust callbacks set on each page view, `with_navigation_handler`
+  (l. 1309, `Fn(String) -> bool`, can refuse; see the pattern below for the interface view), `with_on_page_load_handler` (l. 1448),
   `with_document_title_changed_handler` (l. 1426), `with_new_window_req_handler` (l. 1407),
-  `with_download_started_handler` (l. 1362). Ils s'exécutent côté Rust, dans le processus hôte.
-- Rust vers interface : `WebView::evaluate_script` (l. 2103) sur la **vue d'interface uniquement**.
-  Pas de `with_initialization_script` (l. 1011) sur les vues de page : la page n'a aucun script injecté.
-- Chargement de l'interface : `with_custom_protocol` (l. 1076) sert le HTML/CSS local ; pas d'URL distante.
-- Schéma : page → (callbacks Rust) → état de l'application → `evaluate_script` → vue d'interface ;
-  interface → `ipc_handler` → commandes typées Rust (valider chaque message : donnée non fiable) → actions
-  sur les `WebView` de page (`load_url`, `set_bounds`). La page ne voit jamais `window.ipc` tant que les
-  conditions ci-dessous tiennent.
-- Même limite Linux que (B) (voir plus haut).
+  `with_download_started_handler` (l. 1362). They run on the Rust side, in the host process.
+- Rust to interface: `WebView::evaluate_script` (l. 2103) on the **interface view only**.
+  No `with_initialization_script` (l. 1011) on page views: the page has no injected script.
+- Loading the interface: `with_custom_protocol` (l. 1076) serves the local HTML/CSS; no remote URL.
+- Pattern: page → (Rust callbacks) → application state → `evaluate_script` → interface view;
+  interface → `ipc_handler` → typed Rust commands (validate each message: untrusted data) → actions
+  on the page `WebView`s (`load_url`, `set_bounds`). The page never sees `window.ipc` as long as the
+  conditions below hold.
+- Same Linux limitation as (B) (see above).
 
-Conditions d'isolation (vue d'interface) :
-1. **Navigation** : `window.ipc` est injecté par `init(.., true)` (`mod.rs` l. 351-352), soit
-   `UserContentInjectedFrames::TopFrame` (l. 832-833) : seulement les documents de premier niveau de cette vue.
-   Un lien ou une redirection suivi donnerait le pont à un document distant. La vue d'interface reçoit donc un
-   `with_navigation_handler` (l. 1309) qui refuse tout ce qui n'est pas son schéma custom.
-2. **Origine IPC** : la `Request` porte `webview.uri()` (`mod.rs` l. 745), l'URI de premier niveau **de la
-   vue**, pas celle du frame émetteur. Le contrôle d'origine du handler ne protège donc que ce que (1) couvre
-   déjà. Le handler `ipc` est enregistré sur le `UserContentManager` (l. 757), pas sur un frame.
-3. **Aucune iframe** dans l'interface (par ex. CSP `frame-src 'none'`, non vérifié) : un sous-frame distant
-   appelant `window.webkit.messageHandlers.ipc.postMessage` directement passerait le contrôle (2).
-   **Non vérifié : accès d'un sous-frame à `window.webkit.messageHandlers.ipc` sous WebKitGTK.**
-4. **`WebContext` propre** : `with_custom_protocol` s'enregistre sur le **`WebContext`**, pas sur la vue
-   (`webkitgtk/mod.rs` l. 381 `web_context.register_uri_scheme` ; `webkitgtk/web_context.rs` l. 130-144
-   `register_uri_scheme_as_secure`). Sans `new_with_web_context`, chaque vue reçoit un contexte neuf
-   (`mod.rs` l. 263-268). La vue d'interface doit avoir son propre `WebContext`, jamais partagé avec les
-   pages, sinon une page peut demander le schéma de l'interface (atteignabilité réelle : non vérifiée).
+Isolation conditions (interface view):
+1. **Navigation**: `window.ipc` is injected by `init(.., true)` (`mod.rs` l. 351-352), i.e.
+   `UserContentInjectedFrames::TopFrame` (l. 832-833): only the top-level documents of this view.
+   A followed link or redirect would hand the bridge to a remote document. The interface view therefore gets a
+   `with_navigation_handler` (l. 1309) that refuses everything that is not its custom scheme.
+2. **IPC origin**: the `Request` carries `webview.uri()` (`mod.rs` l. 745), the top-level URI **of the
+   view**, not that of the sending frame. The handler's origin check therefore only protects what (1) already
+   covers. The `ipc` handler is registered on the `UserContentManager` (l. 757), not on a frame.
+3. **No iframe** in the interface (e.g. CSP `frame-src 'none'`, not verified): a remote sub-frame
+   calling `window.webkit.messageHandlers.ipc.postMessage` directly would pass check (2).
+   **Not verified: access of a sub-frame to `window.webkit.messageHandlers.ipc` under WebKitGTK.**
+4. **Its own `WebContext`**: `with_custom_protocol` registers on the **`WebContext`**, not on the view
+   (`webkitgtk/mod.rs` l. 381 `web_context.register_uri_scheme`; `webkitgtk/web_context.rs` l. 130-144
+   `register_uri_scheme_as_secure`). Without `new_with_web_context`, each view gets a fresh context
+   (`mod.rs` l. 263-268). The interface view must have its own `WebContext`, never shared with the
+   pages, otherwise a page can request the interface's scheme (actual reachability: not verified).
 
-Non vérifié : qu'un script de page ne puisse pas atteindre la vue d'interface (vues distinctes, donc pas de
-partage d'origine attendu ; non testé).
+Not verified: that a page script cannot reach the interface view (separate views, so no
+origin sharing expected; not tested).
 
-### Recommandation
+### Recommendation
 
-Prototyper **(B) avec eframe 0.37.0**. Raisons vérifiées : seul candidat à la fois éligible (MSRV 1.95 ≤ 1.100, release de 42 jours, la plus récente des deux éligibles) et dont `Frame` implémente
-`HasWindowHandle` (`epi.rs` l. 750) : `build_as_child(&frame)` passe sans adaptateur (lu, pas compilé). iced est éligible mais
-sans release du crate `iced` depuis 354 jours (`iced_winit` 0.14.1 : 2026-09-13) et sans type portant le handle (closure `Send`). Slint est éliminé (licence).
-**Condition de licence** : `default` d'eframe (`Cargo.toml` l. 61-72) contient `default_fonts` → `egui/default_fonts`
-(`egui-0.37.0/Cargo.toml` l. 63) → `epaint_default_fonts` (`epaint-0.37.0/Cargo.toml` l. 64), de licence
+Prototype **(B) with eframe 0.37.0**. Verified reasons: the only candidate that is both eligible (MSRV 1.95 ≤ 1.100, 42-day-old release, the more recent of the two eligible ones) and whose `Frame` implements
+`HasWindowHandle` (`epi.rs` l. 750): `build_as_child(&frame)` works without an adapter (read, not compiled). iced is eligible but
+has had no release of the `iced` crate for 354 days (`iced_winit` 0.14.1: 2026-09-13) and has no type carrying the handle (`Send` closure). Slint is eliminated (licence).
+**Licence condition**: eframe's `default` (`Cargo.toml` l. 61-72) contains `default_fonts` → `egui/default_fonts`
+(`egui-0.37.0/Cargo.toml` l. 63) → `epaint_default_fonts` (`epaint-0.37.0/Cargo.toml` l. 64), licensed
 `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0` (`epaint_default_fonts-0.37.0/Cargo.toml` l. 46).
-OFL-1.1 et Ubuntu-font-1.0 ne sont pas dans `deny.toml` `allow`, sans exception : `cargo deny` les refuse.
-Deux voies : (a) issue `type:chore` `area:factory` au board pour élargir `deny.toml` ; (b) `default-features = false`,
-qui retire aussi `wgpu`, `x11`, `winit/default` et `system_fonts` : réactiver `x11`, `wgpu` ou `glow`
-(`NativeOptions::event_loop_builder` et `create_native` n'existent que sous
+OFL-1.1 and Ubuntu-font-1.0 are not in the `deny.toml` `allow` list, with no exception: `cargo deny` rejects them.
+Two ways: (a) a `type:chore` `area:factory` issue to the board to widen `deny.toml`; (b) `default-features = false`,
+which also removes `wgpu`, `x11`, `winit/default` and `system_fonts`: re-enable `x11`, `wgpu` or `glow`
+(`NativeOptions::event_loop_builder` and `create_native` only exist under
 `cfg(any(feature = "glow", feature = "wgpu_no_default_features"))`, `epi.rs` l. 353-354, `lib.rs` l. 375-376),
-et une source de police : `system_fonts` (`Cargo.toml` l. 92), ou une police embarquée sous une licence de `allow`.
-Sans police, `MissingGlyphPolicy` vaut `Tofu` par défaut (`epaint-0.37.0/src/text/fonts.rs` l. 57-61) et eframe
-installe `MissingSystemFontsWarning` (`src/native/epi_integration.rs` l. 151-165, 262-263). Licences transitives
-de ces features : **non vérifié**. `deny.toml` a `[graph] all-features = true` : la condition doit valoir pour
-toutes les features du workspace, aucune ne doit transmettre `eframe/default` ni `default_fonts`.
-Le prototype doit trancher les points non vérifiés : X11 forcé sous une session Wayland, `gtk::init` +
-`main_iteration_do` depuis la boucle eframe (essayer aussi `eframe::create_native`, `eframe-0.37.0/src/lib.rs`
-l. 376, avec sa propre boucle winit comme l'exemple wry ; sinon `main_iteration_do` dans `ui()` n'est pas appelé
-quand la fenêtre est au repos : non vérifié), `set_bounds` à chaque redimensionnement, entrée clavier entre
-vue web enfant et egui. S'il échoue, repli : (A), dont l'isolation est décrite ci-dessus.
+and a font source: `system_fonts` (`Cargo.toml` l. 92), or an embedded font under a licence in `allow`.
+Without a font, `MissingGlyphPolicy` is `Tofu` by default (`epaint-0.37.0/src/text/fonts.rs` l. 57-61) and eframe
+installs `MissingSystemFontsWarning` (`src/native/epi_integration.rs` l. 151-165, 262-263). Transitive licences
+of these features: **not verified**. `deny.toml` has `[graph] all-features = true`: the condition must hold for
+all the workspace's features, none of which may pass on `eframe/default` or `default_fonts`.
+The prototype must settle the unverified points: X11 forced under a Wayland session, `gtk::init` +
+`main_iteration_do` from the eframe loop (also try `eframe::create_native`, `eframe-0.37.0/src/lib.rs`
+l. 376, with its own winit loop like the wry example; otherwise `main_iteration_do` in `ui()` is not called
+when the window is idle: not verified), `set_bounds` on every resize, keyboard input between
+the child web view and egui. If it fails, fallback: (A), whose isolation is described above.
 
-## 2026-11-26 — spike moteur : réglages réseau et modèle de processus (wry 0.57.3, cef 156.7.0)
+## 2026-11-26 — engine spike: network settings and process model (wry 0.57.3, cef 156.7.0)
 
-Sources : `R` = `$CARGO_HOME/registry/src/index.crates.io-1949cf8c6b5b557f/` (ici
-`/usr/local/cargo/registry/src/…`). Crates lus : `wry-0.57.3` (octets identiques au `.crate` téléchargé
-sur static.crates.io, `diff -rq` : seul `.cargo-ok` diffère), `webkit2gtk-2.0.2` (version imposée par
-`wry-0.57.3/Cargo.toml` l. 221, avec la feature `v2_38`, l. 222 ; `v2_40` seulement avec la feature wry
-`linux-body`, l. 52-53, absente de `default`, l. 47-50), `cef-156.7.0+156.0.31`,
-`cef-dll-sys-156.7.0+156.0.31`. Rien n'a été exécuté : tout est lu, rien n'est « mesuré ».
-`tao 0.37.3` n'a pas été lu (aucune question ne l'exige).
-Les doc comments de `webkit2gtk-2.0.2` sont vides : la sémantique vient de la doc officielle
-WebKitGTK, page `stable` (version affichée **2.42.5**, `webkitgtk.org/reference/webkit2gtk/stable/`).
-La version visée par wry est l'API `v2_38` : tout constat tiré de cette page est « doc 2.42.5, non
-vérifié pour 2.38 » (CA2). Elle n'est pas forcément la version installée chez l'utilisateur : à
-re-vérifier avec `pkg-config`.
+Sources: `R` = `$CARGO_HOME/registry/src/index.crates.io-1949cf8c6b5b557f/` (here
+`/usr/local/cargo/registry/src/…`). Crates read: `wry-0.57.3` (bytes identical to the `.crate` downloaded
+from static.crates.io, `diff -rq`: only `.cargo-ok` differs), `webkit2gtk-2.0.2` (version required by
+`wry-0.57.3/Cargo.toml` l. 221, with the `v2_38` feature, l. 222; `v2_40` only with the wry feature
+`linux-body`, l. 52-53, absent from `default`, l. 47-50), `cef-156.7.0+156.0.31`,
+`cef-dll-sys-156.7.0+156.0.31`. Nothing was run: everything was read, nothing is "measured".
+`tao 0.37.3` was not read (no question requires it).
+The doc comments of `webkit2gtk-2.0.2` are empty: the semantics come from the official WebKitGTK
+documentation, `stable` page (displayed version **2.42.5**, `webkitgtk.org/reference/webkit2gtk/stable/`).
+The version targeted by wry is the `v2_38` API: any finding drawn from that page is "doc 2.42.5, not
+verified for 2.38" (CA2). It is not necessarily the version installed on the user's machine: to
+re-check with `pkg-config`.
 
 ### Q1 — WebKitGTK (Linux)
-- Accès au `WebView` WebKitGTK : `WebViewExtUnix::webview()` → `webkit2gtk::WebView`
-  (`R/wry-0.57.3/src/lib.rs` : trait `WebViewExtUnix` l. 2414, `fn webview` l. 2430, impl l. 2447). Tout réglage ci-dessous passe donc par là,
-  après `build_gtk`/`build_as_child`. `WebViewBuilder` n'expose aucun de ces réglages.
-  Mais le build charge déjà la page : `src/webkitgtk/mod.rs` l. 385-389 (`web_context.load_uri(…)` si
-  `attributes.url`, sinon `load_html`). Des réglages posés après le build peuvent laisser la première page
-  aux défauts WebKit (`load_uri` peut être asynchrone : non vérifié ; non mesuré). Piste : construire sans `with_url`/`with_html`, poser les réglages via
-  `webview()`, puis `load_url`. Ordre effectif : **non mesuré.**
-- Ce que wry fait déjà (`src/webkitgtk/mod.rs`) : contexte éphémère si `with_incognito(true)`
-  (l. 259-260, `WebContext::new_ephemeral()`), proxy via `WebsiteDataManager` (l. 271-282),
-  `Settings` : webgl, webaudio, page cache, user agent, devtools, JS, `set_enable_back_forward_navigation_gestures`
-  (l. 443-444) et, si `attributes.clipboard`, `set_javascript_can_access_clipboard(true)` (l. 447-449)
-  (l. 439-465 au total ; l'accès presse-papiers depuis JS touche Q5).
-  Piège : avec `with_incognito(true)`, le `WebContext` fourni est **ignoré sans erreur** (`mod.rs` l. 259-263 ;
-  doc `lib.rs` l. 1434 « WebContext will be ignored if incognito is enabled »).
-  Piège : une vue `with_related_view` n'appelle pas `builder.web_context(…)` (l. 419-423). Le
-  `with_incognito` et le `with_proxy_config` de cette vue sont posés sur un contexte qui n'est pas utilisé
-  (l. 259-282 puis l. 419-420) : ils sont perdus sans erreur (`register_uri_scheme`, l. 381, va aussi sur ce contexte inutilisé ; effet
-  côté WebKit **non vérifié**). Ce dont la vue liée hérite vient de WebKitGTK,
-  doc non lue : **non vérifié.** Compte pour « rien sur disque » et pour `PageEngine`.
-  « Rien sur disque » : `WebContext::new(Some(dir))` écrit les cookies **en clair** dans `dir/cookies`
-  (`src/webkitgtk/web_context.rs` l. 42-45, `CookiePersistentStorage::Text`) ; voir aussi
+- Access to the WebKitGTK `WebView`: `WebViewExtUnix::webview()` → `webkit2gtk::WebView`
+  (`R/wry-0.57.3/src/lib.rs`: trait `WebViewExtUnix` l. 2414, `fn webview` l. 2430, impl l. 2447). Every setting below therefore goes through it,
+  after `build_gtk`/`build_as_child`. `WebViewBuilder` exposes none of these settings.
+  But the build already loads the page: `src/webkitgtk/mod.rs` l. 385-389 (`web_context.load_uri(…)` if
+  `attributes.url`, otherwise `load_html`). Settings set after the build may leave the first page
+  with WebKit's defaults (`load_uri` may be asynchronous: not verified; not measured). Lead: build without `with_url`/`with_html`, set the settings through
+  `webview()`, then `load_url`. Actual order: **not measured.**
+- What wry already does (`src/webkitgtk/mod.rs`): ephemeral context if `with_incognito(true)`
+  (l. 259-260, `WebContext::new_ephemeral()`), proxy through `WebsiteDataManager` (l. 271-282),
+  `Settings`: webgl, webaudio, page cache, user agent, devtools, JS, `set_enable_back_forward_navigation_gestures`
+  (l. 443-444) and, if `attributes.clipboard`, `set_javascript_can_access_clipboard(true)` (l. 447-449)
+  (l. 439-465 in total; clipboard access from JS touches Q5).
+  Pitfall: with `with_incognito(true)`, the provided `WebContext` is **silently ignored** (`mod.rs` l. 259-263;
+  doc `lib.rs` l. 1434 "WebContext will be ignored if incognito is enabled").
+  Pitfall: a `with_related_view` view does not call `builder.web_context(…)` (l. 419-423). That view's
+  `with_incognito` and `with_proxy_config` are set on a context that is not used
+  (l. 259-282 then l. 419-420): they are silently lost (`register_uri_scheme`, l. 381, also goes to that unused context; effect
+  on the WebKit side **not verified**). What the related view inherits comes from WebKitGTK,
+  docs not read: **not verified.** Matters for "nothing on disk" and for `PageEngine`.
+  "Nothing on disk": `WebContext::new(Some(dir))` writes cookies **in plain text** in `dir/cookies`
+  (`src/webkitgtk/web_context.rs` l. 42-45, `CookiePersistentStorage::Text`); see also
   `set_persistent_credential_storage_enabled` (`webkit2gtk-2.0.2/src/auto/website_data_manager.rs` l. 606).
-  Sans `with_web_context` ni `with_incognito`, wry prend `WebContext::default()` = `Self::new(None)`
-  (`R/wry-0.57.3/src/web_context.rs` l. 97-98) : wry ne fournit aucun `WebsiteDataManager`
-  (`src/webkitgtk/web_context.rs` l. 32-50). Persistance par défaut de WebKit : **non vérifié.** **Aucun** réglage de
-  préchargement DNS, d'audit de liens, de TLS ni de rapports n'est posé : les défauts WebKit s'appliquent.
-- Réglages réseau existants côté `webkit2gtk-2.0.2` :
-  - `SettingsExt::set_enable_dns_prefetching` (`src/auto/settings.rs` l. 1485). Doc 2.42.5 (non vérifié pour 2.38) :
-    « prefetch domain names… avant que l'utilisateur suive un lien ». Défaut : non vérifié.
-  - `SettingsExt::set_enable_hyperlink_auditing` (l. 1549). Doc 2.42.5 (non vérifié pour 2.38) : « hyperlink auditing is enabled ».
-    Défaut : non vérifié.
-  - `WebContextExt::set_tls_errors_policy` (`src/auto/web_context.rs` l. 688) : **déprécié depuis 2.32**
-    (doc 2.42.5, `class.WebContext.html`, non vérifié pour 2.38 ; la source webkit2gtk porte aussi
+  Without `with_web_context` or `with_incognito`, wry takes `WebContext::default()` = `Self::new(None)`
+  (`R/wry-0.57.3/src/web_context.rs` l. 97-98): wry provides no `WebsiteDataManager`
+  (`src/webkitgtk/web_context.rs` l. 32-50). WebKit's default persistence: **not verified.** **No** setting for
+  DNS prefetching, hyperlink auditing, TLS or reports is set: WebKit's defaults apply.
+- Existing network settings on the `webkit2gtk-2.0.2` side:
+  - `SettingsExt::set_enable_dns_prefetching` (`src/auto/settings.rs` l. 1485). Doc 2.42.5 (not verified for 2.38):
+    "prefetch domain names… before the user follows a link". Default: not verified.
+  - `SettingsExt::set_enable_hyperlink_auditing` (l. 1549). Doc 2.42.5 (not verified for 2.38): "hyperlink auditing is enabled".
+    Default: not verified.
+  - `WebContextExt::set_tls_errors_policy` (`src/auto/web_context.rs` l. 688): **deprecated since 2.32**
+    (doc 2.42.5, `class.WebContext.html`, not verified for 2.38; the webkit2gtk source also carries
     `#[cfg_attr(feature = "v2_32", deprecated = "Since 2.32")]`, `webkit2gtk-2.0.2/src/auto/web_context.rs`
-    l. 685, `fn set_tls_errors_policy` l. 688) ; `WebsiteDataManagerExt::set_tls_errors_policy`
-    (`website_data_manager.rs` l. 618) à préférer. Valeurs : `Ignore`/`Fail` (`enums.rs` l. 3616) ; elles règlent seulement le traitement des
-    certificats invalides ; qu'aucun trafic ne soit coupé est déduit des noms, sans doc (`enums.rs` l. 3616-3622) : **non vérifié.** Appeler la version `WebContextExt` fait échouer le
-    build : le workspace a `deprecated = "deny"` (`Cargo.toml` l. 27).
-  - `WebsiteDataManager` (`website_data_manager.rs`) : `is_ephemeral` l. 566 est un **getter** en lecture
-    seule (`fn is_ephemeral(&self) -> bool`), pas un interrupteur. Côté `webkit2gtk` : `WebsiteDataManager::new_ephemeral()`
+    l. 685, `fn set_tls_errors_policy` l. 688); `WebsiteDataManagerExt::set_tls_errors_policy`
+    (`website_data_manager.rs` l. 618) is to be preferred. Values: `Ignore`/`Fail` (`enums.rs` l. 3616); they only govern how
+    invalid certificates are handled; that no traffic is cut is deduced from the names, without docs (`enums.rs` l. 3616-3622): **not verified.** Calling the `WebContextExt` version breaks the
+    build: the workspace has `deprecated = "deny"` (`Cargo.toml` l. 27).
+  - `WebsiteDataManager` (`website_data_manager.rs`): `is_ephemeral` l. 566 is a read-only **getter**
+    (`fn is_ephemeral(&self) -> bool`), not a switch. On the `webkit2gtk` side: `WebsiteDataManager::new_ephemeral()`
     (l. 43), builder `is_ephemeral(self, bool)` (l. 157), `set_itp_enabled` (l. 577), `set_network_proxy_settings`
-    (l. 589). **Hors de portée de wry 0.57.3 sans fork** : aucune API wry n'accepte un `WebsiteDataManager` ni un
-    `webkit2gtk::WebContext` ; `WebContext::new_ephemeral` est `pub(crate)` (`R/wry-0.57.3/src/web_context.rs` l. 54, champ `os`
-    `pub(crate)` l. 29) et `WebContextImpl::new_ephemeral` (`src/webkitgtk/web_context.rs` l. 54) est dans
-    `pub(crate) mod webkitgtk` (`lib.rs` l. 371) : inatteignable. Seul point d'entrée public :
-    `with_incognito(true)` (`lib.rs` l. 1442), qui appelle `new_ephemeral` en interne (`src/webkitgtk/mod.rs`
-    l. 259-260). `with_related_view` perd cet incognito (voir plus haut).
-- Prefetch de ressources (`<link rel=prefetch>`) : aucun réglage trouvé. **Non vérifié.**
-- Vérification de certificats en ligne (OCSP/CRL) et rapports/télémétrie : aucun réglage trouvé dans la
-  source lue ; le comportement vient de libsoup/GnuTLS, hors des crates lus. **Non vérifié.**
-- Le seul moyen sûr de dire « aucun trafic non initié » est la mesure (stories de mesure de l'epic #11).
+    (l. 589). **Out of reach of wry 0.57.3 without a fork**: no wry API accepts a `WebsiteDataManager` or a
+    `webkit2gtk::WebContext`; `WebContext::new_ephemeral` is `pub(crate)` (`R/wry-0.57.3/src/web_context.rs` l. 54, field `os`
+    `pub(crate)` l. 29) and `WebContextImpl::new_ephemeral` (`src/webkitgtk/web_context.rs` l. 54) is in
+    `pub(crate) mod webkitgtk` (`lib.rs` l. 371): unreachable. The only public entry point:
+    `with_incognito(true)` (`lib.rs` l. 1442), which calls `new_ephemeral` internally (`src/webkitgtk/mod.rs`
+    l. 259-260). `with_related_view` loses that incognito (see above).
+- Resource prefetching (`<link rel=prefetch>`): no setting found. **Not verified.**
+- Online certificate checking (OCSP/CRL) and reports/telemetry: no setting found in the
+  source read; the behaviour comes from libsoup/GnuTLS, outside the crates read. **Not verified.**
+- The only safe way to say "no uninitiated traffic" is measurement (measurement stories of epic #11).
 
-### Q2 — WebView2 (Windows), « non mesuré »
-- `WebViewBuilderExtWindows::with_additional_browser_args` existe : `R/wry-0.57.3/src/lib.rs` l. 1794
-  (déclaration), l. 1880-1881 (impl), valeur stockée l. 1753. Il vit dans `lib.rs`, pas dans
-  `src/webview2/` ; il est consommé en `src/webview2/mod.rs` l. 334-367
+### Q2 — WebView2 (Windows), "not measured"
+- `WebViewBuilderExtWindows::with_additional_browser_args` exists: `R/wry-0.57.3/src/lib.rs` l. 1794
+  (declaration), l. 1880-1881 (impl), value stored l. 1753. It lives in `lib.rs`, not in
+  `src/webview2/`; it is consumed in `src/webview2/mod.rs` l. 334-367
   (`options.set_additional_browser_arguments`, l. 367).
-- Défaut de wry si on ne l'appelle pas (`src/webview2/mod.rs` l. 337) :
-  `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`, plus `--autoplay-policy=…` et
-  `--proxy-server=…` selon les attributs (l. 339-359). **Appeler la méthode remplace tout le défaut**
-  (doc l. 1786-1793) : il faut le recopier. Les webviews d'arguments différents exigent des dossiers
-  de données différents (même doc).
-- SmartScreen : `msSmartScreenProtection` est déjà dans la liste `--disable-features` de wry
-  (source ci-dessus). Sémantique du flag côté Microsoft (page « WebView2 features and flags »,
-  URL et version du runtime non relevées) : **non vérifié.**
-- Mises à jour, rapports de crash, télémétrie : aucun flag vérifié. **Non vérifié.**
-- `with_incognito` : profil InPrivate via `SetIsInPrivateModeEnabled` (`src/webview2/mod.rs` l. 449).
-  Version minimale du runtime WebView2 : 101.0.1210.39, sans effet en dessous (doc `lib.rs` l. 1439).
+- wry's default if it is not called (`src/webview2/mod.rs` l. 337):
+  `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`, plus `--autoplay-policy=…` and
+  `--proxy-server=…` depending on the attributes (l. 339-359). **Calling the method replaces the whole default**
+  (doc l. 1786-1793): it must be copied over. Webviews with different arguments require different
+  data folders (same doc).
+- SmartScreen: `msSmartScreenProtection` is already in wry's `--disable-features` list
+  (source above). Semantics of the flag on Microsoft's side ("WebView2 features and flags" page,
+  URL and runtime version not recorded): **not verified.**
+- Updates, crash reports, telemetry: no flag verified. **Not verified.**
+- `with_incognito`: InPrivate profile through `SetIsInPrivateModeEnabled` (`src/webview2/mod.rs` l. 449).
+  Minimum WebView2 runtime version: 101.0.1210.39, no effect below it (doc `lib.rs` l. 1439).
 
 ### Q3 — CEF 156.7.0
-- Point d'entrée des switches : `ImplApp::on_before_command_line_processing(&self, process_type:
+- Entry point for switches: `ImplApp::on_before_command_line_processing(&self, process_type:
   Option<&CefString>, command_line: Option<&mut CommandLine>)` —
-  `R/cef-156.7.0+156.0.31/src/bindings/x86_64_unknown_linux_gnu.rs` l. 33805. API `CommandLine` :
+  `R/cef-156.7.0+156.0.31/src/bindings/x86_64_unknown_linux_gnu.rs` l. 33805. `CommandLine` API:
   `append_switch` (l. 28723), `append_switch_with_value` (l. 28725), `has_switch` (l. 28717).
-  Doc C (`cef-dll-sys-156.7.0+156.0.31/src/bindings/x86_64_unknown_linux_gnu.rs` l. 30666) :
-  `process_type` est `NULL` pour le processus navigateur ; les valeurs de `CefSettings` équivalentes à un
-  switch sont posées avant l'appel ; `command_line_args_disabled` démarre avec une ligne vide.
-  Modifier les processus enfants peut provoquer « undefined behavior including crashes ».
-- Autre point : `ImplBrowserProcessHandler::on_before_child_process_launch` (`cef` bindings, l. 29342).
-- `Settings` (`cef::Settings`, `cef-156.7.0+156.0.31/src/bindings/x86_64_unknown_linux_gnu.rs` l. 556-589 ;
-  équivalent C `_cef_settings_t`, `cef-dll-sys-…/x86_64_unknown_linux_gnu.rs` l. 17791) : `no_sandbox`, `cache_path`, `root_cache_path`,
+  C doc (`cef-dll-sys-156.7.0+156.0.31/src/bindings/x86_64_unknown_linux_gnu.rs` l. 30666):
+  `process_type` is `NULL` for the browser process; the `CefSettings` values equivalent to a
+  switch are set before the call; `command_line_args_disabled` starts with an empty line.
+  Modifying the child processes can cause "undefined behavior including crashes".
+- Another point: `ImplBrowserProcessHandler::on_before_child_process_launch` (`cef` bindings, l. 29342).
+- `Settings` (`cef::Settings`, `cef-156.7.0+156.0.31/src/bindings/x86_64_unknown_linux_gnu.rs` l. 556-589;
+  C equivalent `_cef_settings_t`, `cef-dll-sys-…/x86_64_unknown_linux_gnu.rs` l. 17791): `no_sandbox`, `cache_path`, `root_cache_path`,
   `persist_session_cookies`, `command_line_args_disabled`, `accept_language_list`, `disable_signal_handlers`.
-  Doc C de `cache_path` (`cef-dll-sys-…` doc l. 17810, champ l. 17811) : vide → « incognito mode », caches en mémoire,
-  rien de spécifique au profil sur disque, **mais** « installation-specific data will still be persisted
-  in root_cache_path ». Doc de `root_cache_path` (doc l. 17812, champ l. 17813) : si les deux sont vides, répertoire par
-  défaut `~/.config/cef_user_data` sous Linux ; verrou singleton basé sur cette valeur depuis CEF 120.
-  Donc « rien sur disque » n'est pas acquis : des données d'installation restent écrites. Reste de la doc C de
-  `root_cache_path` : défaut « not recommended in production », plusieurs instances sur le même dossier : « data corruption »,
-  verrou singleton ; personnaliser `root_cache_path` et implémenter `OnAlreadyRunningAppRelaunch` (cef-dll-sys doc l. 17812) : à reprendre pour le prototype CEF.
-- Préférences et policies : `cef::Settings.chrome_policy_id` (`cef` l. 584 ; doc C `cef-dll-sys-…` doc l. 17845, champ l. 17846 :
-  active les policies Chrome via la plateforme/l'utilisateur OS, par ex. `/etc/opt/chrome/policies` sous
-  Linux, « Only supported with Chrome style »). Préférences à l'exécution : `ImplPreferenceManager`
-  (`has_preference`, `can_set_preference`, `set_preference`, l. 10822-10830 des bindings `cef`). Noms de
-  préférences ou de policies utiles (mises à jour, télémétrie, Safe Browsing) : **non vérifié**, aucune
-  liste lue ; la doc C de `set_preference` n'a pas été lue non plus.
-- Noms de switches Chromium (mises à jour de composants, Safe Browsing, rapports de crash, domain
-  reliability, préchargement, variations) : **non vérifié.** Ils ne figurent pas dans les crates `cef`
-  (recherche de `disable-component-update`, `disable-background-networking`, `no-pings`,
-  `disable-domain-reliability`, `disable-field-trial`… : aucune occurrence), et les sources Chromium
-  de la version 156 n'ont pas pu être lues (`raw.githubusercontent.com` : HTTP 429 ;
-  `chromium.googlesource.com` : 404). À établir dans une story dédiée, avec la source Chromium 156.0.8078.100 (`cef-dll-sys` bindings l. 39 : `CEF_VERSION =
-  "156.0.31+ge603d97+chromium-156.0.8078.100"` ; 156.0.31 est la version de CEF, pas de Chromium).
+  C doc of `cache_path` (`cef-dll-sys-…` doc l. 17810, field l. 17811): empty → "incognito mode", caches in memory,
+  nothing profile-specific on disk, **but** "installation-specific data will still be persisted
+  in root_cache_path". Doc of `root_cache_path` (doc l. 17812, field l. 17813): if both are empty, default
+  directory `~/.config/cef_user_data` on Linux; singleton lock based on that value since CEF 120.
+  So "nothing on disk" is not a given: installation data is still written. Rest of the C doc of
+  `root_cache_path`: the default is "not recommended in production", several instances on the same folder: "data corruption",
+  singleton lock; customise `root_cache_path` and implement `OnAlreadyRunningAppRelaunch` (cef-dll-sys doc l. 17812): to pick up for the CEF prototype.
+- Preferences and policies: `cef::Settings.chrome_policy_id` (`cef` l. 584; C doc `cef-dll-sys-…` doc l. 17845, field l. 17846:
+  enables Chrome policies through the OS platform/user, e.g. `/etc/opt/chrome/policies` on
+  Linux, "Only supported with Chrome style"). Runtime preferences: `ImplPreferenceManager`
+  (`has_preference`, `can_set_preference`, `set_preference`, l. 10822-10830 of the `cef` bindings). Names of
+  useful preferences or policies (updates, telemetry, Safe Browsing): **not verified**, no
+  list read; the C doc of `set_preference` was not read either.
+- Chromium switch names (component updates, Safe Browsing, crash reports, domain
+  reliability, prefetching, variations): **not verified.** They do not appear in the `cef` crates
+  (search for `disable-component-update`, `disable-background-networking`, `no-pings`,
+  `disable-domain-reliability`, `disable-field-trial`…: no occurrence), and the Chromium sources
+  of version 156 could not be read (`raw.githubusercontent.com`: HTTP 429;
+  `chromium.googlesource.com`: 404). To be established in a dedicated story, with the Chromium 156.0.8078.100 source (`cef-dll-sys` bindings l. 39: `CEF_VERSION =
+  "156.0.31+ge603d97+chromium-156.0.8078.100"`; 156.0.31 is the CEF version, not the Chromium one).
 
-### Q4 — Modèle de processus
-- CEF : le crash du rendu est signalé au processus navigateur par
+### Q4 — Process model
+- CEF: a renderer crash is reported to the browser process by
   `ImplRequestHandler::on_render_process_terminated(browser, status: TerminationStatus, error_code,
-  error_string)` (`cef` l. 27024 ; doc C `cef-dll-sys` l. 28920 : « Called on the browser process UI
-  thread when the render process terminates unexpectedly »). Processus de rendu séparé par défaut : **non vérifié** ;
-  le mode mono-processus existe (doc C de `_cef_request_context_t`, cef-dll-sys l. 24586 : « When running in
-  single-process mode there is only a single render process (the main process) »). Que l'hôte survive à un
-  crash reste **non mesuré**. Aussi `on_render_process_unresponsive` (`cef` l. 27014 ; doc C cef-dll-sys
-  l. 28908 : 15 s sans événement d'entrée).
-- WebKitGTK : `WebViewExt::connect_web_process_terminated` (`webkit2gtk-2.0.2/src/auto/web_view.rs`
-  l. 2853) ; wry 0.57.3 ne le connecte pas (`grep web_process_terminated src/` : aucun résultat),
-  il faut passer par `WebViewExtUnix::webview()`. Survie de l'hôte : **non mesuré**.
-  `with_related_view` : « sharing the same web process » (`lib.rs` l. 2048, appliqué `webkitgtk/mod.rs`
-  l. 419-420) : un crash de rendu peut toucher plusieurs vues liées (à retenir pour `PageEngine`).
-- WebView2 : wry ne gère pas l'événement `ProcessFailed` (`grep ProcessFailed src/` : aucun résultat) ;
-  accessible via `WebViewExtWindows::webview() -> ICoreWebView2` (`lib.rs` l. 2351). **Non mesuré.**
+  error_string)` (`cef` l. 27024; C doc `cef-dll-sys` l. 28920: "Called on the browser process UI
+  thread when the render process terminates unexpectedly"). Separate render process by default: **not verified**;
+  single-process mode exists (C doc of `_cef_request_context_t`, cef-dll-sys l. 24586: "When running in
+  single-process mode there is only a single render process (the main process)"). Whether the host survives a
+  crash remains **not measured**. Also `on_render_process_unresponsive` (`cef` l. 27014; C doc cef-dll-sys
+  l. 28908: 15 s without an input event).
+- WebKitGTK: `WebViewExt::connect_web_process_terminated` (`webkit2gtk-2.0.2/src/auto/web_view.rs`
+  l. 2853); wry 0.57.3 does not connect it (`grep web_process_terminated src/`: no result),
+  it has to go through `WebViewExtUnix::webview()`. Host survival: **not measured**.
+  `with_related_view`: "sharing the same web process" (`lib.rs` l. 2048, applied in `webkitgtk/mod.rs`
+  l. 419-420): a renderer crash can affect several related views (to keep in mind for `PageEngine`).
+- WebView2: wry does not handle the `ProcessFailed` event (`grep ProcessFailed src/`: no result);
+  reachable through `WebViewExtWindows::webview() -> ICoreWebView2` (`lib.rs` l. 2351). **Not measured.**
 
-### Q5 — Isolation des scripts
-- WebKitGTK : sans `with_ipc_handler`, wry n'enregistre ni le message handler `ipc` ni `window.ipc`
-  (`src/webkitgtk/mod.rs` l. 314-316, 351-352, 757 ; `ipc_enabled` conditionne l. 351). WebView2 :
-  idem, `window.ipc` n'est posé que dans `attach_ipc_handler` (`src/webview2/mod.rs` l. 516-517, 984-993).
-  Pas de pont wry sans `with_ipc_handler` ; un custom protocol enregistré (`register_uri_scheme`,
-  `src/webkitgtk/mod.rs` l. 381 ; WebView2 : `add_WebResourceRequested`, `src/webview2/mod.rs` l. 1076) reste un canal page→hôte via `fetch`. Que `window.chrome.webview` soit exposé par le runtime WebView2 même
-  sans handler : **non vérifié.** `grep -rn IsWebMessageEnabled R/wry-0.57.3/src` : aucun résultat,
-  wry ne coupe donc pas ce canal côté runtime.
-- `with_initialization_script` (`lib.rs` l. 1011) : WebKitGTK crée `UserScript::new(…, &[], &[])` à
-  `UserScriptInjectionTime::Start` (`src/webkitgtk/mod.rs` l. 829-841). Monde d'exécution de
-  `UserScript::new` : **non vérifié** (`user_script.rs` l. 20-37 sans doc ; conclure de l'absence de
-  `world_name` serait une hypothèse). `webkit2gtk-2.0.2` offre pourtant `UserScript::for_world(…, world_name, …)`
-  (`src/auto/user_script.rs` l. 44, sous `v2_22`, active via `v2_38`) et `UserStyleSheet::for_world`
-  (`user_style_sheet.rs` l. 44). Accès possible : `WebViewExtUnix::webview()` (wry `lib.rs` l. 2430, trait l. 2414) puis
-  `user_content_manager()` (`webkit2gtk` `web_view.rs` l. 1227). Que `world_name` crée un vrai monde
-  isolé : **non vérifié** (doc WebKitGTK non lue). WebView2 : `AddScriptToExecuteOnDocumentCreated` (`src/webview2/mod.rs` l. 1444) ;
-  monde de la page selon la doc Microsoft : **non vérifié** (doc non lue). Sous Windows les scripts
-  vont toujours dans les sous-frames (doc `lib.rs` l. 1004 et 1029).
-- CEF : absence de pont par défaut **non vérifiée** (aucune source lue ne le prouve). Point d'injection
-  possible côté rendu : `ImplRenderProcessHandler::on_context_created` (`cef` l. 32690 ; doc C l. 30458 :
-  « immediately after the V8 context for a frame has been created ») ; `Frame::execute_java_script`
-  (`cef` l. 7599) existe aussi. Aucun script d'initialisation de CEF lu. `src/wrapper/message_router.rs` fournit un routeur de
-  messages ; il n'est actif que si on l'installe. Monde isolé : **non vérifié.**
+### Q5 — Script isolation
+- WebKitGTK: without `with_ipc_handler`, wry registers neither the `ipc` message handler nor `window.ipc`
+  (`src/webkitgtk/mod.rs` l. 314-316, 351-352, 757; `ipc_enabled` gates l. 351). WebView2:
+  same, `window.ipc` is only set in `attach_ipc_handler` (`src/webview2/mod.rs` l. 516-517, 984-993).
+  No wry bridge without `with_ipc_handler`; a registered custom protocol (`register_uri_scheme`,
+  `src/webkitgtk/mod.rs` l. 381; WebView2: `add_WebResourceRequested`, `src/webview2/mod.rs` l. 1076) remains a page→host channel through `fetch`. Whether `window.chrome.webview` is exposed by the WebView2 runtime even
+  without a handler: **not verified.** `grep -rn IsWebMessageEnabled R/wry-0.57.3/src`: no result,
+  so wry does not cut that channel on the runtime side.
+- `with_initialization_script` (`lib.rs` l. 1011): WebKitGTK creates `UserScript::new(…, &[], &[])` at
+  `UserScriptInjectionTime::Start` (`src/webkitgtk/mod.rs` l. 829-841). Execution world of
+  `UserScript::new`: **not verified** (`user_script.rs` l. 20-37 without docs; concluding from the absence of
+  `world_name` would be an assumption). `webkit2gtk-2.0.2` does however offer `UserScript::for_world(…, world_name, …)`
+  (`src/auto/user_script.rs` l. 44, under `v2_22`, enabled through `v2_38`) and `UserStyleSheet::for_world`
+  (`user_style_sheet.rs` l. 44). Possible access: `WebViewExtUnix::webview()` (wry `lib.rs` l. 2430, trait l. 2414) then
+  `user_content_manager()` (`webkit2gtk` `web_view.rs` l. 1227). Whether `world_name` creates a truly isolated
+  world: **not verified** (WebKitGTK docs not read). WebView2: `AddScriptToExecuteOnDocumentCreated` (`src/webview2/mod.rs` l. 1444);
+  page world according to Microsoft's docs: **not verified** (docs not read). On Windows, scripts
+  always go into sub-frames (doc `lib.rs` l. 1004 and 1029).
+- CEF: absence of a bridge by default **not verified** (no source read proves it). Possible injection point
+  on the renderer side: `ImplRenderProcessHandler::on_context_created` (`cef` l. 32690; C doc l. 30458:
+  "immediately after the V8 context for a frame has been created"); `Frame::execute_java_script`
+  (`cef` l. 7599) also exists. No CEF initialisation script read. `src/wrapper/message_router.rs` provides a message
+  router; it is only active if it is installed. Isolated world: **not verified.**
 
-### Q6 — Capacités pour `PageEngine` (wry)
-Toutes les lignes sont dans `R/wry-0.57.3/src/lib.rs` :
-- Titre : `with_document_title_changed_handler(impl Fn(String))` l. 1426.
-- Chargement : `with_on_page_load_handler(impl Fn(PageLoadEvent, String))` l. 1448.
-- Navigation autorisée : `with_navigation_handler(impl Fn(String) -> bool)` l. 1309. Portée exacte, WebKitGTK : la WebView construite, pas les popups ; décision seulement pour
-  `PolicyDecisionType::NavigationAction` (`src/webkitgtk/mod.rs` l. 563-566, sinon `return false`) ; sans URI
-  dans la requête, `false` sans décision (l. 589) : défaut WebKit. WebView2 : branché sur `add_NavigationStarting`
-  seul (`src/webview2/mod.rs` l. 781) ; `grep FrameNavigationStarting src/webview2/mod.rs` : 0, wry ne branche pas
-  `FrameNavigationStarting`. Que `NavigationStarting` couvre les iframes : **non vérifié** (doc Microsoft non lue) ;
-  que les sous-frames passent par `NavigationAction` côté WebKitGTK : **non vérifié** (écart Linux/Windows sur les iframes inconnu).
-- Nouvelle fenêtre : `with_new_window_req_handler` l. 1407. Réserve `NewWindowResponse::Allow`, Linux
-  (`src/webkitgtk/mod.rs` l. 518-552) : wry crée lui-même une vue liée avec `WebViewAttributes { ..Default::default() }`
-  (l. 537-546) : attributs wry par défaut : ni handler de navigation, ni script d'init. Contexte (incognito, proxy)
-  hérité de la vue liée côté WebKit, `builder.web_context(…)` n'étant pas appelé (l. 419-423) : **non vérifié**
-  (touche « rien sur disque » et Q5) ; 5 `unwrap` : `toplevel()` l. 520, `downcast::<gtk::ApplicationWindow>()` l. 521,
-  `application()` l. 523, panique si la vue n'est pas dans une `gtk::ApplicationWindow` liée à une
-  application ; (et `related_webviews.lock().unwrap()` l. 534 et 550) ; l'erreur de `new_gtk` est avalée par `.ok()` l. 553
-  après `window.show_all()` l. 537 : une fenêtre vide reste à l'écran. Windows : `Allow` → `SetHandled(false)` (`src/webview2/mod.rs` l. 874), popup ouverte par le
-  runtime hors wry ; effet exact **non vérifié** (doc Microsoft non lue). `PageEngine` : jamais `Allow`
-  (`Create` ou `Deny`). Proxy : `with_proxy_config` l. 1460 ; sous Windows, avec `with_additional_browser_args`, il est **ignoré sans erreur** :
-  `--proxy-server` n'est ajouté que dans le défaut `unwrap_or_else` (`src/webview2/mod.rs` l. 334-362).
-- Vues multiples : `build_as_child` l. 1573 ; Linux **X11 uniquement**, Wayland via
-  `WebViewBuilderExtUnix::build_gtk` (l. 2041, 2061) avec `gtk::Fixed` ; `gtk::init` requis, boucle GTK à
-  avancer avec `gtk::main_iteration_do` ; **panique** si `gtk::init` n'a pas été appelé **dans le même
-  thread** (doc de `build` l. 1541-1544, doc de `build_as_child` l. 1569-1572, doc de `build_gtk` l. 2040). La doc dit aussi « panique si le
-  handle est invalide » (l. 1571), mais la source Linux est différente : `build_as_child` → `new_as_child`
-  (l. 1576) → `new_x11` (`src/webkitgtk/mod.rs` : appel l. 132, `fn new_x11` l. 144 ; sans la feature `x11`, l. 139 :
-  `Err(Error::UnsupportedWindowHandle)`) : un handle non Xlib renvoie
-  `Err(Error::UnsupportedWindowHandle)` (l. 150-152), sans panique ; deux paniques
-  sous Linux : l. 157 `gdk::Display::default()` appelle `assert_initialized_main_thread!()`
-  (`R/gdk-0.18.2/src/auto/display.rs` l. 301 ; macro `gdk-0.18.2/src/rt.rs` l. 16-25 : « GDK may only be used
-  from the main thread » ou « GDK has not been initialized ») ; l. 158
-  `gdk_display.downcast_ref::<X11Display>().unwrap()` quand le display GDK par défaut n'est pas X11.
-  Réserve : wry demande `gtk = "0.18"` (`wry-0.57.3/Cargo.toml` l. 204-205), gtk-0.18.2 demande
-  `gdk = "0.18"` (l. 74-75) ; gdk-0.18.2 est la seule version du registre, aucun Cargo.lock du dépôt ne
-  résout wry : version effective **non vérifiée.** Panique pour handle invalide hors Linux : **non vérifié.** En marche, sous Linux : `with_on_page_load_handler` → `webview.uri().unwrap()`
-  (`src/webkitgtk/mod.rs` l. 491 et 494). Au build : IPC → `.expect("WebView does not have UserContentManager")` (l. 735,
-  `attach_ipc_handler` appelé l. 316 depuis `new_gtk`, `UserContentManager` toujours posé l. 408). `set_bounds` (l. 2266) n'agit que pour un enfant ou `build_gtk` + `gtk::Fixed`.
-- Conséquence : le futur `PageEngine` doit vérifier que le display GDK est X11 et que `gtk::init` a été
-  appelé sur ce thread avant `build_as_child` ; valider le handle ne suffit pas (la panique ne se rattrape
-  pas côté Rust strict : `catch_unwind` interdit, `clippy.toml` l. 18 ; `panic = "abort"` en release, `Cargo.toml` l. 85).
-- CEF : titre `on_title_change` (`cef` l. 17770), URL `on_address_change` (l. 17762), chargement
+### Q6 — Capabilities for `PageEngine` (wry)
+All lines are in `R/wry-0.57.3/src/lib.rs`:
+- Title: `with_document_title_changed_handler(impl Fn(String))` l. 1426.
+- Load: `with_on_page_load_handler(impl Fn(PageLoadEvent, String))` l. 1448.
+- Allowed navigation: `with_navigation_handler(impl Fn(String) -> bool)` l. 1309. Exact scope, WebKitGTK: the built WebView, not popups; a decision only for
+  `PolicyDecisionType::NavigationAction` (`src/webkitgtk/mod.rs` l. 563-566, otherwise `return false`); without a URI
+  in the request, `false` without a decision (l. 589): WebKit default. WebView2: wired to `add_NavigationStarting`
+  only (`src/webview2/mod.rs` l. 781); `grep FrameNavigationStarting src/webview2/mod.rs`: 0, wry does not wire
+  `FrameNavigationStarting`. Whether `NavigationStarting` covers iframes: **not verified** (Microsoft docs not read);
+  whether sub-frames go through `NavigationAction` on the WebKitGTK side: **not verified** (Linux/Windows difference on iframes unknown).
+- New window: `with_new_window_req_handler` l. 1407. Caveat on `NewWindowResponse::Allow`, Linux
+  (`src/webkitgtk/mod.rs` l. 518-552): wry itself creates a related view with `WebViewAttributes { ..Default::default() }`
+  (l. 537-546): default wry attributes: no navigation handler, no init script. Context (incognito, proxy)
+  inherited from the related view on the WebKit side, since `builder.web_context(…)` is not called (l. 419-423): **not verified**
+  (touches "nothing on disk" and Q5); 5 `unwrap`s: `toplevel()` l. 520, `downcast::<gtk::ApplicationWindow>()` l. 521,
+  `application()` l. 523, panics if the view is not in a `gtk::ApplicationWindow` tied to an
+  application; (and `related_webviews.lock().unwrap()` l. 534 and 550); the error of `new_gtk` is swallowed by `.ok()` l. 553
+  after `window.show_all()` l. 537: an empty window stays on screen. Windows: `Allow` → `SetHandled(false)` (`src/webview2/mod.rs` l. 874), popup opened by the
+  runtime outside wry; exact effect **not verified** (Microsoft docs not read). `PageEngine`: never `Allow`
+  (`Create` or `Deny`). Proxy: `with_proxy_config` l. 1460; on Windows, with `with_additional_browser_args`, it is **silently ignored**:
+  `--proxy-server` is only added in the `unwrap_or_else` default (`src/webview2/mod.rs` l. 334-362).
+- Multiple views: `build_as_child` l. 1573; Linux **X11 only**, Wayland through
+  `WebViewBuilderExtUnix::build_gtk` (l. 2041, 2061) with `gtk::Fixed`; `gtk::init` required, the GTK loop must be
+  advanced with `gtk::main_iteration_do`; **panics** if `gtk::init` was not called **on the same
+  thread** (doc of `build` l. 1541-1544, doc of `build_as_child` l. 1569-1572, doc of `build_gtk` l. 2040). The docs also say "panics if the
+  handle is invalid" (l. 1571), but the Linux source differs: `build_as_child` → `new_as_child`
+  (l. 1576) → `new_x11` (`src/webkitgtk/mod.rs`: call l. 132, `fn new_x11` l. 144; without the `x11` feature, l. 139:
+  `Err(Error::UnsupportedWindowHandle)`): a non-Xlib handle returns
+  `Err(Error::UnsupportedWindowHandle)` (l. 150-152), without panicking; two panics
+  on Linux: l. 157 `gdk::Display::default()` calls `assert_initialized_main_thread!()`
+  (`R/gdk-0.18.2/src/auto/display.rs` l. 301; macro `gdk-0.18.2/src/rt.rs` l. 16-25: "GDK may only be used
+  from the main thread" or "GDK has not been initialized"); l. 158
+  `gdk_display.downcast_ref::<X11Display>().unwrap()` when the default GDK display is not X11.
+  Caveat: wry asks for `gtk = "0.18"` (`wry-0.57.3/Cargo.toml` l. 204-205), gtk-0.18.2 asks for
+  `gdk = "0.18"` (l. 74-75); gdk-0.18.2 is the only version in the registry, no Cargo.lock in the repository
+  resolves wry: effective version **not verified.** Panic on an invalid handle outside Linux: **not verified.** At runtime, on Linux: `with_on_page_load_handler` → `webview.uri().unwrap()`
+  (`src/webkitgtk/mod.rs` l. 491 and 494). At build time: IPC → `.expect("WebView does not have UserContentManager")` (l. 735,
+  `attach_ipc_handler` called l. 316 from `new_gtk`, `UserContentManager` always set l. 408). `set_bounds` (l. 2266) only acts on a child or on `build_gtk` + `gtk::Fixed`.
+- Consequence: the future `PageEngine` must check that the GDK display is X11 and that `gtk::init` was
+  called on this thread before `build_as_child`; validating the handle is not enough (the panic cannot be caught
+  in strict Rust: `catch_unwind` forbidden, `clippy.toml` l. 18; `panic = "abort"` in release, `Cargo.toml` l. 85).
+- CEF: title `on_title_change` (`cef` l. 17770), URL `on_address_change` (l. 17762), load
   `on_load_start` (l. 21584) / `on_load_end` (l. 21592), navigation `on_before_browse` (l. 26940).
-  Vues multiples côté CEF : **non vérifié.**
+  Multiple views on the CEF side: **not verified.**
 
-### Non vérifié (récapitulatif)
-- Q1 : défauts des réglages WebKit ; OCSP/CRL et rapports ; `<link rel=prefetch>` ; sens de `Ignore`/`Fail` (TLS) ;
-  `load_uri` asynchrone ; ordre réglages/premier chargement ; héritage du contexte (incognito, proxy) par une vue
-  `with_related_view` ; persistance par défaut sans `WebsiteDataManager` ; constats tirés de la doc 2.42.5 (non vérifiés pour 2.38).
-- Q2 : flags WebView2 de mise à jour/crash/télémétrie ; sémantique de `msSmartScreenProtection` ; URL et version des pages Microsoft.
-- Q3 : tous les switches Chromium de CEF ; noms de préférences/policies CEF ; doc C de `set_preference`.
-- Q4 : survie de l'hôte à un crash de rendu (3 moteurs) ; processus de rendu séparé par défaut côté CEF (le mode mono-processus existe).
-- Q5 : `window.chrome.webview` sans handler ; monde de `UserScript::new` et sémantique de `world_name` (`for_world`) ;
-  monde d'exécution des scripts WebView2 et CEF ; pont par défaut CEF.
-- Q6 : panique pour handle invalide hors Linux ; portée du handler de navigation (couverture des iframes par
-  `NavigationStarting` côté WebView2 et des sous-frames par `NavigationAction` côté WebKitGTK) ; défaut WebKit appliqué
-  à une requête sans URI (l'absence de décision est lue, l. 589) ; effet de `Allow` sous Windows ; vues multiples CEF.
-- `tao` non lu.
+### Not verified (summary)
+- Q1: defaults of the WebKit settings; OCSP/CRL and reports; `<link rel=prefetch>`; meaning of `Ignore`/`Fail` (TLS);
+  asynchronous `load_uri`; order of settings vs first load; inheritance of the context (incognito, proxy) by a
+  `with_related_view` view; default persistence without a `WebsiteDataManager`; findings drawn from the 2.42.5 docs (not verified for 2.38).
+- Q2: WebView2 flags for updates/crashes/telemetry; semantics of `msSmartScreenProtection`; URL and version of the Microsoft pages.
+- Q3: all of CEF's Chromium switches; names of CEF preferences/policies; C doc of `set_preference`.
+- Q4: host survival after a renderer crash (3 engines); separate render process by default on the CEF side (single-process mode exists).
+- Q5: `window.chrome.webview` without a handler; world of `UserScript::new` and semantics of `world_name` (`for_world`);
+  execution world of WebView2 and CEF scripts; CEF default bridge.
+- Q6: panic on an invalid handle outside Linux; scope of the navigation handler (coverage of iframes by
+  `NavigationStarting` on the WebView2 side and of sub-frames by `NavigationAction` on the WebKitGTK side); WebKit default applied
+  to a request without a URI (the absence of a decision is read, l. 589); effect of `Allow` on Windows; CEF multiple views.
+- `tao` not read.
 
-## 2026-11-26 — veille hebdomadaire
+## 2026-11-26 — weekly watch
 
 Toolchain
-- `rustc 1.100.0 (2026-11-09)` / `cargo 1.100.0` = stable courante : `channel-rust-stable.toml`
+- `rustc 1.100.0 (2026-11-09)` / `cargo 1.100.0` = current stable: `channel-rust-stable.toml`
   (`date = "2026-11-12"`, version `1.100.0`).
-- `RELEASES.md` (branche master de rust-lang/rust) annonce `1.100.1 (2026-11-27)`, correctif de
-  régression `Iterator` (const). Non publié à ce jour sur le canal stable : non vérifié côté
-  installation, à surveiller la semaine prochaine.
-- 1.100.0 : type `!` stabilisé, `extern "custom"`, allocateurs personnalisés (`Allocator`, `Vec::new_in`),
+- `RELEASES.md` (master branch of rust-lang/rust) announces `1.100.1 (2026-11-27)`, a fix for an
+  `Iterator` (const) regression. Not yet published on the stable channel: not verified on the
+  installation side, to watch next week.
+- 1.100.0: `!` type stabilised, `extern "custom"`, custom allocators (`Allocator`, `Vec::new_in`),
   `bool::toggle`, `str::trim_prefix`/`trim_suffix`, `Box::map`/`Rc::map`/`Arc::map`, `core::mem::DropGuard`.
-  Aucun n'est requis par le code actuel. Pas de nouvelle édition.
-- Clippy 1.100 (`CHANGELOG.md` de rust-clippy) : nouveaux lints `option_zip_none` (suspicious) et
-  `needless_nonzero_get` (complexity), déjà couverts par `clippy::all` = deny. `unwrap_used` :
-  `allow-unwrap-in-tests` vaut aussi pour les tests d'intégration. Rien à activer.
+  None is required by the current code. No new edition.
+- Clippy 1.100 (rust-clippy `CHANGELOG.md`): new lints `option_zip_none` (suspicious) and
+  `needless_nonzero_get` (complexity), already covered by `clippy::all` = deny. `unwrap_used`:
+  `allow-unwrap-in-tests` also applies to integration tests. Nothing to enable.
 
-Dépendances directes (`cargo info` + API crates.io)
+Direct dependencies (`cargo info` + crates.io API)
 - thiserror 2.0.21 (2026-09-23), serde 1.0.229 (2026-07-18), cargo_metadata 0.23.1 (2025-11-12),
-  url 2.5.9 (2026-11-20), toml 1.2.3 (2026-11-25) : tous à la dernière version, aucune yankée,
-  aucun écart de version majeure, aucune dépréciation constatée.
-- Point d'attention : url 2.5.9 (6 jours) et toml 1.2.3 (1 jour) sont plus récents que le délai
-  de 7 jours. Dernières versions éligibles : url 2.5.8, toml 1.2.1 (2026-11-06) ; toml 1.2.2 date de 5 jours.
-- cargo_metadata : dernière release 2025-11-12, soit ~12 mois. Seuil d'abandon à surveiller.
+  url 2.5.9 (2026-11-20), toml 1.2.3 (2026-11-25): all at the latest version, none yanked,
+  no major version gap, no deprecation observed.
+- Point of attention: url 2.5.9 (6 days) and toml 1.2.3 (1 day) are more recent than the 7-day
+  delay. Latest eligible versions: url 2.5.8, toml 1.2.1 (2026-11-06); toml 1.2.2 is 5 days old.
+- cargo_metadata: last release 2025-11-12, i.e. ~12 months. Abandonment threshold to watch.
 
-Plugins (`factory/plugins.lock`, API releases GitHub)
-- ponytail v5.3.3, ECC v2.2.3, mattpocock/skills v1.3.2 : toujours la dernière release.
-- hallmark et security-audit : pas de release, pin sur `main` inchangé (HEAD identique au SHA épinglé).
-- impeccable : pin `skill-v4.10.0` (2026-11-18). Plus récentes : `skill-v4.11.0` (2026-11-24),
-  `skill-v4.11.1` (2026-11-26), toutes < 7 jours, donc notées, pas adoptées. Éligible : v4.11.0 le 2026-12-01.
-- caveman : pin v4.1.0 ; `v4.2.0` publiée le 2026-11-22 (4 jours), éligible le 2026-11-29.
-  Tag annoté `b32e5af2…` : à déréférencer vers le commit avant épinglage (non fait).
-- Aucune release de plus de 7 jours en attente : pas d'issue `area:factory`.
+Plugins (`factory/plugins.lock`, GitHub releases API)
+- ponytail v5.3.3, ECC v2.2.3, mattpocock/skills v1.3.2: still the latest release.
+- hallmark and security-audit: no release, pin on `main` unchanged (HEAD identical to the pinned SHA).
+- impeccable: pin `skill-v4.10.0` (2026-11-18). More recent: `skill-v4.11.0` (2026-11-24),
+  `skill-v4.11.1` (2026-11-26), all < 7 days, so noted, not adopted. Eligible: v4.11.0 on 2026-12-01.
+- caveman: pin v4.1.0; `v4.2.0` published on 2026-11-22 (4 days), eligible on 2026-11-29.
+  Annotated tag `b32e5af2…`: to dereference to the commit before pinning (not done).
+- No release older than 7 days pending: no `area:factory` issue.
 
-## 2026-11-26 — état initial (bootstrap)
+## 2026-11-26 — initial state (bootstrap)
 
-- Toolchain : `rustc 1.100.0`, `cargo 1.100.0` (image `rust:1-bookworm`).
-- Édition 2024, resolver 3.
-- Versions résolues via `cargo info` : thiserror 2.0.21, url 2.5.9, cargo_metadata 0.23.1,
+- Toolchain: `rustc 1.100.0`, `cargo 1.100.0` (image `rust:1-bookworm`).
+- Edition 2024, resolver 3.
+- Versions resolved through `cargo info`: thiserror 2.0.21, url 2.5.9, cargo_metadata 0.23.1,
   serde 1.0.229, toml 1.2.3.
-- `cargo_metadata` 0.23 : `Package::name` est un newtype `PackageName` (plus un `String`),
-  `DependencyKind` a un variant caché `Unknown`. Source : `src/lib.rs`, `src/dependency.rs`.
-- Cargo signale les dépendances de workspace inutilisées (`cargo::unused_workspace_dependencies`).
-- Clippy : lint `assert_is_empty` (pedantic) disponible ; `disallowed-types` signale les chemins
-  introuvables sauf `allow-invalid = true`.
+- `cargo_metadata` 0.23: `Package::name` is a `PackageName` newtype (no longer a `String`),
+  `DependencyKind` has a hidden `Unknown` variant. Source: `src/lib.rs`, `src/dependency.rs`.
+- Cargo reports unused workspace dependencies (`cargo::unused_workspace_dependencies`).
+- Clippy: lint `assert_is_empty` (pedantic) available; `disallowed-types` reports paths that
+  cannot be found unless `allow-invalid = true`.
 
-## 2026-12-01 — mesures de la barre d'URL (#129)
+## 2026-12-01 — URL bar measurements (#129)
 
-- `vigie-shell` release au commit `9a52128` : 0 connexion `AF_INET`/`AF_INET6` pendant 60 s de frappe sans Entrée et pendant la
-  recherche sans `config.toml` ; démarrage médiane 283 ms (10 essais). Détails : `moteur/vigie-shell-mesures.md` §8.
-- XTest : remapper une touche libre (`XChangeKeyboardMapping`, keycode 255) évite de gérer Maj et la disposition pour taper `â`, `?`, `:`.
+- `vigie-shell` release at commit `9a52128`: 0 `AF_INET`/`AF_INET6` connections during 60 s of typing without Enter and during the
+  search without `config.toml`; median startup 283 ms (10 runs). Details: `moteur/vigie-shell-mesures.md` §8.
+- XTest: remapping a free key (`XChangeKeyboardMapping`, keycode 255) avoids handling Shift and the keyboard layout to type `â`, `?`, `:`.

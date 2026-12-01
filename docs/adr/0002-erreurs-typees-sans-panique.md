@@ -1,18 +1,18 @@
-# ADR-0002 — Erreurs typées, zéro panique
+# ADR-0002 — Typed errors, zero panics
 
-- Statut : accepté
-- Date : 2026-11-26
+- Status: accepted
+- Date: 2026-11-26
 
-## Décision
+## Decision
 
-- Erreurs : un enum `thiserror` par crate, propagation par `?`. `anyhow`/`eyre` bannis
-  (équivalents de `unknown`).
-- `unwrap`, `expect`, `panic!`, indexation, overflow arithmétique, `catch_unwind` interdits hors tests.
-- `#[allow]` interdit ; seul `#[expect(lint, reason = "...")]` est accepté.
-- Release : `panic = "abort"`.
+- Errors: one `thiserror` enum per crate, propagated with `?`. `anyhow`/`eyre` are banned
+  (equivalents of `unknown`).
+- `unwrap`, `expect`, `panic!`, indexing, arithmetic overflow and `catch_unwind` are forbidden outside tests.
+- `#[allow]` is forbidden; only `#[expect(lint, reason = "...")]` is accepted.
+- Release: `panic = "abort"`.
 
-## Conséquences
+## Consequences
 
-Code plus verbeux, mais chaque chemin d'échec est visible dans les signatures. Les paniques
-résiduelles ne peuvent venir que de dépendances, et sont immédiatement visibles.
-Détails : `docs/engineering/RUST_STRICT.md`.
+More verbose code, but every failure path is visible in the signatures. Residual panics can
+only come from dependencies, and they are immediately visible.
+Details: `docs/engineering/RUST_STRICT.md`.

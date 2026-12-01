@@ -1,36 +1,36 @@
-# Historique local : sondes SQLite (epic #155, ADR-0008)
+# Local history: SQLite probes (epic #155, ADR-0008)
 
-Environnement : conteneur Docker sur WSL2 (`Linux 6.6.87.2-microsoft-standard-WSL2`), Debian, ext4 du conteneur,
-`umask 022`, uid 1000, le 2026-12-01. `rusqlite` 0.43.0, `libsqlite3-sys` 0.40.0, feature `bundled` (SQLite 3.54.1).
-Un essai par cas : les durées sont des ordres de grandeur pour cet environnement, pas des mesures.
+Environment: Docker container on WSL2 (`Linux 6.6.87.2-microsoft-standard-WSL2`), Debian, the container's ext4,
+`umask 022`, uid 1000, on 2026-12-01. `rusqlite` 0.43.0, `libsqlite3-sys` 0.40.0, `bundled` feature (SQLite 3.54.1).
+One run per case: durations are orders of magnitude for this environment, not measurements.
 
-Sondes (`.txt` : pas du code du dépôt) : `sonde-effacement.rs.txt`, `sonde-erreurs.rs.txt`. Pour les rejouer, dans un
-répertoire jetable hors du dépôt : `cargo new probe`, dépendance
-`rusqlite = { version = "0.43.0", features = ["bundled"] }`, copier la sonde dans `src/main.rs`, `cargo build --release`.
+Probes (`.txt`: not repository code): `sonde-effacement.rs.txt`, `sonde-erreurs.rs.txt`. To replay them, in a
+throwaway directory outside the repository: `cargo new probe`, dependency
+`rusqlite = { version = "0.43.0", features = ["bundled"] }`, copy the probe into `src/main.rs`, `cargo build --release`.
 
-## Effacement (H4, H5, H6, H7)
+## Erasure (H4, H5, H6, H7)
 
-`probe <répertoire vide>` : base de 10 001 lignes dont une URL témoin, suppression, fermeture, puis
-`grep -rac witness-7f3a <cas>`.
+`probe <empty directory>`: a database of 10,001 rows including one witness URL, deletion, closing, then
+`grep -rac witness-7f3a <case>`.
 
-| Cas | `grep -c` témoin | Recherche `LIKE` | Suppression | Upsert | Fichiers après fermeture |
+| Case | Witness `grep -c` | `LIKE` search | Deletion | Upsert | Files after closing |
 |---|---|---|---|---|---|
-| sans `secure_delete`, une ligne | 1 | 1,6 ms | 4,3 ms | 4,2 ms | `history.sqlite` 600 |
-| `secure_delete`, une ligne | **0** | 1,9 ms | 7,5 ms | 5,7 ms | `history.sqlite` 600 |
-| `secure_delete`, tout | **0** | 2,4 ms | 15,3 ms | 5,6 ms | `history.sqlite` 600 |
-| sans `secure_delete`, tout | 2 | 1,6 ms | 7,8 ms | 7,8 ms | `history.sqlite` 600 |
+| without `secure_delete`, one row | 1 | 1.6 ms | 4.3 ms | 4.2 ms | `history.sqlite` 600 |
+| `secure_delete`, one row | **0** | 1.9 ms | 7.5 ms | 5.7 ms | `history.sqlite` 600 |
+| `secure_delete`, everything | **0** | 2.4 ms | 15.3 ms | 5.6 ms | `history.sqlite` 600 |
+| without `secure_delete`, everything | 2 | 1.6 ms | 7.8 ms | 7.8 ms | `history.sqlite` 600 |
 
-Répertoire `0700` (`DirBuilder::mode`), fichier `0600` créé vide (`OpenOptions::mode`, `create_new`) puis ouvert par
-SQLite sans `SQLITE_OPEN_CREATE`.
+Directory `0700` (`DirBuilder::mode`), file `0600` created empty (`OpenOptions::mode`, `create_new`) then opened by
+SQLite without `SQLITE_OPEN_CREATE`.
 
-## Fichiers abîmés (H8)
+## Damaged files (H8)
 
-`probe garbage.sqlite ro.sqlite trunc.sqlite missing.sqlite` : ouverture `READ_WRITE | NO_MUTEX`, `secure_delete`,
-lecture de `user_version`, `CREATE TABLE IF NOT EXISTS`.
+`probe garbage.sqlite ro.sqlite trunc.sqlite missing.sqlite`: open with `READ_WRITE | NO_MUTEX`, `secure_delete`,
+read `user_version`, `CREATE TABLE IF NOT EXISTS`.
 
-| Fichier | `sqlite_error_code()` | Fichier modifié |
+| File | `sqlite_error_code()` | File modified |
 |---|---|---|
-| 8 Kio aléatoires | `NotADatabase` | non (`sha256sum -c` OK) |
-| base valide en `0400` | `ReadOnly` (à l'écriture) | — |
-| base tronquée à 3 000 octets | `DatabaseCorrupt` | non |
-| absent | `CannotOpen` ; le message contient le chemin | non créé |
+| 8 KiB of random bytes | `NotADatabase` | no (`sha256sum -c` OK) |
+| valid database in `0400` | `ReadOnly` (on write) | — |
+| database truncated to 3,000 bytes | `DatabaseCorrupt` | no |
+| missing | `CannotOpen`; the message contains the path | not created |

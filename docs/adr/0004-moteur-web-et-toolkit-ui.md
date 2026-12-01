@@ -1,156 +1,156 @@
-# ADR-0004 — Moteur web et toolkit d'interface
+# ADR-0004 — Web engine and interface toolkit
 
-- Statut : proposé (accepté au merge par le board)
-- Date : 2026-11-27
+- Status: proposed (accepted when merged by the board)
+- Date: 2026-11-27
 
-## Contexte
+## Context
 
-Vigie est un navigateur : il faut un moteur web embarquable et une façon de dessiner l'interface
-(onglets, barre d'adresse, panneau IA) à côté des pages. Ordre de VISION.md : confidentialité >
-web hostile > robustesse > performance > remplaçabilité.
+Vigie is a browser: it needs an embeddable web engine and a way to draw the interface
+(tabs, address bar, AI panel) next to the pages. Order from VISION.md: privacy >
+hostile web > robustness > performance > replaceability.
 
-Règle de décision de l'epic #11 (arbitrage du PO) : **toute option qui ne prouve pas 0 requête
-non initiée (captures #17/#18) est éliminée**, quelles que soient ses performances.
+Decision rule of epic #11 (PO arbitration): **any option that does not prove 0 requests not
+initiated by the user (captures #17/#18) is eliminated**, whatever its performance.
 
-Sources : trois annexes mesurées dans `docs/knowledge/spike-moteur/` (`wry-webkitgtk.md` #17,
-`cef.md` #18, `ui.md` #19) et les lectures de source de #14/#15 dans `docs/knowledge/LOG.md`.
-Les chiffres ci-dessous sont recopiés de ces annexes ; chaque annexe donne sa commande.
+Sources: three measured annexes in `docs/knowledge/spike-moteur/` (`wry-webkitgtk.md` #17,
+`cef.md` #18, `ui.md` #19) and the source readings of #14/#15 in `docs/knowledge/LOG.md`.
+The figures below are copied from these annexes; each annex gives its command.
 
-## Options comparées
+## Options compared
 
-| Option | Moteur | Statut |
+| Option | Engine | Status |
 |---|---|---|
-| **wry 0.57.3 + tao 0.37.3** | WebKitGTK (Linux), WebView2 (Windows), WKWebView (macOS) | **retenue** |
-| CEF 156 (crate `cef` 156.7.0) | Chromium 156.0.8078.100 embarqué | **éliminée** (règle de confidentialité) |
+| **wry 0.57.3 + tao 0.37.3** | WebKitGTK (Linux), WebView2 (Windows), WKWebView (macOS) | **chosen** |
+| CEF 156 (crate `cef` 156.7.0) | Embedded Chromium 156.0.8078.100 | **eliminated** (privacy rule) |
 
-Toolkit d'interface, sur wry (#15, #19) : **(A)** chrome en webview (vue wry dédiée) ou **(B)**
-UI native eframe 0.37.0 (egui). iced : éligible mais sans release du crate `iced` depuis 354 jours ;
-Slint : éliminé pour sa licence (`LOG.md`, recommandation de #15).
+Interface toolkit, on wry (#15, #19): **(A)** chrome in a webview (a dedicated wry view) or **(B)**
+native UI with eframe 0.37.0 (egui). iced: eligible but no release of the `iced` crate for 354 days;
+Slint: eliminated for its licence (`LOG.md`, recommendation of #15).
 
-## Mesures
+## Measurements
 
-Conteneur de la factory, identique pour les trois spikes : Debian 13 (trixie), `Linux 6.6.87.2-microsoft-standard-WSL2
-x86_64`, Intel Core i9-9900K (relevé dans `wry-webkitgtk.md` seulement ; `cef.md` et `ui.md` indiquent « 16 CPU »), 16 CPU, 16 332 988 ko, `rustc 1.100.0`, Xvfb 1280×800×24 sans gestionnaire de fenêtres, X11 seul.
-Outil : `tools/spike-moteur/measure.sh` (#16). Mesures faites le 2026-11-27.
+Factory container, identical for the three spikes: Debian 13 (trixie), `Linux 6.6.87.2-microsoft-standard-WSL2
+x86_64`, Intel Core i9-9900K (recorded in `wry-webkitgtk.md` only; `cef.md` and `ui.md` say "16 CPU"), 16 CPUs, 16,332,988 kB, `rustc 1.100.0`, Xvfb 1280×800×24 without a window manager, X11 only.
+Tool: `tools/spike-moteur/measure.sh` (#16). Measurements taken on 2026-11-27.
 
 | | wry 0.57.3 / WebKitGTK 2.54.3 | CEF 156.0.31 |
 |---|---|---|
-| SHA du prototype | `b09111ba1126add30fc92e79842ecae8c57d9414` (branche `spike/moteur-wry`) | `5c7fd0ce81d75dbc3bf6eb81f54ceb4085896c4f` (`spike/moteur-cef`) ; démarrage/mémoire/captures A mesurés avec le binaire de `1325dd1`, identique |
-| Démarrage, 1 onglet (médiane) | 297 ms (variante **locale non commitée** de `b09111b`, sans pompe GTK ; 310 ms pour `b09111b` lui-même) — `measure.sh startup --runs 10 -- ./target/release/spike-wry --tabs 1` | 161-269 ms selon la session (séries 174/175/175 ms) — `measure.sh startup --runs 10 --timeout 60 -- spike/cef/run.sh --tabs 1` |
-| RSS, 1 onglet | 652 Mo (2 vues) — `measure.sh memory --settle 5 -- … --tabs 1` | 779 MiB — idem avec `run.sh --tabs 1` (« Mo » et « MiB » : même unité, même `measure.sh`) |
-| RSS, 10 onglets | 2599 Mo (11 vues : panneau + 10) | 1752 MiB |
-| Réseau, page locale, 60 s (`strace -f`) | **`network_calls=0`**, deux captures (avec et sans réglages #14) | **26-27 appels**, 8 destinations ; 17-18 appels, 6 destinations avec neuf switches (baisse observée, attribution non établie) |
-| `cargo deny` (`bans licenses sources`) | ok (cargo-deny 0.22.0) | heurte `deny.toml` (établi par l'architecte le 2026-11-26, non relancé ; voir plus bas) |
+| Prototype SHA | `b09111ba1126add30fc92e79842ecae8c57d9414` (branch `spike/moteur-wry`) | `5c7fd0ce81d75dbc3bf6eb81f54ceb4085896c4f` (`spike/moteur-cef`); startup/memory/A captures measured with the binary of `1325dd1`, identical |
+| Startup, 1 tab (median) | 297 ms (**local uncommitted** variant of `b09111b`, without the GTK pump; 310 ms for `b09111b` itself) — `measure.sh startup --runs 10 -- ./target/release/spike-wry --tabs 1` | 161-269 ms depending on the session (series 174/175/175 ms) — `measure.sh startup --runs 10 --timeout 60 -- spike/cef/run.sh --tabs 1` |
+| RSS, 1 tab | 652 MB (2 views) — `measure.sh memory --settle 5 -- … --tabs 1` | 779 MiB — same with `run.sh --tabs 1` ("MB" and "MiB": same unit, same `measure.sh`) |
+| RSS, 10 tabs | 2599 MB (11 views: panel + 10) | 1752 MiB |
+| Network, local page, 60 s (`strace -f`) | **`network_calls=0`**, two captures (with and without the #14 settings) | **26-27 calls**, 8 destinations; 17-18 calls, 6 destinations with nine switches (decrease observed, attribution not established) |
+| `cargo deny` (`bans licenses sources`) | ok (cargo-deny 0.22.0) | conflicts with `deny.toml` (established by the architect on 2026-11-26, not rerun; see below) |
 
-Lectures prudentes : la variance de démarrage CEF entre sessions (161-269 ms) est du même ordre que
-l'écart avec wry ; la RSS additionne les pages partagées (pas de PSS) ; la RSS compare 2 vues wry (panneau + onglet)
-à 1 vue CEF plus un panneau natif ; CEF a été mesuré **sans bac à sable** (`--no-sandbox`,
-« No usable sandbox » dans le conteneur) : ses chiffres ne valent que pour ce mode. Aucune de ces mesures n'utilise
-une vraie page web (pages locales triviales). Aucune conclusion de l'ADR ne dépend de ces écarts de mémoire. Le coût mémoire par vue
-est discuté dans « Capacités » et « Limites connues ».
+Careful readings: the CEF startup variance between sessions (161-269 ms) is of the same order as
+the gap with wry; RSS adds up shared pages (no PSS); RSS compares 2 wry views (panel + tab)
+with 1 CEF view plus a native panel; CEF was measured **without a sandbox** (`--no-sandbox`,
+"No usable sandbox" in the container): its figures only hold for that mode. None of these measurements uses
+a real web page (trivial local pages). No conclusion of this ADR depends on these memory gaps. The memory cost per view
+is discussed in "Capabilities" and "Known limits".
 
-### Requêtes observées, par option
+### Requests observed, per option
 
-**wry / WebKitGTK : aucune.** 0 connexion `AF_INET`/`AF_INET6` sur les deux captures (`wry-webkitgtk.md`
-critère 1). Il n'y a donc rien à supprimer : la seconde capture (avec `with_incognito(true)`,
-`set_enable_dns_prefetching(false)`, `set_enable_hyperlink_auditing(false)`) donne aussi 0, mais ces
-réglages n'ont **aucun effet mesurable** sur une page locale (`with_incognito` est une option du builder ;
-les deux réglages `webview()` sont appliqués après le premier chargement, `wry-webkitgtk.md` l. 24). `strace -f` voit bien tout l'arbre (`WebKitNetworkProcess`, `WebKitWebProcess`, 12 `connect` tous `AF_UNIX`).
-Limites : pas de `tcpdump`, un `send()` sur socket déjà connectée n'est pas tracé, page locale seulement.
+**wry / WebKitGTK: none.** 0 `AF_INET`/`AF_INET6` connections in both captures (`wry-webkitgtk.md`
+criterion 1). There is therefore nothing to suppress: the second capture (with `with_incognito(true)`,
+`set_enable_dns_prefetching(false)`, `set_enable_hyperlink_auditing(false)`) also gives 0, but these
+settings have **no measurable effect** on a local page (`with_incognito` is a builder option;
+the two `webview()` settings are applied after the first load, `wry-webkitgtk.md` l. 24). `strace -f` does see the whole tree (`WebKitNetworkProcess`, `WebKitWebProcess`, 12 `connect`, all `AF_UNIX`).
+Limits: no `tcpdump`, a `send()` on an already connected socket is not traced, local page only.
 
-**CEF : 8 destinations sans switches** (capture A1, 26 appels) :
-`127.0.0.11:53` (DNS du conteneur), `142.251.156.119:443`, `142.251.209.110:443`, `142.251.39.174:80`,
+**CEF: 8 destinations without switches** (capture A1, 26 calls):
+`127.0.0.11:53` (the container's DNS), `142.251.156.119:443`, `142.251.209.110:443`, `142.251.39.174:80`,
 `192.178.204.139:443`, `213.44.21.206:443`, `34.104.35.123:80`, `[2001:4860:4860::8888]:443`.
-A2 : 27 appels, mêmes destinations (`192.178.204.113` au lieu de `.139`). **Avec** les neuf switches
+A2: 27 calls, same destinations (`192.178.204.113` instead of `.139`). **With** the nine switches
 `disable-background-networking`, `disable-component-update`, `disable-sync`, `no-pings`, `disable-domain-reliability`,
-`disable-breakpad`, `metrics-recording-only`, `disable-default-apps`, `no-first-run` (B1 : 17 appels, B2 : 18) : 6 destinations,
-`192.178.204.x:443` et `213.44.21.206:443` disparaissent ; `127.0.0.11:53`, `142.251.156.119:443`, `142.251.209.110:443`,
-`142.251.39.174:80`, `34.104.35.123:80` et `[2001:4860:4860::8888]:443` restent. Cette baisse est **observée** ;
-son attribution aux switches n'est **pas établie** (`cef.md`). **Le trafic n'est pas supprimé.**
-Lacunes consignées telles quelles dans `cef.md`, non reconstituées : noms de domaine non relevés,
-SHA et commande exacts de B1/B2 non consignés, application des switches non vérifiée, processus
-à l'origine des connexions non prouvé.
+`disable-breakpad`, `metrics-recording-only`, `disable-default-apps`, `no-first-run` (B1: 17 calls, B2: 18): 6 destinations,
+`192.178.204.x:443` and `213.44.21.206:443` disappear; `127.0.0.11:53`, `142.251.156.119:443`, `142.251.209.110:443`,
+`142.251.39.174:80`, `34.104.35.123:80` and `[2001:4860:4860::8888]:443` remain. This decrease is **observed**;
+its attribution to the switches is **not established** (`cef.md`). **The traffic is not suppressed.**
+Gaps recorded as they are in `cef.md`, not reconstructed: domain names not recorded,
+exact SHA and command of B1/B2 not recorded, application of the switches not verified, process
+behind the connections not proven.
 
-## Décision
+## Decision
 
-### 1. Moteur : wry + tao (WebKitGTK / WebView2 / WKWebView). CEF est éliminé.
+### 1. Engine: wry + tao (WebKitGTK / WebView2 / WKWebView). CEF is eliminated.
 
-CEF 156 n'établit pas « zéro requête non initiée » : il émet 26-27 appels réseau au démarrage sur une
-page `data:`, et la baisse observée avec les neuf switches essayés (17-18 appels) laisse du trafic, et son attribution aux switches n'est pas établie (`cef.md`, « Pour l'ADR (#20) »).
-Selon la règle de l'epic, il est **éliminé** sans autre critère. Aucune story « à prouver plus tard »
-n'est ouverte pour le sauver. Facteurs secondaires, non décisifs : il heurte `deny.toml`
-(voir « Conséquences ») et pèse 333 Mo d'archive (1,5 Go extraits) téléchargée par `build.rs` sans vérification d'intégrité hors réseau.
+CEF 156 does not establish "zero requests not initiated by the user": it issues 26-27 network calls at startup on a
+`data:` page, and the decrease observed with the nine switches tried (17-18 calls) leaves traffic, and its attribution to the switches is not established (`cef.md`, "For the ADR (#20)").
+Under the epic's rule, it is **eliminated** with no other criterion. No "to be proven later" story
+is opened to save it. Secondary, non-decisive factors: it conflicts with `deny.toml`
+(see "Consequences") and weighs 333 MB of archive (1.5 GB extracted) downloaded by `build.rs` without an offline integrity check.
 
-wry 0.57.3 est la **dernière version éligible** (≥ 7 jours) au 2026-11-27 : vérifié à l'API crates.io ce jour
-(`curl https://crates.io/api/v1/crates/wry`) : 0.57.3 publiée le 2026-11-18 ; 0.57.4 et 0.58.0 (2026-11-25) et
-0.58.2 (2026-11-26 ; 0.58.1 retirée) sont trop récentes. tao 0.37.3 (2026-11-18) ; 0.38.0 (2026-11-24) trop récente.
-`cargo info wry` annonce 0.58.2. wry 0.57.4 et 0.58.0 deviennent éligibles le 2026-12-02, 0.58.2 le 2026-12-03, tao 0.38.0 le 2026-12-01 : les mesures de ce document valent
-pour 0.57.3 seulement ; elles ne sont pas transférées à ces versions sans les rejouer.
+wry 0.57.3 is the **latest eligible version** (≥ 7 days) as of 2026-11-27: verified against the crates.io API that day
+(`curl https://crates.io/api/v1/crates/wry`): 0.57.3 published on 2026-11-18; 0.57.4 and 0.58.0 (2026-11-25) and
+0.58.2 (2026-11-26; 0.58.1 yanked) are too recent. tao 0.37.3 (2026-11-18); 0.38.0 (2026-11-24) too recent.
+`cargo info wry` reports 0.58.2. wry 0.57.4 and 0.58.0 become eligible on 2026-12-02, 0.58.2 on 2026-12-03, tao 0.38.0 on 2026-12-01: the measurements in this document hold
+for 0.57.3 only; they do not carry over to these versions without being replayed.
 
-### 2. Interface : (A) chrome en webview.
+### 2. Interface: (A) chrome in a webview.
 
-Une vue wry de 300 px, avec `with_ipc_handler`, héberge l'interface ; chaque onglet est une vue wry **sans** handler IPC.
+A 300 px wry view, with `with_ipc_handler`, hosts the interface; each tab is a wry view **without** an IPC handler.
 
-- Isolation prouvée (`ui.md` critère 2) : `typeof window.ipc` vaut `undefined` dans la page, `postMessage` lève
-  `TypeError`, aucun message de la page n'atteint l'hôte (contrôle positif : celui du panneau l'atteint).
-  Cause lue en source (`wry-0.57.3/src/webkitgtk/mod.rs` l. 314-316, 351-352, 757). Prouvé sous WebKitGTK. WebView2 (lecture de #14, `LOG.md` Q5, non mesuré) : `window.ipc` n'est posé que dans `attach_ipc_handler` (`wry-0.57.3/src/webview2/mod.rs` l. 514-517, 993) ; wry ne pose jamais `IsWebMessageEnabled` (`grep -rn IsWebMessageEnabled src/` → 0) et l'exposition de `window.chrome.webview` sans handler **n'est pas vérifiée**. WKWebView : non lu.
-- Même base technique que le moteur : tao pompe déjà GTK (`tao-0.37.3/src/platform_impl/linux/event_loop.rs`
-  l. 226 et 1184) ; aucune bibliothèque X11 supplémentaire. Démarrage 291 ms (285-298) contre 444 ms (433-448) pour (B). Chiffres de l'UI : prototype `cd850ea09b37bfdda4f9a8fc615997ac1c41a027` (branche `spike/ui`), eframe 0.37.0, commandes de `ui.md` (`measure.sh startup --runs 10` et `memory --settle 5`, `--tabs 1`).
-- (B) eframe économise ≈ 220 Mo (une vue en moins : 451 contre 674 Mo à 1 onglet, `ui.md`) mais démarre ≈ 150 ms plus tard (part du `DELAY` non isolée),
-  exige `libxkbcommon-x11.so.0` et `libxcb-xkb.so.1` absentes de l'image, plante en `GLXBadWindow` si les vues sont créées
-  pendant le premier `ui()` (cause non établie), impose winit à la place de tao et une pompe GTK manuelle. Sa seule vertu mesurée,
-  la mémoire, passe après la robustesse et la confidentialité dans l'ordre de VISION.md. (B) reste faisable ; la décision se rouvre si
-  la mémoire devient bloquante (voir « Limites connues » : le coût de ≈ +216 Mo par vue wry est une borne haute, à remesurer).
+- Isolation proven (`ui.md` criterion 2): `typeof window.ipc` is `undefined` in the page, `postMessage` throws
+  `TypeError`, no message from the page reaches the host (positive control: the panel's message does reach it).
+  Cause read in the source (`wry-0.57.3/src/webkitgtk/mod.rs` l. 314-316, 351-352, 757). Proven under WebKitGTK. WebView2 (reading from #14, `LOG.md` Q5, not measured): `window.ipc` is only set in `attach_ipc_handler` (`wry-0.57.3/src/webview2/mod.rs` l. 514-517, 993); wry never sets `IsWebMessageEnabled` (`grep -rn IsWebMessageEnabled src/` → 0) and the exposure of `window.chrome.webview` without a handler **is not verified**. WKWebView: not read.
+- Same technical base as the engine: tao already pumps GTK (`tao-0.37.3/src/platform_impl/linux/event_loop.rs`
+  l. 226 and 1184); no extra X11 library. Startup 291 ms (285-298) versus 444 ms (433-448) for (B). UI figures: prototype `cd850ea09b37bfdda4f9a8fc615997ac1c41a027` (branch `spike/ui`), eframe 0.37.0, commands from `ui.md` (`measure.sh startup --runs 10` and `memory --settle 5`, `--tabs 1`).
+- (B) eframe saves ≈ 220 MB (one view fewer: 451 versus 674 MB with 1 tab, `ui.md`) but starts ≈ 150 ms later (share of the `DELAY` not isolated),
+  requires `libxkbcommon-x11.so.0` and `libxcb-xkb.so.1`, missing from the image, crashes with `GLXBadWindow` if the views are created
+  during the first `ui()` (cause not established), imposes winit instead of tao and a manual GTK pump. Its only measured virtue,
+  memory, comes after robustness and privacy in the order of VISION.md. (B) remains feasible; the decision reopens if
+  memory becomes blocking (see "Known limits": the cost of ≈ +216 MB per wry view is an upper bound, to be measured again).
 
-## Capacités pour le futur port `PageEngine`
+## Capabilities for the future `PageEngine` port
 
-Lignes de `wry-0.57.3/src/lib.rs` (`LOG.md`, Q6) :
+Lines of `wry-0.57.3/src/lib.rs` (`LOG.md`, Q6):
 
-- **Navigation** : `load_url` ; décision par `with_navigation_handler(Fn(String) -> bool)` l. 1309 (WebKitGTK : décisions `NavigationAction`
-  seulement ; WebView2 : `NavigationStarting` seulement, `FrameNavigationStarting` non branché ; couverture des iframes **non vérifiée**).
-- **Événements titre/URL** : `with_document_title_changed_handler` l. 1426, `with_on_page_load_handler(PageLoadEvent, String)` l. 1448.
-- **Plusieurs vues par fenêtre** : `build_as_child` l. 1573, `with_bounds`/`set_bounds`. Mesuré : panneau + 2 vues dans une même fenêtre tao (`wry-webkitgtk.md` critère 4).
-  Ordre d'empilement, focus clavier et redimensionnement **non testés**.
-- **Isolation des scripts de page** : aucun pont `window.ipc` sans `with_ipc_handler` (prouvé WebKitGTK). Canaux restants à fermer dans l'adaptateur :
-  `window.chrome.webview` sous WebView2 (exposition par le runtime sans handler non vérifiée, wry ne pose pas `IsWebMessageEnabled`), le titre du document (handler Rust, vu dans `ui.md`), tout `with_custom_protocol` (joignable par `fetch`), et la navigation de la vue d'interface
-  (`with_navigation_handler` limité au schéma custom, `WebContext` propre non partagé avec les pages). Monde d'exécution des scripts d'initialisation : **non vérifié**.
-- **Modèle de processus et crash du rendu** : WebKitGTK, un `WebKitWebProcess` et un `WebKitNetworkProcess` par `WebContext` (2 de chaque pour 2 vues
-  sans contexte partagé). `kill -9` sur les `WebKitWebProcess` : **l'hôte survit** (`Sl`), reçoit `SIGCHLD`, les processus ne sont **pas relancés**, la dernière image
-  reste à l'écran. wry ne connecte pas `web-process-terminated` (accès par `WebViewExtUnix::webview()` ; signal côté API **non testé**) : l'adaptateur devra le brancher
-  et recharger la vue. `with_related_view` partage un processus de rendu entre vues : un crash peut toucher plusieurs vues. WebView2 : `ProcessFailed` non géré par wry (`WebViewExtWindows::webview()`), **non mesuré**.
-- **Mémoire** : ≈ +216 Mo par vue (un `WebContext` par vue). Partager un `WebContext` n'a **pas** été remesuré, et sous wry 0.57.3 un contexte **éphémère** ne peut pas être partagé
-  par l'API publique : voir « Limites connues ». Ce chiffre est une **borne haute** : mesuré sans incognito, avec un `WebContext` par vue (voir « Limites connues »).
+- **Navigation**: `load_url`; decision through `with_navigation_handler(Fn(String) -> bool)` l. 1309 (WebKitGTK: `NavigationAction` decisions
+  only; WebView2: `NavigationStarting` only, `FrameNavigationStarting` not wired; iframe coverage **not verified**).
+- **Title/URL events**: `with_document_title_changed_handler` l. 1426, `with_on_page_load_handler(PageLoadEvent, String)` l. 1448.
+- **Several views per window**: `build_as_child` l. 1573, `with_bounds`/`set_bounds`. Measured: panel + 2 views in the same tao window (`wry-webkitgtk.md` criterion 4).
+  Stacking order, keyboard focus and resizing **not tested**.
+- **Isolation of page scripts**: no `window.ipc` bridge without `with_ipc_handler` (proven on WebKitGTK). Remaining channels to close in the adapter:
+  `window.chrome.webview` under WebView2 (exposure by the runtime without a handler not verified, wry does not set `IsWebMessageEnabled`), the document title (Rust handler, seen in `ui.md`), any `with_custom_protocol` (reachable through `fetch`), and navigation of the interface view
+  (`with_navigation_handler` limited to the custom scheme, its own `WebContext` not shared with the pages). Execution world of initialisation scripts: **not verified**.
+- **Process model and renderer crash**: WebKitGTK, one `WebKitWebProcess` and one `WebKitNetworkProcess` per `WebContext` (2 of each for 2 views
+  without a shared context). `kill -9` on the `WebKitWebProcess` processes: **the host survives** (`Sl`), receives `SIGCHLD`, the processes are **not restarted**, the last frame
+  stays on screen. wry does not connect `web-process-terminated` (access through `WebViewExtUnix::webview()`; signal on the API side **not tested**): the adapter will have to wire it
+  and reload the view. `with_related_view` shares a rendering process between views: a crash can hit several views. WebView2: `ProcessFailed` not handled by wry (`WebViewExtWindows::webview()`), **not measured**.
+- **Memory**: ≈ +216 MB per view (one `WebContext` per view). Sharing a `WebContext` has **not** been measured again, and under wry 0.57.3 an **ephemeral** context cannot be shared
+  through the public API: see "Known limits". This figure is an **upper bound**: measured without incognito, with one `WebContext` per view (see "Known limits").
 
-## Limites connues
+## Known limits
 
-- **`build_as_child` : X11 seulement sous Linux** ; Wayland passe par `build_gtk` + `gtk::Fixed` (non testé). Panique si `gtk::init` n'a pas été appelé sur ce thread
-  (`gdk::Display::default()`) ou si le display GDK par défaut n'est pas X11 (`.downcast_ref::<X11Display>().unwrap()`, `webkitgtk/mod.rs` l. 157-158). Autres `unwrap`/`expect` dans wry :
-  `webview.uri().unwrap()` (l. 491, 494), `expect("WebView does not have UserContentManager")` (l. 735), `NewWindowResponse::Allow` (5 `unwrap`, fenêtre vide si échec) → **ne jamais répondre `Allow`**, seulement `Create` ou `Deny`.
-  Avec `panic = "abort"` en release (`Cargo.toml`) et `catch_unwind` interdit (`clippy.toml`), une panique tue Vigie : l'adaptateur doit tester le display X11 et `gtk::init` avant `build_as_child`.
-- **Mémoire et incognito** : avec `with_incognito(true)`, le `WebContext` fourni est ignoré (`webkitgtk/mod.rs` l. 259-263) ; `WebContext::new_ephemeral` est `pub(crate)`
-  (`wry-0.57.3/src/web_context.rs` l. 54) ; `with_related_view` perd l'incognito (`LOG.md` Q1). Partager un contexte **éphémère** est donc impossible par l'API publique (prouvé).
-  Partager `WebContext::new(None)` est possible (`web_context.rs` l. 46, `Default` l. 97-98 ; aucun `WebsiteDataManager` installé, `webkitgtk/web_context.rs` l. 32-50) ; sa persistance
-  sur disque par défaut est **non vérifiée** (`LOG.md` Q1). Seul `WebContext::new(Some(dir))` écrit les cookies en clair (prouvé), contraire à la confidentialité, rang 1 de VISION.md.
-  Les ≈ +216 Mo par vue ont été mesurés **sans incognito**, avec un contexte par vue : c'est une borne haute, pas le coût en incognito. Cela pèse sur l'arbitrage (A)/(B) si la remesure ne la réduit pas.
-- Une vue web de 150 px de large reste noire (3 essais, cause non cherchée) ; 300 px s'affiche. Les vues de page démarrent à x = 313 au lieu de 300 (cause non cherchée).
-- `Gdk-CRITICAL _gdk_frame_clock_freeze` une fois au démarrage (sans effet visible).
-- **Non mesuré** (annexes) : Windows/WebView2, macOS/WKWebView, Wayland, PSS, HiDPI, accessibilité, vraie page web, trafic réseau d'une page réelle, profil persistant.
-  Pour Windows/WebView2, faute de mesure, on s'en tient aux lectures de #14 (`LOG.md`, Q2) : `with_additional_browser_args` remplace tout le défaut de wry
-  (`--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`, à recopier), le proxy y est ignoré sans erreur, `with_incognito` demande le runtime ≥ 101.0.1210.39 ;
-  flags de mise à jour, de crash et de télémétrie : **non vérifiés**. macOS/WKWebView : aucune source lue.
-- Les réglages réseau de #14 (`WebViewExtUnix::webview()` : DNS prefetch, hyperlink auditing) s'appliquent **après** `build_as_child`, donc après le premier chargement.
-  Prefetch de ressources, OCSP/CRL, rapports : aucun réglage trouvé ; le trafic d'une vraie page reste à mesurer (voir aussi « Non mesuré » ci-dessus).
-- Le prototype wry utilise 6 `unwrap` et 1 `as` : tout est à réécrire pour le vrai code.
+- **`build_as_child`: X11 only on Linux**; Wayland goes through `build_gtk` + `gtk::Fixed` (not tested). Panics if `gtk::init` has not been called on that thread
+  (`gdk::Display::default()`) or if the default GDK display is not X11 (`.downcast_ref::<X11Display>().unwrap()`, `webkitgtk/mod.rs` l. 157-158). Other `unwrap`/`expect` in wry:
+  `webview.uri().unwrap()` (l. 491, 494), `expect("WebView does not have UserContentManager")` (l. 735), `NewWindowResponse::Allow` (5 `unwrap`, empty window on failure) → **never answer `Allow`**, only `Create` or `Deny`.
+  With `panic = "abort"` in release (`Cargo.toml`) and `catch_unwind` forbidden (`clippy.toml`), a panic kills Vigie: the adapter must check the X11 display and `gtk::init` before `build_as_child`.
+- **Memory and incognito**: with `with_incognito(true)`, the provided `WebContext` is ignored (`webkitgtk/mod.rs` l. 259-263); `WebContext::new_ephemeral` is `pub(crate)`
+  (`wry-0.57.3/src/web_context.rs` l. 54); `with_related_view` loses incognito (`LOG.md` Q1). Sharing an **ephemeral** context is therefore impossible through the public API (proven).
+  Sharing `WebContext::new(None)` is possible (`web_context.rs` l. 46, `Default` l. 97-98; no `WebsiteDataManager` installed, `webkitgtk/web_context.rs` l. 32-50); whether it persists
+  to disk by default is **not verified** (`LOG.md` Q1). Only `WebContext::new(Some(dir))` writes cookies in plain text (proven), against privacy, rank 1 in VISION.md.
+  The ≈ +216 MB per view were measured **without incognito**, with one context per view: it is an upper bound, not the cost in incognito. This weighs on the (A)/(B) trade-off if the new measurement does not reduce it.
+- A 150 px wide web view stays black (3 attempts, cause not investigated); 300 px displays. Page views start at x = 313 instead of 300 (cause not investigated).
+- `Gdk-CRITICAL _gdk_frame_clock_freeze` once at startup (no visible effect).
+- **Not measured** (annexes): Windows/WebView2, macOS/WKWebView, Wayland, PSS, HiDPI, accessibility, real web page, network traffic of a real page, persistent profile.
+  For Windows/WebView2, for lack of measurement, we stick to the readings of #14 (`LOG.md`, Q2): `with_additional_browser_args` replaces all of wry's defaults
+  (`--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`, to be copied over), the proxy is ignored there without an error, `with_incognito` requires runtime ≥ 101.0.1210.39;
+  update, crash and telemetry flags: **not verified**. macOS/WKWebView: no source read.
+- The network settings of #14 (`WebViewExtUnix::webview()`: DNS prefetch, hyperlink auditing) are applied **after** `build_as_child`, hence after the first load.
+  Resource prefetch, OCSP/CRL, reports: no setting found; the traffic of a real page remains to be measured (see also "Not measured" above).
+- The wry prototype uses 6 `unwrap` and 1 `as`: everything is to be rewritten for the real code.
 
-## Conséquences
+## Consequences
 
-- **`deny.toml`** : wry 0.57.3 + tao 0.37.3 passent `bans`, `licenses`, `sources` (`wry-webkitgtk.md` critère 6) ; `advisories` non lancé. Les avertissements `duplicate` sont des `warn`.
-  Rien à changer, aucune issue `area:factory` n'est ouverte pour l'option retenue. CEF (éliminé) aurait demandé : `anyhow` en build-dependency de `cef-dll-sys`,
-  licences `bzip2-1.0.6` et `CDLA-Permissive-2.0`. eframe (non retenu) exigeait `default-features = false` (polices OFL-1.1 / Ubuntu-font-1.0 refusées).
-- **`unsafe`** : 0 bloc `unsafe` écrit dans le prototype wry (`grep -c unsafe src/main.rs` → 0) ; l'`unsafe` de wry (28 occurrences du mot dans `src/webkitgtk/`, FFI Xlib/GDK) reste dans la dépendance.
-  Sur cette base, `unsafe_code = "forbid"` n'a **pas** à être levé pour `vigie-adapter-*` : aucune issue n'est ouverte. Non vérifié pour les adaptateurs Windows/macOS (non écrits) ; s'ils exigent `unsafe`, le board décidera dans une issue dédiée.
-- **Confinement** : l'adaptateur moteur vit dans un crate `vigie-adapter-*` (nom exigé par `cargo xtask arch`, `xtask/src/rules.rs`) ; `wry`, `tao`, `gtk` n'apparaissent ni dans `vigie-domain` ni dans `vigie-app` (listes blanches `thiserror`, `url` / `thiserror`), qui ne connaissent que le port `PageEngine`.
-  Les `unwrap`/paniques de wry sont désamorcés par des vérifications préalables dans l'adaptateur, qui renvoie des erreurs typées (ADR-0002).
-- **Remplaçabilité** : le port `PageEngine` reste la couture ; WebView2 et WKWebView sont attendus mais non mesurés : ils demandent leur propre mesure avant d'être déclarés supportés.
-- **Prochaines stories** (à créer par l'architecte, hors de cet ADR) : définition du port `PageEngine`, adaptateur wry/Linux, mesure du trafic réseau d'une vraie page, mesure Windows/macOS, remesure de la mémoire (un `WebContext::new(None)` partagé, vérification de la persistance par défaut de WebKit, et incognito ; un contexte éphémère partagé exige un fork ou une version qui l'expose) avec wry 0.57.4 / 0.58.0 / 0.58.2 et tao 0.38.0 dès leur éligibilité (2026-12-01 à 2026-12-03).
-- Le spike ne laisse aucun code de prototype dans `crates/` ; restent cet ADR, les annexes `docs/knowledge/spike-moteur/` et `tools/spike-moteur/`.
+- **`deny.toml`**: wry 0.57.3 + tao 0.37.3 pass `bans`, `licenses`, `sources` (`wry-webkitgtk.md` criterion 6); `advisories` not run. The `duplicate` warnings are `warn`.
+  Nothing to change, no `area:factory` issue is opened for the chosen option. CEF (eliminated) would have required: `anyhow` as a build-dependency of `cef-dll-sys`,
+  the `bzip2-1.0.6` and `CDLA-Permissive-2.0` licences. eframe (not chosen) required `default-features = false` (OFL-1.1 / Ubuntu-font-1.0 fonts refused).
+- **`unsafe`**: 0 `unsafe` block written in the wry prototype (`grep -c unsafe src/main.rs` → 0); wry's `unsafe` (28 occurrences of the word in `src/webkitgtk/`, Xlib/GDK FFI) stays in the dependency.
+  On that basis, `unsafe_code = "forbid"` does **not** need to be lifted for `vigie-adapter-*`: no issue is opened. Not verified for the Windows/macOS adapters (not written); if they require `unsafe`, the board will decide in a dedicated issue.
+- **Containment**: the engine adapter lives in a `vigie-adapter-*` crate (name required by `cargo xtask arch`, `xtask/src/rules.rs`); `wry`, `tao`, `gtk` appear neither in `vigie-domain` nor in `vigie-app` (allowlists `thiserror`, `url` / `thiserror`), which only know the `PageEngine` port.
+  wry's `unwrap`s/panics are defused by prior checks in the adapter, which returns typed errors (ADR-0002).
+- **Replaceability**: the `PageEngine` port remains the seam; WebView2 and WKWebView are expected but not measured: they need their own measurement before being declared supported.
+- **Next stories** (to be created by the architect, outside this ADR): definition of the `PageEngine` port, wry/Linux adapter, measurement of a real page's network traffic, Windows/macOS measurement, new memory measurement (a shared `WebContext::new(None)`, check of WebKit's default persistence, and incognito; a shared ephemeral context requires a fork or a version that exposes it) with wry 0.57.4 / 0.58.0 / 0.58.2 and tao 0.38.0 as soon as they are eligible (2026-12-01 to 2026-12-03).
+- The spike leaves no prototype code in `crates/`; what remains is this ADR, the annexes in `docs/knowledge/spike-moteur/` and `tools/spike-moteur/`.

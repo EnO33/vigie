@@ -1,5 +1,5 @@
-// Sonde de l'epic #155 (ADR-0008, faits H4 à H7). Hors dépôt : crate jetable avec
-// rusqlite = { version = "0.43.0", features = ["bundled"] }. Usage : probe <répertoire vide>.
+// Probe for epic #155 (ADR-0008, facts H4 to H7). Outside the repository: a throwaway crate with
+// rusqlite = { version = "0.43.0", features = ["bundled"] }. Usage: probe <empty directory>.
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use rusqlite::{Connection, OpenFlags, params};
 fn run(dir: &std::path::Path, secure: bool, clear_all: bool) -> rusqlite::Result<()> {

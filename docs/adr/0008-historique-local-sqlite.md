@@ -1,74 +1,72 @@
-# ADR-0008 — Historique local : port `History`, adaptateur SQLite, effacement réel
+# ADR-0008 — Local history: `History` port, SQLite adapter, real deletion
 
-- Statut : proposé (accepté au merge par le board)
-- Date : 2026-12-01
-- Epic : #155. Prérequis : ADR-0001 (hexagone), ADR-0002 (erreurs typées), ADR-0005 (port
-  `PageEngine`), ADR-0006 (protocole interface ↔ cœur), ADR-0007 (configuration locale, borne des
-  messages).
+- Status: proposed (accepted by the board on merge)
+- Date: 2026-12-01
+- Epic: #155. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0005 (`PageEngine`
+  port), ADR-0006 (interface ↔ core protocol), ADR-0007 (local configuration, message limit).
 
-## Contexte
+## Context
 
-L'epic #155 livre le premier stockage persistant de données de navigation : l'historique local.
-Il fixe l'emplacement, les droits, l'effacement et la conduite face à un fichier abîmé que
-reprendront les skills (M4) et les espaces (M5). Le PO a laissé à l'architecte neuf points :
-crate SQLite, effacement réel, identifiants dans `WebUrl`, emplacement, instances concurrentes,
-fil d'écriture, fusion visite/titre, borne des commandes, horloge. Ordre de VISION.md :
-confidentialité > web hostile > secrets > robustesse > performance > remplaçabilité.
+Epic #155 delivers the first persistent storage of browsing data: the local history. It sets the
+location, the permissions, the deletion, and the behaviour towards a damaged file that skills (M4)
+and spaces (M5) will reuse. The PO left the architect nine points: SQLite crate, real deletion,
+credentials in `WebUrl`, location, concurrent instances, write thread, visit/title merging, command
+limit, clock. Order from VISION.md: privacy > hostile web > secrets > robustness > performance >
+replaceability.
 
-## Faits vérifiés à la source (2026-12-01)
+## Facts verified at the source (2026-12-01)
 
-Sources lues dans `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. Sondes :
-`docs/knowledge/historique/` (conteneur Docker sur WSL2, ext4 du conteneur, `umask 022`, uid non
-root ; les durées valent pour cet environnement seulement).
+Sources read in `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. Probes:
+`docs/knowledge/historique/` (Docker container on WSL2, the container's ext4, `umask 022`, non-root
+uid; the timings hold for this environment only).
 
-| # | Fait | Preuve |
+| # | Fact | Proof |
 |---|---|---|
-| H1 | `rusqlite` 0.43.0 publié le 2026-11-15 (16 jours), MIT, MSRV 1.89. Il dépend de `libsqlite3-sys` 0.40.0 (2026-11-11, MIT, MSRV 1.88), qui embarque **SQLite 3.54.1** avec la feature `bundled`. | `cargo info rusqlite`, `cargo info libsqlite3-sys`, API crates.io `created_at` ; `libsqlite3-sys-0.40.0/sqlite3/sqlite3.h` l. 149 |
-| H2 | La feature par défaut `ffi-sqlite-wasm-rs` n'active `sqlite-wasm-rs` que sur `cfg(all(target_family = "wasm", target_os = "unknown"))` : sur Linux, l'arbre compilé est `rusqlite → bitflags, fallible-iterator, fallible-streaming-iterator, hashlink (hashbrown, foldhash), libsqlite3-sys, smallvec`. | `rusqlite-0.43.0/Cargo.toml` l. 110-116 et 335-343 ; `cargo tree -e normal` d'une crate jetable |
-| H3 | Licences de l'arbre : MIT, `MIT OR Apache-2.0`, Zlib (`foldhash`), toutes dans `deny.toml`. Aucune nouvelle version en double : `bitflags` 2.13.2, `hashbrown` 0.17.2, `smallvec` 1.16.6, `cc` 1.12.0, `pkg-config` 0.3.34 sont déjà ceux de `Cargo.lock`. | `cargo metadata` de la crate jetable ; `Cargo.lock` |
-| H4 | Sans `PRAGMA secure_delete`, après `DELETE` (une ligne ou toutes) et fermeture, l'URL témoin reste lisible dans le fichier (1 et 2 occurrences `grep -c`). Avec `secure_delete = ON` : **0** dans les deux cas, sans `VACUUM`. | `sonde-effacement.rs.txt`, 10 001 lignes |
-| H5 | Coûts mesurés sur 10 001 lignes : recherche `LIKE … ESCAPE` sur adresse et titre 1,5 à 2,4 ms ; suppression d'une ligne 4,3 ms (7,5 ms avec `secure_delete`) ; « tout effacer » 7,8 ms (15,3 ms avec) ; insertion ou mise à jour 4 à 8 ms (synchrone, journal `DELETE`). | idem, un essai par cas |
-| H6 | SQLite crée ses fichiers en `SQLITE_DEFAULT_FILE_PERMISSIONS` = `0644` (moins l'umask), **mais** le journal et le WAL reprennent les droits du fichier de base. Un fichier créé vide en `0600` par `OpenOptions::mode(0o600).create_new(true)` puis ouvert sans `SQLITE_OPEN_CREATE` est une base valide, restée `0600` ; `DirBuilder::mode(0o700)` donne un répertoire `0700`. | `sqlite3.c` l. 40821 et commentaire de `findCreateFileMode` ; sonde |
-| H7 | En mode de journal par défaut (`DELETE`), aucun fichier annexe ne subsiste après fermeture : le répertoire ne contient que `history.sqlite`. | sonde (`read_dir` après fermeture) |
-| H8 | À l'ouverture sans création : fichier aléatoire → `ErrorCode::NotADatabase` ; base tronquée → `DatabaseCorrupt` ; base `0400` → `ReadOnly` à la première écriture ; fichier absent → `CannotOpen`. Les fichiers abîmés sont **inchangés** (`sha256sum -c`). Le `Display` de `CannotOpen` **contient le chemin** : il ne doit jamais être propagé. | `sonde-erreurs.rs.txt` ; `libsqlite3-sys-0.40.0/src/error.rs` l. 17-92 |
-| H9 | `url` 2.5.9 conserve `user:pass@` dans `as_str()` ; `set_username("")` et `set_password(None)` les retirent et n'échouent que sans hôte, cas exclu pour `http`/`https`. `WebUrl` n'expose aucun retrait aujourd'hui. | `url-2.5.9/src/lib.rs` l. 1053-1095, 2205-2215, 2299-2305 ; `crates/vigie-domain/src/web_url.rs` |
-| H10 | XDG Base Directory : `$XDG_DATA_HOME`, à défaut `$HOME/.local/share` ; un chemin relatif est invalide et ignoré ; un répertoire de destination absent est créé en `0700`. `$XDG_STATE_HOME` cite « history » parmi ses exemples, pour des données « pas assez importantes ou portables » pour `$XDG_DATA_HOME`. | https://specifications.freedesktop.org/basedir/latest/ (lu le 2026-12-01) |
-| H11 | `UrlChanged` n'est émis que pour les vues de page, à partir de `WebView::uri()` (cadre principal) filtré par `policy::page_url` (donc `http`/`https`), et dédoublonné (`UrlTracker::observe`). La vue d'interface n'émet aucun `PageEvent`. | `crates/vigie-adapter-wry/src/engine.rs` l. 47-66 et 160-205 |
-| H12 | `PageTitle` retire déjà contrôles, bidi et invisibles et borne à 512 `char`. | `crates/vigie-domain/src/page_title.rs` l. 5-60 |
+| H1 | `rusqlite` 0.43.0 published on 2026-11-15 (16 days), MIT, MSRV 1.89. It depends on `libsqlite3-sys` 0.40.0 (2026-11-11, MIT, MSRV 1.88), which embeds **SQLite 3.54.1** with the `bundled` feature. | `cargo info rusqlite`, `cargo info libsqlite3-sys`, crates.io API `created_at`; `libsqlite3-sys-0.40.0/sqlite3/sqlite3.h` l. 149 |
+| H2 | The default feature `ffi-sqlite-wasm-rs` only enables `sqlite-wasm-rs` on `cfg(all(target_family = "wasm", target_os = "unknown"))`: on Linux, the compiled tree is `rusqlite → bitflags, fallible-iterator, fallible-streaming-iterator, hashlink (hashbrown, foldhash), libsqlite3-sys, smallvec`. | `rusqlite-0.43.0/Cargo.toml` l. 110-116 and 335-343; `cargo tree -e normal` of a throwaway crate |
+| H3 | Licences of the tree: MIT, `MIT OR Apache-2.0`, Zlib (`foldhash`), all in `deny.toml`. No new duplicate version: `bitflags` 2.13.2, `hashbrown` 0.17.2, `smallvec` 1.16.6, `cc` 1.12.0, `pkg-config` 0.3.34 are already those of `Cargo.lock`. | `cargo metadata` of the throwaway crate; `Cargo.lock` |
+| H4 | Without `PRAGMA secure_delete`, after `DELETE` (one row or all of them) and closing, the marker URL remains readable in the file (1 and 2 occurrences with `grep -c`). With `secure_delete = ON`: **0** in both cases, without `VACUUM`. | `sonde-effacement.rs.txt`, 10,001 rows |
+| H5 | Costs measured on 10,001 rows: `LIKE … ESCAPE` search on address and title 1.5 to 2.4 ms; deleting one row 4.3 ms (7.5 ms with `secure_delete`); "clear all" 7.8 ms (15.3 ms with it); insert or update 4 to 8 ms (synchronous, `DELETE` journal). | same, one run per case |
+| H6 | SQLite creates its files with `SQLITE_DEFAULT_FILE_PERMISSIONS` = `0644` (minus the umask), **but** the journal and the WAL take the permissions of the database file. A file created empty with `0600` by `OpenOptions::mode(0o600).create_new(true)` and then opened without `SQLITE_OPEN_CREATE` is a valid database that stays `0600`; `DirBuilder::mode(0o700)` gives a `0700` directory. | `sqlite3.c` l. 40821 and the comment of `findCreateFileMode`; probe |
+| H7 | In the default journal mode (`DELETE`), no side file remains after closing: the directory only contains `history.sqlite`. | probe (`read_dir` after closing) |
+| H8 | On opening without creation: random file → `ErrorCode::NotADatabase`; truncated database → `DatabaseCorrupt`; `0400` database → `ReadOnly` on the first write; missing file → `CannotOpen`. The damaged files are **unchanged** (`sha256sum -c`). The `Display` of `CannotOpen` **contains the path**: it must never be propagated. | `sonde-erreurs.rs.txt`; `libsqlite3-sys-0.40.0/src/error.rs` l. 17-92 |
+| H9 | `url` 2.5.9 keeps `user:pass@` in `as_str()`; `set_username("")` and `set_password(None)` remove them and only fail without a host, a case excluded for `http`/`https`. `WebUrl` exposes no removal today. | `url-2.5.9/src/lib.rs` l. 1053-1095, 2205-2215, 2299-2305; `crates/vigie-domain/src/web_url.rs` |
+| H10 | XDG Base Directory: `$XDG_DATA_HOME`, otherwise `$HOME/.local/share`; a relative path is invalid and ignored; a missing destination directory is created as `0700`. `$XDG_STATE_HOME` lists "history" among its examples, for data that is "not important or portable enough" for `$XDG_DATA_HOME`. | https://specifications.freedesktop.org/basedir/latest/ (read on 2026-12-01) |
+| H11 | `UrlChanged` is only emitted for page views, from `WebView::uri()` (main frame) filtered by `policy::page_url` (hence `http`/`https`), and deduplicated (`UrlTracker::observe`). The interface view emits no `PageEvent`. | `crates/vigie-adapter-wry/src/engine.rs` l. 47-66 and 160-205 |
+| H12 | `PageTitle` already removes control, bidi and invisible characters and caps at 512 `char`. | `crates/vigie-domain/src/page_title.rs` l. 5-60 |
 
-Non vérifié : obtenir `SQLITE_FULL` par `PRAGMA max_page_count` (piste de test du disque plein) ;
-blocage à deux processus (`DatabaseBusy`) ; coût du démarrage avec SQLite lié statiquement. Chacun
-est établi par la story qui en a besoin.
+Not verified: getting `SQLITE_FULL` through `PRAGMA max_page_count` (a lead for testing a full
+disk); blocking between two processes (`DatabaseBusy`); startup cost with SQLite statically
+linked. Each is established by the story that needs it.
 
-## Décision
+## Decision
 
-### 1. Crate : `rusqlite` 0.43.0, feature `bundled`, sans les features par défaut
+### 1. Crate: `rusqlite` 0.43.0, `bundled` feature, without the default features
 
-- `rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }` en
-  dépendance de workspace, utilisée **seulement** par `vigie-adapter-sqlite`. Sans `cache` (cache
-  d'instructions préparées, inutile à ce volume) ni `ffi-sqlite-wasm-rs` (H2). Les listes blanches
-  de `vigie-domain` et `vigie-app` ne changent pas : `cargo xtask arch` le vérifie déjà.
-- `bundled` plutôt que la bibliothèque système (3.46.1 dans l'image) : même SQLite partout
-  (3.54.1), aucun paquet `-dev` à l'exécution, comportement de `secure_delete` prouvé sur la
-  version livrée (H4). Coût : compilation de `sqlite3.c`, binaire plus gros.
-- Alternatives écartées : `sqlx` (asynchrone, pilote d'un serveur, rien à gagner ici) ; fichier
-  JSON ou TOML (réécriture complète à chaque visite, effacement réel non garanti, recherche
-  linéaire en Rust) ; `redb`/`sled` (pas de recherche textuelle, effacement réel non prouvé).
+- `rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }` as a
+  workspace dependency, used **only** by `vigie-adapter-sqlite`. Without `cache` (prepared
+  statement cache, useless at this volume) nor `ffi-sqlite-wasm-rs` (H2). The allowlists of
+  `vigie-domain` and `vigie-app` do not change: `cargo xtask arch` already checks it.
+- `bundled` rather than the system library (3.46.1 in the image): the same SQLite everywhere
+  (3.54.1), no `-dev` package at runtime, `secure_delete` behaviour proven on the shipped version
+  (H4). Cost: compiling `sqlite3.c`, a bigger binary.
+- Rejected alternatives: `sqlx` (asynchronous, a server driver, nothing to gain here); a JSON or
+  TOML file (full rewrite on every visit, real deletion not guaranteed, linear search in Rust);
+  `redb`/`sled` (no text search, real deletion not proven).
 
-### 2. Domaine : l'adresse d'historique n'a jamais d'identifiants
+### 2. Domain: a history address never has credentials
 
-- `vigie_domain::HistoryUrl` : newtype construit par `HistoryUrl::from_web_url(&WebUrl)`, qui
-  retire `user:pass@` (H9) et refuse une adresse de plus de `AddressInput::MAX_LEN` octets
-  (`HistoryUrlError::TooLong`). C'est le seul type d'adresse accepté par le port : une adresse avec
-  identifiants ne peut pas atteindre le disque (décision 3 du PO). `as_web_url()` la rend pour la
-  réouverture.
-- Autres types du domaine : `HistoryEntryId` (`from_raw(u64)`/`get()`, comme `TabId`), `VisitTime`
-  (millisecondes depuis l'époque Unix, `u64`), `HistoryQuery` (texte de recherche, au plus
-  `HistoryQuery::MAX_LEN` = 512 octets, `Debug` sans contenu, vide = « les plus récentes »),
+- `vigie_domain::HistoryUrl`: a newtype built by `HistoryUrl::from_web_url(&WebUrl)`, which
+  removes `user:pass@` (H9) and refuses an address longer than `AddressInput::MAX_LEN` bytes
+  (`HistoryUrlError::TooLong`). It is the only address type accepted by the port: an address with
+  credentials cannot reach the disk (PO decision 3). `as_web_url()` returns it for reopening.
+- Other domain types: `HistoryEntryId` (`from_raw(u64)`/`get()`, like `TabId`), `VisitTime`
+  (milliseconds since the Unix epoch, `u64`), `HistoryQuery` (search text, at most
+  `HistoryQuery::MAX_LEN` = 512 bytes, `Debug` without content, empty = "most recent"),
   `HistoryEntry { id, url: HistoryUrl, title: Option<PageTitle>, last_visit: VisitTime }`.
-- `Debug` de `HistoryUrl` : longueur seulement (règle de #130 appliquée d'emblée).
+- `Debug` of `HistoryUrl`: length only (rule of #130 applied from the start).
 
-### 3. Port `History` et port `Clock` dans `vigie-app`
+### 3. `History` port and `Clock` port in `vigie-app`
 
 ```rust
 pub trait History {
@@ -81,116 +79,114 @@ pub trait History {
 pub trait Clock { fn now(&self) -> VisitTime; }
 ```
 
-`HistoryError { Unavailable, Corrupt, Incompatible, ReadOnly, Busy, DiskFull, NotFound }` :
-`Copy`, aucune variante ne porte de chemin, d'adresse ni de requête (H8). Fakes en mémoire
-(`FakeHistory`, `FakeClock`) dans `vigie-app` pour les tests.
+`HistoryError { Unavailable, Corrupt, Incompatible, ReadOnly, Busy, DiskFull, NotFound }`:
+`Copy`, no variant carries a path, an address or a query (H8). In-memory fakes
+(`FakeHistory`, `FakeClock`) in `vigie-app` for tests.
 
-### 4. Une entrée par adresse ; le titre suit
+### 4. One entry per address; the title follows
 
-- **Une ligne par `HistoryUrl`** (contrainte `UNIQUE`), avec la date de la dernière visite.
-  `record_visit` insère ou met à jour la date ; `set_title` met à jour le titre de la ligne de
-  cette adresse (sans effet si elle n'existe pas). Supprimer « une entrée » efface donc toute trace
-  de l'adresse, ce que l'utilisateur attend (décision 5 du PO). Le nombre de visites et leur liste
-  ne sont pas gardés (décision 2 : le minimum utile).
-- `Browser::on_page_event` : `UrlChanged(url)` → `record_visit(HistoryUrl::from_web_url(url),
-  clock.now())` ; `TitleChanged(title)` → `set_title` sur l'adresse courante de l'onglet. Un
-  `pushState` est une `UrlChanged` comme une autre (même origine, H11) ; un `pushState` tardif
-  (#70, #137) ne fait que rafraîchir une ligne. Une adresse trop longue n'est pas enregistrée, sans
-  erreur visible.
-- Horloge qui recule : la date fournie est enregistrée telle quelle ; l'ordre de la liste peut
-  alors être faux, sans perte. Une `SystemTime` antérieure à l'époque donne `VisitTime(0)`.
-  L'horloge système (`SystemClock`, dix lignes) vit dans `vigie-shell`, racine de composition.
+- **One row per `HistoryUrl`** (`UNIQUE` constraint), with the date of the last visit.
+  `record_visit` inserts or updates the date; `set_title` updates the title of that address's row
+  (no effect if it does not exist). Deleting "an entry" therefore erases every trace of the
+  address, which is what the user expects (PO decision 5). The number of visits and their list are
+  not kept (decision 2: the useful minimum).
+- `Browser::on_page_event`: `UrlChanged(url)` → `record_visit(HistoryUrl::from_web_url(url),
+  clock.now())`; `TitleChanged(title)` → `set_title` on the tab's current address. A `pushState`
+  is a `UrlChanged` like any other (same origin, H11); a late `pushState` (#70, #137) only
+  refreshes a row. An address that is too long is not recorded, with no visible error.
+- Clock going backwards: the given date is recorded as is; the order of the list may then be
+  wrong, with no loss. A `SystemTime` earlier than the epoch gives `VisitTime(0)`.
+  The system clock (`SystemClock`, ten lines) lives in `vigie-shell`, the composition root.
 
-### 5. Adaptateur `vigie-adapter-sqlite`
+### 5. `vigie-adapter-sqlite` adapter
 
-- **Emplacement** : `$XDG_DATA_HOME/vigie/history.sqlite` si `XDG_DATA_HOME` est absolu, sinon
-  `$HOME/.local/share/vigie/history.sqlite`, sinon pas d'historique. Fonction pure
-  `data_path(xdg, home) -> Option<PathBuf>`, même forme que `config_path` (ADR-0007 §3).
-  `XDG_STATE_HOME` est écarté malgré son exemple « history » (H10) : l'historique est une donnée de
-  l'utilisateur, qu'il consulte et ne veut pas perdre (décision 6 du PO), et les skills et espaces
-  (M4, M5) iront au même endroit ; un seul répertoire de données simplifie la mesure d'effacement.
-- **Droits sans course** : répertoire créé par `DirBuilder::new().recursive(true).mode(0o700)` ;
-  fichier créé par `OpenOptions::new().write(true).create_new(true).mode(0o600)`, puis ouvert par
-  SQLite **sans** `SQLITE_OPEN_CREATE` ni `SQLITE_OPEN_URI` (`SQLITE_OPEN_READ_WRITE |
-  SQLITE_OPEN_NO_MUTEX`). Journal hérité en `0600` (H6). Un répertoire ou un fichier existant n'est
-  pas modifié (pas de `chmod` sur une donnée de l'utilisateur) ; ses droits trop larges sont
-  signalés comme avertissement dans le journal, sans chemin.
-- **Réglages à chaque ouverture** : `secure_delete = ON` (H4), `journal_mode` laissé à `DELETE`
-  (H7 ; le WAL garderait des pages effacées dans `-wal` jusqu'au point de contrôle), `busy_timeout`
-  de 100 ms, `foreign_keys` sans objet.
-- **Schéma** : `entry(id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT, last_visit
-  INTEGER NOT NULL)`, index sur `last_visit`, `PRAGMA application_id` propre à Vigie,
-  `PRAGMA user_version = 1`. Base vide (fichier neuf) : schéma créé dans une transaction. Base
-  d'un autre `application_id` ou d'une `user_version` inconnue : `Incompatible`, rien n'est écrit.
-- **Recherche** : `WHERE url LIKE ?1 ESCAPE '\' OR title LIKE ?1 ESCAPE '\' ORDER BY last_visit
-  DESC, id DESC LIMIT ?2`, motif `%<requête échappée>%` où `\`, `%` et `_` sont précédés de `\`.
-  Toujours des paramètres liés, jamais de SQL construit avec une donnée. Insensible à la casse pour
-  l'ASCII seulement (règle de `LIKE`), accepté.
-- **Erreurs** : correspondance par `ErrorCode` uniquement (`NotADatabase`, `DatabaseCorrupt` →
-  `Corrupt` ; `ReadOnly` ; `DatabaseBusy`, `DatabaseLocked` → `Busy` ; `DiskFull` ; le reste →
-  `Unavailable`). Le message de `rusqlite` n'est jamais propagé ni journalisé (H8).
-- **Fichier abîmé** (décision 6 du PO) : jamais recréé, renommé, tronqué ni supprimé. Vigie démarre
-  sans historique et l'interface affiche « Historique indisponible : fichier endommagé ».
-  La procédure guidée (renommer, repartir à zéro) n'est **pas** livrée dans cet epic : l'utilisateur
-  déplace le fichier lui-même. Une issue de suivi la portera.
-- **Instances concurrentes** : pas de verrou d'instance unique. Le verrouillage de SQLite et le
-  `busy_timeout` suffisent ; au-delà, `Busy`, la visite est perdue, la navigation continue.
+- **Location**: `$XDG_DATA_HOME/vigie/history.sqlite` if `XDG_DATA_HOME` is absolute, otherwise
+  `$HOME/.local/share/vigie/history.sqlite`, otherwise no history. Pure function
+  `data_path(xdg, home) -> Option<PathBuf>`, same shape as `config_path` (ADR-0007 §3).
+  `XDG_STATE_HOME` is rejected despite its "history" example (H10): history is user data, which
+  the user looks at and does not want to lose (PO decision 6), and skills and spaces (M4, M5) will
+  go to the same place; a single data directory makes the deletion measurement simpler.
+- **Permissions without a race**: directory created by `DirBuilder::new().recursive(true).mode(0o700)`;
+  file created by `OpenOptions::new().write(true).create_new(true).mode(0o600)`, then opened by
+  SQLite **without** `SQLITE_OPEN_CREATE` or `SQLITE_OPEN_URI` (`SQLITE_OPEN_READ_WRITE |
+  SQLITE_OPEN_NO_MUTEX`). The journal inherits `0600` (H6). An existing directory or file is not
+  modified (no `chmod` on user data); permissions that are too wide are reported as a warning in
+  the log, without the path.
+- **Settings on every open**: `secure_delete = ON` (H4), `journal_mode` left at `DELETE`
+  (H7; WAL would keep deleted pages in `-wal` until the checkpoint), `busy_timeout` of 100 ms,
+  `foreign_keys` not applicable.
+- **Schema**: `entry(id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT, last_visit
+  INTEGER NOT NULL)`, index on `last_visit`, a Vigie-specific `PRAGMA application_id`,
+  `PRAGMA user_version = 1`. Empty database (new file): schema created in a transaction. A
+  database with another `application_id` or an unknown `user_version`: `Incompatible`, nothing is
+  written.
+- **Search**: `WHERE url LIKE ?1 ESCAPE '\' OR title LIKE ?1 ESCAPE '\' ORDER BY last_visit
+  DESC, id DESC LIMIT ?2`, pattern `%<escaped query>%` where `\`, `%` and `_` are preceded by `\`.
+  Always bound parameters, never SQL built with data. Case-insensitive for ASCII only (the `LIKE`
+  rule), accepted.
+- **Errors**: mapping by `ErrorCode` only (`NotADatabase`, `DatabaseCorrupt` → `Corrupt`;
+  `ReadOnly`; `DatabaseBusy`, `DatabaseLocked` → `Busy`; `DiskFull`; the rest → `Unavailable`).
+  The `rusqlite` message is never propagated or logged (H8).
+- **Damaged file** (PO decision 6): never recreated, renamed, truncated or deleted. Vigie starts
+  without history and the interface shows « Historique indisponible : fichier endommagé ».
+  The guided procedure (rename, start from scratch) is **not** delivered in this epic: the user
+  moves the file themselves. A follow-up issue will carry it.
+- **Concurrent instances**: no single-instance lock. SQLite's locking and `busy_timeout` are
+  enough; beyond that, `Busy`, the visit is lost, browsing continues.
 
-### 6. Écriture synchrone dans la boucle d'événements
+### 6. Synchronous writes in the event loop
 
-Les cas d'usage appellent le port dans la boucle d'événements, comme le moteur. Une écriture coûte
-4 à 8 ms (H5), sous une image à 60 Hz ; un fil dédié ajouterait canal, arrêt propre et ordre des
-écritures pour un gain non démontré (rang 5 après rang 4). La story de mesure fixe le seuil :
-**p95 d'un enregistrement < 16 ms** ; au-delà, une issue ouvre le passage à un fil d'écriture.
-La base est ouverte au démarrage ; la liste n'est lue qu'à l'ouverture de la vue d'historique.
+Use cases call the port in the event loop, like the engine. A write costs 4 to 8 ms (H5), below
+one frame at 60 Hz; a dedicated thread would add a channel, a clean shutdown and write ordering
+for an unproven gain (rank 5 after rank 4). The measurement story sets the threshold:
+**p95 of a record < 16 ms**; beyond it, an issue opens the move to a write thread.
+The database is opened at startup; the list is only read when the history view is opened.
 
-### 7. Échec de l'historique : jamais fatal
+### 7. History failure: never fatal
 
-`Browser` possède `Option<Box<dyn History>>` et un `HistoryStatus { Enabled, Disabled,
-Unavailable(HistoryError) }`. Une erreur du port pendant la navigation ne fait **pas** échouer
-`on_page_event` : elle passe le statut à `Unavailable` et est journalisée (sans adresse) ; la
-prochaine opération réussie le remet à `Enabled`. Réglage `[history] enabled = false` (port
-`Settings`, ADR-0007 §3) : le shell n'ouvre pas l'adaptateur, donc ne crée ni répertoire ni
-fichier.
+`Browser` owns an `Option<Box<dyn History>>` and a `HistoryStatus { Enabled, Disabled,
+Unavailable(HistoryError) }`. A port error during browsing does **not** make `on_page_event` fail:
+it moves the status to `Unavailable` and is logged (without the address); the next successful
+operation puts it back to `Enabled`. Setting `[history] enabled = false` (`Settings` port,
+ADR-0007 §3): the shell does not open the adapter, so it creates neither directory nor file.
 
-### 8. Vue d'historique et protocole (amende ADR-0006 §2 et §3)
+### 8. History view and protocol (amends ADR-0006 §2 and §3)
 
-- La vue d'historique est un **panneau de la vue d'interface** existante (bouton « Historique »
-  qui bascule la liste des onglets), pas une nouvelle vue : une vue coûte ≈ +216 Mo (ADR-0004).
-- Nouvelles `UiCommand` : `HistorySearch(HistoryQuery)` (ouvre ou rafraîchit le panneau ; requête
-  vide = plus récentes), `HistoryOpen(HistoryEntryId)`, `HistoryRemove(HistoryEntryId)`,
-  `HistoryClear`, `HistoryClose`. Filaire : `{"cmd":"history_search","query":"…"}`,
-  `{"cmd":"history_open","entry":3}`, etc., mêmes règles (`deny_unknown_fields`, borne de
-  `MAX_MESSAGE_LEN` avant analyse, requête de plus de 512 octets → `UiMessageError::QueryTooLong`,
-  sans le contenu).
-- `HistoryOpen` et `HistoryRemove` ne visent que les entrées **affichées** (dernier résultat gardé
-  par `Browser`) : un identifiant forgé donne `BrowseError::History(NotFound)` sans appel au port ni au
-  moteur. L'ouverture se fait dans l'onglet actif (décision 8 du PO), dans un nouvel
-  onglet s'il n'y en a aucun, comme `submit_address`.
-- « Tout effacer » demande une confirmation **dans l'interface** (deuxième clic sur un bouton
-  « Confirmer l'effacement ») ; le cœur reçoit `HistoryClear` seulement après.
-- Projection : `Browser::history_view() -> Option<HistoryView>` avec `HistoryView { status, rows }`,
-  `HistoryRow { id, url: AddressText (au plus 1 024 octets), label }` où `label` est le titre, à
-  défaut l'hôte. Au plus **200** lignes (constante de `vigie-app`). L'adresse est celle de `url`
-  (hôte en punycode, non-ASCII percent-encodé) ; le titre est déjà nettoyé (H12). Rendu par
-  `vigie.renderHistory(<json>)`, texte posé par `textContent` uniquement (ADR-0006 §3).
+- The history view is a **panel of the existing interface view** (a « Historique » button that
+  toggles the tab list), not a new view: a view costs ≈ +216 MB (ADR-0004).
+- New `UiCommand`s: `HistorySearch(HistoryQuery)` (opens or refreshes the panel; empty query =
+  most recent), `HistoryOpen(HistoryEntryId)`, `HistoryRemove(HistoryEntryId)`,
+  `HistoryClear`, `HistoryClose`. Wire format: `{"cmd":"history_search","query":"…"}`,
+  `{"cmd":"history_open","entry":3}`, etc., same rules (`deny_unknown_fields`, `MAX_MESSAGE_LEN`
+  limit before parsing, a query longer than 512 bytes → `UiMessageError::QueryTooLong`, without
+  the content).
+- `HistoryOpen` and `HistoryRemove` only target **displayed** entries (the last result kept by
+  `Browser`): a forged identifier gives `BrowseError::History(NotFound)` without calling the port
+  or the engine. Opening happens in the active tab (PO decision 8), in a new tab if there is none,
+  like `submit_address`.
+- "Clear all" asks for a confirmation **in the interface** (a second click on a
+  « Confirmer l'effacement » button); the core receives `HistoryClear` only after that.
+- Projection: `Browser::history_view() -> Option<HistoryView>` with `HistoryView { status, rows }`,
+  `HistoryRow { id, url: AddressText (at most 1,024 bytes), label }` where `label` is the title,
+  otherwise the host. At most **200** rows (a `vigie-app` constant). The address is that of `url`
+  (punycode host, non-ASCII percent-encoded); the title is already cleaned (H12). Rendered by
+  `vigie.renderHistory(<json>)`, text set through `textContent` only (ADR-0006 §3).
 
-### 9. Journalisation
+### 9. Logging
 
-Aucune adresse, aucun titre, aucune requête de recherche, aucun chemin dans un journal, un `Debug`
-ou un `Display` d'erreur. Le shell journalise le `Display` de `HistoryError`, qui n'en contient pas.
+No address, no title, no search query, no path in a log, a `Debug` or an error `Display`. The
+shell logs the `Display` of `HistoryError`, which contains none of these.
 
-## Conséquences
+## Consequences
 
-- Nouveau crate `vigie-adapter-sqlite` (dépend de `vigie-app` et `vigie-domain`, autorisé pour un
-  adaptateur) ; nouvelle dépendance de workspace `rusqlite`. Temps de compilation en hausse
-  (`sqlite3.c`).
-- Le domaine gagne un module `history` ; `WebUrl` ne change pas d'API publique.
-- `Settings` gagne `history_enabled()` ; `config.toml` gagne une section `[history]`.
-- L'effacement réel coûte environ le double du temps de suppression (H5), accepté (décision 5).
-- Limites assumées : `grep` porte sur les fichiers ; des blocs libérés par le système de fichiers
-  (journal supprimé) peuvent garder des données sur le disque physique, hors de portée d'une
-  application (le chiffrement du disque de l'OS les couvre, décision 7). La liste n'a pas de
-  pagination : au-delà de 200 résultats, l'utilisateur affine sa recherche.
-- Suivi hors epic : procédure guidée de récupération d'un fichier abîmé ; fil d'écriture si la
-  mesure dépasse 16 ms.
+- New crate `vigie-adapter-sqlite` (depends on `vigie-app` and `vigie-domain`, allowed for an
+  adapter); new workspace dependency `rusqlite`. Longer compilation time (`sqlite3.c`).
+- The domain gains a `history` module; `WebUrl` keeps its public API.
+- `Settings` gains `history_enabled()`; `config.toml` gains a `[history]` section.
+- Real deletion costs about twice the deletion time (H5), accepted (decision 5).
+- Accepted limitations: `grep` applies to the files; blocks freed by the file system (a deleted
+  journal) may keep data on the physical disk, out of reach of an application (the OS disk
+  encryption covers them, decision 7). The list has no pagination: beyond 200 results, the user
+  refines the search.
+- Follow-ups outside the epic: a guided procedure to recover a damaged file; a write thread if the
+  measurement exceeds 16 ms.

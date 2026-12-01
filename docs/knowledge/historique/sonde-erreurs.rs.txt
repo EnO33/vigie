@@ -1,5 +1,5 @@
-// Sonde de l'epic #155 (ADR-0008, fait H8). Hors dépôt, même crate jetable que sonde-effacement.rs.txt.
-// Usage : probe <fichier>... ; ouvre chaque fichier sans le créer et tente une écriture.
+// Probe for epic #155 (ADR-0008, fact H8). Outside the repository, same throwaway crate as sonde-effacement.rs.txt.
+// Usage: probe <file>...; opens each file without creating it and attempts a write.
 use rusqlite::{Connection, OpenFlags};
 fn try_open(p: &std::path::Path) {
     let r = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)

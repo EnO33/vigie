@@ -1,22 +1,22 @@
-# ADR-0001 — Workspace Cargo hexagonal
+# ADR-0001 — Hexagonal Cargo workspace
 
-- Statut : accepté
-- Date : 2026-11-26
+- Status: accepted
+- Date: 2026-11-26
 
-## Contexte
+## Context
 
-Un navigateur mélange logique métier (onglets, sessions, politique IA) et intégrations lourdes
-(moteur web, réseau, trousseau). Les agents doivent pouvoir tester la logique sans interface
-graphique, dans Docker, et le moteur web doit rester remplaçable.
+A browser mixes domain logic (tabs, sessions, AI policy) with heavy integrations
+(web engine, network, keychain). Agents must be able to test the logic without a graphical
+interface, inside Docker, and the web engine must stay replaceable.
 
-## Décision
+## Decision
 
-Workspace Cargo découpé en couches (`domain` → `app` → `adapter-*` → `shell`), dépendances
-uniquement vers l'intérieur, vérifiées par `cargo xtask arch`. Les ports sont des traits dans
-`vigie-app`. `vigie-shell` est la seule racine de composition.
+A Cargo workspace split into layers (`domain` → `app` → `adapter-*` → `shell`), with dependencies
+pointing inwards only, checked by `cargo xtask arch`. Ports are traits in `vigie-app`.
+`vigie-shell` is the only composition root.
 
-## Conséquences
+## Consequences
 
-- `domain` et `app` se testent en millisecondes, sans moteur ni réseau.
-- Changer de moteur (WebView2 → CEF) = écrire un nouvel adaptateur.
-- Coût : plus de crates, et une liste blanche de dépendances à maintenir (ADR pour l'élargir).
+- `domain` and `app` are tested in milliseconds, without an engine or a network.
+- Changing engines (WebView2 → CEF) = writing a new adapter.
+- Cost: more crates, and a dependency allowlist to maintain (an ADR to widen it).

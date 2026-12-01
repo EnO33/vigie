@@ -1,23 +1,23 @@
-# Spike UI — chrome en webview (A) contre UI native Rust (B), sur wry 0.57.3
+# UI spike — webview chrome (A) against native Rust UI (B), on wry 0.57.3
 
-Story #19, epic #11. Prototype jetable, jamais mergé : branche `spike/ui`, SHA **`cd850ea09b37bfdda4f9a8fc615997ac1c41a027`**
-(`spike/ui-a/`, `spike/ui-b/`, captures dans `spike/captures/`, `Cargo.lock` commités). Binaires : `cargo build --release` dans chaque crate.
-Partie de `spike/moteur-wry` (`b09111b`, #17). Outil : `tools/spike-moteur/measure.sh` (`main`). Chiffres recopiés des commandes ci-dessous.
+Story #19, epic #11. Throwaway prototype, never merged: branch `spike/ui`, SHA **`cd850ea09b37bfdda4f9a8fc615997ac1c41a027`**
+(`spike/ui-a/`, `spike/ui-b/`, screenshots in `spike/captures/`, `Cargo.lock` files committed). Binaries: `cargo build --release` in each crate.
+Branched from `spike/moteur-wry` (`b09111b`, #17). Tool: `tools/spike-moteur/measure.sh` (`main`). Figures copied from the commands below.
 
-## Machine et conditions
+## Machine and conditions
 
-Même conteneur que #17 : Debian 13, `Linux 6.6.87.2-microsoft-standard-WSL2 x86_64`, 16 CPU, `MemTotal` 16 332 988 ko, WebKitGTK 2.54.3, `rustc 1.100.0`, `Xvfb :98 -screen 0 1280x800x24`, sans gestionnaire de fenêtres.
-Versions : `wry =0.57.3`, `tao =0.37.3` (A), `eframe =0.37.0` avec `default-features = false, features = ["x11", "glow", "system_fonts", "accesskit"]` (B, config de l'arbitrage de l'architecte). wry 0.57.3 gardée pour rester comparable à #17.
+Same container as #17: Debian 13, `Linux 6.6.87.2-microsoft-standard-WSL2 x86_64`, 16 CPUs, `MemTotal` 16,332,988 kB, WebKitGTK 2.54.3, `rustc 1.100.0`, `Xvfb :98 -screen 0 1280x800x24`, no window manager.
+Versions: `wry =0.57.3`, `tao =0.37.3` (A), `eframe =0.37.0` with `default-features = false, features = ["x11", "glow", "system_fonts", "accesskit"]` (B, configuration from the architect's arbitration). wry 0.57.3 kept to stay comparable with #17.
 
-**Écart d'environnement (à traiter par le board)** : l'image n'a pas `libxkbcommon-x11.so.0` ni `libxcb-xkb.so.1`, que winit charge à l'exécution : (B) panique sans elles (`Library libxkbcommon-x11.so could not be loaded.`). Contournement local, rien d'installé dans le système : `.deb` Debian trixie `libxkbcommon-x11-0 1.7.0-2` et `libxcb-xkb1 1.17.0-2+b1`, SHA256 vérifié contre l'index `Packages` du dépôt (non vérifié : signature de l'index), extraits par `dpkg -x` dans `/tmp/xkb/root`, puis `LD_LIBRARY_PATH=/tmp/xkb/root/usr/lib/x86_64-linux-gnu`. (A) n'en a pas besoin.
+**Environment gap (for the board)**: the image has neither `libxkbcommon-x11.so.0` nor `libxcb-xkb.so.1`, which winit loads at runtime: (B) panics without them (`Library libxkbcommon-x11.so could not be loaded.`). Local workaround, nothing installed in the system: Debian trixie `.deb` packages `libxkbcommon-x11-0 1.7.0-2` and `libxcb-xkb1 1.17.0-2+b1`, SHA256 checked against the repository's `Packages` index (not verified: the index signature), extracted with `dpkg -x` into `/tmp/xkb/root`, then `LD_LIBRARY_PATH=/tmp/xkb/root/usr/lib/x86_64-linux-gnu`. (A) does not need them.
 
-## Variantes
+## Variants
 
-- **(A)** `spike/ui-a/src/main.rs` : fenêtre tao, **panneau = vue wry de 300 px avec `with_ipc_handler`**, vues de page (`--tabs N`) **sans** `with_ipc_handler`, comme #17 mais sans pompe GTK (tao la pompe déjà). « 1 onglet » = 2 vues, « 10 onglets » = 11 vues.
-- **(B)** `spike/ui-b/src/main.rs` : fenêtre **winit d'eframe**, panneau natif egui (`Panel::left(..).exact_size(300.0)`), vues de page = vues wry enfants de la fenêtre (`build_as_child(frame)`), **sans** `ipc_handler`. « 1 onglet » = 1 vue, « 10 onglets » = 10 vues. GTK est pompée à la main à chaque `ui()` (winit ne le fait pas). **tao n'est pas utilisé : eframe fournit la boucle winit** ; wry et eframe cohabitent.
-- Même réglage que #17 : pas de `with_web_context` partagé, donc chaque vue a son `WebContext` : les RSS sont des **bornes hautes** (voir #17).
+- **(A)** `spike/ui-a/src/main.rs`: tao window, **panel = 300 px wry view with `with_ipc_handler`**, page views (`--tabs N`) **without** `with_ipc_handler`, like #17 but without a GTK pump (tao already pumps it). "1 tab" = 2 views, "10 tabs" = 11 views.
+- **(B)** `spike/ui-b/src/main.rs`: **eframe's winit window**, native egui panel (`Panel::left(..).exact_size(300.0)`), page views = wry views that are children of the window (`build_as_child(frame)`), **without** `ipc_handler`. "1 tab" = 1 view, "10 tabs" = 10 views. GTK is pumped by hand on every `ui()` (winit does not do it). **tao is not used: eframe provides the winit loop**; wry and eframe coexist.
+- Same setting as #17: no shared `with_web_context`, so each view has its own `WebContext`: the RSS figures are **upper bounds** (see #17).
 
-## Critère 1 — démarrage et mémoire
+## Criterion 1 — startup and memory
 
 ```
 DISPLAY=:98 measure.sh startup --runs 10 -- ./ui-a/target/release/spike-ui-a --tabs 1
@@ -28,54 +28,54 @@ DISPLAY=:98 measure.sh memory --settle 5 -- … --tabs 1 / --tabs 10
 → A : memory_rss_mb=674 / 2637      B : memory_rss_mb=451 / 2415
 ```
 
-| | (A) chrome webview | (B) eframe natif | Réf. #17 (sans pompe) |
+| | (A) webview chrome | (B) native eframe | Ref. #17 (no pump) |
 |---|---|---|---|
-| démarrage médian (min–max) | 291 ms (285–298) | 444 ms (433–448) | 297 ms |
-| RSS, 1 onglet | 674 Mo (2 vues) | 451 Mo (1 vue) | 655 Mo |
-| RSS, 10 onglets | 2637 Mo (11 vues) | 2415 Mo (10 vues) | 2616 Mo |
+| median startup (min–max) | 291 ms (285–298) | 444 ms (433–448) | 297 ms |
+| RSS, 1 tab | 674 MB (2 views) | 451 MB (1 view) | 655 MB |
+| RSS, 10 tabs | 2637 MB (11 views) | 2415 MB (10 views) | 2616 MB |
 
-Lecture : (B) économise une vue web, soit **≈ 220 Mo** (2637 − 2415 = 222 ; 674 − 451 = 223), c.-à-d. le coût d'une vue de #17 (≈ 216-218 Mo) : le panneau egui + eframe/glow coûte **≈ rien en RSS mesurée** à côté. Mais (B) démarre **≈ 150 ms plus tard** (444 contre 291).
-**Biais** : (1) `DELAY` : (B) ne crée les vues qu'au 6ᵉ frame (voir critère 3), avec `request_repaint_after(16 ms)` ; la part du retard due à ce délai est **non isolée**. (2) Le READY de (A) vient de l'onglet 0, créé après le panneau ; celui de (B) de la seule vue. (3) Les RSS comptent plusieurs fois les pages partagées (pas de PSS). Pages triviales. Dispersion : ±2-3 % sur 10 runs.
+Reading: (B) saves one web view, i.e. **≈ 220 MB** (2637 − 2415 = 222; 674 − 451 = 223), i.e. the cost of one #17 view (≈ 216-218 MB): the egui panel + eframe/glow cost **≈ nothing in measured RSS** by comparison. But (B) starts **≈ 150 ms later** (444 against 291).
+**Biases**: (1) `DELAY`: (B) only creates the views at the 6th frame (see criterion 3), with `request_repaint_after(16 ms)`; the share of the delay due to this is **not isolated**. (2) (A)'s READY comes from tab 0, created after the panel; (B)'s from its single view. (3) The RSS figures count shared pages several times (no PSS). Trivial pages. Spread: ±2-3 % over 10 runs.
 
-## Critère 2 — isolation IPC (variante A) : **le message n'atteint pas l'hôte**
+## Criterion 2 — IPC isolation (variant A): **the message does not reach the host**
 
 ```
-DISPLAY=:98 ./ui-a/target/release/spike-ui-a --tabs 1 --ipc-test   (stderr de l'hôte)
+DISPLAY=:98 ./ui-a/target/release/spike-ui-a --tabs 1 --ipc-test   (host stderr)
 HOST_IPC_PANEL body="panel-x"
 PAGE_PROBE tab=0 title="ipc:undefined:TypeError mh:undefined"
 ```
-La page de test exécute `window.ipc.postMessage('x')` : `typeof window.ipc` = `undefined`, l'appel lève `TypeError`, et `window.webkit.messageHandlers.ipc` est aussi `undefined`. **Le journal de l'hôte ne contient aucune ligne `body="x"`** : seul le panneau (contrôle positif, `panel-x`) est reçu. Le constat de la page remonte par le titre du document (`with_document_title_changed_handler`, instrument de test, pas un pont).
-Cause, lue dans la source (`wry-0.57.3/src/webkitgtk/mod.rs` l. 314-316, 351-352 et 757) : `window.ipc` et le `script_message_handler` « ipc » ne sont installés que si `ipc_handler` est `Some` pour cette vue. Chaque vue est séparée : un handler sur le panneau n'expose rien aux vues de page.
-Limite : le pont **titre → hôte** existe (le handler de titre), et c'est un canal à ne pas laisser dans le vrai shell. Seul `ipc` est testé ; pas de `custom_protocol`, pas de navigation vers un autre schéma. Le reviewer relance : la commande ci-dessus.
+The test page runs `window.ipc.postMessage('x')`: `typeof window.ipc` = `undefined`, the call throws `TypeError`, and `window.webkit.messageHandlers.ipc` is also `undefined`. **The host log contains no `body="x"` line**: only the panel (positive control, `panel-x`) is received. The page's finding is reported through the document title (`with_document_title_changed_handler`, a test instrument, not a bridge).
+Cause, read in the source (`wry-0.57.3/src/webkitgtk/mod.rs` l. 314-316, 351-352 and 757): `window.ipc` and the "ipc" `script_message_handler` are only installed if `ipc_handler` is `Some` for that view. Each view is separate: a handler on the panel exposes nothing to the page views.
+Limitation: the **title → host** bridge exists (the title handler), and it is a channel not to leave in the real shell. Only `ipc` is tested; no `custom_protocol`, no navigation to another scheme. The reviewer reruns: the command above.
 
-## Critère 3 — variante B sous Xvfb : panneau natif et vue de page **visibles ensemble**
+## Criterion 3 — variant B under Xvfb: native panel and page view **visible together**
 
-Capture : `spike/captures/ui-b.png` (`import -window root`, 1280×800) : panneau egui gris foncé « panneau / 1 onglet(s) » (x 0-300) et vue « onglet 0 » blanche. La capture de (A) : `spike/captures/ui-a.png`.
-Ce qui a échoué d'abord (**à retenir pour ADR-0004**) :
-1. `libxkbcommon-x11` / `libxcb-xkb` absentes de l'image (voir plus haut).
-2. **`GLXBadWindow` (`XMapRaised`) si les vues wry sont créées pendant le premier `ui()`** : winit panique (`Failed to call XMapRaised: XError { description: "GLXBadWindow", error_code: 170, … }`). Le même binaire sans vues (`--no-views`) s'affiche ; les vues créées après 5 frames (`DELAY=5`) marchent. Cause (ordre de création GLX/`XCreateSimpleWindow` ou mappage retardé par eframe) **non établie**. `LIBGL_ALWAYS_SOFTWARE=1` et un Xvfb `+extension GLX` n'y changent rien. Le fallback `wgpu` de l'arbitrage n'a pas été nécessaire : `glow` rend sous Xvfb.
-3. La vue de page démarre à x = 313 au lieu de 300 dans **les deux** captures (en (A) le panneau jaune s'étend aussi jusqu'à 313, donc ce n'est pas propre à egui ; en (B) une bande noire de 13 px apparaît entre le panneau egui et la vue). Cause **non cherchée** ; elle fausse la lecture des largeurs, pas la comparaison.
-Non testés : ordre d'empilement avec un menu egui qui déborde sur la vue, focus clavier, redimensionnement, Wayland.
+Screenshot: `spike/captures/ui-b.png` (`import -window root`, 1280×800): dark grey egui panel "panneau / 1 onglet(s)" (x 0-300) and a white "onglet 0" view. The screenshot of (A): `spike/captures/ui-a.png`.
+What failed first (**to keep for ADR-0004**):
+1. `libxkbcommon-x11` / `libxcb-xkb` missing from the image (see above).
+2. **`GLXBadWindow` (`XMapRaised`) if the wry views are created during the first `ui()`**: winit panics (`Failed to call XMapRaised: XError { description: "GLXBadWindow", error_code: 170, … }`). The same binary without views (`--no-views`) is displayed; views created after 5 frames (`DELAY=5`) work. Cause (GLX/`XCreateSimpleWindow` creation order or mapping delayed by eframe) **not established**. `LIBGL_ALWAYS_SOFTWARE=1` and an Xvfb with `+extension GLX` change nothing. The `wgpu` fallback from the arbitration was not needed: `glow` renders under Xvfb.
+3. The page view starts at x = 313 instead of 300 in **both** screenshots (in (A) the yellow panel also extends to 313, so it is not specific to egui; in (B) a 13 px black band appears between the egui panel and the view). Cause **not investigated**; it skews the reading of widths, not the comparison.
+Not tested: stacking order with an egui menu overflowing onto the view, keyboard focus, resizing, Wayland.
 
-## Critère 4 — réseau (`strace -f`, 60 s)
+## Criterion 4 — network (`strace -f`, 60 s)
 
 ```
 DISPLAY=:98 measure.sh network --duration 60 -- ./ui-a/target/release/spike-ui-a --tabs 1   → network_calls=0
 DISPLAY=:98 measure.sh network --duration 60 -- ./ui-b/target/release/spike-ui-b --tabs 1   → network_calls=0
 ```
-Aucune connexion AF_INET/AF_INET6, comme la variante wry de #17 (`network_calls=0`, valeur du document #17, **non remesurée ici**). `system_fonts` n'ajoute aucune connexion observée. Mêmes limites que #17 : pas de paquets, `send()` sans adresse non vu, page locale.
+No AF_INET/AF_INET6 connection, like the wry variant of #17 (`network_calls=0`, value from the #17 document, **not remeasured here**). `system_fonts` adds no observed connection. Same limitations as #17: no packets, `send()` without an address not seen, local page.
 
-## Critère 5 — `cargo deny` (variante B)
+## Criterion 5 — `cargo deny` (variant B)
 
 ```
 cd spike/ui-b && cargo deny --config ../../deny.toml check bans licenses sources
 → bans ok, licenses ok, sources ok
 ```
-Config d'eframe sans les features par défaut : conforme à la décision 2 de l'architecte (les polices par défaut OFL-1.1 / Ubuntu-font-1.0 sont refusées par `deny.toml`). Avertissements : des `duplicate` (bitflags, objc2*, rustix, thiserror, windows-*, …). `advisories` non lancé.
+eframe configuration without the default features: in line with the architect's decision 2 (the default OFL-1.1 / Ubuntu-font-1.0 fonts are rejected by `deny.toml`). Warnings: some `duplicate` entries (bitflags, objc2*, rustix, thiserror, windows-*, …). `advisories` not run.
 
-## À retenir pour l'ADR-0004
+## To keep for ADR-0004
 
-- Chiffres : (B) −220 Mo (une vue en moins) mais +150 ms au démarrage ; (A) a la même base que #17.
-- (A) : isolation IPC **prouvée** (`window.ipc` n'existe que sur le panneau). (B) n'a aucun pont par construction.
-- (B) a un coût d'intégration : winit (eframe) au lieu de tao, GTK à pomper à la main, `GLXBadWindow` à contourner (vues créées après quelques frames), deux bibliothèques X11 supplémentaires à l'exécution, davantage de dépendances (non comptées).
-- Non mesuré : vraie page web, PSS, HiDPI, Wayland, Windows/macOS, accessibilité (`accesskit` compilé, non testé), rendu des polices système, `wgpu`.
+- Figures: (B) −220 MB (one view fewer) but +150 ms at startup; (A) has the same baseline as #17.
+- (A): IPC isolation **proven** (`window.ipc` only exists on the panel). (B) has no bridge by construction.
+- (B) has an integration cost: winit (eframe) instead of tao, GTK to pump by hand, `GLXBadWindow` to work around (views created after a few frames), two extra X11 libraries at runtime, more dependencies (not counted).
+- Not measured: a real web page, PSS, HiDPI, Wayland, Windows/macOS, accessibility (`accesskit` compiled, not tested), rendering of system fonts, `wgpu`.

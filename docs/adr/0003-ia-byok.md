@@ -1,19 +1,19 @@
-# ADR-0003 — IA en BYOK (clé API utilisateur) ou modèle local
+# ADR-0003 — BYOK AI (user API key) or a local model
 
-- Statut : accepté
-- Date : 2026-11-26
+- Status: accepted
+- Date: 2026-11-26
 
-## Contexte
+## Context
 
-Se connecter avec un abonnement grand public (Claude, ChatGPT…) depuis une application tierce
-n'est en général pas autorisé par les conditions des fournisseurs. Une clé API, elle, est faite
-pour ça, et un modèle local (Ollama) ne fait sortir aucune donnée.
+Signing in with a consumer subscription (Claude, ChatGPT…) from a third-party application is
+generally not allowed by the providers' terms. An API key, on the other hand, is made for this,
+and a local model (Ollama) sends no data out at all.
 
-## Décision
+## Decision
 
-Fournisseurs supportés via clé API : Anthropic, OpenAI, Mistral. Plus Ollama en local, sans clé.
-Les clés sont stockées dans le trousseau de l'OS via le port `SecretStore`.
+Providers supported through an API key: Anthropic, OpenAI, Mistral. Plus Ollama locally, with no key.
+Keys are stored in the OS keychain through the `SecretStore` port.
 
-## Conséquences
+## Consequences
 
-Aucun backend Vigie. L'utilisateur paie son fournisseur à l'usage et voit exactement ce qui part.
+No Vigie backend. Users pay their provider per use and see exactly what goes out.
