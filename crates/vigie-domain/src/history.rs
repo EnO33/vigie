@@ -299,6 +299,11 @@ mod tests {
         for t in texts {
             assert!(!t.to_lowercase().contains("secret"), "{t}");
         }
+        assert_eq!(format!("{query:?}"), "HistoryQuery(..)");
+        let shown = format!("{entry:?}");
+        assert!(shown.starts_with("HistoryEntry"), "{shown}");
+        assert!(shown.contains("has_title: true"), "{shown}");
+        assert!(shown.contains("id: "), "{shown}");
         assert_eq!(
             format!("{url:?}"),
             format!("HistoryUrl(<{} octets>)", url.as_str().len())
@@ -307,7 +312,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn history_url_never_has_credentials(text in "[\\PC]{0,300}") {
+        fn history_url_never_has_credentials(text in "https?://([a-z0-9%]{0,8}(:[a-z0-9%]{0,8})?@)?[\\PC]{0,100}") {
             if let Ok(web) = WebUrl::parse(&text)
                 && let Ok(h) = HistoryUrl::from_web_url(&web)
             {
