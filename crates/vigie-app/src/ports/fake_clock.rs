@@ -1,6 +1,7 @@
 //! Fake de [`Clock`] : valeur programmable.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use vigie_domain::VisitTime;
 
@@ -21,6 +22,13 @@ impl FakeClock {
 impl Clock for FakeClock {
     fn now(&self) -> VisitTime {
         VisitTime::from_millis(self.0.get())
+    }
+}
+
+/// Lets a test keep a handle on the clock after boxing it into a `Browser`.
+impl Clock for Rc<FakeClock> {
+    fn now(&self) -> VisitTime {
+        FakeClock::now(self)
     }
 }
 

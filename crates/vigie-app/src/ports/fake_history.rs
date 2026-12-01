@@ -1,6 +1,7 @@
 //! Fake en mémoire de [`History`] : référence exécutable du contrat.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime};
 
@@ -106,6 +107,33 @@ impl History for FakeHistory {
         self.enter(HistoryCall::Clear)?;
         self.entries.clear();
         Ok(())
+    }
+}
+
+/// Lets a test keep a handle on the fake after boxing it into a `Browser`.
+impl History for Rc<RefCell<FakeHistory>> {
+    fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError> {
+        self.borrow_mut().record_visit(url, at)
+    }
+
+    fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError> {
+        self.borrow_mut().set_title(url, title)
+    }
+
+    fn search(
+        &self,
+        query: &HistoryQuery,
+        limit: usize,
+    ) -> Result<Vec<HistoryEntry>, HistoryError> {
+        self.borrow().search(query, limit)
+    }
+
+    fn remove(&mut self, id: HistoryEntryId) -> Result<(), HistoryError> {
+        self.borrow_mut().remove(id)
+    }
+
+    fn clear(&mut self) -> Result<(), HistoryError> {
+        self.borrow_mut().clear()
     }
 }
 
