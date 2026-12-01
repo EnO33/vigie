@@ -1,22 +1,22 @@
-//! Fournisseurs d'IA et clés API (BYOK).
+//! AI providers and API keys (BYOK).
 
 use std::fmt;
 
-/// Fournisseurs d'IA supportés.
+/// Supported AI providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProviderKind {
-    /// API Anthropic (clé requise).
+    /// Anthropic API (key required).
     Anthropic,
-    /// API `OpenAI` (clé requise).
+    /// `OpenAI` API (key required).
     OpenAi,
-    /// API Mistral (clé requise).
+    /// Mistral API (key required).
     Mistral,
-    /// Modèle local via Ollama : rien ne quitte la machine, pas de clé.
+    /// Local model through Ollama: nothing leaves the machine, no key.
     Ollama,
 }
 
 impl ProviderKind {
-    /// Le fournisseur exige-t-il une clé API ?
+    /// Whether the provider requires an API key.
     #[must_use]
     pub const fn requires_api_key(self) -> bool {
         match self {
@@ -26,39 +26,58 @@ impl ProviderKind {
     }
 }
 
-/// Clé API. Jamais affichée : `Debug` est masqué et `Display` n'existe pas.
+/// API key. Never displayed: `Debug` is masked and `Display` does not exist.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey(String);
 
-/// Raisons pour lesquelles une saisie n'est pas une [`ApiKey`].
+/// Why an input is not an [`ApiKey`]. No variant carries any part of the input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ApiKeyError {
-    /// Saisie vide (ou uniquement des espaces).
-    #[error("clé API vide")]
+    /// Empty input (or only whitespace).
+    #[error("API key is empty")]
     Empty,
-    /// Espace au milieu de la clé : probablement un copier-coller incomplet.
-    #[error("la clé API contient des espaces")]
+    /// Longer than [`ApiKey::MAX_LEN`] bytes.
+    #[error("API key is longer than {max} bytes")]
+    TooLong {
+        /// The maximum length in bytes.
+        max: usize,
+    },
+    /// Whitespace inside the key: probably an incomplete copy-paste.
+    #[error("API key contains whitespace")]
     ContainsWhitespace,
+    /// A character outside printable ASCII (`'!'..='~'`).
+    #[error("API key contains an invalid character")]
+    InvalidCharacter,
 }
 
 impl ApiKey {
-    /// Analyse une saisie utilisateur (espaces de bord ignorés).
+    /// Maximum length in bytes, after trimming.
+    pub const MAX_LEN: usize = 1_024;
+
+    /// Parses user input (surrounding whitespace is ignored).
     ///
     /// # Errors
     ///
-    /// [`ApiKeyError`] si la saisie est vide ou contient des espaces.
+    /// [`ApiKeyError`] if the input is empty, too long, contains whitespace or
+    /// contains a character outside `'!'..='~'` (checked in that order).
     pub fn parse(raw: &str) -> Result<Self, ApiKeyError> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err(ApiKeyError::Empty);
         }
+        if trimmed.len() > Self::MAX_LEN {
+            return Err(ApiKeyError::TooLong { max: Self::MAX_LEN });
+        }
         if trimmed.chars().any(char::is_whitespace) {
             return Err(ApiKeyError::ContainsWhitespace);
+        }
+        if !trimmed.chars().all(|c| c.is_ascii_graphic()) {
+            return Err(ApiKeyError::InvalidCharacter);
         }
         Ok(Self(trimmed.to_owned()))
     }
 
-    /// Valeur en clair, à n'utiliser qu'au moment d'appeler le fournisseur.
+    /// Clear-text value, to use only when calling the provider.
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
@@ -83,18 +102,52 @@ mod tests {
         assert!(!ProviderKind::Ollama.requires_api_key());
     }
 
-    #[test]
-    fn parses_and_trims_key() {
-        assert_eq!(ApiKey::parse("  sk-abc \n").unwrap().expose(), "sk-abc");
+    fn parsed(raw: &str) -> Result<String, ApiKeyError> {
+        ApiKey::parse(raw).map(|k| k.expose().to_owned())
     }
 
     #[test]
-    fn rejects_empty_and_split_keys() {
-        assert_eq!(ApiKey::parse("   "), Err(ApiKeyError::Empty));
+    fn parses_and_trims_key() {
+        assert_eq!(parsed("  sk-a \n"), Ok("sk-a".to_owned()));
+    }
+
+    #[test]
+    fn rejects_bad_keys() {
+        assert_eq!(parsed(""), Err(ApiKeyError::Empty));
+        assert_eq!(parsed("sk a"), Err(ApiKeyError::ContainsWhitespace));
         assert_eq!(
-            ApiKey::parse("sk-a bc"),
-            Err(ApiKeyError::ContainsWhitespace)
+            parsed(&"a".repeat(1_025)),
+            Err(ApiKeyError::TooLong { max: 1_024 })
         );
+        assert!(parsed(&"a".repeat(1_024)).is_ok());
+        for raw in ["sk-\u{202E}x", "sk-\u{0}x", "sk-é"] {
+            assert_eq!(parsed(raw), Err(ApiKeyError::InvalidCharacter), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn errors_never_leak_the_input() {
+        let witness = "sk-vigie-witness-";
+        for raw in [
+            format!("{witness} x"),
+            format!("{witness}é"),
+            format!("{witness}{}", "a".repeat(1_024)),
+        ] {
+            let err = ApiKey::parse(&raw).unwrap_err();
+            let shown = format!("{err} {err:?}");
+            assert!(!shown.contains(witness), "{shown}");
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn ok_keys_are_printable_ascii_within_limit(raw in proptest::prelude::any::<String>()) {
+            if let Ok(key) = ApiKey::parse(&raw) {
+                let v = key.expose();
+                proptest::prop_assert!((1..=ApiKey::MAX_LEN).contains(&v.len()));
+                proptest::prop_assert!(v.chars().all(|c| ('!'..='~').contains(&c)));
+            }
+        }
     }
 
     #[test]

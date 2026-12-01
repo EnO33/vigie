@@ -1,27 +1,27 @@
-//! Cas d'usage : l'utilisateur renseigne la clé API d'un fournisseur.
+//! Use case: the user enters a provider's API key.
 
 use crate::ai::{ApiKey, ApiKeyError, ProviderKind};
 use crate::ports::{SecretStore, SecretStoreError};
 
-/// Échecs possibles de [`configure_provider`].
+/// Possible failures of [`configure_provider`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigureProviderError {
-    /// Le fournisseur (local) n'utilise pas de clé.
-    #[error("{0:?} n'utilise pas de clé API")]
+    /// The (local) provider uses no key.
+    #[error("{0:?} does not use an API key")]
     KeyNotRequired(ProviderKind),
-    /// La saisie n'est pas une clé valide.
+    /// The input is not a valid key.
     #[error(transparent)]
     InvalidKey(#[from] ApiKeyError),
-    /// Le coffre à secrets a échoué.
+    /// The secret vault failed.
     #[error(transparent)]
     Store(#[from] SecretStoreError),
 }
 
-/// Valide la clé saisie puis la range dans le coffre.
+/// Validates the entered key then stores it in the vault.
 ///
 /// # Errors
 ///
-/// Voir [`ConfigureProviderError`].
+/// See [`ConfigureProviderError`].
 pub fn configure_provider<S: SecretStore>(
     store: &mut S,
     provider: ProviderKind,
@@ -37,44 +37,12 @@ pub fn configure_provider<S: SecretStore>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
-
-    /// Fake en mémoire du port : pas de mock magique.
-    #[derive(Default)]
-    struct InMemoryStore(HashMap<ProviderKind, ApiKey>);
-
-    impl SecretStore for InMemoryStore {
-        fn store(&mut self, provider: ProviderKind, key: ApiKey) -> Result<(), SecretStoreError> {
-            self.0.insert(provider, key);
-            Ok(())
-        }
-
-        fn load(&self, provider: ProviderKind) -> Result<Option<ApiKey>, SecretStoreError> {
-            Ok(self.0.get(&provider).cloned())
-        }
-    }
-
-    struct LockedStore;
-
-    impl SecretStore for LockedStore {
-        fn store(&mut self, _: ProviderKind, _: ApiKey) -> Result<(), SecretStoreError> {
-            Err(SecretStoreError::Unavailable {
-                reason: "verrouillé".to_owned(),
-            })
-        }
-
-        fn load(&self, _: ProviderKind) -> Result<Option<ApiKey>, SecretStoreError> {
-            Err(SecretStoreError::Unavailable {
-                reason: "verrouillé".to_owned(),
-            })
-        }
-    }
+    use crate::ports::fake_secret_store::FakeSecretStore;
 
     #[test]
     fn stores_valid_key() {
-        let mut store = InMemoryStore::default();
+        let mut store = FakeSecretStore::default();
         configure_provider(&mut store, ProviderKind::Anthropic, " sk-ant ").unwrap();
         let saved = store.load(ProviderKind::Anthropic).unwrap().unwrap();
         assert_eq!(saved.expose(), "sk-ant");
@@ -82,7 +50,7 @@ mod tests {
 
     #[test]
     fn local_provider_refuses_a_key() {
-        let mut store = InMemoryStore::default();
+        let mut store = FakeSecretStore::default();
         assert_eq!(
             configure_provider(&mut store, ProviderKind::Ollama, "sk"),
             Err(ConfigureProviderError::KeyNotRequired(ProviderKind::Ollama))
@@ -92,7 +60,7 @@ mod tests {
 
     #[test]
     fn invalid_key_is_not_stored() {
-        let mut store = InMemoryStore::default();
+        let mut store = FakeSecretStore::default();
         assert_eq!(
             configure_provider(&mut store, ProviderKind::OpenAi, ""),
             Err(ConfigureProviderError::InvalidKey(ApiKeyError::Empty))
@@ -101,13 +69,27 @@ mod tests {
     }
 
     #[test]
+    fn too_long_key_is_not_stored() {
+        let mut store = FakeSecretStore::default();
+        assert_eq!(
+            configure_provider(&mut store, ProviderKind::OpenAi, &"a".repeat(1_025)),
+            Err(ConfigureProviderError::InvalidKey(ApiKeyError::TooLong {
+                max: 1_024
+            }))
+        );
+        assert_eq!(store.load(ProviderKind::OpenAi).unwrap(), None);
+    }
+
+    #[test]
     fn store_failure_is_propagated() {
-        assert!(matches!(
-            configure_provider(&mut LockedStore, ProviderKind::Mistral, "sk"),
+        let mut store = FakeSecretStore::default();
+        store.fail_next(SecretStoreError::AccessDenied);
+        assert_eq!(
+            configure_provider(&mut store, ProviderKind::Mistral, "sk"),
             Err(ConfigureProviderError::Store(
-                SecretStoreError::Unavailable { .. }
+                SecretStoreError::AccessDenied
             ))
-        ));
-        assert!(LockedStore.load(ProviderKind::Mistral).is_err());
+        );
+        assert_eq!(store.load(ProviderKind::Mistral).unwrap(), None);
     }
 }
