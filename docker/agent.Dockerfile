@@ -30,9 +30,13 @@ RUN apt-get update \
 #     are not covered by this check
 #   xvfb 2:21.1.16-1.3+deb13u4, xauth 1:1.1.2-1.1: virtual display (xvfb-run)
 #   strace 6.13+ds-1: network measurement for tools/spike-moteur/measure.sh, no added capability
+#   gnome-keyring 48.0-1, libsecret-tools 0.21.7-1: a Secret Service (gnome-keyring-daemon) and
+#     secret-tool, for the keychain measurements of epic #199 (#202, ADR-0009). Read with
+#     apt-cache policy on 2026-12-01 (Debian 13.8).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libwebkit2gtk-4.1-dev libgtk-3-dev libnss3 libasound2t64 xvfb xauth strace \
+      gnome-keyring libsecret-tools \
  && rm -rf /var/lib/apt/lists/*
 
 # Toolchain aligned with rust-toolchain.toml (channel = "stable")
