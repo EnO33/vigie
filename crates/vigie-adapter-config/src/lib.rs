@@ -69,12 +69,7 @@ impl TomlSettings {
         if meta.len() > MAX_BYTES {
             return Err(SettingsError::TooLarge);
         }
-        let file = match File::open(path) {
-            Ok(file) => file,
-            // Remplacement atomique par un éditeur entre `metadata` et `open`.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(SettingsError::Unreadable),
-        };
+        let file = File::open(path).map_err(|_| SettingsError::Unreadable)?;
         let mut bytes = Vec::new();
         file.take(MAX_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)
@@ -220,7 +215,7 @@ mod tests {
     #[test]
     fn size_limit() {
         let d = Dir::new("big");
-        let limit = usize::try_from(MAX_BYTES).unwrap();
+        let limit = 65_536;
         let mut ok = b"#".repeat(limit);
         assert_eq!(d.file(&ok).search_engine(), Ok(None));
         ok.push(b'#');
