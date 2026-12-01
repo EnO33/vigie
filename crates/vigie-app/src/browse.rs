@@ -31,15 +31,15 @@ pub enum BrowseError {
     Engine(#[from] PageEngineError),
 }
 
-/// État de l'historique de navigation.
+/// State of the navigation history.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryStatus {
-    /// Les visites sont enregistrées.
+    /// Visits are recorded.
     Enabled,
-    /// Aucun historique n'a été fourni : rien n'est enregistré.
+    /// No history was provided: nothing is recorded.
     #[default]
     Disabled,
-    /// Le stockage a échoué ; la navigation continue sans enregistrer.
+    /// Storage failed; navigation continues without recording.
     Unavailable(HistoryError),
 }
 
@@ -54,11 +54,12 @@ pub struct Browser {
     history_status: HistoryStatus,
 }
 
-// Manual: the history content must never reach a debug output.
+// Manual: tabs hold addresses and titles, which must never reach a debug output.
 impl fmt::Debug for Browser {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Browser")
-            .field("tabs", &self.tabs)
+            .field("tab_count", &self.tabs.tabs().len())
+            .field("active", &self.active_id())
             .field("renderer_lost", &self.renderer_lost)
             .field("search", &self.search)
             .field("notice", &self.notice)
@@ -81,7 +82,7 @@ impl Browser {
         self
     }
 
-    /// Active l'enregistrement des visites.
+    /// Enables visit recording.
     #[must_use]
     pub fn with_history(mut self, history: Box<dyn History>, clock: Box<dyn Clock>) -> Self {
         self.history = Some((history, clock));
@@ -89,7 +90,7 @@ impl Browser {
         self
     }
 
-    /// L'ouverture de l'historique a échoué : rien n'est enregistré, le statut le dit.
+    /// Opening the history failed: nothing is recorded and the status says so.
     #[must_use]
     pub fn with_history_unavailable(mut self, error: HistoryError) -> Self {
         self.history = None;
@@ -97,7 +98,7 @@ impl Browser {
         self
     }
 
-    /// État courant de l'historique.
+    /// Current history state.
     #[must_use]
     pub const fn history_status(&self) -> HistoryStatus {
         self.history_status
@@ -291,13 +292,13 @@ impl Browser {
         }
         match kind {
             PageEventKind::UrlChanged(url) => {
-                self.tabs.set_url(tab, url.clone()).ok();
                 self.record(|history, clock| {
                     // Too long to store: skip silently, status unchanged.
                     HistoryUrl::from_web_url(&url)
                         .ok()
                         .map(|url| history.record_visit(&url, clock.now()))
                 });
+                self.tabs.set_url(tab, url).ok();
             }
             PageEventKind::TitleChanged(title) => {
                 self.tabs.set_title(tab, title.clone()).ok();
@@ -1239,10 +1240,11 @@ mod tests {
                 &mut b,
                 &mut e,
                 t,
-                PageEventKind::UrlChanged(url("https://a.test/")),
+                PageEventKind::UrlChanged(url("https://user:secret@a.test/")),
             );
             let shown = format!("{b:?}");
             assert!(shown.contains("history_status: Enabled"));
+            assert!(!shown.contains("a.test") && !shown.contains("secret"));
             assert!(!shown.contains("FakeHistory") && !shown.contains("RefCell"));
         }
     }
