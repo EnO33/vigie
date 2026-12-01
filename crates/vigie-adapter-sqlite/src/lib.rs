@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params};
 use vigie_app::ports::{History, HistoryError};
-use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime};
+use vigie_domain::{
+    HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, WebUrl,
+};
 
 /// Vigie's `application_id`: "VIG1" in ASCII (`0x5649_4731`).
 const APPLICATION_ID: i64 = 1_447_642_929;
@@ -172,22 +174,103 @@ impl History for SqliteHistory {
             .map_err(|e| map_error(&e))
     }
 
-    // Delivered by the next story (reading and erasing).
     fn search(
         &self,
-        _query: &HistoryQuery,
-        _limit: usize,
+        query: &HistoryQuery,
+        limit: usize,
     ) -> Result<Vec<HistoryEntry>, HistoryError> {
-        Err(HistoryError::Unavailable)
+        // Saturate: a limit beyond i64::MAX is "everything" anyway.
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let (sql, pattern) = if query.is_empty() {
+            (
+                format!("{SELECT} ORDER BY last_visit DESC, id DESC LIMIT ?2"),
+                None,
+            )
+        } else {
+            (
+                format!(
+                    "{SELECT} WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' \
+                     ORDER BY last_visit DESC, id DESC LIMIT ?2"
+                ),
+                Some(like_pattern(query.as_str())),
+            )
+        };
+        let mut statement = self.conn.prepare(&sql).map_err(|e| map_error(&e))?;
+        let rows = statement
+            .query_map(params![pattern, limit], read_row)
+            .map_err(|e| map_error(&e))?;
+        let mut entries = Vec::new();
+        for row in rows {
+            // A row edited by hand that no longer reads back is skipped, not fatal.
+            if let Some(entry) = row.map_err(|e| map_error(&e))? {
+                entries.push(entry);
+            }
+        }
+        Ok(entries)
     }
 
-    fn remove(&mut self, _id: HistoryEntryId) -> Result<(), HistoryError> {
-        Err(HistoryError::Unavailable)
+    fn remove(&mut self, id: HistoryEntryId) -> Result<(), HistoryError> {
+        let Ok(id) = i64::try_from(id.get()) else {
+            return Err(HistoryError::NotFound); // no row can have such an id
+        };
+        match self
+            .conn
+            .execute("DELETE FROM entry WHERE id = ?1", params![id])
+            .map_err(|e| map_error(&e))?
+        {
+            0 => Err(HistoryError::NotFound),
+            _ => Ok(()),
+        }
     }
 
+    // No VACUUM: `secure_delete` already zeroes freed content (ADR-0008 H4).
     fn clear(&mut self) -> Result<(), HistoryError> {
-        Err(HistoryError::Unavailable)
+        self.conn
+            .execute("DELETE FROM entry", [])
+            .map(drop)
+            .map_err(|e| map_error(&e))
     }
+}
+
+const SELECT: &str = "SELECT id, url, title, last_visit FROM entry";
+
+/// `%text%` with `\`, `%` and `_` escaped, for `LIKE ... ESCAPE '\'`.
+fn like_pattern(text: &str) -> String {
+    let mut pattern = String::new();
+    pattern.push('%');
+    for c in text.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
+    pattern
+}
+
+/// `None` when the stored row is not a valid entry, including wrong storage types
+/// (the schema is not STRICT, so a hand edit can store any type in any column).
+fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<HistoryEntry>> {
+    let (id, url, title, last_visit) = (
+        row.get_ref(0)?.as_i64(),
+        row.get_ref(1)?.as_str(),
+        row.get_ref(2)?.as_str_or_null(),
+        row.get_ref(3)?.as_i64(),
+    );
+    let (Ok(id), Ok(url), Ok(title), Ok(last_visit)) = (id, url, title, last_visit) else {
+        return Ok(None);
+    };
+    Ok(build_entry(id, url, title, last_visit))
+}
+
+fn build_entry(id: i64, url: &str, title: Option<&str>, last_visit: i64) -> Option<HistoryEntry> {
+    let title = title.map(PageTitle::parse).transpose().ok()?;
+    Some(HistoryEntry {
+        id: HistoryEntryId::from_raw(u64::try_from(id).ok()?),
+        url: HistoryUrl::from_web_url(&WebUrl::parse(url).ok()?).ok()?,
+        title,
+        last_visit: VisitTime::from_millis(u64::try_from(last_visit).ok()?),
+    })
 }
 
 #[cfg(test)]
