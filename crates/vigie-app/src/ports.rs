@@ -1,35 +1,48 @@
-//! Ports : ce dont l'application a besoin, sans savoir comment c'est fait.
+//! Ports: what the application needs, without knowing how it is done.
 //!
-//! Chaque port a un adaptateur de production (`vigie-adapter-*`) et un fake en mémoire pour les tests.
+//! Each port has a production adapter (`vigie-adapter-*`) and an in-memory fake for tests.
 
 use crate::ai::{ApiKey, ProviderKind};
 
-/// Coffre à secrets. En production : le trousseau de l'OS.
+/// Secret vault. In production: the OS keychain.
 pub trait SecretStore {
-    /// Enregistre (ou remplace) la clé d'un fournisseur.
+    /// Stores (or replaces) a provider's key.
     ///
     /// # Errors
     ///
-    /// [`SecretStoreError`] si le coffre est inaccessible.
+    /// [`SecretStoreError`] if the vault fails.
     fn store(&mut self, provider: ProviderKind, key: ApiKey) -> Result<(), SecretStoreError>;
 
-    /// Lit la clé d'un fournisseur, si elle existe.
+    /// Reads a provider's key, if any.
     ///
     /// # Errors
     ///
-    /// [`SecretStoreError`] si le coffre est inaccessible.
+    /// [`SecretStoreError`] if the vault fails.
     fn load(&self, provider: ProviderKind) -> Result<Option<ApiKey>, SecretStoreError>;
+
+    /// Deletes a provider's key. Idempotent: a missing key is `Ok(())`.
+    ///
+    /// # Errors
+    ///
+    /// [`SecretStoreError`] if the vault fails.
+    fn delete(&mut self, provider: ProviderKind) -> Result<(), SecretStoreError>;
 }
 
-/// Échecs du coffre à secrets.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Secret vault failures. Unit variants only: nothing secret can leak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SecretStoreError {
-    /// Le coffre ne répond pas (verrouillé, service absent…).
-    #[error("coffre à secrets indisponible : {reason}")]
-    Unavailable {
-        /// Explication fournie par l'adaptateur, sans aucun secret.
-        reason: String,
-    },
+    /// The vault does not answer (no service, no session bus...).
+    #[error("keychain unavailable")]
+    Unavailable,
+    /// The vault is locked or refused access.
+    #[error("keychain locked or access refused")]
+    AccessDenied,
+    /// The stored value is not a valid key.
+    #[error("stored key is malformed")]
+    Malformed,
+    /// Any other vault failure.
+    #[error("keychain failure")]
+    Failed,
 }
 
 pub mod clock;
@@ -39,6 +52,8 @@ pub(crate) mod fake_clock;
 pub(crate) mod fake_history;
 #[cfg(test)]
 pub(crate) mod fake_page_engine;
+#[cfg(test)]
+pub(crate) mod fake_secret_store;
 #[cfg(test)]
 pub(crate) mod fake_settings;
 pub mod history;
