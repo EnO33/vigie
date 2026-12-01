@@ -71,6 +71,9 @@ case "$*" in
   *"--label type:report"*) echo "https://github.com/test/vigie/issues/5" ;;
   *"pr list"*"--state merged"*) echo 2 ;;
   *"pr list"*"--state open"*) echo 3 ;;
+  *"pr view"*mergeStateStatus*)  # BLOCKED for the first FAKE_BLOCKED_POLLS checks, then CLEAN
+    n="$(cat "$FAKE/state-polls" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" >"$FAKE/state-polls"
+    if [ "$n" -le "${FAKE_BLOCKED_POLLS:-0}" ]; then echo BLOCKED; else echo CLEAN; fi ;;
   *"pr view"*headRefOid*) echo abc123 ;;
   *"pr view"*"--json title"*) echo "fix: PR title" ;;
   *"pr view"*"--json body"*) echo "Closes #2" ;;
@@ -87,7 +90,7 @@ chmod +x "$TMP/bin/curl" "$TMP/bin/gh" "$TMP/bin/claude"
 export PATH="$TMP/bin:$PATH"
 
 export REPO=test/vigie GIT_AUTHOR_EMAIL=t@example.invalid LOG_DIR="$TMP/logs" STATE_DIR="$TMP/state" \
-  WORKDIR="$TMP/work" BACKOFF_SECONDS=0 NTFY_URL="https://ntfy.example/" NTFY_TOPIC="vigie-test"
+  WORKDIR="$TMP/work" BACKOFF_SECONDS=0 MERGE_WAIT_SECONDS=0 NTFY_URL="https://ntfy.example/" NTFY_TOPIC="vigie-test"
 unset NTFY_TOKEN
 # shellcheck source=orchestrator.sh
 source "$ORCH"
@@ -165,6 +168,16 @@ has_header 1 "Click: https://github.com/test/vigie/pull/7" && ok "PR merged: lin
 grep -qF -- "issue edit 2 --repo test/vigie --remove-label status:in-review" "$FAKE/issue-edits" 2>/dev/null \
   && ok "PR merged: status:* labels removed from the closed issue (#2)" \
   || ko "PR merged: status:* labels of #2 not removed (\"$(cat "$FAKE/issue-edits" 2>/dev/null)\")"
+
+# --- merge waits until GitHub reports a mergeable state (status just posted), within a bound
+reset; FAKE_BLOCKED_POLLS=2 merge_if_green 7 >/dev/null
+expect "merge wait: state checked until CLEAN" 3 "$(cat "$FAKE/state-polls")"
+expect "merge wait: then merged" 1 "$(calls)"
+has_header 1 "Title: PR #7 merged" && ok "merge wait: merged notification" || ko "merge wait: notification"
+reset; FAKE_BLOCKED_POLLS=99 MERGE_WAIT_TRIES=3 merge_if_green 7 >/dev/null
+expect "merge wait: bounded number of checks" 3 "$(cat "$FAKE/state-polls")"
+has_header 1 "Title: PR #7 merged" && ok "merge wait: merge attempted past the bound" \
+  || ko "merge wait: no merge past the bound"
 
 # --- merge refused by GitHub: blocked, commented, notified, and not picked up at the next tick
 reset; printf '%s\n' status:in-review review:approved security:approved >"$FAKE/labels.7"
