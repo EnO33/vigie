@@ -16,6 +16,8 @@ use crate::ports::{
     PageEventKind,
 };
 use crate::tab_bar::{TabLabel, TabRow, page_label};
+#[cfg(test)]
+use crate::ui_command::KeyCommand;
 use crate::ui_command::UiCommand;
 
 /// Titre de fenêtre quand aucun onglet n'a ni titre ni adresse.
@@ -33,6 +35,9 @@ pub enum BrowseError {
     /// The history port failed, or the entry is not in the displayed result.
     #[error(transparent)]
     History(#[from] HistoryError),
+    /// A key command reached the browser: the shell routes those to the keychain worker.
+    #[error("key commands are not browse commands")]
+    NotABrowseCommand,
 }
 
 /// State of the navigation history.
@@ -404,6 +409,7 @@ impl Browser {
             UiCommand::HistoryOpen(id) => self.open_history_entry(engine, id),
             UiCommand::HistoryRemove(id) => self.remove_history_entry(id),
             UiCommand::HistoryClear => self.clear_history(),
+            UiCommand::Keys(_) => Err(BrowseError::NotABrowseCommand),
         }
     }
 
@@ -1099,6 +1105,7 @@ mod tests {
                     vec![EngineCall::Load(n, url("https://example.com/"))]
                 }
                 UiCommand::HistorySearch(_)
+                | UiCommand::Keys(_)
                 | UiCommand::HistoryClose
                 | UiCommand::HistoryClear
                 | UiCommand::HistoryOpen(_)
@@ -1108,6 +1115,18 @@ mod tests {
             };
             assert_eq!(fake.calls, expected);
         }
+    }
+
+    #[test]
+    fn handle_refuses_key_commands() {
+        let (mut browser, mut fake, _) = three();
+        let before = browser.tab_bar();
+        assert_eq!(
+            browser.handle(&mut fake, UiCommand::Keys(KeyCommand::Open)),
+            Err(BrowseError::NotABrowseCommand)
+        );
+        assert_eq!(browser.tab_bar(), before);
+        assert_eq!(fake.calls, vec![]);
     }
 
     #[test]
