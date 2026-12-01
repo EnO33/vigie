@@ -5,6 +5,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
+use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -66,7 +67,7 @@ fn map_error(error: &rusqlite::Error) -> HistoryError {
 
 impl SqliteHistory {
     /// Opens the database, creating it as `0600` (directory `0700`) if the file is absent.
-    /// An existing file or directory is never modified.
+    /// An existing file or directory is never modified, except an empty file, which gets the schema.
     ///
     /// # Errors
     ///
@@ -82,27 +83,30 @@ impl SqliteHistory {
         }
         // Exclusive create sets the mode; "already exists" is the normal case. Any other failure
         // leaves no file, so the open below fails with `Unavailable`.
-        drop(
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path),
-        );
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(HistoryError::Unavailable),
+        }
         // Neither CREATE nor URI: the file already exists, with the right mode.
         let mut conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE.union(OpenFlags::SQLITE_OPEN_NO_MUTEX),
         )
         .map_err(|e| map_error(&e))?;
-        Self::configure(&mut conn).map_err(|e| map_error(&e))?;
+        Self::configure(&conn).map_err(|e| map_error(&e))?;
         Self::check_schema(&mut conn)?;
         Ok(Self { conn })
     }
 
-    fn configure(conn: &mut Connection) -> rusqlite::Result<()> {
+    fn configure(conn: &Connection) -> rusqlite::Result<()> {
         conn.busy_timeout(Duration::from_millis(100))?;
-        conn.execute_batch("PRAGMA secure_delete = ON;")
+        conn.pragma_update(None, "secure_delete", true)
     }
 
     fn check_schema(conn: &mut Connection) -> Result<(), HistoryError> {
@@ -121,8 +125,9 @@ impl SqliteHistory {
         Ok((read("application_id")?, read("user_version")?))
     }
 
-    /// Writes the schema only into a truly empty database; anything else is foreign.
-    /// Re-checked under a write lock so two first launches cannot both initialise.
+    /// Writes the schema only into a truly empty database; anything else is foreign, except a
+    /// Vigie database another instance just initialised. Re-checked under a write lock so two
+    /// first launches cannot both initialise.
     fn init_if_empty(conn: &mut Connection) -> Result<(), HistoryError> {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -130,8 +135,11 @@ impl SqliteHistory {
         let objects: i64 = tx
             .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
             .map_err(|e| map_error(&e))?;
-        if objects != 0 || Self::identity(&tx)? != (0, 0) {
-            return Err(HistoryError::Incompatible);
+        match Self::identity(&tx)? {
+            // Another instance initialised it between our first read and the lock.
+            (APPLICATION_ID, USER_VERSION) => return Ok(()),
+            (0, 0) if objects == 0 => {}
+            _ => return Err(HistoryError::Incompatible),
         }
         tx.execute_batch(SCHEMA).map_err(|e| map_error(&e))?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)
@@ -213,6 +221,19 @@ mod tests {
             map_error(&rusqlite::Error::QueryReturnedNoRows),
             HistoryError::Unavailable
         );
+    }
+
+    #[test]
+    fn init_if_empty_accepts_a_database_another_instance_initialised() {
+        let dir = std::env::temp_dir().join(format!("vigie-sqlite-race-{}", std::process::id()));
+        drop(fs::remove_dir_all(&dir));
+        let path = dir.join("history.sqlite");
+        drop(SqliteHistory::open(&path).unwrap());
+        // Second first-launch: it read (0, 0) before the winner committed, then takes the lock.
+        let mut loser = Connection::open(&path).unwrap();
+        assert_eq!(SqliteHistory::init_if_empty(&mut loser), Ok(()));
+        drop(loser);
+        drop(fs::remove_dir_all(&dir));
     }
 
     #[test]
