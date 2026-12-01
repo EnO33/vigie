@@ -22,7 +22,9 @@ use vigie_app::ports::{
 };
 use vigie_app::tab_bar::{TabLabel, TabRow};
 use vigie_app::ui_command::UiCommand;
-use vigie_domain::{AddressInput, PageTitle, TabId, TabStrip, WebUrl};
+use vigie_domain::{
+    AddressInput, HistoryEntryId, HistoryQuery, PageTitle, TabId, TabStrip, WebUrl,
+};
 use webkit2gtk::glib::{LogLevels, ObjectExt, log_set_always_fatal};
 use webkit2gtk::{SettingsExt, WebViewExt};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
@@ -893,6 +895,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     };
     // Aucune pause : `render` juste après `new` doit s'afficher (le shell fait de même).
     hostile_labels(&mut ui)?;
+    history_panel(&ui)?;
     history_rendering(&ui)?;
     let rows = close_click(&mut ui)?;
     malformed_and_navigation(&ui, &rows)?;
@@ -1162,6 +1165,155 @@ fn set_area_resizes(ui: &Ui) -> Result<(), String> {
         pump(Duration::from_millis(50), || false);
     }
     Ok(())
+}
+
+/// Waits until the interface sent exactly `expected`, then clears the sink.
+fn expect_sent(
+    ui: &Ui,
+    expected: &[Result<UiCommand, UiMessageError>],
+    what: &str,
+) -> Result<(), String> {
+    check(
+        pump(TIMEOUT, || ui.received.borrow().len() >= expected.len()),
+        what,
+    )?;
+    pump(Duration::from_millis(300), || false);
+    check(ui.received.borrow().as_slice() == expected, what)?;
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
+fn eval_ok(ui: &Ui, js: &str) -> Result<(), String> {
+    chrome_js(&ui.chrome, js).map(|_| ())
+}
+
+/// Two-step clear confirmation, then the status messages.
+fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
+    // Clear: one click times out silently, two clicks send one message.
+    eval_ok(ui, "document.getElementById('history-clear').click(); 1")?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('history-clear').textContent",
+        )? == "\"Confirmer l'effacement\"",
+        "confirmation asked",
+    )?;
+    pump(Duration::from_millis(5500), || false);
+    check(
+        ui.received.borrow().is_empty(),
+        "history_clear sent without confirmation",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('history-clear').textContent",
+        )? == "\"Tout effacer\"",
+        "button back to initial state",
+    )?;
+    eval_ok(
+        ui,
+        "document.getElementById('history-clear').click(); document.getElementById('history-clear').click(); 1",
+    )?;
+    expect_sent(ui, &[Ok(UiCommand::HistoryClear)], "single history_clear")?;
+    // Statuses: message shown, list empty.
+    for (state, text) in [
+        (
+            "{open:true,status:'disabled',reason:null,rows:[]}",
+            "Historique désactivé",
+        ),
+        (
+            "{open:true,status:'unavailable',reason:'corrupt',rows:[]}",
+            "Historique indisponible : fichier endommagé",
+        ),
+        (
+            "{open:true,status:'unavailable',reason:'busy',rows:[]}",
+            "Historique indisponible : base occupée par une autre instance",
+        ),
+        (
+            "{open:true,status:'unavailable',reason:'<i>x</i>',rows:[]}",
+            "Historique indisponible",
+        ),
+    ] {
+        eval_ok(ui, &format!("vigie.renderHistory({state}); 1"))?;
+        check(
+            chrome_js(
+                &ui.chrome,
+                "document.getElementById('history-status').textContent",
+            )? == format!("{text:?}"),
+            text,
+        )?;
+        check(dom_count(ui, "#history-rows li")? == "0", "list not empty")?;
+    }
+    Ok(())
+}
+
+/// The history panel of `chrome.html`: hostile content stays text, commands, confirmation, close.
+fn history_panel(ui: &Ui) -> Result<(), String> {
+    ui.received.borrow_mut().clear();
+    eval_ok(ui, "document.getElementById('history-open').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistorySearch(
+            HistoryQuery::new("").map_err(|e| e.to_string())?,
+        ))],
+        "empty history_search on open",
+    )?;
+    check(
+        chrome_js(&ui.chrome, "String(document.getElementById('tabs').hidden)")? == "\"true\"",
+        "tab list hidden",
+    )?;
+    let hostile = "{open:true,status:'enabled',reason:null,rows:[\
+        {id:7,url:'https://xn--bcher-kva.example/',label:'<img src=x onerror=alert(1)>'},\
+        {id:8,url:'https://a.example/',label:'\\u202e<b>x</b>'}]}";
+    eval_ok(ui, &format!("vigie.renderHistory({hostile}); 1"))?;
+    check(dom_count(ui, "img,b")? == "0", "element built from a label")?;
+    check(dom_count(ui, "#history-rows li")? == "2", "two rows")?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.querySelector('#history-rows button.entry').textContent",
+        )? == "\"<img src=x onerror=alert(1)>https://xn--bcher-kva.example/\"",
+        "literal text and punycode host",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.querySelectorAll('#history-rows button.entry')[1].firstChild.childNodes.length)",
+        )? == "\"1\"",
+        "label is a single text node",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelector('#history-rows button.entry').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(7)))],
+        "history_open 7",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelector('#history-rows button.remove').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(7)))],
+        "history_remove 7",
+    )?;
+    history_clear_and_statuses(ui)?;
+    eval_ok(ui, "document.getElementById('history-close').click(); 1")?;
+    expect_sent(ui, &[Ok(UiCommand::HistoryClose)], "history_close")?;
+    check(
+        chrome_js(&ui.chrome, "String(document.getElementById('tabs').hidden)")? == "\"false\"",
+        "tab list back",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.getElementById('history').hidden)",
+        )? == "\"true\"",
+        "panel hidden",
+    )
 }
 
 /// `render_history` reaches `vigie.renderHistory`; a stub stands in for the interface script,
