@@ -76,12 +76,13 @@ gen_db() { "$EX" gen "$1/vigie/history.sqlite" "${2:-10000}"; }
 history_page() { printf '<title>Vigie historique</title><p>ok</p>' >"$TMP/site/index.html"; serve; HIST_URL="http://127.0.0.1:$PORT/"; }
 # data_hits <répertoire> <texte> : occurrences du texte dans tous les fichiers du répertoire (base, journal, WAL).
 data_hits() { { grep -rach -- "$2" "$1" || true; } | awk '{ s += $1 } END { print s + 0 }'; }
-# run_case <nom> <XDG_DATA_HOME> : lance le shell sur la page témoin, vérifie le démarrage et la navigation, l'arrête (TERM).
+# run_case <nom> <XDG_DATA_HOME> [page] [titre] : lance le shell sur la page (témoin par défaut), vérifie le démarrage
+# et que la fenêtre porte le titre de cette page, l'arrête (TERM).
 run_case() {
-  local pid code=0
-  XDG_DATA_HOME="$2" "$BIN" --ready-marker "$HIST_URL" >"$TMP/out" 2>"$TMP/err" &
+  local pid code=0 page="${3:-}" title="${4:-Vigie historique}"
+  XDG_DATA_HOME="$2" "$BIN" --ready-marker "$HIST_URL$page" >"$TMP/out" 2>"$TMP/err" &
   pid=$!
-  if wait_ready "$TMP/out" && has_title "Vigie historique"; then started=oui; else started=non; fi
+  if wait_ready "$TMP/out" && has_title "$title"; then started=oui; else started=non; fi
   sleep 2; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || code=$?
   echo "cas=$1 demarre_et_navigue=$started panics=$(grep -c panicked "$TMP/err" || true) sortie=$code journal_lignes=$(wc -l <"$TMP/err")"
   sed 's/^/  journal: /' "$TMP/err"
@@ -102,6 +103,10 @@ case "$1" in
       out=$(VIGIE_DRIVE_OK="$TMP/driven-$mode" XDG_DATA_HOME="$TMP/data-$mode" VIGIE_DRIVE_URL="$HIST_URL" "$M" network --duration 60 -- tools/engine/shell_drive.sh "$mode")
       [ -e "$TMP/driven-$mode" ] || { echo "pilote en échec ($mode)" >&2; exit 1; }
       echo "--- $mode"; echo "$out"
+      filler=$(data_hits "$TMP/data-$mode" filler)
+      echo "filler_apres[$mode]=$filler"
+      # Le panneau a vraiment tout effacé : sans cela, des clics manqués équivaudraient au repos.
+      [ "$mode" != history ] || [ "$filler" = 0 ] || { echo "panneau sans effet (filler restant)" >&2; exit 1; }
       eval "out_$mode=\$out"
     done
     history_net_verdict "$out_idle" "$out_history" ;;
@@ -115,11 +120,12 @@ case "$1" in
     sleep 2
     echo "temoin=$witness avant_effacement=$(data_hits "$TMP/data" "$witness") entrees_filler_avant=$(data_hits "$TMP/data" filler)"
     python3 -I tools/engine/ui_drive.py history || { echo "pilote en échec" >&2; exit 1; }
-    kill "$shell"; wait "$shell" 2>/dev/null || true
+    kill "$shell" 2>/dev/null || true; wait "$shell" 2>/dev/null || true
     echo "commande=grep -rac $witness \$XDG_DATA_HOME (somme), après « Tout effacer » et fermeture"
     echo "occurrences_apres=$(data_hits "$TMP/data" "$witness") filler_apres=$(data_hits "$TMP/data" filler)" ;;
   history-perms)
     history_page; mkdir "$TMP/data"
+    umask 022 # un umask restrictif masquerait un `.mode(0o600)` oublié
     XDG_DATA_HOME="$TMP/data" "$BIN" --ready-marker "$HIST_URL" >"$TMP/out" 2>/dev/null &
     shell=$!
     wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
@@ -144,11 +150,15 @@ case "$1" in
     mkdir "$TMP/two"; gen_db "$TMP/two" 10
     XDG_DATA_HOME="$TMP/two" "$BIN" --ready-marker "$HIST_URL" >"$TMP/out-a" 2>"$TMP/err-a" &
     first=$!; wait_ready "$TMP/out-a" || { echo "première instance en échec" >&2; exit 1; }
-    run_case deuxieme_instance "$TMP/two"
+    # Titre propre à la seconde page : la première instance affiche déjà « Vigie historique ».
+    printf '<title>Vigie seconde</title><p>ok</p>' >"$TMP/site/two.html"
+    run_case deuxieme_instance "$TMP/two" two.html "Vigie seconde"
     echo "premiere_instance_vivante=$([ -d "/proc/$first" ] && echo oui || echo non) panics_premiere=$(grep -c panicked "$TMP/err-a" || true)"
     kill "$first" 2>/dev/null || true
-    mkdir "$TMP/ro"; gen_db "$TMP/ro" 10; chmod 0400 "$TMP/ro/vigie/history.sqlite"; chmod 0500 "$TMP/ro/vigie"
-    run_case lecture_seule "$TMP/ro"; chmod 0700 "$TMP/ro/vigie" ;;
+    if [ "$(id -u)" = 0 ]; then echo "lecture_seule=non mesuré (root ignore 0400/0500)"; else
+      mkdir "$TMP/ro"; gen_db "$TMP/ro" 10; chmod 0400 "$TMP/ro/vigie/history.sqlite"; chmod 0500 "$TMP/ro/vigie"
+      run_case lecture_seule "$TMP/ro"; chmod 0700 "$TMP/ro/vigie"
+    fi ;;
   history-search)
     cargo test --release --locked -p vigie-adapter-sqlite --test history -- --ignored --nocapture search_timing 2>&1 | grep -E 'search over|test result' ;;
   history-record)

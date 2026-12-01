@@ -201,17 +201,17 @@ story, on 2026-12-01. Same machine as above (Docker on WSL2, 16 cores, Debian 13
 tao 0.37.3, `rusqlite` 0.43.0. Each scenario runs from the root; the shell is started under Xvfb and uses a temporary
 `XDG_DATA_HOME`. Release build of the generator: `cargo build --release --locked -p vigie-adapter-sqlite --example measure_history`
 (`gen <db> <n>` creates a database of `n` titled entries with the ADR-0008 §5 schema; `record <db> <n>` times `n`
-`record_visit` calls). The scenarios build nothing: build first.
+`record_visit` calls). `history-search` compiles the test in release mode; the other scenarios build nothing: build first.
 
 | Criterion | Command | Raw result | Threshold | Verdict |
 |---|---|---|---|---|
-| Network (60 s, navigation + panel open, search, delete, clear all) | `tools/engine/measure-scenarios.sh history-net` | navigation alone: `network_calls=1`, `network_dest=127.0.0.1:<port>`; with panel: `network_calls=1`, same destination; `appels_navigation=1 appels_historique=1 destinations_en_plus=0 seuil=tenu` | 0 more `AF_INET`/`AF_INET6` | **met** |
+| Network (60 s, navigation + panel open, search, delete, clear all) | `tools/engine/measure-scenarios.sh history-net` | navigation alone: `network_calls=1`, `network_dest=127.0.0.1:<port>`; with panel: `network_calls=1`, same destination, and `filler_apres[history]=0` (the script fails otherwise: proves the panel really searched, deleted and cleared); `appels_navigation=1 appels_historique=1 destinations_en_plus=0 seuil=tenu` | 0 more `AF_INET`/`AF_INET6` | **met** |
 | Startup, 10,000 entries | `tools/engine/measure-scenarios.sh startup-history` | `startup_median_ms=295`, `startup_min_ms=283`, `startup_max_ms=1317` (10 runs) | median < 1 s | **met** (one 1.3 s outlier, not explained) |
 | Search, 10,000 entries | `tools/engine/measure-scenarios.sh history-search` (runs `cargo test --release -p vigie-adapter-sqlite --test history -- --ignored --nocapture search_timing`) | `median_us=2225 min_us=2182 max_us=2375` (10 runs, query `filler 99`, limit 200) | median < 100 ms | **met** (2.2 ms) |
 | `record_visit` | `tools/engine/measure-scenarios.sh history-record` | `record_visits=100 record_min_us=3857 record_p95_us=5386 record_max_us=7150` (new rows, 10,000-entry base) | p95 < 16 ms | **met** (5.4 ms): no "write thread" issue |
 | Witness URL after "Clear all" + close | `tools/engine/measure-scenarios.sh history-clear` | `avant_effacement=2`, then `occurrences_apres=0 filler_apres=0` (`grep -rach` summed over the data directory, database, journal and WAL) | 0 occurrences | **met** |
 | Permissions | `tools/engine/measure-scenarios.sh history-perms` | `repertoire mode=700 attendu=700 tenu`, `fichier mode=600 attendu=600 tenu` (`stat -c %a`, created by the shell) | `0600` / `0700` | **met** |
-| No panic: absent, corrupt, locked, read-only | `tools/engine/measure-scenarios.sh history-robust` | every case: `demarre_et_navigue=oui panics=0 sortie=143` (SIGTERM sent by the script); logs: `historique corrompu`, `historique occupé`, `historique en lecture seule`; nothing for absent and for the second instance | 0 panics, Vigie starts and navigates | **met** |
+| No panic: absent, corrupt, locked, read-only | `tools/engine/measure-scenarios.sh history-robust` | every case: `demarre_et_navigue=oui panics=0 sortie=143` (the second instance opens its own page `two.html` and the check waits for its own title "Vigie seconde"; SIGTERM sent by the script); logs: `historique corrompu`, `historique occupé`, `historique en lecture seule`; nothing for absent and for the second instance | 0 panics, Vigie starts and navigates | **met** |
 
 **Method.**
 - *Network.* The same command, `shell_drive.sh`, runs under the `strace -f` measurement of `measure-shell.sh network` twice,
@@ -228,7 +228,7 @@ tao 0.37.3, `rusqlite` 0.43.0. Each scenario runs from the root; the shell is st
 - *Robustness.* Absent: empty `XDG_DATA_HOME`. Corrupt: 4 KiB of `/dev/urandom`. Locked: an external `python3 sqlite3`
   process holds `BEGIN EXCLUSIVE` for 20 s; and a second shell started while a first one is running on the same
   directory (the second logs nothing and the first stays alive: no lock is held between writes). Read-only: file `0400`,
-  directory `0500`. "Navigates" = ready marker and the page title visible in the window.
+  directory `0500` (skipped when run as root, which ignores these modes). "Navigates" = ready marker and the page title visible in the window.
 
 **Not measured.** Disk full: not reproducible without privileges (tmpfs or loop device), left to #165's `max_page_count`
 track. The "two instances" case checks that both live, not what each one's history shows. Measurements are for this
