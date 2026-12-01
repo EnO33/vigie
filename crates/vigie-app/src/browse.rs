@@ -1299,6 +1299,10 @@ mod tests {
             let view = b.history_view().unwrap();
             assert_eq!(view.rows.len(), 1);
             let text = format!("{view:?} {:?}", view.rows[0].label);
+            assert!(
+                text.contains("HistoryRow") && text.contains("HistoryLabel"),
+                "{text}"
+            );
             assert!(!text.contains("secret"), "{text}");
             assert!(!text.contains("Private"), "{text}");
         }
