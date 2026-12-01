@@ -2,8 +2,9 @@
 
 use vigie_adapter_wry::UiMessageError;
 use vigie_app::address_bar::AddressBar;
-use vigie_app::browse::{BrowseError, Browser};
-use vigie_app::ports::{PageEngine, PageEvent};
+use vigie_app::browse::{BrowseError, Browser, HistoryStatus};
+use vigie_app::history_view::HistoryView;
+use vigie_app::ports::{HistoryError, PageEngine, PageEvent};
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
 
@@ -52,6 +53,8 @@ pub(crate) struct Shown {
     rows: Option<Vec<TabRow>>,
     bar: Option<AddressBar>,
     title: Option<String>,
+    history: Option<HistoryView>,
+    status: HistoryStatus,
 }
 
 impl Shown {
@@ -77,6 +80,33 @@ impl Shown {
             render(&rows, &bar)?;
             self.rows = Some(rows);
             self.bar = Some(bar);
+        }
+        Ok(())
+    }
+
+    /// Calls `render` only if the history panel changed (a failed render is retried), and
+    /// `on_unavailable` once per transition of the status to `Unavailable`.
+    ///
+    /// # Errors
+    ///
+    /// That of `render`.
+    pub(crate) fn refresh_history<E>(
+        &mut self,
+        browser: &Browser,
+        render: impl FnOnce(Option<&HistoryView>) -> Result<(), E>,
+        on_unavailable: impl FnOnce(HistoryError),
+    ) -> Result<(), E> {
+        let status = browser.history_status();
+        if let HistoryStatus::Unavailable(error) = status
+            && self.status != status
+        {
+            on_unavailable(error);
+        }
+        self.status = status;
+        let view = browser.history_view();
+        if self.history != view {
+            render(view.as_ref())?;
+            self.history = view;
         }
         Ok(())
     }
@@ -318,5 +348,62 @@ mod tests {
         let event = ShellEvent::Ui(Ok(UiCommand::Go(input)));
         apply(&mut browser, &mut engine, event).unwrap();
         assert_eq!(engine.0, ["https://example.org/x"]);
+    }
+
+    #[test]
+    fn query_too_long_is_a_non_fatal_error_without_content() {
+        let (mut browser, mut engine) = (Browser::new(), Fake);
+        let event = ShellEvent::Ui(Err(UiMessageError::QueryTooLong));
+        let error = apply(&mut browser, &mut engine, event).unwrap_err();
+        assert!(matches!(
+            error,
+            EventError::Message(UiMessageError::QueryTooLong)
+        ));
+        assert_eq!(error.to_string(), "query too long");
+    }
+
+    #[test]
+    fn unavailable_history_is_reported_once_per_transition() {
+        let mut shown = Shown::default();
+        let browser = Browser::new().with_history_unavailable(HistoryError::Corrupt);
+        let reports = Cell::new(0);
+        for _ in 0..3 {
+            shown
+                .refresh_history(
+                    &browser,
+                    |_| Ok::<(), ()>(()),
+                    |e| {
+                        assert_eq!(e, HistoryError::Corrupt);
+                        reports.set(reports.get() + 1);
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(reports.get(), 1);
+    }
+
+    #[test]
+    fn history_panel_renders_only_on_change_and_failure_is_retried() {
+        use vigie_domain::HistoryQuery;
+        let (mut browser, mut engine, mut shown) = (Browser::new(), Fake, Shown::default());
+        let renders = Cell::new(0);
+        let mut refresh = |b: &Browser, fail: bool| {
+            shown.refresh_history(
+                b,
+                |_| {
+                    renders.set(renders.get() + 1);
+                    if fail { Err(()) } else { Ok(()) }
+                },
+                |_| {},
+            )
+        };
+        refresh(&browser, false).unwrap();
+        assert_eq!(renders.get(), 0);
+        let search = UiCommand::HistorySearch(HistoryQuery::new("").unwrap());
+        browser.handle(&mut engine, search).unwrap();
+        assert!(refresh(&browser, true).is_err());
+        refresh(&browser, false).unwrap();
+        refresh(&browser, false).unwrap();
+        assert_eq!(renders.get(), 2);
     }
 }

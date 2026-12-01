@@ -1,7 +1,9 @@
 //! Racine de composition : une fenêtre tao, la barre d'onglets et les vues de page (ADR-0006).
 
 mod args;
+mod clock;
 mod events;
+mod history;
 mod ready;
 
 use std::io::{self, Write};
@@ -21,6 +23,7 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 
 use crate::args::{ArgsError, parse_args};
 use crate::events::{ShellEvent, Shown, apply};
+use crate::history::compose_history;
 use crate::ready::{ReadyMarker, emit};
 
 /// Erreur racine : une variante par code de sortie.
@@ -105,13 +108,19 @@ fn start() -> Result<Shell, ShellError> {
     let env = X11Environment::check()?;
     let event_loop = EventLoopBuilder::<ShellEvent>::with_user_event().build();
     // Lue une seule fois, avant la fenêtre ; une configuration invalide n'est pas fatale.
-    let search = TomlSettings::from_env()
-        .search_engine()
-        .unwrap_or_else(|e| {
-            report(&e);
-            None
-        });
-    let mut browser = Browser::new().with_search_engine(search);
+    let settings = TomlSettings::from_env();
+    let search = settings.search_engine().unwrap_or_else(|e| {
+        report(&e);
+        None
+    });
+    let browser = Browser::new().with_search_engine(search);
+    let mut browser = compose_history(
+        browser,
+        &settings,
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+        report,
+    );
     let window = Rc::new(
         WindowBuilder::new()
             .with_title(browser.window_title())
@@ -177,6 +186,10 @@ fn main() -> ExitCode {
     shown
         .refresh(&browser, |_, _| Ok::<(), ChromeError>(()), |_| {})
         .ok();
+    // Same for the history status: an opening failure was already logged by the composition.
+    shown
+        .refresh_history(&browser, |_| Ok::<(), ChromeError>(()), |_| {})
+        .ok();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         if let Event::UserEvent(event) = event {
@@ -193,6 +206,13 @@ fn main() -> ExitCode {
                 &browser,
                 |rows, bar| chrome.render(rows, bar),
                 |title| window.set_title(title),
+            ) {
+                report(&error);
+            }
+            if let Err(error) = shown.refresh_history(
+                &browser,
+                |view| chrome.render_history(view),
+                |error| report(&format!("historique indisponible : {error}")),
             ) {
                 report(&error);
             }

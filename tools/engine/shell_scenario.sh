@@ -130,8 +130,44 @@ open(sys.argv[2], "wb").write(c.recv(1))' "$port" "$hello" &
   return "$rc"
 }
 
+# Historique : navigation vers une page locale ; après fermeture, la base contient l'adresse
+# (mode "on"), ou aucune base n'existe (mode "off", [history] enabled = false).
+history_case() {
+  local mode=$1 data cfg site out pid srv port i rc=1 db
+  data=$(mktemp -d) cfg=$(mktemp -d) site=$(mktemp -d) out=$(mktemp)
+  db=$data/vigie/history.sqlite
+  mkdir -p "$cfg/vigie"
+  [ "$mode" = off ] && printf '[history]\nenabled = false\n' >"$cfg/vigie/config.toml"
+  printf '<title>Historique</title><p>ok</p>' >"$site/index.html"
+  port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$site" >/dev/null 2>&1 &
+  srv=$!
+  for i in $(seq 50); do
+    python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1)' \
+      "http://127.0.0.1:$port/" 2>/dev/null && break
+    sleep 0.1
+  done
+  XDG_DATA_HOME=$data XDG_CONFIG_HOME=$cfg "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" \
+    --ready-marker "http://127.0.0.1:$port/" >"$out" 2>/dev/null &
+  pid=$!
+  for i in $(seq 100); do grep -qxF VIGIE_SPIKE_READY "$out" && break; sleep 0.1; done
+  python3 -I "$here/find_window_title.py" Historique || true
+  sleep 0.5
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  if [ "$mode" = on ]; then
+    [ -f "$db" ] && grep -aqF "127.0.0.1:$port" "$db" && rc=0
+  else
+    [ ! -e "$data/vigie" ] && rc=0
+  fi
+  [ "$rc" -eq 0 ] || echo "scénario historique ($mode) en échec" >&2
+  kill "$srv" 2>/dev/null || true
+  rm -rf "$data" "$cfg" "$site" "$out"
+  return "$rc"
+}
+
 if [ "${1:-}" = --inner ]; then
-  run && config_case missing && config_case invalid && typed_case
+  run && config_case missing && config_case invalid && typed_case && history_case on && history_case off
 else
   cargo build -p vigie-shell --locked
   xvfb-run -a "$0" --inner
