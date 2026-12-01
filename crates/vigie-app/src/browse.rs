@@ -400,22 +400,17 @@ impl Browser {
 
     /// Opens the panel with the matches of `query`; a port failure is not fatal.
     fn search_history(&mut self, query: &HistoryQuery) {
-        let found = match &self.history {
-            Some((history, _)) => history.search(query, HISTORY_ROWS),
-            None => Ok(Vec::new()),
+        let Some((history, _)) = &self.history else {
+            self.history_panel = Some(Vec::new());
+            return;
         };
-        self.history_panel = Some(match found {
-            Ok(entries) => {
-                if self.history.is_some() {
-                    self.history_status = HistoryStatus::Enabled;
-                }
-                entries
-            }
-            Err(error) => {
-                self.history_status = HistoryStatus::Unavailable(error);
-                Vec::new()
-            }
-        });
+        let result = history.search(query, HISTORY_ROWS);
+        let (status, entries) = match result {
+            Ok(entries) => (HistoryStatus::Enabled, entries),
+            Err(error) => (HistoryStatus::Unavailable(error), Vec::new()),
+        };
+        self.history_status = status;
+        self.history_panel = Some(entries);
     }
 
     /// Barre d'onglets, en lecture seule.
@@ -1290,6 +1285,22 @@ mod tests {
             h.borrow_mut()
                 .record_visit(&hu(raw), VisitTime::from_millis(at))
                 .unwrap();
+        }
+
+        #[test]
+        fn history_view_debug_hides_addresses_and_titles() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://secret.example/x", 1);
+            let title = PageTitle::parse("Private Title").unwrap();
+            h.borrow_mut()
+                .set_title(&hu("https://secret.example/x"), &title)
+                .unwrap();
+            b.handle(&mut fake, q("secret")).unwrap();
+            let view = b.history_view().unwrap();
+            assert_eq!(view.rows.len(), 1);
+            let text = format!("{view:?} {:?}", view.rows[0].label);
+            assert!(!text.contains("secret"), "{text}");
+            assert!(!text.contains("Private"), "{text}");
         }
 
         #[test]

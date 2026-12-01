@@ -27,12 +27,12 @@ impl From<AddressError> for AddressNotice {
     }
 }
 
-/// Adresse affichable : au plus [`vigie_domain::AddressInput::MAX_LEN`] octets, plus `…` si coupée.
+/// Displayable address: at most the caller's byte bound, plus `…` when cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressText(String);
 
 impl AddressText {
-    /// Tronque `url` à `max` octets, sur une frontière de caractère.
+    /// Cuts `url` to `max` bytes, on a character boundary.
     pub(crate) fn from_url(url: &str, max: usize) -> (Self, bool) {
         if url.len() <= max {
             return (Self(url.to_owned()), false);

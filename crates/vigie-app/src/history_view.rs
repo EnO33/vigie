@@ -1,5 +1,7 @@
 //! History panel projection for the interface (ADR-0008 §8).
 
+use std::fmt;
+
 use vigie_domain::{HistoryEntry, HistoryEntryId};
 
 use crate::address_bar::AddressText;
@@ -12,8 +14,15 @@ pub(crate) const HISTORY_ROWS: usize = 200;
 const URL_MAX_BYTES: usize = 1_024;
 
 /// Text shown for an entry: its title, else the host. Raw: escaping is the interface's job.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HistoryLabel(String);
+
+// A page title comes from a site: it never reaches a log (ADR-0008 §9).
+impl fmt::Debug for HistoryLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HistoryLabel(..)")
+    }
+}
 
 impl HistoryLabel {
     /// The label text.
@@ -24,7 +33,7 @@ impl HistoryLabel {
 }
 
 /// One row of the history panel.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HistoryRow {
     /// Entry identifier.
     pub id: HistoryEntryId,
@@ -32,6 +41,15 @@ pub struct HistoryRow {
     pub url: AddressText,
     /// Title, else host.
     pub label: HistoryLabel,
+}
+
+impl fmt::Debug for HistoryRow {
+    // The address and the title are history content: never written to a log (ADR-0008 §9).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HistoryRow")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl From<&HistoryEntry> for HistoryRow {
