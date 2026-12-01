@@ -2,6 +2,14 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-01 — history measurements on `vigie-shell` (story #169)
+
+All thresholds of epic #155 met on `target/release/vigie-shell` (7f5a1d7), WebKitGTK 2.54.3, `rusqlite` 0.43.0:
+startup with 10,000 entries median 295 ms; search median 2.2 ms; `record_visit` p95 5.4 ms; 0 extra
+`AF_INET`/`AF_INET6` call with the panel; witness URL 0 occurrences after "Clear all"; modes `0600`/`0700`; no panic on
+absent, corrupt, locked or read-only database. Disk full not measured. Commands and raw results:
+`moteur/vigie-shell-mesures.md` §9.
+
 ## 2026-12-01 — local history, SQLite (epic #155)
 
 - `rusqlite` 0.43.0 (2026-11-15, MIT, MSRV 1.89) → `libsqlite3-sys` 0.40.0, bundled SQLite 3.54.1. The default

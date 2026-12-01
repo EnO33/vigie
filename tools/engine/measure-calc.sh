@@ -58,3 +58,21 @@ drive_verdict() {
   if [ ! -e "$1" ]; then echo "pilote en échec : aucune frappe, seuil_0_requete=illisible"; return 1; fi
   network_verdict "$2"
 }
+
+# history_net_verdict <sortie de référence> <sortie avec panneau> : compare deux sorties de `measure.sh network`.
+# « tenu » : pas plus d'appels AF_INET/AF_INET6 et aucune destination absente de la référence.
+history_net_verdict() {
+  local base with extra
+  base=$(sed -n 's/^network_calls=\([0-9][0-9]*\)$/\1/p' <<<"$1" | head -n1)
+  with=$(sed -n 's/^network_calls=\([0-9][0-9]*\)$/\1/p' <<<"$2" | head -n1)
+  if [ -z "$base" ] || [ -z "$with" ]; then echo "appels_navigation=? appels_historique=? seuil=illisible"; return 1; fi
+  extra=$(comm -13 <(grep '^network_dest=' <<<"$1" | sort -u) <(grep '^network_dest=' <<<"$2" | sort -u) | wc -l)
+  echo "appels_navigation=$base appels_historique=$with destinations_en_plus=$extra seuil=$([ "$with" -le "$base" ] && [ "$extra" -eq 0 ] && echo tenu || echo 'non tenu')"
+  [ "$with" -le "$base" ] && [ "$extra" -eq 0 ]
+}
+
+# mode_verdict <mode relevé> <mode attendu> : « mode=… attendu=… tenu|non tenu », code 1 si différent.
+mode_verdict() {
+  echo "mode=$1 attendu=$2 $([ "$1" = "$2" ] && echo tenu || echo 'non tenu')"
+  [ "$1" = "$2" ]
+}
