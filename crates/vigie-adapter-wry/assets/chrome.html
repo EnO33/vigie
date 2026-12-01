@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-Ns+J6JvV+Vgd2lMSmcf7rYMmByP2+LVI+qX9xqLkXd4='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-qTMoVanke6VTfuwymqZFTKOv/L5sfKBfmVenM4k0XLU='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -117,11 +117,13 @@ const query = document.getElementById("history-query");
 const statusLine = document.getElementById("history-status");
 const rowsList = document.getElementById("history-rows");
 const clearButton = document.getElementById("history-clear");
+const openButton = document.getElementById("history-open");
+const tabsList = document.getElementById("tabs");
+const newButton = document.getElementById("new");
 const MAX_QUERY_BYTES = 512;
 const DEBOUNCE_MS = 120;
 const CONFIRM_MS = 5000;
 // Fixed texts chosen from closed codes; an unknown code gets the generic text, never the raw code.
-const STATUS = { disabled: "Historique désactivé" };
 const REASONS = {
   unavailable: "Historique indisponible",
   corrupt: "Historique indisponible : fichier endommagé",
@@ -131,24 +133,30 @@ const REASONS = {
   disk_full: "Historique indisponible : disque plein",
   not_found: "Historique indisponible : fichier introuvable",
 };
-const GENERIC_STATUS = "Historique indisponible";
 const statusText = (state) => {
-  if (state.status === "disabled") return STATUS.disabled;
+  if (state.status === "disabled") return "Historique désactivé";
   if (state.status !== "unavailable") return "";
-  return typeof state.reason === "string" && Object.hasOwn(REASONS, state.reason) ? REASONS[state.reason] : GENERIC_STATUS;
+  return typeof state.reason === "string" && Object.hasOwn(REASONS, state.reason) ? REASONS[state.reason] : REASONS.unavailable;
 };
+const post = (payload) => window.ipc.postMessage(JSON.stringify(payload));
 const showPanel = (open) => {
+  const wasOpen = !panel.hidden;
   panel.hidden = !open;
-  document.getElementById("tabs").hidden = open;
-  document.getElementById("new").hidden = open;
-  document.getElementById("history-open").hidden = open;
+  tabsList.hidden = open;
+  newButton.hidden = open;
+  openButton.hidden = open;
+  // The focused element was just hidden: give focus back to the button that opened the panel.
+  if (!open && wasOpen) openButton.focus();
 };
+// Last status written by renderHistory: the shell skips unchanged views, so restore it ourselves.
+let shownStatus = "";
 const sendSearch = () => {
   if (new TextEncoder().encode(query.value).length > MAX_QUERY_BYTES) {
     statusLine.textContent = "Recherche trop longue.";
     return;
   }
-  window.ipc.postMessage(JSON.stringify({ cmd: "history_search", query: query.value }));
+  statusLine.textContent = shownStatus;
+  post({ cmd: "history_search", query: query.value });
 };
 let debounce;
 query.addEventListener("input", () => {
@@ -168,10 +176,11 @@ clearButton.onclick = () => {
     return;
   }
   resetClear();
-  window.ipc.postMessage(JSON.stringify({ cmd: "history_clear" }));
+  post({ cmd: "history_clear" });
 };
-document.getElementById("history-open").onclick = () => {
+openButton.onclick = () => {
   query.value = "";
+  shownStatus = "";
   showPanel(true);
   query.focus();
   sendSearch();
@@ -180,20 +189,28 @@ document.getElementById("history-close").onclick = () => {
   clearTimeout(debounce);
   resetClear();
   showPanel(false);
-  window.ipc.postMessage(JSON.stringify({ cmd: "history_close" }));
+  post({ cmd: "history_close" });
 };
-const entryCommand = (cmd, entry) => window.ipc.postMessage(JSON.stringify({ cmd, entry }));
+// A pending search must not fire after an entry command: it would reopen the panel.
+const entryCommand = (cmd, entry) => {
+  clearTimeout(debounce);
+  post({ cmd, entry });
+};
 window.vigie.renderHistory = (state) => {
   rowsList.replaceChildren();
   if (state.open !== true) {
     clearTimeout(debounce);
     resetClear();
+    shownStatus = "";
     statusLine.textContent = "";
     showPanel(false);
     return;
   }
   showPanel(true);
-  statusLine.textContent = statusText(state);
+  shownStatus = statusText(state);
+  statusLine.textContent = shownStatus;
+  // Rows only under a working history: a failed write keeps old entries in the view.
+  if (state.status !== "enabled") return;
   for (const row of state.rows ?? []) {
     const item = document.createElement("li");
     const entry = document.createElement("button");

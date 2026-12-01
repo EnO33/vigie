@@ -1187,6 +1187,42 @@ fn eval_ok(ui: &Ui, js: &str) -> Result<(), String> {
     chrome_js(&ui.chrome, js).map(|_| ())
 }
 
+/// The "too long" notice must not outlive the query that caused it.
+fn history_long_query(ui: &Ui) -> Result<(), String> {
+    let status = "document.getElementById('history-status').textContent";
+    eval_ok(
+        ui,
+        "vigie.renderHistory({open:true,status:'unavailable',reason:'corrupt',rows:[]}); 1",
+    )?;
+    eval_ok(
+        ui,
+        "var q = document.getElementById('history-query'); q.value = 'a' + 'é'.repeat(300); \
+         q.dispatchEvent(new Event('input')); 1",
+    )?;
+    pump(Duration::from_millis(400), || false);
+    check(
+        chrome_js(&ui.chrome, status)? == "\"Recherche trop longue.\"",
+        "too long notice",
+    )?;
+    check(ui.received.borrow().is_empty(), "oversized query sent")?;
+    eval_ok(
+        ui,
+        "var q = document.getElementById('history-query'); q.value = 'a'; \
+         q.dispatchEvent(new Event('input')); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistorySearch(
+            HistoryQuery::new("a").map_err(|e| e.to_string())?,
+        ))],
+        "history_search a",
+    )?;
+    check(
+        chrome_js(&ui.chrome, status)? == "\"Historique indisponible : fichier endommagé\"",
+        "status restored",
+    )
+}
+
 /// Two-step clear confirmation, then the status messages.
 fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
     // Clear: one click times out silently, two clicks send one message.
@@ -1215,22 +1251,22 @@ fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
         "document.getElementById('history-clear').click(); document.getElementById('history-clear').click(); 1",
     )?;
     expect_sent(ui, &[Ok(UiCommand::HistoryClear)], "single history_clear")?;
-    // Statuses: message shown, list empty.
+    // Statuses: message shown, list empty even when the view still carries entries.
     for (state, text) in [
         (
-            "{open:true,status:'disabled',reason:null,rows:[]}",
+            "{open:true,status:'disabled',reason:null,rows:[{id:9,url:'https://old.example/',label:'old'}]}",
             "Historique désactivé",
         ),
         (
-            "{open:true,status:'unavailable',reason:'corrupt',rows:[]}",
+            "{open:true,status:'unavailable',reason:'corrupt',rows:[{id:9,url:'https://old.example/',label:'old'}]}",
             "Historique indisponible : fichier endommagé",
         ),
         (
-            "{open:true,status:'unavailable',reason:'busy',rows:[]}",
+            "{open:true,status:'unavailable',reason:'busy',rows:[{id:9,url:'https://old.example/',label:'old'}]}",
             "Historique indisponible : base occupée par une autre instance",
         ),
         (
-            "{open:true,status:'unavailable',reason:'<i>x</i>',rows:[]}",
+            "{open:true,status:'unavailable',reason:'<i>x</i>',rows:[{id:9,url:'https://old.example/',label:'old'}]}",
             "Historique indisponible",
         ),
     ] {
@@ -1282,14 +1318,17 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         )? == "\"1\"",
         "label is a single text node",
     )?;
+    // A pending debounced search must not follow an entry command.
     eval_ok(
         ui,
-        "document.querySelector('#history-rows button.entry').click(); 1",
+        "document.getElementById('history-query').value = 'x'; \
+         document.getElementById('history-query').dispatchEvent(new Event('input')); \
+         document.querySelector('#history-rows button.entry').click(); 1",
     )?;
     expect_sent(
         ui,
         &[Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(7)))],
-        "history_open 7",
+        "history_open 7 alone",
     )?;
     eval_ok(
         ui,
@@ -1300,6 +1339,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         &[Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(7)))],
         "history_remove 7",
     )?;
+    history_long_query(ui)?;
     history_clear_and_statuses(ui)?;
     eval_ok(ui, "document.getElementById('history-close').click(); 1")?;
     expect_sent(ui, &[Ok(UiCommand::HistoryClose)], "history_close")?;
@@ -1316,21 +1356,27 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
     )
 }
 
-/// `render_history` reaches `vigie.renderHistory`; a stub stands in for the interface script,
-/// which belongs to another story.
+/// `render_history` output reaches the real `vigie.renderHistory`: wire codes and texts agree.
 fn history_rendering(ui: &Ui) -> Result<(), String> {
-    chrome_js(
-        &ui.chrome,
-        "window.__h = undefined; vigie.renderHistory = a => { window.__h = a.open + ':' + a.status; }; 1",
-    )?;
     let open = HistoryView {
         status: HistoryStatus::Disabled,
         rows: Vec::new(),
     };
-    for (view, expected) in [(Some(&open), "\"true:disabled\""), (None, "\"false:null\"")] {
+    for (view, js, expected) in [
+        (
+            Some(&open),
+            "document.getElementById('history-status').textContent",
+            "\"Historique désactivé\"",
+        ),
+        (
+            None,
+            "String(document.getElementById('history').hidden)",
+            "\"true\"",
+        ),
+    ] {
         ui.chrome.render_history(view).map_err(|e| e.to_string())?;
         let start = Instant::now();
-        while chrome_js(&ui.chrome, "String(window.__h)")? != expected {
+        while chrome_js(&ui.chrome, js)? != expected {
             check(start.elapsed() < TIMEOUT, "history panel not rendered")?;
             pump(Duration::from_millis(50), || false);
         }
