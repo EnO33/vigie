@@ -1,4 +1,4 @@
-# PROTÉGÉ (board uniquement). Supply chain : `cargo deny check`.
+# PROTECTED (board only). Supply chain: `cargo deny check`.
 
 [graph]
 all-features = true
@@ -6,15 +6,20 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-# Portée "all" : les avis unsound/unmaintained des dépendances transitives arrêtent aussi
-# les gates. Sans réglage, cargo-deny 0.22.0 ne les remontait pas (essais de #66).
+# "all" scope: unsound/unmaintained advisories on transitive dependencies also stop the gates.
+# Without it, cargo-deny 0.22.0 did not report them (trials in #66).
 unmaintained = "all"
 unsound = "all"
-# Exceptions tirées par wry 0.57.x (pile gtk-rs 0.18). À lever à la montée vers wry 0.58.x
-# (gtk 0.19, glib ^0.22), éligible à partir du 2026-12-03. Révision au plus tard le 2026-12-31.
+# Exceptions pulled in by wry 0.57.x (gtk-rs 0.18 stack): lift them when moving to wry 0.58.x
+# (gtk 0.19, glib ^0.22), eligible from 2026-12-03. Review by 2026-12-31 at the latest.
+# Exceptions pulled in by zbus 5 (ADR-0009, #214): lift them when zbus-secret-service-keyring-store
+# moves to secret-service 6 / zbus 6. Review by 2027-01-31 at the latest.
 ignore = [
-  { id = "RUSTSEC-2024-0429", reason = "glib 0.18.5 via wry 0.57.x : VariantStrIter n'est appelé ni par Vigie ni par wry, webkit2gtk, gtk, gdk, gdkx11 (#66). Corrigé à partir de glib 0.20." },
-  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error 1.0.4 (unmaintained) via glib-macros et gtk3-macros 0.18 (proc-macro), exécuté à la compilation seulement (#66). À revoir à la montée vers wry 0.58.x." },
+  { id = "RUSTSEC-2024-0429", reason = "glib 0.18.5 via wry 0.57.x: VariantStrIter is called neither by Vigie nor by wry, webkit2gtk, gtk, gdk, gdkx11 (#66). Fixed from glib 0.20." },
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error 1.0.4 (unmaintained) via glib-macros and gtk3-macros 0.18 (proc-macro), runs at compile time only (#66). To review when moving to wry 0.58.x." },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.1 (unmaintained, merged into zbus 6) via zbus 5 <- secret-service 5.2.0 <- zbus-secret-service-keyring-store 1.0.1, the latest store release (#214, ADR-0009)." },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names 4.3.5 (unmaintained, merged into zbus 6) via zbus 5 <- secret-service 5.2.0 <- zbus-secret-service-keyring-store 1.0.1, the latest store release (#214, ADR-0009)." },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5.15.1 (unmaintained, merged into zbus 6) via zbus 5 <- secret-service 5.2.0 <- zbus-secret-service-keyring-store 1.0.1, the latest store release (#214, ADR-0009)." },
 ]
 
 [licenses]
@@ -39,10 +44,10 @@ ignore = true
 multiple-versions = "warn"
 wildcards = "deny"
 deny = [
-  { crate = "anyhow", reason = "équivalent de `unknown` : erreurs typées thiserror (ADR-0002)" },
-  { crate = "eyre", reason = "équivalent de `unknown` : erreurs typées thiserror (ADR-0002)" },
-  { crate = "color-eyre", reason = "équivalent de `unknown` : erreurs typées thiserror (ADR-0002)" },
-  { crate = "openssl", reason = "préférer rustls (pur Rust, pas de dépendance système)" },
+  { crate = "anyhow", reason = "equivalent of `unknown`: typed thiserror errors (ADR-0002)" },
+  { crate = "eyre", reason = "equivalent of `unknown`: typed thiserror errors (ADR-0002)" },
+  { crate = "color-eyre", reason = "equivalent of `unknown`: typed thiserror errors (ADR-0002)" },
+  { crate = "openssl", reason = "prefer rustls (pure Rust, no system dependency)" },
 ]
 
 [sources]
