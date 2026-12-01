@@ -1,0 +1,15 @@
+[package]
+name = "vigie-adapter-sqlite"
+description = "Adaptateur SQLite : implémente le port History sur un fichier local en 0600."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+vigie-domain = { path = "../vigie-domain", version = "0.1.0" }
+vigie-app = { path = "../vigie-app", version = "0.1.0" }
+
+[lints]
+workspace = true
