@@ -152,6 +152,34 @@ Les 9 onglets supplémentaires coûtent 435 404 ko, soit environ 48 Mo par ongle
 Calculs (médiane/min/max, somme des RSS, critère de stabilisation) : `tools/engine/measure-calc.sh`, testés par `tools/engine/measure-calc_test.sh`.
 Le pilotage X11 reste lancé à la main (ADR-0005 §7).
 
+## 8. Avec la barre d'URL (epic #116, story #129)
+
+Mesures sur `target/release/vigie-shell` au commit `9a52128300afbd02ac5eb0573462db78b48a7f07` (`main` après #128, barre d'URL
+composée), même machine (conteneur Docker sur WSL2, 16 cœurs, Debian 13), WebKitGTK **2.54.3**, wry **0.57.3**, tao **0.37.3**,
+sous Xvfb, le 2026-12-01. Commandes lancées depuis la racine ; `cargo build --release -p vigie-shell --locked` avant.
+
+| Critère | Commande | Résultat | Seuil |
+|---|---|---|---|
+| Frappe | `tools/engine/measure-scenarios.sh typing` | 60 s de frappe continue dans le champ, sans Entrée : `network_calls=0` | 0 connexion `AF_INET`/`AF_INET6` : **tenu** |
+| Recherche sans moteur | `tools/engine/measure-scenarios.sh search-unconfigured` | `recette pâtes` + Entrée, aucun `config.toml`, 10 s : `network_calls=0` | 0 connexion : **tenu** |
+| Démarrage | `tools/engine/measure-scenarios.sh startup` | 10 essais : médiane **283 ms**, min 271, max 294 | médiane < 1 s, barre d'URL comprise : **tenu** |
+
+**Méthode.** `typing` et `search-unconfigured` lancent `tools/engine/shell_drive.sh` sous la mesure `strace -f` de
+`measure-shell.sh network` (délègue à `tools/spike-moteur/measure.sh network` ; `connect`, `sendto`, `sendmsg`, `sendmmsg`, familles `AF_INET`/`AF_INET6` seules). Le script démarre le shell, puis `tools/engine/ui_drive.py` attend l'interface (ligne d'onglet dessinée), clique dans le champ d'adresse (150, 24) et tape par XTest : `typing` répète
+`example.com`, une URL avec requête, `127.0.0.1:8080/x`, `recette pâtes`, `vigie navigateur`, `a.b.c.d` en vidant le champ entre deux textes (Ctrl+A, BackSpace), pendant 62 s (les 60 s de mesure
+démarrent au marqueur) ; `search` tape le texte puis Entrée. Chaque caractère passe par une touche libre remappée (pas de Maj ni de disposition à gérer ; keysym Latin-1 direct, `0x01000000 | point de code` au-delà).
+`search-unconfigured` fixe `XDG_CONFIG_HOME` sur un répertoire temporaire vide et **absolu** : `config_path` ignore un chemin relatif ou vide
+et lirait alors `$HOME/.config`.
+
+**Contrôle que la saisie atteint le champ.** Un zéro n'a de sens que si la frappe arrive : avec la même chaîne (`shell_drive.sh search 127.0.0.1:PORT/b`)
+et un écouteur TCP brut, le premier octet reçu est `0x16` (ClientHello TLS, schéma https par défaut). La frappe, l'accent de `pâtes` compris,
+n'a en revanche **pas** été relue dans le champ : seule l'absence de connexion est mesurée pour ces textes.
+
+Limites : Xvfb sans gestionnaire de fenêtres, un lancement par scénario ; un `send()` sans adresse sur une socket déjà connectée n'est pas tracé (limite de `measure.sh`).
+Verdict calculé par `drive_verdict` puis `network_verdict` (`tools/engine/measure-calc.sh`, testés sur fixture par `measure-calc_test.sh`). `ui_drive.py` crée le fichier `VIGIE_DRIVE_OK` après une frappe ; `shell_drive.sh` le supprime si le pilote échoue ; sans ce fichier le verdict est « pilote en échec », code 1, jamais « tenu ». Cela ne prouve pas que le clic a atteint le champ : le contrôle ClientHello ci-dessus reste manuel (non scripté).
+
+Aucun seuil non tenu : aucune issue `type:bug` ouverte.
+
 ## Synthèse
 
-Aucun critère rouge (§1 à §7) : aucune issue `type:bug` ni `prio:p0` ouverte par cette story.
+Aucun critère rouge (§1 à §8) : aucune issue `type:bug` ni `prio:p0` ouverte par cette story.

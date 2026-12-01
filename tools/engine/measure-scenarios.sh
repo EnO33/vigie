@@ -2,6 +2,8 @@
 # Mesures de scénario de vigie-shell (release) sous Xvfb : voir docs/knowledge/moteur/vigie-shell-mesures.md.
 #   measure-scenarios.sh startup            médiane/min/max sur 10 démarrages
 #   measure-scenarios.sh nonet              60 s sans URL : connexions AF_INET/AF_INET6
+#   measure-scenarios.sh typing            60 s de frappe dans la barre d'URL, sans Entrée : connexions AF_INET/AF_INET6
+#   measure-scenarios.sh search-unconfigured  sans config.toml : « recette pâtes » + Entrée, connexions pendant 10 s
 #   measure-scenarios.sh real <url>         60 s de trafic d'une vraie page, destinations rattachées à un nom
 #   measure-scenarios.sh crash              kill -9 du WebKitWebProcess
 #   measure-scenarios.sh disk               fichiers écrits, cookie/localStorage en clair ?
@@ -17,7 +19,7 @@ BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
 if [ "${1:-}" != --inner ]; then
-  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|real <url>|crash|disk|iframes|switch|memory --tabs N" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash|disk|iframes|switch|memory --tabs N" >&2; exit 2; }
   exec xvfb-run -a "$ROOT/tools/engine/measure-scenarios.sh" --inner "$@"
 fi
 shift
@@ -66,6 +68,17 @@ case "$1" in
     "$M" startup --runs 10 -- "$BIN" --ready-marker "http://127.0.0.1:$PORT/" ;;
   nonet)
     "$M" network --duration 60 -- "$BIN" --ready-marker ;;
+  typing)
+    # Frappe 62 s : couvre les 60 s de mesure qui suivent le marqueur.
+    state="$TMP/driven"
+    out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 60 -- tools/engine/shell_drive.sh typing 62)
+    echo "$out"; drive_verdict "$state" "$out" ;;
+  search-unconfigured)
+    # XDG_CONFIG_HOME absolu et vide : config_path ignore un chemin relatif et lirait alors $HOME/.config.
+    mkdir "$TMP/config"
+    state="$TMP/driven"
+    out=$(VIGIE_DRIVE_OK="$state" XDG_CONFIG_HOME="$TMP/config" "$M" network --duration 10 -- tools/engine/shell_drive.sh search "recette pâtes")
+    echo "$out"; drive_verdict "$state" "$out" ;;
   real)
     [ $# -eq 2 ] || { echo "usage: real <url>" >&2; exit 2; }
     source tools/engine/measure-shell.sh

@@ -415,3 +415,9 @@ Plugins (`factory/plugins.lock`, API releases GitHub)
 - Cargo signale les dépendances de workspace inutilisées (`cargo::unused_workspace_dependencies`).
 - Clippy : lint `assert_is_empty` (pedantic) disponible ; `disallowed-types` signale les chemins
   introuvables sauf `allow-invalid = true`.
+
+## 2026-12-01 — mesures de la barre d'URL (#129)
+
+- `vigie-shell` release au commit `9a52128` : 0 connexion `AF_INET`/`AF_INET6` pendant 60 s de frappe sans Entrée et pendant la
+  recherche sans `config.toml` ; démarrage médiane 283 ms (10 essais). Détails : `moteur/vigie-shell-mesures.md` §8.
+- XTest : remapper une touche libre (`XChangeKeyboardMapping`, keycode 255) évite de gérer Maj et la disposition pour taper `â`, `?`, `:`.
