@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Orchestrateur de la factory Vigie.
-# Boucle pull : à chaque tick, la première règle applicable gagne (voir docs/factory/FACTORY.md).
-# Bootstrap en bash ; candidat naturel à une réécriture en Rust par la factory elle-même.
+# Vigie factory orchestrator.
+# Pull loop: on each tick, the first applicable rule wins (see docs/factory/FACTORY.md).
+# Bootstrap in bash; a natural candidate for a rewrite in Rust by the factory itself.
 set -euo pipefail
 
-: "${REPO:?REPO=owner/nom requis}"
-: "${GIT_AUTHOR_EMAIL:?GIT_AUTHOR_EMAIL requis : auteur des commits squash}"
+: "${REPO:?REPO=owner/name required}"
+: "${GIT_AUTHOR_EMAIL:?GIT_AUTHOR_EMAIL required: author of the squash commits}"
 WORKDIR="${WORKDIR:-/workspace/repo}"
 WIP_LIMIT="${WIP_LIMIT:-1}"
 TICK_SECONDS="${TICK_SECONDS:-60}"
 BACKOFF_SECONDS="${BACKOFF_SECONDS:-1800}"
 LOG_DIR="${LOG_DIR:-/workspace/logs}"
 STATE_DIR="${STATE_DIR:-/workspace/state}"
-# Notifications ntfy (facultatives) : NTFY_TOPIC vide = désactivées. Voir .env.example.
+# ntfy notifications (optional): empty NTFY_TOPIC = disabled. See .env.example.
 NTFY_URL="${NTFY_URL:-https://ntfy.sh}"
 
 mkdir -p "$LOG_DIR" "$STATE_DIR"
@@ -21,10 +21,10 @@ log() { printf '%s [orchestrator] %s\n' "$(date -u +%FT%TZ)" "$*"; }
 
 # ---------------------------------------------------------------- notifications (ntfy)
 
-# notify <titre> <priorité> <tags> [lien] [message]   (message par défaut : le titre)
-# Ne fait jamais échouer la boucle : curl -m 10, échec seulement loggé, sans l'URL (le topic vaut
-# mot de passe). Le jeton passe par « -H @fichier » (substitution de processus) : il n'apparaît
-# ni dans les arguments de curl, ni dans le message, ni dans les logs.
+# notify <title> <priority> <tags> [link] [message]   (default message: the title)
+# Never makes the loop fail: curl -m 10, a failure is only logged, without the URL (the topic is
+# a password). The token goes through "-H @file" (process substitution): it appears neither in
+# curl's arguments, nor in the message, nor in the logs.
 notify() {
   local title="$1" priority="$2" tags="$3" click="${4:-}" message="${5:-$1}"
   [ -n "${NTFY_TOPIC:-}" ] || return 0
@@ -40,7 +40,7 @@ notify() {
   fi
   case "$rc:$code" in
     0:2??) ;;
-    *) log "ntfy : notification « $title » non envoyée (curl $rc, http ${code:-?})" ;;
+    *) log "ntfy: notification \"$title\" not sent (curl $rc, http ${code:-?})" ;;
   esac
   return 0
 }
@@ -50,8 +50,8 @@ notify() {
 run_agent() {
   local agent="$1" prompt="$2"
   local out="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ)-$agent.json"
-  log "→ $agent : $prompt"
-  # Les agents n'ont pas à notifier : ni topic ni jeton ntfy dans leur environnement.
+  log "→ $agent: $prompt"
+  # Agents have nothing to notify: neither the ntfy topic nor the token is in their environment.
   if (cd "$WORKDIR" && env -u NTFY_TOPIC -u NTFY_TOKEN claude -p "$prompt" \
         --agent "$agent" \
         --dangerously-skip-permissions \
@@ -59,24 +59,24 @@ run_agent() {
     log "✓ $agent (log: $out)"
     return 0
   fi
-  log "✗ $agent a échoué (limite d'usage probable). Pause ${BACKOFF_SECONDS}s. Log : $out"
-  notify "Agent $agent en échec" high warning "" \
-    "Limite d'usage probable : pause de ${BACKOFF_SECONDS}s avant le prochain tick. Log : $out"
+  log "✗ $agent failed (probable usage limit). Pausing ${BACKOFF_SECONDS}s. Log: $out"
+  notify "Agent $agent failed" high warning "" \
+    "Probable usage limit: pausing ${BACKOFF_SECONDS}s before the next tick. Log: $out"
   sleep "$BACKOFF_SECONDS"
   return 1
 }
 
-# ---------------------------------------------------------------- requêtes GitHub
+# ---------------------------------------------------------------- GitHub queries
 
-# Les PR portant le label `board` appartiennent à l'humain : la factory ne les touche jamais.
+# PRs labelled `board` belong to the human: the factory never touches them.
 NOT_BOARD='select(([.labels[].name] | index("board")) | not)'
 
-# ---------------------------------------------------------------- garde-fou « sans effet »
+# ---------------------------------------------------------------- "no effect" safeguard
 
-# Un passage d'agent qui ne change ni l'état, ni les labels, ni la tête de PR, ni le nombre de
-# sub-issues de sa cible la met de côté STALL_HOURS heures : la sélection passe au candidat
-# suivant au lieu de relancer le même agent à chaque tick. Les commentaires ne comptent pas
-# comme un effet. Cible « plan » : la planification du product-owner (nombre d'epics).
+# An agent pass that changes neither the state, the labels, the PR head nor the number of
+# sub-issues of its target sets that target aside for STALL_HOURS hours: selection moves on to the
+# next candidate instead of relaunching the same agent on every tick. Comments do not count as an
+# effect. Target "plan": the product-owner's planning (number of epics).
 STALL_HOURS="${STALL_HOURS:-24}"
 
 fingerprint() {
@@ -94,7 +94,7 @@ fingerprint() {
   printf '%s|%s\n' "${fp%$'\r'}" "${head%$'\r'}"
 }
 
-# Vrai si la cible a été mise de côté il y a moins de STALL_HOURS heures et n'a pas changé depuis.
+# True if the target was set aside less than STALL_HOURS hours ago and has not changed since.
 is_stalled() {
   local file="$STATE_DIR/stalled-$1" ts fp
   [ -f "$file" ] || return 1
@@ -103,7 +103,7 @@ is_stalled() {
   [ "$(fingerprint "$1" 2>/dev/null)" = "$fp" ]
 }
 
-# Premier candidat (un par ligne sur l'entrée) qui n'est pas mis de côté.
+# First candidate (one per input line) that is not set aside.
 first_unstalled() {
   local n
   while read -r n; do
@@ -113,8 +113,8 @@ first_unstalled() {
   done
 }
 
-# run_guarded <agent> <cible> <mission> : run_agent, puis mise de côté si le passage est sans effet.
-# Un agent en échec (limite d'usage) n'est pas mis de côté : run_agent gère déjà le backoff.
+# run_guarded <agent> <target> <mission>: run_agent, then set the target aside if the pass had no effect.
+# A failed agent (usage limit) is not set aside: run_agent already handles the backoff.
 run_guarded() {
   local agent="$1" key="$2" prompt="$3" before after
   before="$(fingerprint "$key" 2>/dev/null)" || before=""
@@ -124,19 +124,19 @@ run_guarded() {
     echo "$(date -u +%s) $after" >"$STATE_DIR/stalled-$key"
     local label="#$key" link="https://github.com/$REPO/issues/$key"
     if [ "$key" = plan ]; then
-      label="la planification"; link="https://github.com/$REPO/issues?q=label%3Atype%3Aepic"
+      label="planning"; link="https://github.com/$REPO/issues?q=label%3Atype%3Aepic"
     fi
-    log "⚠ $agent sans effet sur $label : mis de côté ${STALL_HOURS} h"
-    notify "Agent $agent sans effet sur $label" high warning "$link" \
-      "Ni état, ni labels, ni tête de PR n'ont changé. Cible mise de côté ${STALL_HOURS} h."
+    log "⚠ $agent had no effect on $label: set aside for ${STALL_HOURS} h"
+    notify "Agent $agent had no effect on $label" high warning "$link" \
+      "Neither the state, the labels nor the PR head changed. Target set aside for ${STALL_HOURS} h."
   else
     rm -f "$STATE_DIR/stalled-$key"
   fi
 }
 
-# Réveil : quand le nombre d'issues fermées du dépôt change entre deux ticks (merge ou fermeture
-# à la main), une dépendance a pu être levée. Toutes les mises de côté sont effacées, sauf celle
-# de la planification, qui ne dépend pas des issues fermées. Relevé illisible : rien n'est effacé.
+# Wake-up: when the repository's number of closed issues changes between two ticks (a merge or a
+# manual close), a dependency may have been lifted. Every set-aside target is released, except
+# planning, which does not depend on closed issues. Unreadable count: nothing is released.
 wake_on_closed_issues() {
   local count file="$STATE_DIR/closed-issues" f n=0
   count="$(gh api graphql -f query='query($o: String!, $n: String!) {
@@ -149,51 +149,50 @@ wake_on_closed_issues() {
       [ -e "$f" ] && [ "$f" != "$STATE_DIR/stalled-plan" ] || continue
       rm -f "$f"; n=$((n + 1))
     done
-    [ "$n" = 0 ] || log "issues fermées : $(cat "$file") → $count, $n mise(s) de côté levée(s)"
+    [ "$n" = 0 ] || log "closed issues: $(cat "$file") → $count, $n set-aside target(s) released"
   fi
   echo "$count" >"$file"
 }
 
-# Cibles mises de côté non expirées : « #19, #20 mises de côté jusqu'à 08:00 UTC » (échéance la
-# plus proche), ou rien. La planification apparaît sous ce nom.
+# Set-aside targets that have not expired: "#19, #20 set aside until 08:00 UTC" (the earliest
+# deadline), or nothing. Planning appears under that name.
 stalled_summary() {
-  local f key ts fp now next="" labels=() s="s"
+  local f key ts fp now next="" labels=()
   now="$(date -u +%s)"
   for f in "$STATE_DIR"/stalled-*; do
     [ -e "$f" ] || continue
     read -r ts fp <"$f" || continue
     [[ "$ts" =~ ^[0-9]+$ ]] && [ $(( ts + STALL_HOURS * 3600 )) -gt "$now" ] || continue
     key="${f##*/stalled-}"
-    if [ "$key" = plan ]; then labels+=("~la planification"); else labels+=("#$key"); fi
+    if [ "$key" = plan ]; then labels+=("~planning"); else labels+=("#$key"); fi
     if [ -z "$next" ] || [ "$ts" -lt "$next" ]; then next="$ts"; fi
   done
   [ ${#labels[@]} -gt 0 ] || return 0
-  [ ${#labels[@]} -gt 1 ] || s=""
   local until=$(( next + STALL_HOURS * 3600 )) when
   when="$(date -u -d "@$until" +%H:%M)"
-  [ "$(date -u -d "@$until" +%F)" = "$(date -u +%F)" ] || when="demain $when"
-  printf '%s mise%s de côté jusqu'"'"'à %s UTC\n' \
+  [ "$(date -u -d "@$until" +%F)" = "$(date -u +%F)" ] || when="tomorrow $when"
+  printf '%s set aside until %s UTC\n' \
     "$(printf '%s\n' "${labels[@]}" | sort -t'#' -k2 -n | sed 's/^~//' | paste -sd, - | sed 's/,/, /g')" \
-    "$s" "$when"
+    "$when"
 }
 
-# Tick sans travail avec des cibles mises de côté : une notification par changement de la liste.
+# Tick with no work and some set-aside targets: one notification per change of the list.
 notify_idle() {
   local summary list file="$STATE_DIR/idle-list"
   summary="$(stalled_summary)"
-  list="${summary%% mise*}"
+  list="${summary%% set aside*}"
   [ "$list" != "$(cat "$file" 2>/dev/null)" ] || return 0
   printf '%s\n' "$list" >"$file"
   [ -n "$list" ] || return 0
-  log "la factory est inactive : $summary"
-  notify "La factory est inactive : $summary" default zzz "https://github.com/$REPO/issues" \
-    "Rien à faire pour les agents ; ces cibles seront réessayées à l'échéance, ou dès qu'une issue sera fermée."
+  log "the factory is idle: $summary"
+  notify "The factory is idle: $summary" default zzz "https://github.com/$REPO/issues" \
+    "Nothing for the agents to do; these targets will be retried when the delay expires, or as soon as an issue is closed."
 }
 
-# ---------------------------------------------------------------- revue sans fin
+# ---------------------------------------------------------------- endless review
 
-# Au MAX_REVIEW_ROUNDS-ième passage d'une PR en status:changes-requested (compté dans sa timeline
-# GitHub), le développeur n'est plus relancé : la PR passe en status:blocked pour le board.
+# On the MAX_REVIEW_ROUNDS-th pass of a PR through status:changes-requested (counted in its GitHub
+# timeline), the developer is no longer relaunched: the PR moves to status:blocked for the board.
 MAX_REVIEW_ROUNDS="${MAX_REVIEW_ROUNDS:-4}"
 
 review_rounds() {
@@ -202,20 +201,20 @@ review_rounds() {
     2>/dev/null | grep -c . || true
 }
 
-# Renvoie 0 si la PR a été bloquée.
+# Returns 0 if the PR was blocked.
 block_endless_review() {
   local pr="$1" rounds
   rounds="$(review_rounds "$pr")"
   [[ "$rounds" =~ ^[0-9]+$ ]] && [ "$rounds" -ge "$MAX_REVIEW_ROUNDS" ] || return 1
-  gh pr comment "$pr" --repo "$REPO" --body "PR bloquée par l'orchestrateur : $rounds passages en status:changes-requested sans accord entre la revue et le développement. Au board de trancher." \
+  gh pr comment "$pr" --repo "$REPO" --body "PR blocked by the orchestrator: $rounds passes through status:changes-requested without agreement between review and development. The board decides." \
     >/dev/null
   gh pr edit "$pr" --repo "$REPO" --remove-label status:changes-requested --add-label status:blocked >/dev/null
-  log "✗ PR #$pr : $rounds tours de revue sans accord, bloquée pour le board"
-  notify "PR #$pr : $rounds tours de revue sans accord" high warning "https://github.com/$REPO/pull/$pr" \
-    "Le développeur n'est plus relancé ; la PR attend une décision du board (status:blocked)."
+  log "✗ PR #$pr: $rounds review rounds without agreement, blocked for the board"
+  notify "PR #$pr: $rounds review rounds without agreement" high warning "https://github.com/$REPO/pull/$pr" \
+    "The developer is no longer relaunched; the PR waits for a board decision (status:blocked)."
 }
 
-# ---------------------------------------------------------------- sélection
+# ---------------------------------------------------------------- selection
 
 prs_with() {
   gh pr list --repo "$REPO" --state open --label "$1" --json number,labels \
@@ -223,7 +222,7 @@ prs_with() {
 }
 first_pr_with() { prs_with "$1" | first_unstalled; }
 
-# PR en revue à qui il manque le label $1
+# PRs in review that lack the label $1
 in_review_missing() {
   gh pr list --repo "$REPO" --state open --label status:in-review --json number,labels \
     --jq ".[] | $NOT_BOARD | select(([.labels[].name] | index(\"$1\")) | not) | .number"
@@ -235,14 +234,14 @@ first_fully_approved_pr() {
     --jq "[.[] | $NOT_BOARD | select(([.labels[].name] | index(\"review:approved\")) and ([.labels[].name] | index(\"security:approved\")))][0].number // empty"
 }
 
-# PR Dependabot à trier (« <numéro> <tête> ») : non approuvée, et que le steward n'a pas déjà vue
-# aujourd'hui (UTC) sur la même tête. Un refus (version trop récente…) devient une revérification
-# quotidienne, ou à la prochaine mise à jour de la PR par Dependabot, au lieu d'une boucle.
+# Dependabot PR to triage ("<number> <head>"): not approved, and not already seen by the steward
+# today (UTC) on the same head. A refusal (version too recent…) becomes a daily re-check, or a
+# re-check at Dependabot's next update of the PR, instead of a loop.
 next_dependabot_pr() {
   local today n head
   today="$(date -u +%F)"
   while read -r n head; do
-    head="${head%$'\r'}"  # jq sous Windows termine ses lignes par CRLF
+    head="${head%$'\r'}"  # jq on Windows ends its lines with CRLF
     [ -n "$n" ] || continue
     if [ "$(cat "$STATE_DIR/steward-pr$n" 2>/dev/null)" != "$head $today" ]; then
       echo "$n $head"
@@ -255,18 +254,18 @@ next_dependabot_pr() {
 
 mark_steward_seen() { echo "$2 $(date -u +%F)" >"$STATE_DIR/steward-pr$1"; }
 
-# Travail pris par le développeur : stories, chores (dependency-steward, veille) et bugs
-# (security-auditor). gh combine les --label en ET : le type se filtre donc en jq.
+# Work taken by the developer: stories, chores (dependency-steward, tech watch) and bugs
+# (security-auditor). gh combines --label flags with AND: the type is therefore filtered in jq.
 WORK_TYPES='select([.labels[].name] | any(. == "type:story" or . == "type:chore" or . == "type:bug"))'
 
-# Travail en cours, compté contre WIP_LIMIT (hors issues du board).
+# Work in progress, counted against WIP_LIMIT (board issues excluded).
 wip_count() {
   gh issue list --repo "$REPO" --state open --label status:in-progress \
     --json number,labels --limit 100 \
     --jq "[.[] | $NOT_BOARD | $WORK_TYPES] | length"
 }
 
-# Issues prêtes (story, chore ou bug) par priorité : p0 < p1 < p2 < sans prio, puis numéro.
+# Ready issues (story, chore or bug) by priority: p0 < p1 < p2 < no priority, then number.
 ready_work() {
   gh issue list --repo "$REPO" --state open --label status:ready \
     --json number,labels --limit 100 \
@@ -293,41 +292,41 @@ sub_issue_completed() {
   gh api "repos/$REPO/issues/$1" --jq '.sub_issues_summary.completed // 0'
 }
 
-# Renvoie 0 si la factory doit rester en pause (issue factory:halt ouverte). Notifie une seule
-# fois par transition (fichier d'état $STATE_DIR/halted). État illisible (gh en erreur) : pause
-# par prudence, sans notifier ni changer l'état.
+# Returns 0 if the factory must stay paused (open factory:halt issue). Notifies only once per
+# transition (state file $STATE_DIR/halted). Unreadable state (gh error): pause as a precaution,
+# without notifying or changing the state.
 halt_gate() {
   local count marker="$STATE_DIR/halted"
   if ! count="$(gh issue list --repo "$REPO" --state open --label factory:halt \
       --json number --jq 'length' 2>/dev/null)" || ! [[ "$count" =~ ^[0-9]+$ ]]; then
-    log "état factory:halt illisible : pause par prudence"
+    log "factory:halt state unreadable: pausing as a precaution"
     return 0
   fi
   if [ "$count" != 0 ]; then
     if [ ! -f "$marker" ]; then
       touch "$marker"
-      notify "Factory en pause" default pause_button \
+      notify "Factory paused" default pause_button \
         "https://github.com/$REPO/issues?q=is%3Aopen+label%3Afactory%3Ahalt" \
-        "Issue factory:halt ouverte : plus aucun agent ne tourne."
+        "Open factory:halt issue: no agent runs any more."
     fi
     return 0
   fi
   if [ -f "$marker" ]; then
     rm -f "$marker"
-    notify "Factory relancée" default arrow_forward "" "Plus d'issue factory:halt ouverte : reprise."
+    notify "Factory resumed" default arrow_forward "" "No open factory:halt issue any more: resuming."
   fi
   return 1
 }
 
-# ---------------------------------------------------------------- étapes
+# ---------------------------------------------------------------- steps
 
 merge_if_green() {
   local pr="$1" head title closes merge_out
   head="$(gh pr view "$pr" --repo "$REPO" --json headRefOid --jq .headRefOid)"
-  log "gates sur PR #$pr ($head)"
+  log "gates on PR #$pr ($head)"
   if (cd "$WORKDIR" && bash factory/gates.sh --pr "$pr") >"$LOG_DIR/gates-pr$pr.log" 2>&1; then
-    # Squash au nom du board, message maîtrisé (pas de Co-authored-by généré par GitHub),
-    # et uniquement si la tête de PR est celle que les gates ont validée.
+    # Squash in the board's name, with a controlled message (no Co-authored-by generated by
+    # GitHub), and only if the PR head is the one the gates validated.
     title="$(gh pr view "$pr" --repo "$REPO" --json title --jq .title)"
     closes="$(gh pr view "$pr" --repo "$REPO" --json body --jq .body | grep -oiE '^(closes|fixes) #[0-9]+' || true)"
     if merge_out="$(gh pr merge "$pr" --repo "$REPO" --squash --delete-branch \
@@ -335,38 +334,38 @@ merge_if_green() {
         --author-email "$GIT_AUTHOR_EMAIL" \
         --subject "$title (#$pr)" \
         --body "${closes:-PR #$pr}" 2>&1)"; then
-      log "✓ PR #$pr mergée"
-      notify "PR #$pr mergée" default white_check_mark "https://github.com/$REPO/pull/$pr" "$title"
+      log "✓ PR #$pr merged"
+      notify "PR #$pr merged" default white_check_mark "https://github.com/$REPO/pull/$pr" "$title"
       local issue
       for issue in $(grep -oE '[0-9]+' <<<"$closes"); do clear_status_labels "$issue"; done
     else
-      # Sans approbations ni status:in-review, aucune règle du tick ne reprend la PR : pas de
-      # boucle reviewer → gates → refus. status:blocked la laisse au board.
-      log "✗ merge de la PR #$pr refusé par GitHub : PR bloquée"
-      gh pr comment "$pr" --repo "$REPO" --body "merge refusé par GitHub malgré des gates verts. PR bloquée pour le board. sortie de gh pr merge :
+      # Without approvals or status:in-review, no tick rule picks the PR up again: no
+      # reviewer → gates → refusal loop. status:blocked leaves it to the board.
+      log "✗ merge of PR #$pr refused by GitHub: PR blocked"
+      gh pr comment "$pr" --repo "$REPO" --body "merge refused by GitHub despite green gates. PR blocked for the board. gh pr merge output:
 \`\`\`
-$(printf '%s\n' "$merge_out" | tail -n 30 | sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/[jeton masqué]/g')
+$(printf '%s\n' "$merge_out" | tail -n 30 | sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/[token masked]/g')
 \`\`\`"
       gh pr edit "$pr" --repo "$REPO" \
         --remove-label review:approved --remove-label security:approved --remove-label status:in-review \
         --add-label status:blocked
-      notify "Merge refusé : PR #$pr" high warning "https://github.com/$REPO/pull/$pr" "$title"
+      notify "Merge refused: PR #$pr" high warning "https://github.com/$REPO/pull/$pr" "$title"
     fi
   else
-    gh pr comment "$pr" --repo "$REPO" --body "gates rouges. extrait :
+    gh pr comment "$pr" --repo "$REPO" --body "red gates. excerpt:
 \`\`\`
 $(tail -n 60 "$LOG_DIR/gates-pr$pr.log")
 \`\`\`"
     gh pr edit "$pr" --repo "$REPO" \
       --remove-label review:approved --remove-label security:approved --remove-label status:in-review \
       --add-label status:changes-requested
-    log "✗ PR #$pr renvoyée en changes-requested"
-    notify "Gates rouges : PR #$pr" high x "https://github.com/$REPO/pull/$pr" \
-      "PR renvoyée en changes-requested."
+    log "✗ PR #$pr sent back to changes-requested"
+    notify "Red gates: PR #$pr" high x "https://github.com/$REPO/pull/$pr" \
+      "PR sent back to changes-requested."
   fi
 }
 
-# Issue fermée par un merge : retire ses labels status:* (sinon elle garde status:in-review).
+# Issue closed by a merge: remove its status:* labels (otherwise it keeps status:in-review).
 clear_status_labels() {
   local issue="$1" l args=()
   while read -r l; do
@@ -375,18 +374,18 @@ clear_status_labels() {
   done < <(gh issue view "$issue" --repo "$REPO" --json labels \
     --jq '.labels[].name | select(startswith("status:"))' 2>/dev/null)
   [ ${#args[@]} -eq 0 ] || gh issue edit "$issue" --repo "$REPO" "${args[@]}" >/dev/null 2>&1 \
-    || log "labels status:* de #$issue non retirés"
+    || log "status:* labels of #$issue not removed"
 }
 
 notify_weekly_report() {
   local url
   url="$(gh issue list --repo "$REPO" --state all --label type:report --limit 1 \
     --json url --jq '.[0].url // empty' 2>/dev/null || true)"
-  notify "Rapport hebdomadaire publié" low memo "$url" "Rapport du product-owner au board."
+  notify "Weekly report published" low memo "$url" "Product-owner report to the board."
 }
 
-# Issues qui attendent le board (« #13, #28 ») : label board, ou area:factory sans aucun label
-# status:* (une issue bloquée, prête ou en cours est suivie par la factory, pas par le board).
+# Issues waiting for the board ("#13, #28"): board label, or area:factory without any status:*
+# label (a blocked, ready or in-progress issue is followed by the factory, not by the board).
 board_waiting() {
   {
     gh issue list --repo "$REPO" --state open --label area:factory --limit 100 --json number,labels \
@@ -395,20 +394,20 @@ board_waiting() {
   } 2>/dev/null | tr -d '\r' | grep -E '^[0-9]+$' | sort -n -u | sed 's/^/#/' | paste -sd, - | sed 's/,/, /g'
 }
 
-# Tick sans travail : notifie la liste des issues qui attendent le board, une fois par changement.
+# Tick with no work: notifies the list of issues waiting for the board, once per change.
 notify_board_waiting() {
   local list file="$STATE_DIR/board-waiting"
   list="$(board_waiting)"
   [ "$list" != "$(cat "$file" 2>/dev/null)" ] || return 0
   printf '%s\n' "$list" >"$file"
   [ -n "$list" ] || return 0
-  log "la factory attend le board : $list"
-  notify "La factory attend le board : $list" default hourglass \
+  log "the factory is waiting for the board: $list"
+  notify "The factory is waiting for the board: $list" default hourglass \
     "https://github.com/$REPO/issues?q=is%3Aopen+label%3Aarea%3Afactory" \
-    "Rien à faire pour les agents. Issues en attente du board : $list."
+    "Nothing for the agents to do. Issues waiting for the board: $list."
 }
 
-# Signe de vie (priorité min), au premier passage de chaque jour UTC.
+# Heartbeat (min priority), on the first pass of each UTC day.
 heartbeat() {
   local stamp="$STATE_DIR/last-heartbeat" today since merged open state="active"
   today="$(date -u +%F)"
@@ -418,10 +417,10 @@ heartbeat() {
   merged="$(gh pr list --repo "$REPO" --state merged --search "merged:>=$since" --limit 100 \
     --json number --jq 'length' 2>/dev/null || echo '?')"
   open="$(gh pr list --repo "$REPO" --state open --limit 100 --json number --jq 'length' 2>/dev/null || echo '?')"
-  [ ! -f "$STATE_DIR/halted" ] || state="en pause"
+  [ ! -f "$STATE_DIR/halted" ] || state="paused"
   local waiting idle; waiting="$(board_waiting)"; idle="$(stalled_summary)"
-  notify "Vigie : signe de vie" min heartpulse "https://github.com/$REPO/pulls" \
-    "Factory $state. Merges (24 h) : $merged. PR ouvertes : $open.${waiting:+ Attend le board : $waiting.}${idle:+ Inactive : $idle.}"
+  notify "Vigie: heartbeat" min heartpulse "https://github.com/$REPO/pulls" \
+    "Factory $state. Merges (24 h): $merged. Open PRs: $open.${waiting:+ Waiting for the board: $waiting.}${idle:+ Idle: $idle.}"
 }
 
 close_finished_epics() {
@@ -430,8 +429,8 @@ close_finished_epics() {
     total="$(sub_issue_total "$epic")"
     completed="$(sub_issue_completed "$epic")"
     if [ "$total" -gt 0 ] && [ "$total" = "$completed" ]; then
-      gh issue close "$epic" --repo "$REPO" --comment "toutes les sub-issues closes ($completed/$total)."
-      log "✓ epic #$epic clos"
+      gh issue close "$epic" --repo "$REPO" --comment "all sub-issues closed ($completed/$total)."
+      log "✓ epic #$epic closed"
     fi
   done
 }
@@ -503,28 +502,28 @@ tick() {
     run_guarded product-owner plan "Mission: plan the next epic."; return
   fi
 
-  log "rien à faire"
+  log "nothing to do"
   notify_board_waiting
   notify_idle
 }
 
 main() {
-  log "démarrage (repo=$REPO, wip=$WIP_LIMIT)"
-  # Premier signe de vie le lendemain du premier démarrage, pas en même temps que celui-ci.
+  log "starting (repo=$REPO, wip=$WIP_LIMIT)"
+  # First heartbeat the day after the first start, not at the same time as the start notification.
   [ -f "$STATE_DIR/last-heartbeat" ] || date -u +%F >"$STATE_DIR/last-heartbeat"
-  notify "Factory démarrée" default rocket "https://github.com/$REPO" "Dépôt $REPO, WIP $WIP_LIMIT."
+  notify "Factory started" default rocket "https://github.com/$REPO" "Repository $REPO, WIP $WIP_LIMIT."
   while true; do
     heartbeat
     if halt_gate; then
-      log "issue factory:halt ouverte : pause"
+      log "factory:halt issue open: paused"
     else
-      tick || log "tick en erreur, on continue au prochain"
+      tick || log "tick failed, carrying on at the next one"
     fi
     sleep "$TICK_SECONDS"
   done
 }
 
-# Sourcé (factory/orchestrator.test.sh) : définit les fonctions sans lancer la boucle.
+# Sourced (factory/orchestrator.test.sh): defines the functions without starting the loop.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   main "$@"
 fi

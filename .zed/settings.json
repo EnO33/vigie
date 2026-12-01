@@ -1,15 +1,15 @@
-// Réglages Zed du projet (PROTÉGÉ : board uniquement).
+// Project Zed settings (PROTECTED: board only).
 {
   "format_on_save": "on",
   "lsp": {
     "rust-analyzer": {
       "initialization_options": {
-        // Diagnostics de l'éditeur = lints stricts de la factory (clippy, workspace.lints).
+        // Editor diagnostics = the factory's strict lints (clippy, workspace.lints).
         "check": {
           "command": "clippy",
           "extraArgs": ["--all-targets", "--all-features"]
         },
-        // Dossier target séparé : rust-analyzer ne bloque pas les tâches cargo.
+        // Separate target folder: rust-analyzer does not block cargo tasks.
         "rust": {
           "analyzerTargetDir": true
         }

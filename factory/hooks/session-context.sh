@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Hook SessionStart : injecte la réalité du moment dans le contexte de l'agent
-# (date, toolchain, versions résolues) pour contrer sa date de coupure.
+# SessionStart hook: injects the reality of the moment into the agent's context
+# (date, toolchain, resolved versions) to counter its cutoff date.
 set -uo pipefail
-echo "## Contexte factuel (injecté au démarrage, prioritaire sur ta mémoire)"
-echo "- Date du jour : $(date +%F)"
-echo "- $(rustc -V 2>/dev/null || echo 'rustc absent')"
-echo "- $(cargo -V 2>/dev/null || echo 'cargo absent')"
-echo "- Dépendances directes résolues (Cargo.lock) :"
+echo "## Factual context (injected at startup, takes precedence over your memory)"
+echo "- Today's date: $(date +%F)"
+echo "- $(rustc -V 2>/dev/null || echo 'rustc missing')"
+echo "- $(cargo -V 2>/dev/null || echo 'cargo missing')"
+echo "- Resolved direct dependencies (Cargo.lock):"
 cargo tree --workspace --depth 1 --edges normal --prefix none 2>/dev/null \
   | grep -v ' (/' | grep -v '^vigie-\|^xtask' | sort -u | sed 's/^/  - /'
-echo "- Ta connaissance des API peut être périmée : vérifie dans ~/.cargo/registry/src/ (docs/engineering/FRESHNESS.md)."
+echo "- Your knowledge of APIs may be outdated: check in ~/.cargo/registry/src/ (docs/engineering/FRESHNESS.md)."
