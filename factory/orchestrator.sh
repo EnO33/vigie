@@ -454,8 +454,8 @@ tick() {
   close_finished_epics
 
   if weekly_due; then
-    run_agent tech-watch "Mission hebdomadaire de veille." &&
-      run_agent product-owner "Mission rapport hebdomadaire au board." &&
+    run_agent tech-watch "Weekly tech watch mission." &&
+      run_agent product-owner "Mission: weekly report to the board." &&
       touch "$STATE_DIR/last-weekly" &&
       notify_weekly_report
     return
@@ -464,14 +464,14 @@ tick() {
   n="$(first_pr_with status:changes-requested)"
   if [ -n "$n" ]; then
     block_endless_review "$n" && return
-    run_guarded developer "$n" "Mission : corriger la PR #$n."; return
+    run_guarded developer "$n" "Mission: fix PR #$n."; return
   fi
 
   n="$(first_in_review_missing review:approved)"
-  if [ -n "$n" ]; then run_guarded reviewer "$n" "Mission : revoir la PR #$n."; return; fi
+  if [ -n "$n" ]; then run_guarded reviewer "$n" "Mission: review PR #$n."; return; fi
 
   n="$(first_in_review_missing security:approved)"
-  if [ -n "$n" ]; then run_guarded security-auditor "$n" "Mission : auditer la PR #$n."; return; fi
+  if [ -n "$n" ]; then run_guarded security-auditor "$n" "Mission: audit PR #$n."; return; fi
 
   n="$(first_fully_approved_pr)"
   if [ -n "$n" ]; then merge_if_green "$n"; return; fi
@@ -480,27 +480,27 @@ tick() {
   read -r n head <<<"$(next_dependabot_pr)" || true
   if [ -n "$n" ]; then
     mark_steward_seen "$n" "$head"
-    run_agent dependency-steward "Mission : traiter la PR Dependabot #$n."; return
+    run_agent dependency-steward "Mission: handle Dependabot PR #$n."; return
   fi
 
   if [ "$(wip_count)" -lt "$WIP_LIMIT" ]; then
     n="$(next_ready_story)"
-    if [ -n "$n" ]; then run_guarded developer "$n" "Mission : implémenter l'issue #$n."; return; fi
+    if [ -n "$n" ]; then run_guarded developer "$n" "Mission: implement issue #$n."; return; fi
   fi
 
   for n in $(epics_with_status status:ready); do
     n="${n%$'\r'}"
     if [ "$(sub_issue_total "$n")" = "0" ] && ! is_stalled "$n"; then
-      run_guarded architect "$n" "Mission : découper l'epic #$n."; return
+      run_guarded architect "$n" "Mission: break down epic #$n."; return
     fi
   done
 
   n="$(blocked_issues | first_unstalled)"
-  if [ -n "$n" ]; then run_guarded architect "$n" "Mission : débloquer l'issue #$n."; return; fi
+  if [ -n "$n" ]; then run_guarded architect "$n" "Mission: unblock issue #$n."; return; fi
 
   if [ -z "$(epics_with_status status:ready)" ] && [ -z "$(epics_with_status status:in-progress)" ] \
       && ! is_stalled plan; then
-    run_guarded product-owner plan "Mission : planifier le prochain epic."; return
+    run_guarded product-owner plan "Mission: plan the next epic."; return
   fi
 
   log "rien à faire"

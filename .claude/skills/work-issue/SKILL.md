@@ -1,48 +1,50 @@
 ---
 name: work-issue
-description: Mène une story Vigie de la lecture à une PR verte prête pour la revue — lire, vérifier les faits, brancher, construire en TDD, lancer les gates, ouvrir la PR. Use for "/work-issue 12", "travaille sur l'issue 12", et par l'agent developer.
-argument-hint: "<numéro d'issue>"
+description: Takes a Vigie story from reading to a green PR ready for review — read, verify the facts, branch, build in TDD, run the gates, open the PR. Use for "/work-issue 12", "work on issue 12", and by the developer agent.
+argument-hint: "<issue number>"
 ---
 
 # work-issue
 
-Issue : `$ARGUMENTS`. Sans numéro : lancer `next-issue` et prendre la première.
+Issue: `$ARGUMENTS`. Without a number: run `next-issue` and take the first one.
 
-## 1. Comprendre
+## 1. Understand
 
-1. `gh issue view <n> --json number,title,body,labels,state,comments`. S'arrêter (commentaire
-   caveman sur l'issue) si elle est close, pas `status:ready`, bloquée par une issue ouverte,
-   ou a déjà une PR ouverte (`gh pr list --state open --search "<n> in:body"`).
-2. Lire `CLAUDE.md`, les ADR cités, et uniquement les fichiers touchés.
-3. **Vérifier avant de conclure.** Chaque fait dont dépend l'issue (API d'un crate, option d'une CLI,
-   comportement d'un moteur) est vérifié à la source (`check-versions`, source du crate dans
-   `~/.cargo/registry/src/`, `--help`). Un fait non vérifiable → `status:blocked` + commentaire
-   à l'architecte, pas de supposition.
+1. `gh issue view <n> --json number,title,body,labels,state,comments`. Stop (caveman comment
+   on the issue) if it is closed, not `status:ready`, blocked by an open issue, or already has
+   an open PR (`gh pr list --state open --search "<n> in:body"`).
+2. Read `CLAUDE.md`, the cited ADRs, and only the files involved.
+3. **Verify before concluding.** Every fact the issue depends on (a crate's API, a CLI option,
+   an engine's behaviour) is checked at the source (`check-versions`, the crate source in
+   `~/.cargo/registry/src/`, `--help`). An unverifiable fact → `status:blocked` + a comment
+   for the architect, no assumption.
 
-## 2. Planifier
+## 2. Plan
 
-- Worktree depuis `origin/main` à jour :
+- Worktree from an up-to-date `origin/main`:
   `git fetch origin && git worktree add ../wt/<n> -b <type>/<n>-<slug> origin/main`.
-- Transformer les critères d'acceptation en liste de tests. Chercher l'existant (newtypes, ports,
-  erreurs) et l'étendre plutôt que dupliquer.
+- Turn the acceptance criteria into a list of tests. Look for what exists (newtypes, ports,
+  errors) and extend it rather than duplicate it.
 
-## 3. Construire
+## 3. Build
 
-- Skill `tdd`, couche la plus intérieure d'abord. Pour du Rust idiomatique : skills
-  `ecc:rust-patterns`, `ecc:rust-testing`. Pour l'interface (crate shell) : `impeccable`, `hallmark`.
+- Skill `tdd`, innermost layer first. For idiomatic Rust: skills `ecc:rust-patterns`,
+  `ecc:rust-testing`. For the interface (shell crate): `impeccable`, `hallmark`.
 
-## 4. Vérifier
+## 4. Verify
 
-1. `factory/gates.sh --local` vert.
-2. `/simplify` sur le diff ; appliquer ce qui retire duplication ou code mort, puis gates à nouveau.
+1. `factory/gates.sh --local` green.
+2. `/simplify` on the diff; apply what removes duplication or dead code, then the gates again.
 
-## 5. Livrer
+## 5. Deliver
 
-1. Commit : sujet Conventional avec scope, corps qui dit pourquoi, écrit dans un fichier temporaire
-   hors dépôt et committé avec `git commit -F <fichier>`. **Aucune mention de Claude ou d'IA, aucune
-   ligne Co-Authored-By** (le hook `commit-msg` refuse).
-2. `git push -u origin <branche>`.
-3. `gh pr create --base main --body-file <fichier>` ; titre = sujet du commit ; corps :
-   `## Quoi`, `## Pourquoi`, `## Risques`, `## Validation` (gates, versions vérifiées et comment),
+1. Commit: Conventional subject with a scope, a body that says why, written to a temporary file
+   outside the repository and committed with `git commit -F <file>`. **No mention of Claude or
+   AI, no Co-Authored-By line** (the `commit-msg` hook refuses it).
+2. `git push -u origin <branch>`.
+3. `gh pr create --base main --body-file <file>`; title = commit subject; body:
+   `## What`, `## Why`, `## Risks`, `## Validation` (gates, versions verified and how),
    `Closes #<n>`. Label `status:in-review`.
-4. Ne pas merger. Rapport caveman : lien PR, gates, ce qui n'est pas vérifié.
+4. Do not merge. Caveman report: PR link, gates, what is not verified.
+
+Everything you write (code, comments, commit, PR) is in English.

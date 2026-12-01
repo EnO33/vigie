@@ -1,53 +1,53 @@
-# Vigie — Vision produit
+# Vigie — Product vision
 
-> Fichier **protégé**. Seul l'humain (le « board ») le modifie. Les agents le lisent, ne l'éditent jamais.
-> Vigie est un nom de code.
+> **Protected** file. Only the human (the "board") changes it. Agents read it and never edit it.
+> Vigie is a code name.
 
 ## Mission
 
-Un navigateur assisté par IA où **l'utilisateur reste propriétaire de ses données et de son IA**.
-Pas de serveur Vigie, pas de compte Vigie, pas de télémétrie. L'IA tourne avec la clé API de
-l'utilisateur (BYOK) ou un modèle local.
+An AI-assisted browser where **users stay the owners of their data and of their AI**.
+No Vigie server, no Vigie account, no telemetry. The AI runs with the user's own API key
+(BYOK) or a local model.
 
-## Pour qui
+## Who it is for
 
-Des utilisateurs exigeants (devs, power users) qui aiment les navigateurs « augmentés »
-mais refusent d'envoyer leur navigation à un tiers dont le modèle économique est opaque.
+Demanding users (developers, power users) who like "augmented" browsers but refuse to send
+their browsing to a third party whose business model is opaque.
 
-## Principes non négociables (ordre de priorité)
+## Non-negotiable principles (in priority order)
 
-1. **Confidentialité par construction.** Aucune donnée ne quitte la machine sauf vers le
-   fournisseur IA choisi par l'utilisateur, et seulement sur une action explicite de sa part.
-   Zéro télémétrie, zéro analytics, zéro « phone home ».
-2. **Le web est hostile.** Tout contenu de page est une *donnée*, jamais une *instruction*.
-   L'IA est en lecture seule par défaut. Toute action (clic, formulaire, navigation) proposée par
-   l'IA exige une confirmation explicite. Défense contre l'injection de prompt dès la conception.
-3. **Secrets au coffre.** Les clés API vivent dans le trousseau de l'OS, jamais en clair sur disque,
-   jamais dans les logs, jamais dans un `Debug`.
-4. **Robustesse.** Le navigateur ne crashe pas sur une entrée inattendue : toute erreur est typée,
-   gérée et remontée proprement (voir `docs/engineering/RUST_STRICT.md`).
-5. **Performance.** Démarrage < 1 s, interface fluide, empreinte mémoire maîtrisée.
-6. **Remplaçabilité.** Moteur web, fournisseurs IA, stockage : tout est un adaptateur derrière un port.
+1. **Privacy by construction.** No data leaves the machine except to the AI provider the user
+   chose, and only on an explicit action by the user.
+   Zero telemetry, zero analytics, zero "phone home".
+2. **The web is hostile.** Page content is always *data*, never an *instruction*.
+   The AI is read-only by default. Any action the AI proposes (click, form, navigation)
+   requires explicit confirmation. Prompt-injection defence is part of the design from day one.
+3. **Secrets stay in the vault.** API keys live in the OS keychain: never in plain text on disk,
+   never in logs, never in a `Debug` output.
+4. **Robustness.** The browser does not crash on unexpected input: every error is typed,
+   handled and reported cleanly (see `docs/engineering/RUST_STRICT.md`).
+5. **Performance.** Startup under 1 s, a smooth interface, a controlled memory footprint.
+6. **Replaceability.** Web engine, AI providers, storage: each one is an adapter behind a port.
 
-## Fonctionnalités cibles (MVP → v1)
+## Target features (MVP → v1)
 
-| Jalon | Contenu |
+| Milestone | Content |
 |---|---|
-| M1 — Coquille | Fenêtre, onglets verticaux, barre d'URL, navigation, historique local |
-| M2 — IA BYOK | Panneau IA, fournisseurs Anthropic / OpenAI / Mistral / Ollama, clés au trousseau |
-| M3 — Contexte | « Discuter avec cet onglet / ces onglets », résumé, citations des sources |
-| M4 — Skills | Prompts réutilisables définis par l'utilisateur, stockés localement |
-| M5 — Espaces | Espaces de travail (groupes d'onglets persistants), profils isolés |
+| M1 — Shell | Window, vertical tabs, URL bar, navigation, local history |
+| M2 — BYOK AI | AI panel, Anthropic / OpenAI / Mistral / Ollama providers, keys in the keychain |
+| M3 — Context | "Chat with this tab / these tabs", summary, source citations |
+| M4 — Skills | Reusable user-defined prompts, stored locally |
+| M5 — Spaces | Workspaces (persistent tab groups), isolated profiles |
 
-## Non-objectifs
+## Non-goals
 
-- Écrire un moteur de rendu. On embarque un moteur existant (voir ADR moteur).
-- Synchronisation cloud, comptes, backend Vigie.
-- Agent autonome qui agit sur le web sans confirmation.
-- Support mobile.
+- Writing a rendering engine. We embed an existing engine (see the engine ADR).
+- Cloud sync, accounts, a Vigie backend.
+- An autonomous agent that acts on the web without confirmation.
+- Mobile support.
 
-## Indicateurs de succès
+## Success metrics
 
-- 0 requête réseau non initiée par l'utilisateur (vérifiable par test d'intégration).
-- 0 `panic` en production (lints + tests de mutation + fuzzing).
-- Couverture de lignes ≥ 80 % sur `domain` et `app`.
+- 0 network requests not initiated by the user (verifiable by an integration test).
+- 0 `panic` in production (lints + mutation testing + fuzzing).
+- Line coverage ≥ 80 % on `domain` and `app`.
