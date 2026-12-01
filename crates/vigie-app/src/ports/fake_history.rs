@@ -1,0 +1,260 @@
+//! Fake en mémoire de [`History`] : référence exécutable du contrat.
+
+use std::cell::{Cell, RefCell};
+
+use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime};
+
+use super::{History, HistoryError};
+
+/// Appel reçu par le fake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryCall {
+    RecordVisit,
+    SetTitle,
+    Search,
+    Remove,
+    Clear,
+}
+
+#[derive(Default)]
+pub(crate) struct FakeHistory {
+    entries: Vec<HistoryEntry>,
+    next_id: u64,
+    failure: Cell<Option<HistoryError>>,
+    calls: RefCell<Vec<HistoryCall>>,
+}
+
+impl FakeHistory {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Le prochain appel, quel qu'il soit, échoue avec `error`.
+    pub(crate) fn fail_next(&self, error: HistoryError) {
+        self.failure.set(Some(error));
+    }
+
+    pub(crate) fn calls(&self) -> Vec<HistoryCall> {
+        self.calls.borrow().clone()
+    }
+
+    fn enter(&self, call: HistoryCall) -> Result<(), HistoryError> {
+        self.calls.borrow_mut().push(call);
+        self.failure.take().map_or(Ok(()), Err)
+    }
+}
+
+impl History for FakeHistory {
+    fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError> {
+        self.enter(HistoryCall::RecordVisit)?;
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.url == *url) {
+            entry.last_visit = at;
+        } else {
+            self.next_id = self.next_id.saturating_add(1);
+            self.entries.push(HistoryEntry {
+                id: HistoryEntryId::from_raw(self.next_id),
+                url: url.clone(),
+                title: None,
+                last_visit: at,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError> {
+        self.enter(HistoryCall::SetTitle)?;
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.url == *url) {
+            entry.title = Some(title.clone());
+        }
+        Ok(())
+    }
+
+    fn search(
+        &self,
+        query: &HistoryQuery,
+        limit: usize,
+    ) -> Result<Vec<HistoryEntry>, HistoryError> {
+        self.enter(HistoryCall::Search)?;
+        let needle = query.as_str().to_ascii_lowercase();
+        let mut found: Vec<HistoryEntry> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                e.url.as_str().to_ascii_lowercase().contains(&needle)
+                    || e.title
+                        .as_ref()
+                        .is_some_and(|t| t.as_str().to_ascii_lowercase().contains(&needle))
+            })
+            .cloned()
+            .collect();
+        found.sort_by_key(|e| std::cmp::Reverse((e.last_visit, e.id)));
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    fn remove(&mut self, id: HistoryEntryId) -> Result<(), HistoryError> {
+        self.enter(HistoryCall::Remove)?;
+        let before = self.entries.len();
+        self.entries.retain(|e| e.id != id);
+        if self.entries.len() == before {
+            return Err(HistoryError::NotFound);
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), HistoryError> {
+        self.enter(HistoryCall::Clear)?;
+        self.entries.clear();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vigie_domain::WebUrl;
+
+    use super::*;
+
+    fn url(s: &str) -> HistoryUrl {
+        HistoryUrl::from_web_url(&WebUrl::parse(s).unwrap()).unwrap()
+    }
+
+    fn q(s: &str) -> HistoryQuery {
+        HistoryQuery::new(s).unwrap()
+    }
+
+    fn at(ms: u64) -> VisitTime {
+        VisitTime::from_millis(ms)
+    }
+
+    #[test]
+    fn one_entry_per_url_with_latest_visit() {
+        let mut h = FakeHistory::new();
+        let a = url("https://a.example/");
+        h.record_visit(&a, at(1)).unwrap();
+        h.record_visit(&a, at(2)).unwrap();
+        let found = h.search(&q(""), 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].last_visit, at(2));
+    }
+
+    #[test]
+    fn revisit_keeps_title() {
+        let mut h = FakeHistory::new();
+        let a = url("https://a.example/");
+        h.record_visit(&a, at(1)).unwrap();
+        h.set_title(&a, &PageTitle::parse("Rust Book").unwrap())
+            .unwrap();
+        h.record_visit(&a, at(2)).unwrap();
+        assert!(h.search(&q(""), 10).unwrap()[0].title.is_some());
+    }
+
+    #[test]
+    fn set_title_on_absent_url_is_a_noop() {
+        let mut h = FakeHistory::new();
+        h.set_title(&url("https://a.example/"), &PageTitle::parse("T").unwrap())
+            .unwrap();
+        assert_eq!(h.search(&q(""), 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn search_matches_url_or_title_ignoring_ascii_case() {
+        let mut h = FakeHistory::new();
+        let a = url("https://a.example/");
+        let b = url("https://b.example/");
+        h.record_visit(&a, at(1)).unwrap();
+        h.record_visit(&b, at(2)).unwrap();
+        h.set_title(&a, &PageTitle::parse("Rust Book").unwrap())
+            .unwrap();
+        for text in ["rust", "RUST"] {
+            let found = h.search(&q(text), 10).unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].url, a);
+        }
+        assert_eq!(h.search(&q("B.EXAMPLE"), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn search_treats_special_characters_literally() {
+        let mut h = FakeHistory::new();
+        let plain = url("https://a.example/plain");
+        let pct = url("https://a.example/100%25");
+        let us = url("https://a.example/a_b");
+        for (i, u) in (0_u64..).zip([&plain, &pct, &us]) {
+            h.record_visit(u, at(i)).unwrap();
+        }
+        h.set_title(&plain, &PageTitle::parse("it's \\ \"q\"").unwrap())
+            .unwrap();
+        assert_eq!(h.search(&q("%"), 10).unwrap()[0].url, pct);
+        assert_eq!(h.search(&q("%"), 10).unwrap().len(), 1);
+        assert_eq!(h.search(&q("_"), 10).unwrap()[0].url, us);
+        assert_eq!(h.search(&q("_"), 10).unwrap().len(), 1);
+        for text in ["'", "\\", "\""] {
+            assert_eq!(h.search(&q(text), 10).unwrap()[0].url, plain, "{text}");
+        }
+    }
+
+    #[test]
+    fn limit_keeps_most_recent_in_order_then_id_desc() {
+        let mut h = FakeHistory::new();
+        for (i, p) in (0_u64..).zip(["a", "b", "c", "d", "e"]) {
+            h.record_visit(&url(&format!("https://{p}.example/")), at(i))
+                .unwrap();
+        }
+        let hosts: Vec<_> = h
+            .search(&q(""), 3)
+            .unwrap()
+            .iter()
+            .map(|e| e.url.host().to_owned())
+            .collect();
+        assert_eq!(hosts, ["e.example", "d.example", "c.example"]);
+
+        let mut tie = FakeHistory::new();
+        tie.record_visit(&url("https://a.example/"), at(5)).unwrap();
+        tie.record_visit(&url("https://b.example/"), at(5)).unwrap();
+        assert_eq!(tie.search(&q(""), 10).unwrap()[0].url.host(), "b.example");
+    }
+
+    #[test]
+    fn remove_unknown_is_not_found_known_disappears() {
+        let mut h = FakeHistory::new();
+        assert_eq!(
+            h.remove(HistoryEntryId::from_raw(9)),
+            Err(HistoryError::NotFound)
+        );
+        h.record_visit(&url("https://a.example/"), at(1)).unwrap();
+        let id = h.search(&q(""), 1).unwrap()[0].id;
+        h.remove(id).unwrap();
+        assert_eq!(h.search(&q(""), 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn clear_empties_and_is_ok_on_empty() {
+        let mut h = FakeHistory::new();
+        h.clear().unwrap();
+        h.record_visit(&url("https://a.example/"), at(1)).unwrap();
+        h.clear().unwrap();
+        assert_eq!(h.search(&q(""), 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn fail_next_fails_once_and_calls_are_logged() {
+        let mut h = FakeHistory::new();
+        h.fail_next(HistoryError::Busy);
+        assert_eq!(
+            h.record_visit(&url("https://a.example/"), at(1)),
+            Err(HistoryError::Busy)
+        );
+        h.record_visit(&url("https://a.example/"), at(1)).unwrap();
+        h.fail_next(HistoryError::DiskFull);
+        assert_eq!(h.search(&q(""), 1).unwrap_err(), HistoryError::DiskFull);
+        assert_eq!(
+            h.calls(),
+            [
+                HistoryCall::RecordVisit,
+                HistoryCall::RecordVisit,
+                HistoryCall::Search
+            ]
+        );
+    }
+}
