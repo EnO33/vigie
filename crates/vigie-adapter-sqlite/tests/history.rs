@@ -3,6 +3,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
+    clippy::print_stdout,
     missing_docs,
     reason = "tests"
 )]
@@ -262,15 +263,249 @@ fn parent_that_is_a_file_is_unavailable() {
     );
 }
 
+fn query(text: &str) -> HistoryQuery {
+    HistoryQuery::new(text).unwrap()
+}
+
+fn urls(entries: &[vigie_domain::HistoryEntry]) -> Vec<String> {
+    entries.iter().map(|e| e.url.as_str().to_owned()).collect()
+}
+
+/// Every byte of every file under `dir` (like `grep -rac`): does any contain `needle`?
+fn any_file_contains(dir: &Path, needle: &str) -> bool {
+    fs::read_dir(dir).unwrap().any(|e| {
+        let bytes = fs::read(e.unwrap().path()).unwrap();
+        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+    })
+}
+
+fn filler(h: &mut SqliteHistory, n: u64) {
+    for i in 0..n {
+        h.record_visit(
+            &url(&format!("https://filler{i}.test/page")),
+            VisitTime::from_millis(i),
+        )
+        .unwrap();
+        h.set_title(
+            &url(&format!("https://filler{i}.test/page")),
+            &PageTitle::parse(&format!("filler {i}")).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
-fn read_and_erase_are_not_delivered_yet() {
+fn search_matches_url_or_title_ignoring_ascii_case_newest_first() {
     let tmp = Tmp::new();
     let mut h = SqliteHistory::open(&tmp.db()).unwrap();
-    let query = HistoryQuery::new("a").unwrap();
-    assert_eq!(h.search(&query, 10).unwrap_err(), HistoryError::Unavailable);
+    let a = url("https://example.com/a");
+    let b = url("https://other.test/b");
+    let c = url("https://third.test/c");
+    h.record_visit(&a, VisitTime::from_millis(1)).unwrap();
+    h.record_visit(&b, VisitTime::from_millis(2)).unwrap();
+    h.record_visit(&c, VisitTime::from_millis(3)).unwrap();
+    h.set_title(&b, &PageTitle::parse("An EXAMPLE page").unwrap())
+        .unwrap();
+    let found = h.search(&query("example"), 10).unwrap();
+    assert_eq!(urls(&found), vec![b.as_str(), a.as_str()]);
     assert_eq!(
-        h.remove(HistoryEntryId::from_raw(1)).unwrap_err(),
-        HistoryError::Unavailable
+        found[0].title.as_ref().map(PageTitle::as_str),
+        Some("An EXAMPLE page")
     );
-    assert_eq!(h.clear().unwrap_err(), HistoryError::Unavailable);
+    assert_eq!(found[1].title, None);
+    assert_eq!(found[1].last_visit, VisitTime::from_millis(1));
+    assert_eq!(h.search(&query("EXAMPLE"), 10).unwrap().len(), 2);
+}
+
+#[test]
+fn search_ties_break_on_newest_id_and_limit_applies() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    for p in ["a", "b", "c"] {
+        h.record_visit(
+            &url(&format!("https://x.test/{p}")),
+            VisitTime::from_millis(5),
+        )
+        .unwrap();
+    }
+    let found = h.search(&query(""), 2).unwrap();
+    assert_eq!(urls(&found), vec!["https://x.test/c", "https://x.test/b"]);
+    assert_eq!(h.search(&query(""), 0).unwrap(), vec![]);
+    assert_eq!(h.search(&query(""), usize::MAX).unwrap().len(), 3);
+}
+
+#[test]
+fn search_treats_special_characters_literally() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let plain = url("https://plain.test/abc");
+    h.record_visit(&plain, VisitTime::from_millis(1)).unwrap();
+    let texts = ["%", "_", "\\", "'", "\"", "' OR 1=1 --"];
+    let mut stored = Vec::new();
+    for (i, t) in texts.iter().enumerate() {
+        let u = url(&format!("https://t{i}.test/p"));
+        h.record_visit(&u, VisitTime::from_millis(10 + u64::try_from(i).unwrap()))
+            .unwrap();
+        h.set_title(&u, &PageTitle::parse(&format!("x{t}y")).unwrap())
+            .unwrap();
+        stored.push(u);
+    }
+    for t in texts {
+        // Expected: exactly the entries whose text literally contains the query, newest first.
+        let mut want: Vec<&str> = texts
+            .iter()
+            .zip(&stored)
+            .filter(|(text, _)| text.contains(t))
+            .map(|(_, u)| u.as_str())
+            .collect();
+        want.reverse();
+        let found = h.search(&query(t), 10).unwrap();
+        assert_eq!(urls(&found), want, "query {t:?}");
+    }
+}
+
+#[test]
+fn search_returns_the_newest_200_of_250() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    filler(&mut h, 250);
+    let found = h.search(&query(""), 200).unwrap();
+    assert_eq!(found.len(), 200);
+    assert_eq!(found[0].last_visit, VisitTime::from_millis(249));
+    assert_eq!(found[199].last_visit, VisitTime::from_millis(50));
+}
+
+#[test]
+fn rows_that_do_not_read_back_are_skipped() {
+    let tmp = Tmp::new();
+    let path = tmp.db();
+    let mut h = SqliteHistory::open(&path).unwrap();
+    h.record_visit(&url("https://good.test/"), VisitTime::from_millis(1))
+        .unwrap();
+    let raw = Connection::open(&path).unwrap();
+    for (u, title, at) in [
+        ("javascript:x", None, 5_i64),
+        ("https://neg.test/", None, -1),
+        ("https://badtitle.test/", Some(""), 7),
+    ] {
+        raw.execute(
+            "INSERT INTO entry (url, title, last_visit) VALUES (?1, ?2, ?3)",
+            rusqlite::params![u, title, at],
+        )
+        .unwrap();
+    }
+    raw.execute(
+        "INSERT INTO entry (id, url, last_visit) VALUES (-3, 'https://negid.test/', 9)",
+        [],
+    )
+    .unwrap();
+    let found = h.search(&query(""), 10).unwrap();
+    assert_eq!(urls(&found), vec!["https://good.test/"]);
+}
+
+#[test]
+fn remove_deletes_one_entry_and_unknown_id_is_not_found() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    h.record_visit(&url("https://a.test/"), VisitTime::from_millis(1))
+        .unwrap();
+    h.record_visit(&url("https://b.test/"), VisitTime::from_millis(2))
+        .unwrap();
+    let all = h.search(&query(""), 10).unwrap();
+    h.remove(all[0].id).unwrap();
+    assert_eq!(
+        urls(&h.search(&query(""), 10).unwrap()),
+        vec!["https://a.test/"]
+    );
+    assert_eq!(h.remove(all[0].id).unwrap_err(), HistoryError::NotFound);
+    assert_eq!(
+        h.remove(HistoryEntryId::from_raw(u64::MAX)).unwrap_err(),
+        HistoryError::NotFound
+    );
+}
+
+#[test]
+fn clear_empties_and_is_ok_when_already_empty() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    h.clear().unwrap();
+    filler(&mut h, 5);
+    h.clear().unwrap();
+    assert_eq!(h.search(&query(""), 10).unwrap(), vec![]);
+}
+
+#[test]
+fn erased_address_and_title_leave_no_trace_on_disk() {
+    for erase_all in [false, true] {
+        for in_title in [false, true] {
+            let tmp = Tmp::new();
+            let dir = tmp.0.join("vigie");
+            let witness = format!("witness-{}-{erase_all}-{in_title}", std::process::id());
+            let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+            filler(&mut h, 1000);
+            let w = url(&format!("https://{witness}.test/secret"));
+            h.record_visit(&w, VisitTime::from_millis(5_000)).unwrap();
+            if in_title {
+                h.set_title(&w, &PageTitle::parse(&format!("t {witness}")).unwrap())
+                    .unwrap();
+            }
+            if erase_all {
+                h.clear().unwrap();
+            } else {
+                let id = h.search(&query(&witness), 1).unwrap()[0].id;
+                h.remove(id).unwrap();
+            }
+            drop(h);
+            // The directory held the witness before erasing only if it was ever written.
+            assert!(
+                !any_file_contains(&dir, &witness),
+                "erase_all={erase_all} title={in_title}"
+            );
+            let names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(names, vec![OsStr::new("history.sqlite")]);
+        }
+    }
+}
+
+#[test]
+fn witness_is_found_on_disk_before_erasing() {
+    // Guards the scan above against passing vacuously.
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    h.record_visit(
+        &url("https://witness-control.test/secret"),
+        VisitTime::from_millis(1),
+    )
+    .unwrap();
+    drop(h);
+    assert!(any_file_contains(&tmp.0.join("vigie"), "witness-control"));
+}
+
+#[test]
+#[ignore = "measurement for the benchmark story: cargo test -- --ignored --nocapture"]
+fn search_timing_on_10000_entries() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    for i in 0..10_000_u64 {
+        h.record_visit(
+            &url(&format!("https://filler{i}.test/page")),
+            VisitTime::from_millis(i),
+        )
+        .unwrap();
+        h.set_title(
+            &url(&format!("https://filler{i}.test/page")),
+            &PageTitle::parse(&format!("filler {i}")).unwrap(),
+        )
+        .unwrap();
+    }
+    let start = std::time::Instant::now();
+    let found = h.search(&query("filler 99"), 200).unwrap();
+    println!(
+        "search over 10000 entries: {:?} ({} rows)",
+        start.elapsed(),
+        found.len()
+    );
 }
