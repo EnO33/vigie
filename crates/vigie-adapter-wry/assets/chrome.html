@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-ZRdww9qEer/FFaEiOBPAeBhwR3dDaM95d8NMVQoXsvA='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-qTMoVanke6VTfuwymqZFTKOv/L5sfKBfmVenM4k0XLU='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -16,6 +16,19 @@
   #address:focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
   #notice { margin: 0; padding: 4px 8px 0; min-height: 1.2em; font-size: 13px; color: #8a1c1c; }
   #new { margin: 4px; width: calc(100% - 8px); }
+  [hidden] { display: none !important; }
+  #history { padding: 0 4px 4px; }
+  #history-head { display: flex; gap: 4px; padding: 4px 0; }
+  #history-head button { flex: 1; padding: 4px 8px; }
+  #history-query { box-sizing: border-box; flex: 2; min-width: 0; font: inherit; padding: 4px 8px; border: 1px solid #6b6b6b; border-radius: 4px; background: #fff; color: #222; }
+  #history-status { margin: 0; padding: 2px 4px; min-height: 1.2em; font-size: 13px; color: #8a1c1c; }
+  #history-rows { padding: 0; }
+  #history-rows li { padding: 0; align-items: stretch; }
+  button.entry { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; text-align: left; padding: 4px 6px; }
+  button.entry span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.entry .addr { font-size: 12px; color: #4a4a4a; }
+  button:focus-visible, #history-query:focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
+  #history-clear { margin: 4px 0; width: 100%; }
 </style>
 </head>
 <body>
@@ -25,6 +38,16 @@
 <p id="notice" role="status"></p>
 <ul id="tabs"></ul>
 <button id="new" type="button">Nouvel onglet</button>
+<button id="history-open" type="button">Historique</button>
+<section id="history" aria-label="Historique" hidden>
+<div id="history-head">
+<input id="history-query" type="text" maxlength="512" autocomplete="off" spellcheck="false" aria-label="Rechercher dans l'historique">
+<button id="history-close" type="button">Fermer</button>
+</div>
+<p id="history-status" role="status"></p>
+<ul id="history-rows"></ul>
+<button id="history-clear" type="button">Tout effacer</button>
+</section>
 <script data-vigie>
 "use strict";
 const send = (cmd, tab) => window.ipc.postMessage(JSON.stringify(tab === undefined ? { cmd } : { cmd, tab }));
@@ -88,6 +111,123 @@ window.vigie = {
   },
 };
 document.getElementById("new").onclick = () => send("new_tab");
+
+const panel = document.getElementById("history");
+const query = document.getElementById("history-query");
+const statusLine = document.getElementById("history-status");
+const rowsList = document.getElementById("history-rows");
+const clearButton = document.getElementById("history-clear");
+const openButton = document.getElementById("history-open");
+const tabsList = document.getElementById("tabs");
+const newButton = document.getElementById("new");
+const MAX_QUERY_BYTES = 512;
+const DEBOUNCE_MS = 120;
+const CONFIRM_MS = 5000;
+// Fixed texts chosen from closed codes; an unknown code gets the generic text, never the raw code.
+const REASONS = {
+  unavailable: "Historique indisponible",
+  corrupt: "Historique indisponible : fichier endommagé",
+  incompatible: "Historique indisponible : version incompatible",
+  read_only: "Historique indisponible : fichier en lecture seule",
+  busy: "Historique indisponible : base occupée par une autre instance",
+  disk_full: "Historique indisponible : disque plein",
+  not_found: "Historique indisponible : fichier introuvable",
+};
+const statusText = (state) => {
+  if (state.status === "disabled") return "Historique désactivé";
+  if (state.status !== "unavailable") return "";
+  return typeof state.reason === "string" && Object.hasOwn(REASONS, state.reason) ? REASONS[state.reason] : REASONS.unavailable;
+};
+const post = (payload) => window.ipc.postMessage(JSON.stringify(payload));
+const showPanel = (open) => {
+  const wasOpen = !panel.hidden;
+  panel.hidden = !open;
+  tabsList.hidden = open;
+  newButton.hidden = open;
+  openButton.hidden = open;
+  // The focused element was just hidden: give focus back to the button that opened the panel.
+  if (!open && wasOpen) openButton.focus();
+};
+// Last status written by renderHistory: the shell skips unchanged views, so restore it ourselves.
+let shownStatus = "";
+const sendSearch = () => {
+  if (new TextEncoder().encode(query.value).length > MAX_QUERY_BYTES) {
+    statusLine.textContent = "Recherche trop longue.";
+    return;
+  }
+  statusLine.textContent = shownStatus;
+  post({ cmd: "history_search", query: query.value });
+};
+let debounce;
+query.addEventListener("input", () => {
+  clearTimeout(debounce);
+  debounce = setTimeout(sendSearch, DEBOUNCE_MS);
+});
+let confirmTimer;
+const resetClear = () => {
+  clearTimeout(confirmTimer);
+  confirmTimer = undefined;
+  clearButton.textContent = "Tout effacer";
+};
+clearButton.onclick = () => {
+  if (confirmTimer === undefined) {
+    clearButton.textContent = "Confirmer l'effacement";
+    confirmTimer = setTimeout(resetClear, CONFIRM_MS);
+    return;
+  }
+  resetClear();
+  post({ cmd: "history_clear" });
+};
+openButton.onclick = () => {
+  query.value = "";
+  shownStatus = "";
+  showPanel(true);
+  query.focus();
+  sendSearch();
+};
+document.getElementById("history-close").onclick = () => {
+  clearTimeout(debounce);
+  resetClear();
+  showPanel(false);
+  post({ cmd: "history_close" });
+};
+// A pending search must not fire after an entry command: it would reopen the panel.
+const entryCommand = (cmd, entry) => {
+  clearTimeout(debounce);
+  post({ cmd, entry });
+};
+window.vigie.renderHistory = (state) => {
+  rowsList.replaceChildren();
+  if (state.open !== true) {
+    clearTimeout(debounce);
+    resetClear();
+    shownStatus = "";
+    statusLine.textContent = "";
+    showPanel(false);
+    return;
+  }
+  showPanel(true);
+  shownStatus = statusText(state);
+  statusLine.textContent = shownStatus;
+  // Rows only under a working history: a failed write keeps old entries in the view.
+  if (state.status !== "enabled") return;
+  for (const row of state.rows ?? []) {
+    const item = document.createElement("li");
+    const entry = document.createElement("button");
+    entry.type = "button";
+    entry.className = "entry";
+    const label = document.createElement("span");
+    label.textContent = row.label;
+    const addr = document.createElement("span");
+    addr.className = "addr";
+    addr.textContent = row.url;
+    entry.append(label, addr);
+    entry.onclick = () => entryCommand("history_open", row.id);
+    item.appendChild(entry);
+    item.appendChild(button("Supprimer", () => entryCommand("history_remove", row.id), "remove", "Supprimer " + row.label));
+    rowsList.appendChild(item);
+  }
+};
 </script>
 </body>
 </html>
