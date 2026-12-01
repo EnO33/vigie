@@ -2,6 +2,15 @@
 
 Faits vérifiés, datés, sourcés. Plus récent en haut.
 
+## 2026-12-01 — historique local, SQLite (epic #155)
+
+- `rusqlite` 0.43.0 (2026-11-15, MIT, MSRV 1.89) → `libsqlite3-sys` 0.40.0, SQLite embarqué 3.54.1. La feature par
+  défaut `ffi-sqlite-wasm-rs` ne vaut que pour `wasm32-unknown-unknown`.
+- `PRAGMA secure_delete = ON` : 0 occurrence d'une URL témoin après suppression et fermeture ; sans lui, 1 à 2.
+- Journal et WAL héritent des droits du fichier de base ; créer le fichier en `0600` avant SQLite suffit.
+- Le `Display` d'une erreur `CannotOpen` de rusqlite contient le chemin : ne jamais le propager.
+- `url` garde `user:pass@` dans `as_str()`. Détails : `historique/sqlite.md`, ADR-0008.
+
 ## 2026-11-30 — barre d'URL : notification `uri` et focus clavier entre vues (story #119)
 
 Mesuré sous Xvfb (WebKitGTK 2.54.3, wry 0.57.3, tao 0.37.3), détail et commandes dans `docs/knowledge/moteur/barre-url.md` :

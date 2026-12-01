@@ -1,0 +1,34 @@
+// Sonde de l'epic #155 (ADR-0008, faits H4 à H7). Hors dépôt : crate jetable avec
+// rusqlite = { version = "0.43.0", features = ["bundled"] }. Usage : probe <répertoire vide>.
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use rusqlite::{Connection, OpenFlags, params};
+fn run(dir: &std::path::Path, secure: bool, clear_all: bool) -> rusqlite::Result<()> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).unwrap();
+    let p = dir.join("history.sqlite");
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p).unwrap();
+    let mut c = Connection::open_with_flags(&p, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    if secure { c.pragma_update(None, "secure_delete", true)?; }
+    c.execute_batch("CREATE TABLE entry(id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT, last_visit INTEGER NOT NULL); CREATE INDEX entry_last ON entry(last_visit);")?;
+    let tx = c.transaction()?;
+    for i in 0..10_000 { tx.execute("INSERT INTO entry(url,title,last_visit) VALUES (?1,?2,?3)", params![format!("https://filler.test/{i}"), format!("Filler {i}"), i])?; }
+    tx.execute("INSERT INTO entry(url,title,last_visit) VALUES (?1,?2,?3)", params!["https://witness-7f3a.test/secret", "Witness-7f3a", 99_999])?;
+    tx.commit()?;
+    let t = std::time::Instant::now();
+    let n: i64 = c.query_row("SELECT count(*) FROM entry WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'", ["%ller 99%"], |r| r.get(0))?;
+    eprintln!("search {n} in {:?}", t.elapsed());
+    let t = std::time::Instant::now();
+    if clear_all { c.execute("DELETE FROM entry", [])?; } else { c.execute("DELETE FROM entry WHERE url = ?1", ["https://witness-7f3a.test/secret"])?; }
+    eprintln!("delete in {:?}", t.elapsed());
+    let t = std::time::Instant::now();
+    c.execute("INSERT INTO entry(url,title,last_visit) VALUES (?1,?2,?3) ON CONFLICT(url) DO UPDATE SET last_visit=excluded.last_visit", params!["https://x.test/", "X", 1])?;
+    eprintln!("upsert in {:?}", t.elapsed());
+    drop(c);
+    for e in std::fs::read_dir(dir).unwrap() { let e = e.unwrap(); eprintln!("{:?} {:o}", e.file_name(), e.metadata().unwrap().permissions().mode() & 0o777); }
+    Ok(())
+}
+fn main() {
+    let base = std::path::PathBuf::from(std::env::args().nth(1).unwrap());
+    for (name, s, a) in [("plain_one", false, false), ("secure_one", true, false), ("secure_all", true, true), ("plain_all", false, true)] {
+        eprintln!("== {name}"); run(&base.join(name), s, a).unwrap();
+    }
+}
