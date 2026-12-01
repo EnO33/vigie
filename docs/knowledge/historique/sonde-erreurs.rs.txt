@@ -1,0 +1,10 @@
+// Sonde de l'epic #155 (ADR-0008, fait H8). Hors dépôt, même crate jetable que sonde-effacement.rs.txt.
+// Usage : probe <fichier>... ; ouvre chaque fichier sans le créer et tente une écriture.
+use rusqlite::{Connection, OpenFlags};
+fn try_open(p: &std::path::Path) {
+    let r = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .and_then(|c| { c.pragma_update(None, "secure_delete", true)?; c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).map(|v| (c, v)) })
+        .and_then(|(c, v)| { c.execute_batch("CREATE TABLE IF NOT EXISTS t(x)")?; Ok(v) });
+    eprintln!("{:?}: {:?}", p.file_name().unwrap(), r.map_err(|e| (e.sqlite_error_code(), e.to_string())));
+}
+fn main() { for a in std::env::args().skip(1) { try_open(std::path::Path::new(&a)); } }
