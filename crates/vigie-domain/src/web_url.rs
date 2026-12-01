@@ -62,6 +62,14 @@ impl WebUrl {
         Self(url)
     }
 
+    /// Même adresse sans `user:pass@`, `None` si l'analyseur refuse (impossible avec un hôte).
+    pub(crate) fn without_credentials(&self) -> Option<Self> {
+        let mut url = self.0.clone();
+        url.set_username("").ok()?;
+        url.set_password(None).ok()?;
+        Some(Self(url))
+    }
+
     /// Hôte seul : sans schéma, identifiants, port, chemin, requête ni fragment.
     ///
     /// Pour `http`/`https`, `url` garantit un hôte non vide ; le repli sur `""`
