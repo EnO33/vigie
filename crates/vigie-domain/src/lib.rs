@@ -4,6 +4,7 @@
 //! Voir `docs/adr/0001-architecture-hexagonale.md`.
 
 pub mod address;
+pub mod history;
 pub mod page_title;
 pub mod search_engine;
 pub mod tab;
@@ -11,6 +12,10 @@ pub mod web_url;
 
 pub use address::{
     AddressError, AddressInput, AddressInputError, Destination, SearchQuery, classify,
+};
+pub use history::{
+    HistoryEntry, HistoryEntryId, HistoryQuery, HistoryQueryError, HistoryUrl, HistoryUrlError,
+    VisitTime,
 };
 pub use page_title::{PageTitle, PageTitleError};
 pub use search_engine::{SearchEngine, SearchEngineError};
