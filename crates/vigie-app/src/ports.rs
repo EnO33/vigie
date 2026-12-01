@@ -32,13 +32,21 @@ pub enum SecretStoreError {
     },
 }
 
+pub mod clock;
+#[cfg(test)]
+pub(crate) mod fake_clock;
+#[cfg(test)]
+pub(crate) mod fake_history;
 #[cfg(test)]
 pub(crate) mod fake_page_engine;
 #[cfg(test)]
 pub(crate) mod fake_settings;
+pub mod history;
 pub mod page_engine;
 pub mod settings;
 
+pub use clock::Clock;
+pub use history::{History, HistoryError};
 pub use page_engine::{
     HistoryStep, PageArea, PageAreaError, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
