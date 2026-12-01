@@ -85,6 +85,7 @@ impl TomlSettings {
 #[serde(deny_unknown_fields)]
 struct Document {
     search: Option<Search>,
+    history: Option<History>,
 }
 
 #[derive(Deserialize)]
@@ -93,8 +94,15 @@ struct Search {
     template: Option<String>,
 }
 
-impl Settings for TomlSettings {
-    fn search_engine(&self) -> Result<Option<SearchEngine>, SettingsError> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History {
+    enabled: Option<bool>,
+}
+
+impl TomlSettings {
+    /// Document parsé, `None` sans chemin ni fichier. Une lecture par appel.
+    fn document(&self) -> Result<Option<Document>, SettingsError> {
         let Some(path) = &self.path else {
             return Ok(None);
         };
@@ -103,7 +111,25 @@ impl Settings for TomlSettings {
         };
         // L'erreur de `toml` cite la ligne fautive : on ne la propage jamais.
         let text = std::str::from_utf8(&bytes).map_err(|_| SettingsError::Malformed)?;
-        let doc: Document = toml::from_str(text).map_err(|_| SettingsError::Malformed)?;
+        toml::from_str(text)
+            .map(Some)
+            .map_err(|_| SettingsError::Malformed)
+    }
+}
+
+impl Settings for TomlSettings {
+    fn history_enabled(&self) -> Result<bool, SettingsError> {
+        Ok(self
+            .document()?
+            .and_then(|d| d.history)
+            .and_then(|h| h.enabled)
+            .unwrap_or(true))
+    }
+
+    fn search_engine(&self) -> Result<Option<SearchEngine>, SettingsError> {
+        let Some(doc) = self.document()? else {
+            return Ok(None);
+        };
         let Some(template) = doc.search.and_then(|s| s.template) else {
             return Ok(None);
         };
@@ -210,6 +236,51 @@ mod tests {
                 Err(SettingsError::Malformed)
             );
         }
+    }
+
+    #[test]
+    fn history_enabled_rules() {
+        let d = Dir::new("hist");
+        assert_eq!(
+            TomlSettings::at(d.0.join("nope")).history_enabled(),
+            Ok(true)
+        );
+        assert_eq!(TomlSettings { path: None }.history_enabled(), Ok(true));
+        for (content, want) in [
+            (&b""[..], true),
+            (b"[history]\n", true),
+            (b"[history]\nenabled = true", true),
+            (b"[history]\nenabled = false", false),
+            (b"[search]\ntemplate = \"https://e.org/?q={query}\"", true),
+        ] {
+            assert_eq!(d.file(content).history_enabled(), Ok(want));
+        }
+    }
+
+    #[test]
+    fn history_malformed_without_leak() {
+        let d = Dir::new("histbad");
+        for content in [
+            &b"[history]\nenabled = \"SECRET-TOKEN\""[..],
+            b"[history]\nretention = 3",
+        ] {
+            let err = d.file(content).history_enabled().unwrap_err();
+            assert_eq!(err, SettingsError::Malformed);
+            assert!(!format!("{err} {err:?}").contains("SECRET-TOKEN"));
+        }
+    }
+
+    #[test]
+    fn history_search_unchanged_and_same_file_errors() {
+        let d = Dir::new("histsame");
+        let s = d.file(b"[history]\nenabled = false\n");
+        assert_eq!(s.search_engine(), Ok(None));
+        assert_eq!(
+            TomlSettings::at(&d.0).history_enabled(),
+            Err(SettingsError::Unreadable)
+        );
+        let big = d.file(&b"#".repeat(65_537));
+        assert_eq!(big.history_enabled(), Err(SettingsError::TooLarge));
     }
 
     #[test]
