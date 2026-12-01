@@ -76,7 +76,7 @@ run() {
 
 # Configuration : lancée avec XDG_CONFIG_HOME=$1 (config.toml éventuel), le shell démarre (le
 # marqueur sort), ne journalise rien de « vigie-shell : » si $1 = missing, et sinon une ligne « vigie-shell : » sans le
-# secret SECRET-TOKEN. Code 0 à la fermeture.
+# secret SECRET-TOKEN. Seule la non-fatalité est vérifiée (processus vivant), pas le code de sortie.
 config_case() {
   local cfg out err pid i rc=1 mode=$1
   cfg=$(mktemp -d) out=$(mktemp) err=$(mktemp)

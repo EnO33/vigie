@@ -239,12 +239,18 @@ mod tests {
         refresh(&browser);
         refresh(&browser);
         assert_eq!(renders.get(), 1);
-        let url = WebUrl::parse("https://example.org/a").unwrap();
-        let kind = vigie_app::ports::PageEventKind::UrlChanged(url);
-        let event = PageEvent { tab, kind };
-        apply(&mut browser, &mut engine, ShellEvent::Page(event)).unwrap();
+        let go = |b: &mut Browser, e: &mut Fake, path: &str| {
+            let url = WebUrl::parse(&format!("https://example.org/{path}")).unwrap();
+            let kind = vigie_app::ports::PageEventKind::UrlChanged(url);
+            apply(b, e, ShellEvent::Page(PageEvent { tab, kind })).unwrap();
+        };
+        // Libellé (hôte) stabilisé d'abord : seul le chemin change ensuite.
+        go(&mut browser, &mut engine, "a");
         refresh(&browser);
         assert_eq!(renders.get(), 2);
+        go(&mut browser, &mut engine, "b");
+        refresh(&browser);
+        assert_eq!(renders.get(), 3);
     }
 
     #[test]
