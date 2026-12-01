@@ -165,10 +165,9 @@ sous Xvfb, le 2026-12-01. Commandes lancées depuis la racine ; `cargo build --r
 | Démarrage | `tools/engine/measure-scenarios.sh startup` | 10 essais : médiane **283 ms**, min 271, max 294 | médiane < 1 s, barre d'URL comprise : **tenu** |
 
 **Méthode.** `typing` et `search-unconfigured` lancent `tools/engine/shell_drive.sh` sous la mesure `strace -f` de
-`measure-shell.sh network` (`connect`, `sendto`, `sendmsg`, `sendmmsg`, familles `AF_INET`/`AF_INET6` seules). Le script démarre le shell,
-attend 1,5 s, puis `tools/engine/ui_drive.py` clique dans le champ d'adresse (150, 24) et tape par XTest : `typing` répète
-`example.com`, une URL avec requête, `127.0.0.1:8080/x`, `recette pâtes`, `vigie navigateur`, `a.b.c.d` pendant 62 s (les 60 s de mesure
-démarrent au marqueur) ; `search` tape le texte puis Entrée. Chaque caractère passe par une touche libre remappée (pas de Maj ni de disposition à gérer).
+`measure-shell.sh network` (délègue à `tools/spike-moteur/measure.sh network` ; `connect`, `sendto`, `sendmsg`, `sendmmsg`, familles `AF_INET`/`AF_INET6` seules). Le script démarre le shell, puis `tools/engine/ui_drive.py` attend l'interface (ligne d'onglet dessinée), clique dans le champ d'adresse (150, 24) et tape par XTest : `typing` répète
+`example.com`, une URL avec requête, `127.0.0.1:8080/x`, `recette pâtes`, `vigie navigateur`, `a.b.c.d` en vidant le champ entre deux textes (Ctrl+A, BackSpace), pendant 62 s (les 60 s de mesure
+démarrent au marqueur) ; `search` tape le texte puis Entrée. Chaque caractère passe par une touche libre remappée (pas de Maj ni de disposition à gérer ; keysym Latin-1 direct, `0x01000000 | point de code` au-delà).
 `search-unconfigured` fixe `XDG_CONFIG_HOME` sur un répertoire temporaire vide et **absolu** : `config_path` ignore un chemin relatif ou vide
 et lirait alors `$HOME/.config`.
 
@@ -177,7 +176,7 @@ et un écouteur TCP brut, le premier octet reçu est `0x16` (ClientHello TLS, sc
 n'a en revanche **pas** été relue dans le champ : seule l'absence de connexion est mesurée pour ces textes.
 
 Limites : Xvfb sans gestionnaire de fenêtres, un lancement par scénario ; un `send()` sans adresse sur une socket déjà connectée n'est pas tracé (limite de `measure.sh`).
-Verdict calculé par `network_verdict` (`tools/engine/measure-calc.sh`, testé sur fixture par `measure-calc_test.sh`).
+Verdict calculé par `drive_verdict` puis `network_verdict` (`tools/engine/measure-calc.sh`, testés sur fixture par `measure-calc_test.sh`). `ui_drive.py` crée le fichier `VIGIE_DRIVE_OK` après une frappe ; `shell_drive.sh` le supprime si le pilote échoue ; sans ce fichier le verdict est « pilote en échec », code 1, jamais « tenu ». Cela ne prouve pas que le clic a atteint le champ : le contrôle ClientHello ci-dessus reste manuel (non scripté).
 
 Aucun seuil non tenu : aucune issue `type:bug` ouverte.
 

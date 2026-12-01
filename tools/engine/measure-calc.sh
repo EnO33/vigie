@@ -51,3 +51,10 @@ network_verdict() {
   echo "network_calls=$n seuil_0_requete=$([ "$n" -eq 0 ] && echo tenu || echo 'non tenu')"
   [ "$n" -eq 0 ]
 }
+
+# drive_verdict <fichier d'état> <sortie de measure.sh network> : comme network_verdict, mais « tenu » exige
+# que le pilote ait tapé (fichier d'état présent) ; sinon « pilote en échec », code 1.
+drive_verdict() {
+  if [ ! -e "$1" ]; then echo "pilote en échec : aucune frappe, seuil_0_requete=illisible"; return 1; fi
+  network_verdict "$2"
+}

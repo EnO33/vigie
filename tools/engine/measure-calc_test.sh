@@ -26,6 +26,15 @@ network_verdict "$bad" >/dev/null && fail "code 1 si non tenu"
 [ "$(network_verdict "rien")" = "network_calls=? seuil_0_requete=illisible" ] || fail "verdict illisible"
 network_verdict "rien" >/dev/null && fail "code 1 si illisible"
 
+# drive_verdict : un zéro sans frappe n'est pas « tenu ».
+state=$(mktemp -u)
+drive_verdict "$state" "$ok" >/dev/null && fail "pilote en échec : pas de verdict"
+[ "$(drive_verdict "$state" "$ok")" = "pilote en échec : aucune frappe, seuil_0_requete=illisible" ] || fail "message pilote en échec"
+touch "$state"
+[ "$(drive_verdict "$state" "$ok")" = "network_calls=0 seuil_0_requete=tenu" ] || fail "pilote ok : tenu"
+drive_verdict "$state" "$bad" >/dev/null && fail "pilote ok mais appels : non tenu"
+rm -f "$state"
+
 sleep 30 & child=$!
 bash -c 'sleep 30 & wait' & parent=$!
 trap 'kill $child $parent 2>/dev/null' EXIT

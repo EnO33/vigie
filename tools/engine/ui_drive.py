@@ -13,6 +13,7 @@ Les positions se déduisent des pixels de la colonne d'interface (x < 300) : lig
 """
 
 import ctypes
+import os
 import sys
 import time
 
@@ -36,6 +37,8 @@ class XImage(ctypes.Structure):
                 ("bits_per_pixel", ctypes.c_int)]
 
 
+x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XFlush.argtypes = [ctypes.c_void_p]
 x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 x11.XFree.argtypes = [ctypes.c_void_p]
@@ -84,10 +87,31 @@ def key(keysym):
     x11.XFlush(display)
 
 
+def keysym_of(char):
+    """Keysym X11 d'un caractère : Latin-1 = code du caractère, au-delà 0x01000000 | point de code."""
+    return ord(char) if ord(char) <= 0xFF else 0x01000000 | ord(char)
+
+
 def type_text(text):
     for char in text:
-        key(ord(char))  # latin-1 : keysym = code du caractère
+        key(keysym_of(char))
         time.sleep(0.03)
+
+
+def clear_field():
+    """Vide le champ : Ctrl+A puis BackSpace, pour que chaque texte soit saisi seul."""
+    control = x11.XKeysymToKeycode(display, 0xFFE3)  # Control_L
+    xtst.XTestFakeKeyEvent(display, control, 1, 0)
+    key(ord("a"))
+    xtst.XTestFakeKeyEvent(display, control, 0, 0)
+    key(0xFF08)  # BackSpace
+
+
+def mark_driven():
+    """Preuve que la frappe a eu lieu : measure-scenarios.sh refuse le verdict sans ce fichier."""
+    path = os.environ.get("VIGIE_DRIVE_OK")
+    if path:
+        open(path, "w").close()
 
 
 def active_row(height):
@@ -127,12 +151,16 @@ def wait_pixel(x, y, color, timeout=5.0):
 
 def window_height():
     import subprocess
-    for line in subprocess.run([sys.executable, "-I", __file__.replace("ui_drive.py", "window_tree.py")],
-                               capture_output=True, text=True, check=True).stdout.splitlines():
-        parts = line.split()
-        if parts[0] == "1":
-            return int(parts[3]), int(parts[4])
-    sys.exit("fenêtre du shell introuvable")
+    end = time.monotonic() + 10.0  # le shell peut encore démarrer
+    while True:
+        for line in subprocess.run([sys.executable, "-I", __file__.replace("ui_drive.py", "window_tree.py")],
+                                   capture_output=True, text=True, check=True).stdout.splitlines():
+            parts = line.split()
+            if parts[0] == "1":
+                return int(parts[3]), int(parts[4])
+        if time.monotonic() > end:
+            sys.exit("fenêtre du shell introuvable")
+        time.sleep(0.1)
 
 
 def main():
@@ -167,18 +195,22 @@ def main():
             print(f"{'page' if target == 0 else 'vide'} {(time.monotonic() - t0) * 1000:.2f}")
             time.sleep(0.3)
     elif cmd == "typing":
+        wait_row(height, None)  # interface dessinée
         click(*ADDRESS_FIELD)
         time.sleep(0.5)
         end = time.monotonic() + float(sys.argv[2])
         while time.monotonic() < end:
             for text in TEXTS:
+                clear_field()
                 type_text(text)
-                type_text(" ")
+                mark_driven()
     elif cmd == "search":
+        wait_row(height, None)  # interface dessinée
         click(*ADDRESS_FIELD)
         time.sleep(0.5)
         type_text(sys.argv[2])
         key(0xFF0D)  # Return
+        mark_driven()
     else:
         sys.exit(f"commande inconnue : {cmd}")
 

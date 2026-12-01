@@ -69,14 +69,16 @@ case "$1" in
   nonet)
     "$M" network --duration 60 -- "$BIN" --ready-marker ;;
   typing)
-    # Frappe 62 s : couvre les 60 s de mesure qui suivent le marqueur (le pilote démarre 1,5 s après le shell).
-    out=$("$M" network --duration 60 -- tools/engine/shell_drive.sh typing 62)
-    echo "$out"; network_verdict "$out" ;;
+    # Frappe 62 s : couvre les 60 s de mesure qui suivent le marqueur.
+    state="$TMP/driven"
+    out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 60 -- tools/engine/shell_drive.sh typing 62)
+    echo "$out"; drive_verdict "$state" "$out" ;;
   search-unconfigured)
     # XDG_CONFIG_HOME absolu et vide : config_path ignore un chemin relatif et lirait alors $HOME/.config.
     mkdir "$TMP/config"
-    out=$(XDG_CONFIG_HOME="$TMP/config" "$M" network --duration 10 -- tools/engine/shell_drive.sh search "recette pâtes")
-    echo "$out"; network_verdict "$out" ;;
+    state="$TMP/driven"
+    out=$(VIGIE_DRIVE_OK="$state" XDG_CONFIG_HOME="$TMP/config" "$M" network --duration 10 -- tools/engine/shell_drive.sh search "recette pâtes")
+    echo "$out"; drive_verdict "$state" "$out" ;;
   real)
     [ $# -eq 2 ] || { echo "usage: real <url>" >&2; exit 2; }
     source tools/engine/measure-shell.sh
