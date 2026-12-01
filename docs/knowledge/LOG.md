@@ -2,6 +2,17 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-01 — keychain crates for epic #199 (ADR-0009)
+
+- `keyring` 4.2.0 (2026-08-29) caches the platform store in a `LazyLock`: a Secret Service absent
+  at first use stays absent for the process. `keyring-core` 1.1.0 (2026-11-20) +
+  `zbus-secret-service-keyring-store` 1.0.1 (2026-08-15) let the caller build and retry its own store.
+- `keyring_core::Error::{BadEncoding, BadDataFormat}` carry the raw secret bytes and derive `Debug`:
+  never format these errors.
+- Locked / prompt dismissed → `NoStorageAccess`; other failures → `PlatformFailure`; unlock prompts
+  block the calling thread with no timeout. Pure Rust tree (zbus 5.19.0 on async-io), 57 new crates,
+  licences allowed by `deny.toml`. Details and line references: ADR-0009, facts K1-K11.
+
 ## 2026-12-01 — history measurements on `vigie-shell` (story #169)
 
 All thresholds of epic #155 met on `target/release/vigie-shell` (7f5a1d7), WebKitGTK 2.54.3, `rusqlite` 0.43.0:
