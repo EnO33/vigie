@@ -34,8 +34,12 @@ pub enum SecretStoreError {
 
 #[cfg(test)]
 pub(crate) mod fake_page_engine;
+#[cfg(test)]
+pub(crate) mod fake_settings;
 pub mod page_engine;
+pub mod settings;
 
 pub use page_engine::{
     HistoryStep, PageArea, PageAreaError, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
+pub use settings::{Settings, SettingsError};
