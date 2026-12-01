@@ -245,7 +245,10 @@ mod tests {
     fn fifo_is_unreadable_without_blocking() {
         let d = Dir::new("fifo");
         let p = d.0.join("config.toml");
-        let made = std::process::Command::new("mkfifo").arg(&p).status().unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&p)
+            .status()
+            .unwrap();
         assert!(made.success());
         let (tx, rx) = std::sync::mpsc::channel();
         // Si le correctif manque, ce thread reste bloqué dans open(2) : on le laisse.
