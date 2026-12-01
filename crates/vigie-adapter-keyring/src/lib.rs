@@ -119,16 +119,17 @@ const fn provider_id(provider: ProviderKind) -> Result<&'static str, SecretStore
     }
 }
 
-#[cfg(target_os = "linux")]
 fn connect_platform() -> Result<Arc<CredentialStore>, SecretStoreError> {
-    let store = zbus_secret_service_keyring_store::Store::new()
-        .map_err(|_| SecretStoreError::Unavailable)?;
-    Ok(store)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn connect_platform() -> Result<Arc<CredentialStore>, SecretStoreError> {
-    Err(SecretStoreError::Unavailable)
+    #[cfg(target_os = "linux")]
+    {
+        let store = zbus_secret_service_keyring_store::Store::new()
+            .map_err(|_| SecretStoreError::Unavailable)?;
+        Ok(store)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(SecretStoreError::Unavailable)
+    }
 }
 
 /// Pure mapping; the input (which may carry secret bytes) is consumed and not inspected.
@@ -174,6 +175,12 @@ mod tests {
         let e = entry(store, id);
         let cred: &mock::Cred = e.as_any().downcast_ref().unwrap();
         cred.set_error(err);
+    }
+
+    #[test]
+    fn debug_shows_no_entry_content() {
+        let s = KeyringStore::with_store(mock_store());
+        assert_eq!(format!("{s:?}"), "KeyringStore { .. }");
     }
 
     #[test]
