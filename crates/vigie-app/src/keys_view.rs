@@ -361,7 +361,9 @@ mod tests {
     fn debug_hides_the_typed_key() {
         let mut store = FakeSecretStore::default();
         let command = set(ProviderKind::Anthropic, "witness-key-123");
-        assert!(!format!("{command:?}").contains("witness"));
+        let shown = format!("{command:?}");
+        assert!(shown.contains("ApiKeyInput(***)"));
+        assert!(!shown.contains("witness"));
         let view = run(&mut store, command);
         assert!(!format!("{view:?}").contains("witness"));
         let rejected = run(&mut store, set(ProviderKind::Anthropic, "witness key"));
