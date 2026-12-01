@@ -5,11 +5,12 @@ use std::collections::HashSet;
 use std::fmt;
 
 use vigie_domain::{
-    AddressInput, Destination, HistoryUrl, SearchEngine, TabId, TabStrip, TabStripError, WebUrl,
-    classify,
+    AddressInput, Destination, HistoryEntry, HistoryQuery, HistoryUrl, SearchEngine, TabId,
+    TabStrip, TabStripError, WebUrl, classify,
 };
 
 use crate::address_bar::{AddressBar, AddressNotice, AddressText};
+use crate::history_view::{HISTORY_ROWS, HistoryRow, HistoryView};
 use crate::ports::{
     Clock, History, HistoryError, HistoryStep, PageEngine, PageEngineError, PageEvent,
     PageEventKind,
@@ -52,6 +53,8 @@ pub struct Browser {
     notice: Option<AddressNotice>,
     history: Option<(Box<dyn History>, Box<dyn Clock>)>,
     history_status: HistoryStatus,
+    /// Last search result; `Some` while the history panel is open.
+    history_panel: Option<Vec<HistoryEntry>>,
 }
 
 // Manual: tabs hold addresses and titles, which must never reach a debug output.
@@ -64,6 +67,7 @@ impl fmt::Debug for Browser {
             .field("search", &self.search)
             .field("notice", &self.notice)
             .field("history_status", &self.history_status)
+            .field("history_rows", &self.history_panel.as_ref().map(Vec::len))
             .finish_non_exhaustive()
     }
 }
@@ -153,7 +157,7 @@ impl Browser {
             .tabs
             .active()
             .and_then(|tab| tab.url())
-            .map(|url| AddressText::from_url(url.as_str()));
+            .map(|url| AddressText::from_url(url.as_str(), AddressInput::MAX_LEN));
         let (text, truncated) = match shown {
             Some((text, truncated)) => (Some(text), truncated),
             None => (None, false),
@@ -373,7 +377,45 @@ impl Browser {
             UiCommand::Reload(tab) => self.reload(engine, tab),
             UiCommand::NewTab => self.open_blank(engine).map(|_| ()),
             UiCommand::Go(input) => self.submit_address(engine, &input),
+            UiCommand::HistorySearch(query) => {
+                self.search_history(&query);
+                Ok(())
+            }
+            UiCommand::HistoryClose => {
+                self.history_panel = None;
+                Ok(())
+            }
         }
+    }
+
+    /// History panel projection; `None` when the panel is closed.
+    #[must_use]
+    pub fn history_view(&self) -> Option<HistoryView> {
+        let entries = self.history_panel.as_ref()?;
+        Some(HistoryView {
+            status: self.history_status,
+            rows: entries.iter().map(HistoryRow::from).collect(),
+        })
+    }
+
+    /// Opens the panel with the matches of `query`; a port failure is not fatal.
+    fn search_history(&mut self, query: &HistoryQuery) {
+        let found = match &self.history {
+            Some((history, _)) => history.search(query, HISTORY_ROWS),
+            None => Ok(Vec::new()),
+        };
+        self.history_panel = Some(match found {
+            Ok(entries) => {
+                if self.history.is_some() {
+                    self.history_status = HistoryStatus::Enabled;
+                }
+                entries
+            }
+            Err(error) => {
+                self.history_status = HistoryStatus::Unavailable(error);
+                Vec::new()
+            }
+        });
     }
 
     /// Barre d'onglets, en lecture seule.
@@ -967,6 +1009,8 @@ mod tests {
             UiCommand::Close(a),
             UiCommand::NewTab,
             UiCommand::Go(AddressInput::new("example.com").unwrap()),
+            UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
+            UiCommand::HistoryClose,
         ];
         for command in cases {
             fake.calls.clear();
@@ -987,6 +1031,7 @@ mod tests {
                     let n = browser.active_id().unwrap();
                     vec![EngineCall::Load(n, url("https://example.com/"))]
                 }
+                UiCommand::HistorySearch(_) | UiCommand::HistoryClose => vec![],
             };
             assert_eq!(fake.calls, expected);
         }
@@ -1012,7 +1057,7 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        use vigie_domain::{HistoryQuery, VisitTime};
+        use vigie_domain::{HistoryQuery, PageTitle, VisitTime};
 
         use super::*;
         use crate::ports::fake_clock::FakeClock;
@@ -1231,6 +1276,124 @@ mod tests {
                     .count(),
                 2
             );
+        }
+
+        fn hu(raw: &str) -> HistoryUrl {
+            HistoryUrl::from_web_url(&url(raw)).unwrap()
+        }
+
+        fn q(text: &str) -> UiCommand {
+            UiCommand::HistorySearch(HistoryQuery::new(text).unwrap())
+        }
+
+        fn visit(h: &Rc<RefCell<FakeHistory>>, raw: &str, at: u64) {
+            h.borrow_mut()
+                .record_visit(&hu(raw), VisitTime::from_millis(at))
+                .unwrap();
+        }
+
+        #[test]
+        fn search_is_local_and_labels_by_title() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://doc.rust-lang.org/book/", 1);
+            visit(&h, "https://example.com/a", 2);
+            visit(&h, "https://example.org/b", 3);
+            let title = PageTitle::parse("Rust Book").unwrap();
+            h.borrow_mut()
+                .set_title(&hu("https://doc.rust-lang.org/book/"), &title)
+                .unwrap();
+            fake.calls.clear();
+            b.handle(&mut fake, q("rust")).unwrap();
+            let view = b.history_view().unwrap();
+            assert_eq!(view.status, HistoryStatus::Enabled);
+            assert_eq!(view.rows.len(), 1);
+            assert_eq!(view.rows[0].label.as_str(), "Rust Book");
+            assert_eq!(fake.calls, vec![]);
+        }
+
+        #[test]
+        fn empty_query_is_capped_and_recent_first() {
+            let (mut b, mut fake, _, h, _) = rig();
+            for n in 0..250 {
+                visit(&h, &format!("https://example.com/{n}"), n);
+            }
+            b.handle(&mut fake, q("")).unwrap();
+            let rows = b.history_view().unwrap().rows;
+            assert_eq!(rows.len(), HISTORY_ROWS);
+            assert_eq!(rows[0].url.as_str(), "https://example.com/249");
+        }
+
+        #[test]
+        fn untitled_entry_shows_punycode_host() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://bücher.example/x", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let rows = b.history_view().unwrap().rows;
+            assert_eq!(rows[0].label.as_str(), "xn--bcher-kva.example");
+        }
+
+        #[test]
+        fn long_address_is_cut() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, &format!("https://example.com/{}", "a".repeat(2_000)), 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let rows = b.history_view().unwrap().rows;
+            assert_eq!(rows[0].url.as_str().len(), 1_024 + '…'.len_utf8());
+            assert!(rows[0].url.as_str().ends_with('…'));
+        }
+
+        #[test]
+        fn close_drops_the_result() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://secret.example/x", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            assert!(format!("{b:?}").contains("history_rows: Some(1)"));
+            b.handle(&mut fake, UiCommand::HistoryClose).unwrap();
+            assert_eq!(b.history_view(), None);
+            let shown = format!("{b:?}");
+            assert!(!shown.contains("secret") && shown.contains("history_rows: None"));
+        }
+
+        #[test]
+        fn disabled_history_opens_empty_panel() {
+            let mut b = Browser::new();
+            let mut fake = FakePageEngine::default();
+            b.handle(&mut fake, q("")).unwrap();
+            assert_eq!(
+                b.history_view(),
+                Some(HistoryView {
+                    status: HistoryStatus::Disabled,
+                    rows: vec![]
+                })
+            );
+        }
+
+        #[test]
+        fn unavailable_history_makes_no_call() {
+            let mut b = Browser::new().with_history_unavailable(HistoryError::Busy);
+            let mut fake = FakePageEngine::default();
+            b.handle(&mut fake, q("")).unwrap();
+            let view = b.history_view().unwrap();
+            assert_eq!(view.status, HistoryStatus::Unavailable(HistoryError::Busy));
+            assert_eq!(view.rows, vec![]);
+        }
+
+        #[test]
+        fn port_failure_is_not_fatal_and_clears_rows() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://example.com/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            h.borrow().fail_next(HistoryError::Corrupt);
+            assert_eq!(b.handle(&mut fake, q("")), Ok(()));
+            let view = b.history_view().unwrap();
+            assert_eq!(
+                view.status,
+                HistoryStatus::Unavailable(HistoryError::Corrupt)
+            );
+            assert_eq!(view.rows, vec![]);
+            b.handle(&mut fake, q("")).unwrap();
+            assert_eq!(b.history_view().unwrap().status, HistoryStatus::Enabled);
+            assert_eq!(b.history_view().unwrap().rows.len(), 1);
         }
 
         #[test]

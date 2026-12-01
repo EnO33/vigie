@@ -1,6 +1,6 @@
 //! Projection de la barre d'URL pour l'interface (ADR-0007 §4).
 
-use vigie_domain::{AddressError, AddressInput};
+use vigie_domain::AddressError;
 
 /// Raison pour laquelle une saisie n'a rien chargé ; liste fermée (ADR-0007 §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub enum AddressNotice {
     Malformed,
     /// Recherche demandée, aucun moteur configuré.
     NoSearchEngine,
-    /// Saisie au-delà de [`AddressInput::MAX_LEN`] octets.
+    /// Saisie au-delà de [`vigie_domain::AddressInput::MAX_LEN`] octets.
     InputTooLong,
 }
 
@@ -27,17 +27,17 @@ impl From<AddressError> for AddressNotice {
     }
 }
 
-/// Adresse affichable : au plus [`AddressInput::MAX_LEN`] octets, plus `…` si coupée.
+/// Adresse affichable : au plus [`vigie_domain::AddressInput::MAX_LEN`] octets, plus `…` si coupée.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressText(String);
 
 impl AddressText {
-    /// Tronque `url` à la borne, sur une frontière de caractère.
-    pub(crate) fn from_url(url: &str) -> (Self, bool) {
-        if url.len() <= AddressInput::MAX_LEN {
+    /// Tronque `url` à `max` octets, sur une frontière de caractère.
+    pub(crate) fn from_url(url: &str, max: usize) -> (Self, bool) {
+        if url.len() <= max {
             return (Self(url.to_owned()), false);
         }
-        let cut = url.floor_char_boundary(AddressInput::MAX_LEN);
+        let cut = url.floor_char_boundary(max);
         let mut text = url.get(..cut).unwrap_or_default().to_owned();
         text.push('…');
         (Self(text), true)
@@ -63,7 +63,7 @@ pub struct AddressBar {
 
 #[cfg(test)]
 mod tests {
-    use vigie_domain::{SearchEngine, TabId, WebUrl};
+    use vigie_domain::{AddressInput, SearchEngine, TabId, WebUrl};
 
     use super::*;
     use crate::browse::{BrowseError, Browser};
@@ -284,14 +284,14 @@ mod tests {
     #[test]
     fn truncation_respects_char_boundary() {
         let raw = format!("{}é", "a".repeat(AddressInput::MAX_LEN - 1));
-        let (text, truncated) = AddressText::from_url(&raw);
+        let (text, truncated) = AddressText::from_url(&raw, AddressInput::MAX_LEN);
         assert!(truncated);
         assert_eq!(
             text.as_str().len(),
             AddressInput::MAX_LEN - 1 + '…'.len_utf8()
         );
         let exact = "a".repeat(AddressInput::MAX_LEN);
-        assert!(!AddressText::from_url(&exact).1);
+        assert!(!AddressText::from_url(&exact, AddressInput::MAX_LEN).1);
     }
 
     #[test]
