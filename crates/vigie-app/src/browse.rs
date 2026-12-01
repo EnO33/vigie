@@ -2,13 +2,18 @@
 //! les événements du moteur dans l'état des onglets (ADR-0005).
 
 use std::collections::HashSet;
+use std::fmt;
 
 use vigie_domain::{
-    AddressInput, Destination, SearchEngine, TabId, TabStrip, TabStripError, WebUrl, classify,
+    AddressInput, Destination, HistoryUrl, SearchEngine, TabId, TabStrip, TabStripError, WebUrl,
+    classify,
 };
 
 use crate::address_bar::{AddressBar, AddressNotice, AddressText};
-use crate::ports::{HistoryStep, PageEngine, PageEngineError, PageEvent, PageEventKind};
+use crate::ports::{
+    Clock, History, HistoryError, HistoryStep, PageEngine, PageEngineError, PageEvent,
+    PageEventKind,
+};
 use crate::tab_bar::{TabLabel, TabRow, page_label};
 use crate::ui_command::UiCommand;
 
@@ -26,13 +31,40 @@ pub enum BrowseError {
     Engine(#[from] PageEngineError),
 }
 
+/// État de l'historique de navigation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryStatus {
+    /// Les visites sont enregistrées.
+    Enabled,
+    /// Aucun historique n'a été fourni : rien n'est enregistré.
+    #[default]
+    Disabled,
+    /// Le stockage a échoué ; la navigation continue sans enregistrer.
+    Unavailable(HistoryError),
+}
+
 /// État de navigation : onglets et vues dont le rendu est perdu.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Browser {
     tabs: TabStrip,
     renderer_lost: HashSet<TabId>,
     search: Option<SearchEngine>,
     notice: Option<AddressNotice>,
+    history: Option<(Box<dyn History>, Box<dyn Clock>)>,
+    history_status: HistoryStatus,
+}
+
+// Manual: the history content must never reach a debug output.
+impl fmt::Debug for Browser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Browser")
+            .field("tabs", &self.tabs)
+            .field("renderer_lost", &self.renderer_lost)
+            .field("search", &self.search)
+            .field("notice", &self.notice)
+            .field("history_status", &self.history_status)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Browser {
@@ -47,6 +79,28 @@ impl Browser {
     pub fn with_search_engine(mut self, search: Option<SearchEngine>) -> Self {
         self.search = search;
         self
+    }
+
+    /// Active l'enregistrement des visites.
+    #[must_use]
+    pub fn with_history(mut self, history: Box<dyn History>, clock: Box<dyn Clock>) -> Self {
+        self.history = Some((history, clock));
+        self.history_status = HistoryStatus::Enabled;
+        self
+    }
+
+    /// L'ouverture de l'historique a échoué : rien n'est enregistré, le statut le dit.
+    #[must_use]
+    pub fn with_history_unavailable(mut self, error: HistoryError) -> Self {
+        self.history = None;
+        self.history_status = HistoryStatus::Unavailable(error);
+        self
+    }
+
+    /// État courant de l'historique.
+    #[must_use]
+    pub const fn history_status(&self) -> HistoryStatus {
+        self.history_status
     }
 
     /// Valide la barre d'URL : charge l'adresse ou la recherche dans l'onglet actif (ou dans un
@@ -237,10 +291,27 @@ impl Browser {
         }
         match kind {
             PageEventKind::UrlChanged(url) => {
-                self.tabs.set_url(tab, url).ok();
+                self.tabs.set_url(tab, url.clone()).ok();
+                self.record(|history, clock| {
+                    // Too long to store: skip silently, status unchanged.
+                    HistoryUrl::from_web_url(&url)
+                        .ok()
+                        .map(|url| history.record_visit(&url, clock.now()))
+                });
             }
             PageEventKind::TitleChanged(title) => {
-                self.tabs.set_title(tab, title).ok();
+                self.tabs.set_title(tab, title.clone()).ok();
+                let current = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .find(|t| t.id() == tab)
+                    .and_then(|t| t.url())
+                    .cloned();
+                self.record(|history, _| {
+                    let url = HistoryUrl::from_web_url(&current?).ok()?;
+                    Some(history.set_title(&url, &title))
+                });
             }
             PageEventKind::RendererLost => {
                 self.renderer_lost.insert(tab);
@@ -308,6 +379,23 @@ impl Browser {
     #[must_use]
     pub const fn tabs(&self) -> &TabStrip {
         &self.tabs
+    }
+
+    /// Runs a port operation; `None` means nothing was attempted. A failure degrades the
+    /// status but never the navigation.
+    fn record(
+        &mut self,
+        op: impl FnOnce(&mut dyn History, &dyn Clock) -> Option<Result<(), HistoryError>>,
+    ) {
+        let Some((history, clock)) = &mut self.history else {
+            return;
+        };
+        if let Some(result) = op(history.as_mut(), clock.as_ref()) {
+            self.history_status = match result {
+                Ok(()) => HistoryStatus::Enabled,
+                Err(error) => HistoryStatus::Unavailable(error),
+            };
+        }
     }
 
     /// Retire l'onglet de la barre ; si c'était l'actif, affiche son remplaçant.
@@ -917,5 +1005,245 @@ mod tests {
         }
         assert_eq!(fake.calls, vec![]);
         assert_eq!(browser.tab_bar(), before);
+    }
+
+    mod history {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use vigie_domain::{HistoryQuery, VisitTime};
+
+        use super::*;
+        use crate::ports::fake_clock::FakeClock;
+        use crate::ports::fake_history::{FakeHistory, HistoryCall};
+        use crate::ports::{History, HistoryError};
+
+        type Rig = (
+            Browser,
+            FakePageEngine,
+            TabId,
+            Rc<RefCell<FakeHistory>>,
+            Rc<FakeClock>,
+        );
+
+        fn rig() -> Rig {
+            let history = Rc::new(RefCell::new(FakeHistory::new()));
+            let clock = Rc::new(FakeClock::at(1_000));
+            let mut browser = Browser::new()
+                .with_history(Box::new(Rc::clone(&history)), Box::new(Rc::clone(&clock)));
+            let mut fake = FakePageEngine::default();
+            let tab = browser.open_blank(&mut fake).unwrap();
+            (browser, fake, tab, history, clock)
+        }
+
+        fn urls(history: &Rc<RefCell<FakeHistory>>) -> Vec<String> {
+            let all = HistoryQuery::new("").unwrap();
+            let found = history.borrow().search(&all, 10).unwrap();
+            found.iter().map(|e| e.url.as_str().to_owned()).collect()
+        }
+
+        fn no_port_call(history: &Rc<RefCell<FakeHistory>>) -> bool {
+            history.borrow().calls().is_empty()
+        }
+
+        fn send(b: &mut Browser, e: &mut FakePageEngine, tab: TabId, kind: PageEventKind) {
+            b.on_page_event(e, event(tab, kind)).unwrap();
+        }
+
+        #[test]
+        fn visit_and_title_are_recorded() {
+            let (mut b, mut e, t, h, _) = rig();
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("A")));
+            let found = h
+                .borrow()
+                .search(&HistoryQuery::new("").unwrap(), 10)
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].url.as_str(), "https://a.test/");
+            assert_eq!(found[0].title, Some(title("A")));
+            assert_eq!(found[0].last_visit, VisitTime::from_millis(1_000));
+            assert_eq!(b.history_status(), HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn without_history_status_is_disabled_and_tab_updates() {
+            let (mut b, mut e, t) = blank();
+            assert_eq!(b.history_status(), HistoryStatus::Disabled);
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("A")));
+            assert_eq!(b.history_status(), HistoryStatus::Disabled);
+            assert_eq!(b.window_title(), "A");
+        }
+
+        #[test]
+        fn unavailable_at_open_is_reported() {
+            let b = Browser::new().with_history_unavailable(HistoryError::Corrupt);
+            assert_eq!(
+                b.history_status(),
+                HistoryStatus::Unavailable(HistoryError::Corrupt)
+            );
+        }
+
+        #[test]
+        fn credentials_never_reach_the_port() {
+            let (mut b, mut e, t, h, _) = rig();
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://user:secret@a.test/")),
+            );
+            assert_eq!(urls(&h), ["https://a.test/"]);
+            assert!(
+                !format!(
+                    "{:?}",
+                    h.borrow().search(&HistoryQuery::new("").unwrap(), 10)
+                )
+                .contains("secret")
+            );
+        }
+
+        #[test]
+        fn title_before_url_makes_no_call() {
+            let (mut b, mut e, t, h, _) = rig();
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("A")));
+            assert!(no_port_call(&h));
+        }
+
+        #[test]
+        fn unknown_tab_makes_no_call() {
+            let (mut b, mut e, _, h, _) = rig();
+            send(
+                &mut b,
+                &mut e,
+                foreign_tab(),
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            assert!(no_port_call(&h));
+        }
+
+        #[test]
+        fn other_events_make_no_call() {
+            let (mut b, mut e, t, h, _) = rig();
+            for kind in [
+                PageEventKind::LoadStarted,
+                PageEventKind::LoadFinished,
+                PageEventKind::RendererLost,
+                PageEventKind::NewWindowRequested(Some(url("https://a.test/"))),
+            ] {
+                send(&mut b, &mut e, t, kind);
+            }
+            assert!(no_port_call(&h));
+        }
+
+        #[test]
+        fn port_failure_degrades_then_recovers() {
+            let (mut b, mut e, t, h, _) = rig();
+            h.borrow().fail_next(HistoryError::DiskFull);
+            let result = b.on_page_event(
+                &mut e,
+                event(t, PageEventKind::UrlChanged(url("https://a.test/"))),
+            );
+            assert_eq!(result, Ok(()));
+            assert_eq!(
+                b.address_bar().text.map(|text| text.as_str().to_owned()),
+                Some("https://a.test/".to_owned())
+            );
+            assert_eq!(
+                b.history_status(),
+                HistoryStatus::Unavailable(HistoryError::DiskFull)
+            );
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://b.test/")),
+            );
+            assert_eq!(b.history_status(), HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn title_failure_degrades_too() {
+            let (mut b, mut e, t, h, _) = rig();
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            h.borrow().fail_next(HistoryError::Busy);
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("A")));
+            assert_eq!(
+                b.history_status(),
+                HistoryStatus::Unavailable(HistoryError::Busy)
+            );
+            assert_eq!(b.window_title(), "A");
+        }
+
+        #[test]
+        fn too_long_url_records_nothing_and_keeps_status() {
+            let (mut b, mut e, t, h, _) = rig();
+            let long = format!("https://a.test/{}", "x".repeat(AddressInput::MAX_LEN));
+            send(&mut b, &mut e, t, PageEventKind::UrlChanged(url(&long)));
+            assert!(no_port_call(&h));
+            assert_eq!(b.history_status(), HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn revisit_keeps_one_entry_with_latest_time() {
+            let (mut b, mut e, t, h, clock) = rig();
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            clock.advance(500);
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            let found = h
+                .borrow()
+                .search(&HistoryQuery::new("").unwrap(), 10)
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].last_visit, VisitTime::from_millis(1_500));
+            assert_eq!(
+                h.borrow()
+                    .calls()
+                    .iter()
+                    .filter(|c| **c == HistoryCall::RecordVisit)
+                    .count(),
+                2
+            );
+        }
+
+        #[test]
+        fn debug_hides_history_content() {
+            let (mut b, mut e, t, _, _) = rig();
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            let shown = format!("{b:?}");
+            assert!(shown.contains("history_status: Enabled"));
+            assert!(!shown.contains("FakeHistory") && !shown.contains("RefCell"));
+        }
     }
 }
