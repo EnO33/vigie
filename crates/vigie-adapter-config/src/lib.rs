@@ -15,7 +15,7 @@ const MAX_BYTES: u64 = 64 * 1024;
 
 /// Chemin de `config.toml` selon la spécification XDG Base Directory :
 /// `$XDG_CONFIG_HOME` s'il est absolu (un chemin relatif ou vide est ignoré),
-/// sinon `$HOME/.config`, sinon `None`.
+/// sinon `$HOME/.config` si `HOME` est absolu, sinon `None`.
 #[must_use]
 pub fn config_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let base = xdg
@@ -23,8 +23,9 @@ pub fn config_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf>
         .filter(|p| p.is_absolute())
         .map(Path::to_path_buf)
         .or_else(|| {
-            home.filter(|h| !h.is_empty())
-                .map(|h| Path::new(h).join(".config"))
+            home.map(Path::new)
+                .filter(|h| h.is_absolute())
+                .map(|h| h.join(".config"))
         })?;
     Some(base.join("vigie").join("config.toml"))
 }
@@ -61,10 +62,19 @@ impl TomlSettings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(SettingsError::Unreadable),
         };
+        // Un FIFO bloquerait `open` : seuls les fichiers réguliers sont lus.
+        if !meta.is_file() {
+            return Err(SettingsError::Unreadable);
+        }
         if meta.len() > MAX_BYTES {
             return Err(SettingsError::TooLarge);
         }
-        let file = File::open(path).map_err(|_| SettingsError::Unreadable)?;
+        let file = match File::open(path) {
+            Ok(file) => file,
+            // Remplacement atomique par un éditeur entre `metadata` et `open`.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(SettingsError::Unreadable),
+        };
         let mut bytes = Vec::new();
         file.take(MAX_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)
@@ -224,6 +234,34 @@ mod tests {
             TomlSettings::at(&d.0).search_engine(),
             Err(SettingsError::Unreadable)
         );
+    }
+
+    #[test]
+    fn metadata_error_other_than_not_found_is_unreadable() {
+        let d = Dir::new("notdir");
+        let s = d.file(b"");
+        // `config.toml` est un fichier : `config.toml/x` donne ENOTDIR.
+        let under_file = TomlSettings::at(d.0.join("config.toml").join("x"));
+        assert_eq!(under_file.search_engine(), Err(SettingsError::Unreadable));
+        drop(s);
+    }
+
+    #[test]
+    fn fifo_is_unreadable_without_blocking() {
+        let d = Dir::new("fifo");
+        let p = d.0.join("config.toml");
+        let made = std::process::Command::new("mkfifo").arg(&p).status().unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Si le correctif manque, ce thread reste bloqué dans open(2) : on le laisse.
+        std::thread::spawn(move || drop(tx.send(TomlSettings::at(p).search_engine())));
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(got, Err(SettingsError::Unreadable));
+    }
+
+    #[test]
+    fn relative_home_is_ignored() {
+        assert_eq!(config_path(None, Some(os("foo"))), None);
     }
 
     #[test]
