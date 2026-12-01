@@ -495,16 +495,23 @@ fn witness_is_found_on_disk_before_erasing() {
 }
 
 #[test]
-#[ignore = "measurement for the benchmark story: cargo test -- --ignored --nocapture"]
+#[ignore = "measurement for the benchmark story: cargo test --release -- --ignored --nocapture"]
 fn search_timing_on_10000_entries() {
     let tmp = Tmp::new();
     let mut h = SqliteHistory::open(&tmp.db()).unwrap();
     filler(&mut h, 10_000);
-    let start = std::time::Instant::now();
-    let found = h.search(&query("filler 99"), 200).unwrap();
+    let mut millis: Vec<u128> = (0..10)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            h.search(&query("filler 99"), 200).unwrap();
+            start.elapsed().as_micros()
+        })
+        .collect();
+    millis.sort_unstable();
     println!(
-        "search over 10000 entries: {:?} ({} rows)",
-        start.elapsed(),
-        found.len()
+        "search over 10000 entries, 10 runs: median_us={} min_us={} max_us={}",
+        millis[4].midpoint(millis[5]),
+        millis[0],
+        millis[9]
     );
 }

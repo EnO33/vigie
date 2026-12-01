@@ -35,6 +35,21 @@ touch "$state"
 drive_verdict "$state" "$bad" >/dev/null && fail "pilote ok mais appels : non tenu"
 rm -f "$state"
 
+# history_net_verdict : aucun appel ni destination en plus.
+base=$'network_calls=4\nnetwork_dest=127.0.0.1:8080'
+[ "$(history_net_verdict "$base" "$base")" = "appels_navigation=4 appels_historique=4 destinations_en_plus=0 seuil=tenu" ] || fail "net : égalité"
+history_net_verdict "$base" $'network_calls=3\nnetwork_dest=127.0.0.1:8080' >/dev/null || fail "net : moins d'appels"
+history_net_verdict "$base" $'network_calls=5\nnetwork_dest=127.0.0.1:8080' >/dev/null && fail "net : appel en plus"
+extra=$(history_net_verdict "$base" $'network_calls=4\nnetwork_dest=127.0.0.1:8080\nnetwork_dest=1.2.3.4:443')
+[ "$extra" = "appels_navigation=4 appels_historique=4 destinations_en_plus=1 seuil=non tenu" ] || fail "net : destination en plus ($extra)"
+[ "$(history_net_verdict rien "$base")" = "appels_navigation=? appels_historique=? seuil=illisible" ] || fail "net : illisible"
+history_net_verdict rien "$base" >/dev/null && fail "net : code 1 si illisible"
+
+# mode_verdict
+[ "$(mode_verdict 600 600)" = "mode=600 attendu=600 tenu" ] || fail "mode ok"
+[ "$(mode_verdict 644 600)" = "mode=644 attendu=600 non tenu" ] || fail "mode ko"
+mode_verdict 644 600 >/dev/null && fail "mode : code 1"
+
 sleep 30 & child=$!
 bash -c 'sleep 30 & wait' & parent=$!
 trap 'kill $child $parent 2>/dev/null' EXIT

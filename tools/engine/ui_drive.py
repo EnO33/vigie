@@ -5,6 +5,9 @@
   ui_drive.py switch N SWITCHES        N onglets (1 page de couleur + vides), SWITCHES bascules 1<->N ;
                                        affiche « page|vide durée_ms » par bascule (clic -> pixel attendu)
   ui_drive.py typing SECONDES          clique dans le champ d'adresse puis tape des textes variés pendant SECONDES, sans Entrée
+  ui_drive.py history                  panneau Historique : ouvre, cherche « filler 999 » (11 lignes), supprime la première,
+                                       « Tout effacer » (deux clics : confirmation), ferme. Positions mesurées sur capture.
+  ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
 
 Mesure : t0 juste après XFlush du clic, t1 quand le pixel au centre de la zone des pages prend la
@@ -204,6 +207,24 @@ def main():
                 clear_field()
                 type_text(text)
                 mark_driven()
+    elif cmd == "history":
+        wait_row(height, None)  # interface dessinée
+        click(44, 140)  # « Historique » : sous « Nouvel onglet » (un onglet)
+        time.sleep(1)
+        type_text("filler 999")
+        time.sleep(1)
+        click(250, 134)  # « Supprimer » de la première ligne
+        time.sleep(1)
+        click(150, 549)  # « Tout effacer » (10 lignes restantes) : demande la confirmation
+        time.sleep(0.3)
+        click(150, 549)  # « Confirmer l'effacement »
+        time.sleep(1)
+        click(244, 76)  # « Fermer »
+        time.sleep(1)
+        mark_driven()
+    elif cmd == "idle":
+        wait_row(height, None)
+        mark_driven()
     elif cmd == "search":
         wait_row(height, None)  # interface dessinée
         click(*ADDRESS_FIELD)

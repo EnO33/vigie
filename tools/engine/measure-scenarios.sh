@@ -9,6 +9,13 @@
 #   measure-scenarios.sh disk               fichiers écrits, cookie/localStorage en clair ?
 #   measure-scenarios.sh switch            20 bascules entre l'onglet 1 (page rouge) et l'onglet 10 (vide), clics XTest
 #   measure-scenarios.sh memory --tabs N    RSS du shell et de ses descendants avec N onglets, après stabilisation
+#   measure-scenarios.sh startup-history  démarrage avec une base de 10 000 entrées, médiane sur 10
+#   measure-scenarios.sh history-net       60 s de navigation seule puis navigation + parcours du panneau : AF_INET/AF_INET6
+#   measure-scenarios.sh history-clear     URL témoin visitée, « Tout effacer » par le panneau, fermeture : occurrences restantes
+#   measure-scenarios.sh history-perms     modes du fichier et du répertoire créés par le shell
+#   measure-scenarios.sh history-robust    base absente, corrompue, verrouillée (verrou externe, deux instances), en lecture seule
+#   measure-scenarios.sh history-search    recherche dans 10 000 entrées, médiane sur 10 (release)
+#   measure-scenarios.sh history-record    100 enregistrements de visite, p95 (release)
 #   measure-scenarios.sh iframes            iframes file: et data: dans une page locale
 # Prérequis : cargo build --release -p vigie-shell ; xvfb-run, strace, python3. Lancé depuis la racine du dépôt.
 set -euo pipefail
@@ -19,7 +26,7 @@ BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
 if [ "${1:-}" != --inner ]; then
-  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash|disk|iframes|switch|memory --tabs N" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
   exec xvfb-run -a "$ROOT/tools/engine/measure-scenarios.sh" --inner "$@"
 fi
 shift
@@ -62,7 +69,92 @@ start_ui() {
   wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; cat "$TMP/err" >&2; exit 1; }
   sleep 1
 }
+EX="$ROOT/target/release/examples/measure_history"
+# gen_db <XDG_DATA_HOME> [n] : base de n entrées (10 000 par défaut) dans <XDG_DATA_HOME>/vigie/history.sqlite.
+gen_db() { "$EX" gen "$1/vigie/history.sqlite" "${2:-10000}"; }
+# history_page : page témoin à l'adresse HIST_URL (serveur local).
+history_page() { printf '<title>Vigie historique</title><p>ok</p>' >"$TMP/site/index.html"; serve; HIST_URL="http://127.0.0.1:$PORT/"; }
+# data_hits <répertoire> <texte> : occurrences du texte dans tous les fichiers du répertoire (base, journal, WAL).
+data_hits() { { grep -rach -- "$2" "$1" || true; } | awk '{ s += $1 } END { print s + 0 }'; }
+# run_case <nom> <XDG_DATA_HOME> : lance le shell sur la page témoin, vérifie le démarrage et la navigation, l'arrête (TERM).
+run_case() {
+  local pid code=0
+  XDG_DATA_HOME="$2" "$BIN" --ready-marker "$HIST_URL" >"$TMP/out" 2>"$TMP/err" &
+  pid=$!
+  if wait_ready "$TMP/out" && has_title "Vigie historique"; then started=oui; else started=non; fi
+  sleep 2; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || code=$?
+  echo "cas=$1 demarre_et_navigue=$started panics=$(grep -c panicked "$TMP/err" || true) sortie=$code journal_lignes=$(wc -l <"$TMP/err")"
+  sed 's/^/  journal: /' "$TMP/err"
+  : >"$TMP/out"
+}
+
 case "$1" in
+  startup-history)
+    mkdir "$TMP/data"; gen_db "$TMP/data"
+    printf '<title>Vigie mesure</title><p>ok</p>' >"$TMP/site/index.html"; serve
+    echo "env_base=10000 entrées, XDG_DATA_HOME=\$tmp/data"
+    XDG_DATA_HOME="$TMP/data" "$M" startup --runs 10 -- "$BIN" --ready-marker "http://127.0.0.1:$PORT/" ;;
+  history-net)
+    history_page
+    for mode in idle history; do
+      mkdir "$TMP/data-$mode"; gen_db "$TMP/data-$mode"
+      echo "env_command[$mode]=XDG_DATA_HOME=\$tmp VIGIE_DRIVE_URL=$HIST_URL $M network --duration 60 -- tools/engine/shell_drive.sh $mode"
+      out=$(VIGIE_DRIVE_OK="$TMP/driven-$mode" XDG_DATA_HOME="$TMP/data-$mode" VIGIE_DRIVE_URL="$HIST_URL" "$M" network --duration 60 -- tools/engine/shell_drive.sh "$mode")
+      [ -e "$TMP/driven-$mode" ] || { echo "pilote en échec ($mode)" >&2; exit 1; }
+      echo "--- $mode"; echo "$out"
+      eval "out_$mode=\$out"
+    done
+    history_net_verdict "$out_idle" "$out_history" ;;
+  history-clear)
+    witness="witness-$RANDOM$RANDOM"
+    mkdir "$TMP/data"; gen_db "$TMP/data"
+    printf '<title>Vigie historique</title><p>ok</p>' >"$TMP/site/$witness.html"; serve
+    XDG_DATA_HOME="$TMP/data" "$BIN" --ready-marker "http://127.0.0.1:$PORT/$witness.html" >"$TMP/out" 2>"$TMP/err" &
+    shell=$!
+    wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
+    sleep 2
+    echo "temoin=$witness avant_effacement=$(data_hits "$TMP/data" "$witness") entrees_filler_avant=$(data_hits "$TMP/data" filler)"
+    python3 -I tools/engine/ui_drive.py history || { echo "pilote en échec" >&2; exit 1; }
+    kill "$shell"; wait "$shell" 2>/dev/null || true
+    echo "commande=grep -rac $witness \$XDG_DATA_HOME (somme), après « Tout effacer » et fermeture"
+    echo "occurrences_apres=$(data_hits "$TMP/data" "$witness") filler_apres=$(data_hits "$TMP/data" filler)" ;;
+  history-perms)
+    history_page; mkdir "$TMP/data"
+    XDG_DATA_HOME="$TMP/data" "$BIN" --ready-marker "$HIST_URL" >"$TMP/out" 2>/dev/null &
+    shell=$!
+    wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
+    sleep 2
+    ok=0
+    echo "commande=stat -c %a \$XDG_DATA_HOME/vigie \$XDG_DATA_HOME/vigie/history.sqlite"
+    v=$(mode_verdict "$(stat -c %a "$TMP/data/vigie")" 700) || ok=1; echo "repertoire $v"
+    v=$(mode_verdict "$(stat -c %a "$TMP/data/vigie/history.sqlite")" 600) || ok=1; echo "fichier $v"
+    find "$TMP/data" -type f | sed "s|^$TMP/data|\$XDG_DATA_HOME|; s/^/fichier_present=/"
+    for f in "$TMP/data/vigie"/*; do echo "mode_$(basename "$f")=$(stat -c %a "$f")"; done
+    kill "$shell" 2>/dev/null || true; exit "$ok" ;;
+  history-robust)
+    history_page
+    echo "disque_plein=non mesure (non reproductible sans privilèges : tmpfs/loop)"
+    mkdir "$TMP/absent"; run_case absente "$TMP/absent"
+    mkdir -p "$TMP/corrupt/vigie"; head -c 4096 /dev/urandom >"$TMP/corrupt/vigie/history.sqlite"; run_case corrompue "$TMP/corrupt"
+    mkdir "$TMP/locked"; gen_db "$TMP/locked" 10
+    python3 -I -c 'import sqlite3, sys, time; c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute("BEGIN EXCLUSIVE"); time.sleep(20)' "$TMP/locked/vigie/history.sqlite" &
+    locker=$!; sleep 1
+    run_case verrouillee_externe "$TMP/locked"
+    kill "$locker" 2>/dev/null || true
+    mkdir "$TMP/two"; gen_db "$TMP/two" 10
+    XDG_DATA_HOME="$TMP/two" "$BIN" --ready-marker "$HIST_URL" >"$TMP/out-a" 2>"$TMP/err-a" &
+    first=$!; wait_ready "$TMP/out-a" || { echo "première instance en échec" >&2; exit 1; }
+    run_case deuxieme_instance "$TMP/two"
+    echo "premiere_instance_vivante=$([ -d "/proc/$first" ] && echo oui || echo non) panics_premiere=$(grep -c panicked "$TMP/err-a" || true)"
+    kill "$first" 2>/dev/null || true
+    mkdir "$TMP/ro"; gen_db "$TMP/ro" 10; chmod 0400 "$TMP/ro/vigie/history.sqlite"; chmod 0500 "$TMP/ro/vigie"
+    run_case lecture_seule "$TMP/ro"; chmod 0700 "$TMP/ro/vigie" ;;
+  history-search)
+    cargo test --release --locked -p vigie-adapter-sqlite --test history -- --ignored --nocapture search_timing 2>&1 | grep -E 'search over|test result' ;;
+  history-record)
+    mkdir "$TMP/data"; gen_db "$TMP/data"
+    echo "commande=$EX record \$XDG_DATA_HOME/vigie/history.sqlite 100 (base de 10 000 entrées)"
+    "$EX" record "$TMP/data/vigie/history.sqlite" 100 ;;
   startup)
     printf '<title>Vigie mesure</title><p>ok</p>' >"$TMP/site/index.html"; serve
     "$M" startup --runs 10 -- "$BIN" --ready-marker "http://127.0.0.1:$PORT/" ;;
