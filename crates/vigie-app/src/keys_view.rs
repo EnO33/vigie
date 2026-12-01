@@ -56,30 +56,36 @@ const ORDER: [ProviderKind; 4] = [
 #[must_use]
 pub fn key_statuses<S: SecretStore>(store: &S) -> KeysView {
     let mut keychain = KeychainState::Available;
-    let rows = ORDER
-        .into_iter()
-        .map(|provider| {
-            let state = if !provider.requires_api_key() {
-                KeyState::NoKeyNeeded
-            } else if keychain != KeychainState::Available {
-                KeyState::NotConfigured
-            } else {
-                match store.load(provider) {
-                    Ok(Some(_)) | Err(SecretStoreError::Malformed) => KeyState::Configured,
-                    Ok(None) => KeyState::NotConfigured,
-                    Err(SecretStoreError::AccessDenied) => {
-                        keychain = KeychainState::AccessDenied;
-                        KeyState::NotConfigured
-                    }
-                    Err(SecretStoreError::Unavailable | SecretStoreError::Failed) => {
-                        keychain = KeychainState::Unavailable;
-                        KeyState::NotConfigured
-                    }
+    let mut rows = Vec::with_capacity(ORDER.len());
+    for provider in ORDER {
+        let state = if !provider.requires_api_key() {
+            KeyState::NoKeyNeeded
+        } else if keychain != KeychainState::Available {
+            KeyState::NotConfigured
+        } else {
+            match store.load(provider) {
+                Ok(Some(_)) | Err(SecretStoreError::Malformed) => KeyState::Configured,
+                Ok(None) => KeyState::NotConfigured,
+                Err(SecretStoreError::AccessDenied) => {
+                    keychain = KeychainState::AccessDenied;
+                    KeyState::NotConfigured
                 }
-            };
-            KeyRow { provider, state }
-        })
-        .collect();
+                Err(SecretStoreError::Unavailable | SecretStoreError::Failed) => {
+                    keychain = KeychainState::Unavailable;
+                    KeyState::NotConfigured
+                }
+            }
+        };
+        rows.push(KeyRow { provider, state });
+    }
+    // A failing vault cannot vouch for keys read before the failure.
+    if keychain != KeychainState::Available {
+        for row in &mut rows {
+            if row.state == KeyState::Configured {
+                row.state = KeyState::NotConfigured;
+            }
+        }
+    }
     KeysView { keychain, rows }
 }
 
@@ -129,6 +135,33 @@ mod tests {
             let view = key_statuses(&store);
             assert_eq!(view.keychain, keychain);
             assert_eq!(store.loads(), 1);
+            assert_eq!(
+                states(&view),
+                [
+                    KeyState::NotConfigured,
+                    KeyState::NotConfigured,
+                    KeyState::NotConfigured,
+                    KeyState::NoKeyNeeded
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn late_vault_failure_downgrades_earlier_rows() {
+        for (err, keychain) in [
+            (SecretStoreError::Unavailable, KeychainState::Unavailable),
+            (SecretStoreError::Failed, KeychainState::Unavailable),
+            (SecretStoreError::AccessDenied, KeychainState::AccessDenied),
+        ] {
+            let mut store = FakeSecretStore::default();
+            store
+                .store(ProviderKind::Anthropic, ApiKey::parse("sk").unwrap())
+                .unwrap();
+            store.fail_on_load(2, err);
+            let view = key_statuses(&store);
+            assert_eq!(view.keychain, keychain);
+            assert_eq!(store.loads(), 2);
             assert_eq!(
                 states(&view),
                 [

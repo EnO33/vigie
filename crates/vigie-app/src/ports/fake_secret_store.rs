@@ -11,12 +11,18 @@ pub(crate) struct FakeSecretStore {
     keys: HashMap<ProviderKind, ApiKey>,
     failure: Cell<Option<SecretStoreError>>,
     loads: Cell<usize>,
+    fail_on_load: Cell<Option<(usize, SecretStoreError)>>,
 }
 
 impl FakeSecretStore {
     /// The next call, whichever it is, fails with `error` and changes nothing.
     pub(crate) fn fail_next(&self, error: SecretStoreError) {
         self.failure.set(Some(error));
+    }
+
+    /// The `n`th `load` call (1-based) fails with `error`.
+    pub(crate) fn fail_on_load(&self, n: usize, error: SecretStoreError) {
+        self.fail_on_load.set(Some((n, error)));
     }
 
     /// How many times `load` was called.
@@ -37,7 +43,13 @@ impl SecretStore for FakeSecretStore {
     }
 
     fn load(&self, provider: ProviderKind) -> Result<Option<ApiKey>, SecretStoreError> {
-        self.loads.set(self.loads.get().saturating_add(1));
+        let count = self.loads.get().saturating_add(1);
+        self.loads.set(count);
+        if let Some((n, error)) = self.fail_on_load.get()
+            && n == count
+        {
+            self.failure.set(Some(error));
+        }
         self.enter()?;
         Ok(self.keys.get(&provider).cloned())
     }
