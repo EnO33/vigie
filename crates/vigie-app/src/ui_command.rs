@@ -1,5 +1,6 @@
 //! Protocole fermé des demandes de l'interface au navigateur.
 
+use crate::ai::ProviderKind;
 use vigie_domain::{AddressInput, HistoryEntryId, HistoryQuery, TabId};
 
 /// Ce que la barre d'onglets peut demander ; liste fermée, sans sérialisation.
@@ -25,4 +26,41 @@ pub enum UiCommand {
     HistoryRemove(HistoryEntryId),
     /// Delete the whole history; the interface has already confirmed.
     HistoryClear,
+    /// An "AI keys" command; the shell runs it on the keychain worker, not on the browser.
+    Keys(KeyCommand),
+}
+
+/// Raw API key text typed in the view. Never shown: `Debug` is masked.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApiKeyInput(String);
+
+impl ApiKeyInput {
+    /// Wraps the raw text (the decoder bounds its length beforehand).
+    #[must_use]
+    pub fn new(raw: String) -> Self {
+        Self(raw)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ApiKeyInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApiKeyInput(***)")
+    }
+}
+
+/// What the "AI keys" view can ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyCommand {
+    /// Show the view with the current statuses.
+    Open,
+    /// Hide the view.
+    Close,
+    /// Store the provider's key.
+    Set(ProviderKind, ApiKeyInput),
+    /// Delete the provider's key.
+    Remove(ProviderKind),
 }
