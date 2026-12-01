@@ -16,6 +16,16 @@ stable 1000 991 || fail "-0,9 % est stable"
 stable 1000 1010 && fail "1 % n'est pas stable"
 stable 0 0 && fail "RSS nulle n'est pas stable"
 
+# network_verdict sur des sorties réelles de measure.sh network (fixtures).
+ok=$'network_calls=0\nenv_uname=Linux 6.6 x86_64\nenv_nproc=16'
+bad=$'network_calls=3\nnetwork_dest=93.184.216.34:443\nenv_nproc=16'
+[ "$(network_verdict "$ok")" = "network_calls=0 seuil_0_requete=tenu" ] || fail "verdict tenu"
+network_verdict "$ok" >/dev/null || fail "code 0 si tenu"
+[ "$(network_verdict "$bad")" = "network_calls=3 seuil_0_requete=non tenu" ] || fail "verdict non tenu"
+network_verdict "$bad" >/dev/null && fail "code 1 si non tenu"
+[ "$(network_verdict "rien")" = "network_calls=? seuil_0_requete=illisible" ] || fail "verdict illisible"
+network_verdict "rien" >/dev/null && fail "code 1 si illisible"
+
 sleep 30 & child=$!
 bash -c 'sleep 30 & wait' & parent=$!
 trap 'kill $child $parent 2>/dev/null' EXIT

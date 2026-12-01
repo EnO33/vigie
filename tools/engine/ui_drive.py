@@ -4,6 +4,8 @@
   ui_drive.py open N                   ouvre N-1 onglets vides par clic sur « Nouvel onglet »
   ui_drive.py switch N SWITCHES        N onglets (1 page de couleur + vides), SWITCHES bascules 1<->N ;
                                        affiche « page|vide durée_ms » par bascule (clic -> pixel attendu)
+  ui_drive.py typing SECONDES          clique dans le champ d'adresse puis tape des textes variés pendant SECONDES, sans Entrée
+  ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
 
 Mesure : t0 juste après XFlush du clic, t1 quand le pixel au centre de la zone des pages prend la
 couleur attendue, lu sur le serveur X. Borne haute de la latence perçue (inclut IPC et cœur).
@@ -39,6 +41,8 @@ x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 x11.XFree.argtypes = [ctypes.c_void_p]
 xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
 xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+x11.XChangeKeyboardMapping.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_ulong), ctypes.c_int]
 
 display = x11.XOpenDisplay(None)
 if not display:
@@ -62,6 +66,28 @@ def click(x, y):
     xtst.XTestFakeButtonEvent(display, 1, 1, 0)
     xtst.XTestFakeButtonEvent(display, 1, 0, 0)
     x11.XFlush(display)
+
+
+ADDRESS_FIELD = (150, 24)  # champ d'adresse : en haut de la colonne d'interface (comme shell_scenario.sh)
+SPARE_KEYCODE = 255  # touche libre du serveur X (keycodes 8 à 255)
+TEXTS = ["example.com", "https://example.com/a?b=c", "127.0.0.1:8080/x", "recette pâtes", "vigie navigateur", "a.b.c.d"]
+
+
+def key(keysym):
+    """Appuie sur keysym via SPARE_KEYCODE, remappée à chaque fois : aucune touche Maj ni disposition à gérer."""
+    syms = (ctypes.c_ulong * 1)(keysym)
+    x11.XChangeKeyboardMapping(display, SPARE_KEYCODE, 1, syms, 1)
+    x11.XSync(display, 0)
+    time.sleep(0.01)  # laisse GTK traiter le MappingNotify avant la touche
+    xtst.XTestFakeKeyEvent(display, SPARE_KEYCODE, 1, 0)
+    xtst.XTestFakeKeyEvent(display, SPARE_KEYCODE, 0, 0)
+    x11.XFlush(display)
+
+
+def type_text(text):
+    for char in text:
+        key(ord(char))  # latin-1 : keysym = code du caractère
+        time.sleep(0.03)
 
 
 def active_row(height):
@@ -140,6 +166,19 @@ def main():
             # page : le pixel coloré n'apparaît qu'après show(). vide : le noir apparaît dès hide(), borne basse.
             print(f"{'page' if target == 0 else 'vide'} {(time.monotonic() - t0) * 1000:.2f}")
             time.sleep(0.3)
+    elif cmd == "typing":
+        click(*ADDRESS_FIELD)
+        time.sleep(0.5)
+        end = time.monotonic() + float(sys.argv[2])
+        while time.monotonic() < end:
+            for text in TEXTS:
+                type_text(text)
+                type_text(" ")
+    elif cmd == "search":
+        click(*ADDRESS_FIELD)
+        time.sleep(0.5)
+        type_text(sys.argv[2])
+        key(0xFF0D)  # Return
     else:
         sys.exit(f"commande inconnue : {cmd}")
 

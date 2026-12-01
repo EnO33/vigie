@@ -42,3 +42,12 @@ rss_settled() {
   done
   echo "rss_kb=$cur stabilisee=non"
 }
+
+# network_verdict <sortie de measure.sh network> : « network_calls=N seuil_0_requete=tenu|non tenu|illisible ».
+network_verdict() {
+  local n
+  n=$(sed -n 's/^network_calls=\([0-9][0-9]*\)$/\1/p' <<<"$1" | head -n1)
+  if [ -z "$n" ]; then echo "network_calls=? seuil_0_requete=illisible"; return 1; fi
+  echo "network_calls=$n seuil_0_requete=$([ "$n" -eq 0 ] && echo tenu || echo 'non tenu')"
+  [ "$n" -eq 0 ]
+}
