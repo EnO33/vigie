@@ -57,16 +57,16 @@ impl InitialLoadOnly {
     }
 }
 
-/// Dernier rendu demandé avant la fin du chargement : wry jette les callbacks des scripts mis
-/// en file et les rejoue dès `Committed`, avant que le script de la page ait défini
-/// `window.vigie`. On garde donc le dernier script et on l'envoie à `Finished`.
-/// Which script a pending slot holds: the last one of each kind is kept, in this order.
+/// Which script a pending slot holds. Slots are flushed in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Slot {
     Render,
     History,
 }
 
+/// Scripts requested before the page finished loading: wry drops the callbacks of queued
+/// scripts and replays them on `Committed`, before the page script has defined `window.vigie`.
+/// So the last script of each kind is kept and sent at `Finished`.
 #[derive(Debug, Default)]
 struct Loading {
     loaded: Cell<bool>,
@@ -84,11 +84,13 @@ impl Loading {
         }
     }
 
-    /// Marque la page chargée ; renvoie les scripts gardés (chacun finit par `;`), s'il y en a.
-    fn finish(&self) -> Option<String> {
+    /// Marks the page loaded and returns the kept scripts in slot order. Each one is sent on
+    /// its own, so a throwing script cannot hide the next.
+    fn finish(&self) -> Vec<String> {
         self.loaded.set(true);
-        let pending = std::mem::take(&mut *self.pending.borrow_mut());
-        (!pending.is_empty()).then(|| pending.into_values().collect())
+        std::mem::take(&mut *self.pending.borrow_mut())
+            .into_values()
+            .collect()
     }
 }
 
@@ -128,13 +130,12 @@ impl<W: HasWindowHandle> WryChrome<W> {
                 if !matches!(event, PageLoadEvent::Finished) {
                     return;
                 }
-                if let Some(script) = on_load.finish() {
-                    // Échec ignoré : le prochain `render` renvoie l'erreur.
-                    on_load_view
-                        .upgrade()
-                        .and_then(|v| v.get().map(|w| w.evaluate_script(&script)))
-                        .transpose()
-                        .ok();
+                let Some(webview) = on_load_view.upgrade() else {
+                    return;
+                };
+                for script in on_load.finish() {
+                    // Failure ignored: the next `render` returns the error.
+                    webview.get().map(|w| w.evaluate_script(&script));
                 }
             })
             .with_ipc_handler(move |request| sink(decode(request.body())))
@@ -164,20 +165,14 @@ impl<W: HasWindowHandle> WryChrome<W> {
         })
     }
 
-    /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement, le dernier
-    /// rendu est gardé et envoyé à ce moment.
+    /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement,
+    /// le dernier rendu est gardé et envoyé à ce moment.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Encode`] ou [`ChromeError::Script`].
     pub fn render(&self, rows: &[TabRow], bar: &AddressBar) -> Result<(), ChromeError> {
-        match self.loading.submit(Slot::Render, encode_render(rows, bar)?) {
-            Some(script) => self
-                .view()?
-                .evaluate_script(&script)
-                .map_err(|e| script_error(&e)),
-            None => Ok(()),
-        }
+        self.send(Slot::Render, encode_render(rows, bar)?)
     }
 
     /// Shows the history panel, or closes it with `None`. Before the page has loaded, the last
@@ -187,7 +182,11 @@ impl<W: HasWindowHandle> WryChrome<W> {
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
     pub fn render_history(&self, view: Option<&HistoryView>) -> Result<(), ChromeError> {
-        match self.loading.submit(Slot::History, encode_history(view)?) {
+        self.send(Slot::History, encode_history(view)?)
+    }
+
+    fn send(&self, slot: Slot, script: String) -> Result<(), ChromeError> {
+        match self.loading.submit(slot, script) {
             Some(script) => self
                 .view()?
                 .evaluate_script(&script)
@@ -311,8 +310,8 @@ mod tests {
         let l = Loading::default();
         assert_eq!(l.submit(Slot::Render, "a;".into()), None);
         assert_eq!(l.submit(Slot::Render, "b;".into()), None);
-        assert_eq!(l.finish(), Some("b;".to_owned()));
-        assert_eq!(l.finish(), None);
+        assert_eq!(l.finish(), ["b;"]);
+        assert_eq!(l.finish(), Vec::<String>::new());
         assert_eq!(l.submit(Slot::Render, "c;".into()), Some("c;".to_owned()));
     }
 
@@ -322,7 +321,7 @@ mod tests {
         assert_eq!(l.submit(Slot::History, "h1;".into()), None);
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
         assert_eq!(l.submit(Slot::History, "h2;".into()), None);
-        assert_eq!(l.finish(), Some("r;h2;".to_owned()));
+        assert_eq!(l.finish(), ["r;", "h2;"]);
     }
 
     #[test]

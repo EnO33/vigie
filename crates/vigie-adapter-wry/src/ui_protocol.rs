@@ -35,8 +35,8 @@ pub enum UiMessageError {
     /// Saisie de la barre d'URL plus longue que [`AddressInput::MAX_LEN`].
     #[error("saisie trop longue")]
     InputTooLong,
-    /// Requête d'historique plus longue que [`HistoryQuery::MAX_LEN`].
-    #[error("requête trop longue")]
+    /// History query longer than [`HistoryQuery::MAX_LEN`].
+    #[error("query too long")]
     QueryTooLong,
     /// Échec de sérialisation du rendu.
     #[error("échec d'encodage du rendu")]
@@ -118,7 +118,7 @@ struct WireRow<'a> {
 ///
 /// [`UiMessageError::TooLong`] avant toute analyse si `raw` dépasse [`MAX_MESSAGE_LEN`] ;
 /// [`UiMessageError::InputTooLong`] pour une saisie `go` au-delà de [`AddressInput::MAX_LEN`] ;
-/// [`UiMessageError::QueryTooLong`] pour une requête `history_search` au-delà de [`HistoryQuery::MAX_LEN`] ;
+/// [`UiMessageError::QueryTooLong`] for a `history_search` query beyond [`HistoryQuery::MAX_LEN`];
 /// [`UiMessageError::Unknown`] pour une commande inconnue ;
 /// [`UiMessageError::Malformed`] pour tout le reste.
 pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
@@ -658,11 +658,11 @@ mod tests {
     #[test]
     fn query_length_limit() {
         assert!(matches!(
-            decode(&q(&"a".repeat(512))),
+            decode(&q(&"a".repeat(HistoryQuery::MAX_LEN))),
             Ok(UiCommand::HistorySearch(_))
         ));
         assert_eq!(
-            decode(&q(&"a".repeat(513))),
+            decode(&q(&"a".repeat(HistoryQuery::MAX_LEN + 1))),
             Err(UiMessageError::QueryTooLong)
         );
     }
@@ -828,15 +828,34 @@ mod tests {
         let entries: Vec<_> = (0..200).map(|n| entry(n, &url, Some(&title))).collect();
         let out = encode_history(Some(&view(HistoryStatus::Enabled, &entries))).unwrap();
         // Recorded size: 200 rows of ~1 KiB address and a title of the maximum length.
-        assert!(out.len() > 200 * 1_000, "{}", out.len());
+        assert_eq!(out.len(), 413_967);
         assert!(out.len() < 1 << 20, "{}", out.len());
     }
+
+    use proptest::prelude::Strategy as _;
 
     proptest::proptest! {
         #[test]
         fn decode_never_panics(raw in proptest::collection::vec(proptest::prelude::any::<char>(), 0..2048)) {
             let raw: String = raw.into_iter().collect();
             drop(decode(&raw));
+        }
+
+        /// Known `cmd` tags with arbitrary values reach the per-command branches.
+        #[test]
+        fn decode_never_panics_on_json_shaped_input(
+            cmd in proptest::prop_oneof![
+                "go", "history_search", "history_open", "history_remove", "history_clear",
+                "history_close", "new_tab", "close_tab", ".{0,16}",
+            ],
+            value in proptest::prop_oneof![
+                proptest::prelude::any::<i64>().prop_map(|n| n.to_string()),
+                proptest::prelude::any::<String>().prop_map(|s| format!("{s:?}")),
+                proptest::strategy::Just("null".to_owned()),
+            ],
+            key in "(id|query|input|x)",
+        ) {
+            drop(decode(&format!(r#"{{"cmd":{cmd:?},"{key}":{value}}}"#)));
         }
     }
 }
