@@ -1,4 +1,4 @@
-//! Sonde jetable de la story #119 (recherche) : jamais fusionnée dans `src/`.
+//! Throwaway probe for story #119 (research): never merged into `src/`.
 #![allow(clippy::all, clippy::pedantic, clippy::restriction, clippy::nursery)]
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ fn js(wv: &WebView, code: &str) -> Option<String> {
 
 type Log = Arc<Mutex<Vec<String>>>;
 
-/// Serveur HTTP local : `/` et `/b` renvoient une page ; compte les requêtes. Retourne le port.
+/// Local HTTP server: `/` and `/b` return a page; counts the requests. Returns the port.
 fn serve() -> u16 {
     use std::io::{Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -45,7 +45,7 @@ fn serve() -> u16 {
             std::thread::spawn(move || {
                 let mut b = [0u8; 2048];
                 let n = st.read(&mut b).unwrap_or(0);
-                // chemins /slow* : réponse après 2,5 s (le reste est instantané)
+                // /slow* paths: response after 2.5 s (everything else is instant)
                 if String::from_utf8_lossy(&b[..n]).starts_with("GET /slow") { std::thread::sleep(Duration::from_millis(2500)); }
                 let body = "<!doctype html><title>p</title><p>page</p>";
                 drop(st.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()));
@@ -65,7 +65,7 @@ fn watch(wv: &WebView, log: &Log, t0: Instant) {
     });
 }
 
-/// W1 : la notification `uri` et ses voisines.
+/// W1: the `uri` notification and its neighbours.
 fn w1(win: &Window) {
     let port = serve();
     let log: Log = Arc::default();
@@ -91,7 +91,7 @@ fn w1(win: &Window) {
     for l in log.lock().unwrap().iter() { println!("{l}"); }
 }
 
-/// W1 bis : chargement lent lancé par la page (`location.href`) ou par l'hôte (`load_url`), puis échec de connexion.
+/// W1 bis: slow load started by the page (`location.href`) or by the host (`load_url`), then a connection failure.
 fn w1slow(win: &Window) {
     let port = serve();
     let log: Log = Arc::default();
@@ -122,10 +122,10 @@ fn spawn_driver(args: &[&str]) {
 
 fn state(name: &str, wv: &WebView) {
     let r = js(wv, "JSON.stringify([document.activeElement.id, document.hasFocus(), document.getElementById('i').value])");
-    println!("  {name:<5} [activeElement.id, hasFocus, value] = {}", r.unwrap_or_else(|| "non répondu".into()));
+    println!("  {name:<5} [activeElement.id, hasFocus, value] = {}", r.unwrap_or_else(|| "no answer".into()));
 }
 
-/// W2 : focus clavier entre la vue d'interface (0..300) et la vue de page (300..1000).
+/// W2: keyboard focus between the interface view (0..300) and the page view (300..1000).
 fn w2(win: &Window, host_focus: bool) {
     let ui = WebViewBuilder::new().with_incognito(true).with_html(FIELD.to_owned()).with_bounds(rect(0, 0, 300, 600)).build_as_child(win).unwrap();
     let page = WebViewBuilder::new().with_incognito(true).with_html(FIELD.to_owned()).with_bounds(rect(300, 0, 700, 600)).build_as_child(win).unwrap();
@@ -150,7 +150,7 @@ fn w2(win: &Window, host_focus: bool) {
     }
 }
 
-/// W3 : frappe de 60 s dans l'`<input>` de la vue d'interface, sans Entrée. Pour `measure.sh network`.
+/// W3: 60 s of typing in the interface view's `<input>`, without Enter. For `measure.sh network`.
 fn w3(win: &Window, dns_off: bool) {
     let ui = WebViewBuilder::new().with_incognito(true).with_html(FIELD.to_owned()).with_bounds(rect(0, 0, 300, 600)).build_as_child(win).unwrap();
     ui.set_bounds(rect(0, 0, 300, 600)).unwrap();
@@ -176,6 +176,6 @@ fn main() {
         "w2focus" => w2(&win, true),
         "w3" => w3(&win, false),
         "w3dnsoff" => w3(&win, true),
-        o => eprintln!("scénario inconnu : {o}"),
+        o => eprintln!("unknown scenario: {o}"),
     }
 }

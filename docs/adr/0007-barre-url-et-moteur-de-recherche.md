@@ -1,265 +1,261 @@
-# ADR-0007 — Barre d'URL : classification de la saisie, moteur de recherche, configuration locale
+# ADR-0007 — URL bar: input classification, search engine, local configuration
 
-- Statut : proposé (accepté au merge par le board)
-- Date : 2026-11-30
-- Epic : #116. Prérequis : ADR-0001 (hexagone), ADR-0002 (erreurs typées), ADR-0005 (port
-  `PageEngine`), ADR-0006 (vue d'interface et protocole interface ↔ cœur).
-- Amende : ADR-0006 §2 (borne des messages, champ inconnu).
+- Status: proposed (accepted by the board on merge)
+- Date: 2026-11-30
+- Epic: #116. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0005 (`PageEngine`
+  port), ADR-0006 (interface view and interface ↔ core protocol).
+- Amends: ADR-0006 §2 (message limit, unknown field).
 
-## Contexte
+## Context
 
-L'epic #116 ajoute la première saisie de texte libre de Vigie. Cette saisie peut partir vers un
-tiers, le moteur de recherche. Le PO a tranché les règles de produit (décisions 1 à 6 de #116) et
-laissé à l'architecte six points techniques : la borne de taille, le focus clavier, la règle de
-classification, la configuration, l'encodage de la requête et l'arbitrage entre la saisie en cours
-et `UrlChanged`. Ordre de VISION.md : confidentialité > web hostile > robustesse > performance >
-remplaçabilité.
+Epic #116 adds Vigie's first free-text input. This input can go out to a third party, the search
+engine. The PO settled the product rules (decisions 1 to 6 of #116) and left the architect six
+technical points: the size limit, keyboard focus, the classification rule, the configuration, the
+encoding of the query, and the arbitration between the input being typed and `UrlChanged`. Order
+from VISION.md: privacy > hostile web > robustness > performance > replaceability.
 
-## Faits vérifiés à la source (2026-11-30)
+## Facts verified at the source (2026-11-30)
 
-Sources lues dans `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. Les
-comportements de `url` ont été observés en exécutant `url = "=2.5.9"` (programme jetable hors du
-dépôt). Les sorties sont recopiées ci-dessous.
+Sources read in `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. The behaviours
+of `url` were observed by running `url = "=2.5.9"` (throwaway program outside the repository).
+The outputs are copied below.
 
-| # | Fait | Preuve |
+| # | Fact | Proof |
 |---|---|---|
-| U1 | `Url::parse("localhost:8080")` et `Url::parse("example.com:443")` réussissent, avec pour **schéma** `localhost` et `example.com`. `WebUrl::parse` les refuserait donc en `ForbiddenScheme`. | exécution : `"localhost:8080" => Ok(("localhost", "localhost:8080"))` |
-| U2 | `example.com`, `example.com/chemin`, `[::1]:8080`, `127.0.0.1`, `127.0.0.1:8080/x`, `intranet`, `localhost`, `Bücher.example`, `user@host.com`, `//example.com` donnent `Err(RelativeUrlWithoutBase)`. Une saisie avec espace n'est pas toujours dans ce cas : `error: cannot borrow` donne `Ok`, schéma `error` (rejoué). | exécution |
-| U7 | Rejoués avec `url = "=2.5.9"` : `https:/banque.test@evil.test`, `http:/\banque.test@evil.test` et `https:////banque.test@evil.test` donnent l'hôte `evil.test` et l'identifiant `banque.test` : `url` saute les `/` et `\` en trop après le schéma. `https://10:30` donne l'hôte `0.0.0.10`, `https://3:16` `0.0.0.3`, `https://1.5:80` `1.0.0.5`, `https://0127.0.0.1` `87.0.0.1` (octal). `https://evil.test\banque.test:443` donne l'hôte `evil.test` sans port. `std::vec` donne le schéma `std`. | exécution |
-| U3 | `http:example.com` et `https:/example.com` sont acceptés et normalisés en `http://example.com/` et `https://example.com/`. `C:\x` est lu comme le schéma `c`. `about:blank`, `mailto:…` et `vigie:` sont des schémas valides. `https://exa mple.com` donne `IdnaError`, et `https://` donne `EmptyHost`. | exécution |
-| U4 | `Url::as_str()` est toujours en ASCII. Un hôte IDN sort en punycode (`https://аpple.com/` donne `https://xn--pple-43d.com/`). U+202E, `<`, `>` et `"` dans le chemin, la requête ou le fragment sont encodés en pourcent. | exécution |
-| U5 | Dans un modèle, `{query}` est conservé tel quel dans la **requête** (`https://ex.org/s?q={query}&x=1`). Dans le **chemin**, il est encodé (`/%7Bquery%7D`). | exécution |
-| U6 | `url` réexporte `form_urlencoded` (`pub use form_urlencoded;`). `byte_serialize("rust thiserror & é/#?+")` donne `rust+thiserror+%26+%C3%A9%2F%23%3F%2B`. `{`, `}` et U+202E sont encodés. Le domaine l'utilise donc sans nouvelle dépendance. | `url-2.5.9/src/lib.rs` l. 151 ; exécution |
-| W1 | `webkit2gtk::WebView` expose `uri()` et `connect_uri_notify` (notification de la propriété `uri`). Elle est candidate pour suivre `pushState`, les fragments et l'historique dans le même document (#70, point 1). Son déclenchement réel n'est **pas vérifié**. | `webkit2gtk-2.0.2/src/auto/web_view.rs` l. 1219, 3229 |
-| W2 | wry expose `WebView::focus()` (`grab_focus`) et `focus_parent()`. Il reste **non vérifié** si un clic dans la vue d'interface lui donne le focus clavier sous X11, et si un clic dans une vue de page le lui reprend. | `wry-0.57.3/src/webkitgtk/mod.rs` l. 1044-1051 |
-| C1 | toml : dernière version 1.2.3 (2026-11-25, moins de 7 jours, donc inéligible). Version éligible : **1.2.2+spec-1.1.0** (2026-11-21, non retirée), `MIT OR Apache-2.0`, MSRV 1.85. Le workspace déclare `toml = "1.2.1"`, et `Cargo.lock` résout 1.2.2. | `cargo info toml` ; `GET https://crates.io/api/v1/crates/toml/versions` |
-| C2 | proptest 1.12.0 (2026-10-10, non retirée), `MIT OR Apache-2.0`, MSRV 1.88 (≤ rustc 1.100.0). Elle sert en **dev-dependency** uniquement, donc hors liste blanche (`xtask/src/rules.rs` n'examine que `normal` et `build`). | `cargo info proptest` ; API crates.io |
-| C3 | Aucun stockage de configuration n'existe dans le dépôt. `vigie-app` n'admet que `thiserror`, `vigie-domain` admet `thiserror` et `url`. | `xtask/src/rules.rs` l. 40-44 |
+| U1 | `Url::parse("localhost:8080")` and `Url::parse("example.com:443")` succeed, with **scheme** `localhost` and `example.com`. `WebUrl::parse` would therefore reject them as `ForbiddenScheme`. | run: `"localhost:8080" => Ok(("localhost", "localhost:8080"))` |
+| U2 | `example.com`, `example.com/chemin`, `[::1]:8080`, `127.0.0.1`, `127.0.0.1:8080/x`, `intranet`, `localhost`, `Bücher.example`, `user@host.com`, `//example.com` give `Err(RelativeUrlWithoutBase)`. An input with a space is not always in this case: `error: cannot borrow` gives `Ok`, scheme `error` (replayed). | run |
+| U7 | Replayed with `url = "=2.5.9"`: `https:/banque.test@evil.test`, `http:/\banque.test@evil.test` and `https:////banque.test@evil.test` give the host `evil.test` and the username `banque.test`: `url` skips the extra `/` and `\` after the scheme. `https://10:30` gives the host `0.0.0.10`, `https://3:16` `0.0.0.3`, `https://1.5:80` `1.0.0.5`, `https://0127.0.0.1` `87.0.0.1` (octal). `https://evil.test\banque.test:443` gives the host `evil.test` with no port. `std::vec` gives the scheme `std`. | run |
+| U3 | `http:example.com` and `https:/example.com` are accepted and normalised to `http://example.com/` and `https://example.com/`. `C:\x` is read as the scheme `c`. `about:blank`, `mailto:…` and `vigie:` are valid schemes. `https://exa mple.com` gives `IdnaError`, and `https://` gives `EmptyHost`. | run |
+| U4 | `Url::as_str()` is always ASCII. An IDN host comes out as punycode (`https://аpple.com/` gives `https://xn--pple-43d.com/`). U+202E, `<`, `>` and `"` in the path, query or fragment are percent-encoded. | run |
+| U5 | In a template, `{query}` is kept as is in the **query** (`https://ex.org/s?q={query}&x=1`). In the **path**, it is encoded (`/%7Bquery%7D`). | run |
+| U6 | `url` re-exports `form_urlencoded` (`pub use form_urlencoded;`). `byte_serialize("rust thiserror & é/#?+")` gives `rust+thiserror+%26+%C3%A9%2F%23%3F%2B`. `{`, `}` and U+202E are encoded. The domain therefore uses it without a new dependency. | `url-2.5.9/src/lib.rs` l. 151; run |
+| W1 | `webkit2gtk::WebView` exposes `uri()` and `connect_uri_notify` (notification of the `uri` property). It is a candidate for following `pushState`, fragments and same-document history (#70, point 1). Whether it actually fires is **not verified**. | `webkit2gtk-2.0.2/src/auto/web_view.rs` l. 1219, 3229 |
+| W2 | wry exposes `WebView::focus()` (`grab_focus`) and `focus_parent()`. It remains **not verified** whether a click in the interface view gives it keyboard focus under X11, and whether a click in a page view takes it back. | `wry-0.57.3/src/webkitgtk/mod.rs` l. 1044-1051 |
+| C1 | toml: latest version 1.2.3 (2026-11-25, less than 7 days, therefore not eligible). Eligible version: **1.2.2+spec-1.1.0** (2026-11-21, not yanked), `MIT OR Apache-2.0`, MSRV 1.85. The workspace declares `toml = "1.2.1"`, and `Cargo.lock` resolves 1.2.2. | `cargo info toml`; `GET https://crates.io/api/v1/crates/toml/versions` |
+| C2 | proptest 1.12.0 (2026-10-10, not yanked), `MIT OR Apache-2.0`, MSRV 1.88 (≤ rustc 1.100.0). It is used as a **dev-dependency** only, so outside the allowlist (`xtask/src/rules.rs` only looks at `normal` and `build`). | `cargo info proptest`; crates.io API |
+| C3 | No configuration storage exists in the repository. `vigie-app` only allows `thiserror`, `vigie-domain` allows `thiserror` and `url`. | `xtask/src/rules.rs` l. 40-44 |
 
-## Décision
+## Decision
 
-### 1. Classification pure, dans le domaine
+### 1. Pure classification, in the domain
 
-Le module `vigie_domain::address` porte trois types :
+The `vigie_domain::address` module carries three types:
 
-- `AddressInput` : texte saisi, **`AddressInput::MAX_LEN` = 8 192 octets au plus** (constante unique du domaine, réutilisée par `ui_protocol`), mesurés sur le texte reçu **avant** tout
-  retrait d'espaces. La borne du protocole (§5) porte sur le même texte décodé : une seule mesure,
-  deux endroits qui la vérifient. Au-delà, `AddressInput::new` renvoie `AddressInputError::TooLong { len }`. Son `Debug` ne montre
-  que la longueur, jamais le contenu (rang 3 : une URL collée peut contenir un jeton).
-- `SearchQuery` : requête de recherche non vide. Même règle pour `Debug`.
-- `classify(&AddressInput) -> Result<Destination, AddressError>`, avec
+- `AddressInput`: the typed text, **`AddressInput::MAX_LEN` = 8,192 bytes at most** (a single domain constant, reused by `ui_protocol`), measured on the received text **before** any
+  trimming of spaces. The protocol limit (§5) applies to the same decoded text: one measurement,
+  two places that check it. Beyond it, `AddressInput::new` returns `AddressInputError::TooLong { len }`. Its `Debug` only shows
+  the length, never the content (rank 3: a pasted URL may contain a token).
+- `SearchQuery`: a non-empty search query. Same rule for `Debug`.
+- `classify(&AddressInput) -> Result<Destination, AddressError>`, with
   `Destination { Page(WebUrl), Search(SearchQuery) }`.
 
-Règles appliquées dans l'ordre, sur la saisie sans ses espaces de bord. La première qui s'applique
-l'emporte :
+Rules applied in order, on the input without its leading and trailing spaces. The first one that
+applies wins:
 
-1. Saisie vide : `Err(AddressError::Empty)`.
-2. La saisie commence par `http://` ou `https://` (casse ignorée) : `WebUrl::parse`. Un échec donne
-   `Err(AddressError::Malformed)` et n'est jamais converti en recherche, puisque l'utilisateur a
-   écrit une adresse. Si l'`Url` **analysée** a un `username()` ou un `password()` non vide :
-   `Err(Malformed)`. Les `/` et `\` en trop que `url` saute (`https:////banque.test@evil.test`, U7)
-   ne contournent donc rien, et aucun mot de passe n'est affiché ni transmis à l'interface.
-3. **Forme `hôte:port`, testée sur le texte brut avant `Url::parse`.** La saisie est de la forme
-   `hôte:port[/…|?…|#…]` si `hôte` est non vide, sans blanc ni `:`, `@`, `\`, `/`, `?`, `#` (ou une
-   IPv6 entre crochets), et si `port` fait 1 à 5 chiffres décimaux. Elle est alors une adresse sans
-   schéma, au sens de la règle 7, **avec port explicite** : on préfixe `https://`, on analyse, et
-   l'hôte passe par la **même vérification d'hôte que la règle 7** (voir ci-dessous), sauf que
-   l'exigence d'un point est levée : `nas:443` et `localhost:8080` (U1) sont des `Page`. Un hôte
-   numérique qui n'a pas quatre nombres décimaux n'est jamais `Page` : `10:30`, `3:16` et `1.5:80`
-   (U7) donnent `Search`, sans risque puisqu'un schéma ne commence pas par un chiffre. Si l'analyse
-   échoue : `Err(Malformed)`, jamais `Search`. `javascript:1`, `tel:112` et `vigie:1` ont cette
-   forme : ils donnent `https://javascript:1/`, `https://tel:112/`…, c'est-à-dire une connexion
-   `https` vers un hôte de ce nom, jamais un schéma exécuté ni une recherche.
-4. `Url::parse` réussit avec un schéma `http`/`https` (`http:example.com`, U3) : si l'`Url`
-   **analysée** a un `username()` ou un `password()` non vide, `Err(Malformed)` : on ne suit pas
-   `http:banque.test@evil.test`, ni `https:/banque.test@evil.test` (U7), dont l'hôte réel est
-   `evil.test`. Sinon `Page`. Le contrôle porte sur l'`Url`, pas sur le texte, donc les `/` et `\`
-   en trop ne le contournent pas.
-5. `Url::parse` réussit avec un autre schéma : `Err(AddressError::ForbiddenScheme)` (décision 4 de
-   #116). La variante ne porte **pas** le schéma : il fait partie de la saisie.
-6. La saisie contient un blanc (`char::is_whitespace`) ou un `\` : `Search`. Le `\` sans schéma
-   n'est pas une adresse : `url` le lirait comme un `/` et ferait de `evil.test\banque.test:443` une
-   `Page` sur `evil.test` (U7).
-7. Adresse sans schéma : on préfixe `https://` (décision 3, jamais `http://`) et on applique
-   `WebUrl::parse`. Le résultat est `Page` si l'analyse réussit, si l'`Url` analysée n'a ni
-   `username()` ni `password()` (sinon `Search` : `user@host.com` et `//banque.test@evil.test`, qui
-   donne l'hôte `evil.test` (U7), sont l'arme classique, rang 2), et si la **vérification d'hôte**
-   passe. Elle est une seule fonction `hôte_acceptable(url, texte brut de l'hôte, port explicite)`,
-   partagée avec la règle 3, sur `Url::host()` :
-   - `Domain("localhost")` ;
-   - un `Domain` qui contient un point qui n'est ni le premier ni le dernier caractère, ou, avec
-     port explicite, n'importe quel `Domain` ;
-   - une `Ipv6` (saisie entre crochets) ;
-   - une `Ipv4` **seulement si** le texte brut de l'hôte compte quatre nombres décimaux séparés par
-     des points, **sans zéro en tête** (`url` lit `0127.0.0.1` en octal, U7). `Url` complète en
-     effet `3.14` en `3.0.0.14` : `3.14` et `1.5` sont des nombres, donc `Search`.
+1. Empty input: `Err(AddressError::Empty)`.
+2. The input starts with `http://` or `https://` (case-insensitive): `WebUrl::parse`. A failure
+   gives `Err(AddressError::Malformed)` and is never turned into a search, since the user wrote an
+   address. If the **parsed** `Url` has a non-empty `username()` or `password()`:
+   `Err(Malformed)`. The extra `/` and `\` that `url` skips (`https:////banque.test@evil.test`, U7)
+   therefore bypass nothing, and no password is displayed or sent to the interface.
+3. **`host:port` form, tested on the raw text before `Url::parse`.** The input has the form
+   `host:port[/…|?…|#…]` if `host` is non-empty, without whitespace or `:`, `@`, `\`, `/`, `?`, `#`
+   (or a bracketed IPv6), and if `port` is 1 to 5 decimal digits. It is then an address without a
+   scheme, in the sense of rule 7, **with an explicit port**: we prefix `https://`, parse, and the
+   host goes through the **same host check as rule 7** (see below), except that the requirement
+   for a dot is lifted: `nas:443` and `localhost:8080` (U1) are `Page`. A numeric host that does
+   not have four decimal numbers is never `Page`: `10:30`, `3:16` and `1.5:80` (U7) give `Search`,
+   with no risk since a scheme does not start with a digit. If parsing fails: `Err(Malformed)`,
+   never `Search`. `javascript:1`, `tel:112` and `vigie:1` have this form: they give
+   `https://javascript:1/`, `https://tel:112/`…, that is, an `https` connection to a host of that
+   name, never an executed scheme nor a search.
+4. `Url::parse` succeeds with an `http`/`https` scheme (`http:example.com`, U3): if the **parsed**
+   `Url` has a non-empty `username()` or `password()`, `Err(Malformed)`: we do not follow
+   `http:banque.test@evil.test`, nor `https:/banque.test@evil.test` (U7), whose real host is
+   `evil.test`. Otherwise `Page`. The check is on the `Url`, not on the text, so the extra `/` and
+   `\` do not bypass it.
+5. `Url::parse` succeeds with another scheme: `Err(AddressError::ForbiddenScheme)` (decision 4 of
+   #116). The variant does **not** carry the scheme: it is part of the input.
+6. The input contains whitespace (`char::is_whitespace`) or a `\`: `Search`. A `\` without a scheme
+   is not an address: `url` would read it as a `/` and would make `evil.test\banque.test:443` a
+   `Page` on `evil.test` (U7).
+7. Address without a scheme: we prefix `https://` (decision 3, never `http://`) and apply
+   `WebUrl::parse`. The result is `Page` if parsing succeeds, if the parsed `Url` has neither
+   `username()` nor `password()` (otherwise `Search`: `user@host.com` and `//banque.test@evil.test`,
+   which gives the host `evil.test` (U7), are the classic weapon, rank 2), and if the **host check**
+   passes. It is a single function `host_acceptable(url, raw host text, explicit port)`, shared
+   with rule 3, on `Url::host()`:
+   - `Domain("localhost")`;
+   - a `Domain` that contains a dot which is neither the first nor the last character, or, with an
+     explicit port, any `Domain`;
+   - an `Ipv6` (typed between brackets);
+   - an `Ipv4` **only if** the raw host text has four decimal numbers separated by dots, **with no
+     leading zero** (`url` reads `0127.0.0.1` as octal, U7). `Url` indeed completes `3.14` into
+     `3.0.0.14`: `3.14` and `1.5` are numbers, hence `Search`.
 
-   Sinon `Search`. Le mot isolé (`intranet`) part donc en recherche, comme l'accepte la décision 1.
+   Otherwise `Search`. A lone word (`intranet`) therefore goes to search, as decision 1 accepts.
 
-Une saisie de la forme `scheme:` n'atteint jamais le moteur de recherche tant qu'elle ne contient
-aucun blanc (décision 4) : elle est soit `hôte:port` (règle 3), soit `ForbiddenScheme` (règle 5).
+An input of the form `scheme:` never reaches the search engine as long as it contains no
+whitespace (decision 4): it is either `host:port` (rule 3) or `ForbiddenScheme` (rule 5).
 
-Table de tests de la story (en plus de U1 à U3) : `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
-→ `Page` sur un hôte du même nom ; `nas:443` → `Page` ; `10:30`, `3:16`, `1.5:80` → `Search` ;
-`evil.test\banque.test:443` → `Search` ; `0127.0.0.1` → `Search` ; `javascript:alert(1)`, `mailto:a@b.c`,
-`about:blank` → `ForbiddenScheme` ; `3.14`, `1.5` → `Search` ; `1.2.3.4`, `127.0.0.1:8080` → `Page` ;
+The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
+→ `Page` on a host of the same name; `nas:443` → `Page`; `10:30`, `3:16`, `1.5:80` → `Search`;
+`evil.test\banque.test:443` → `Search`; `0127.0.0.1` → `Search`; `javascript:alert(1)`, `mailto:a@b.c`,
+`about:blank` → `ForbiddenScheme`; `3.14`, `1.5` → `Search`; `1.2.3.4`, `127.0.0.1:8080` → `Page`;
 `http:banque.test@evil.test`, `https:/banque.test@evil.test`, `http:/\banque.test@evil.test`,
-`https:////banque.test@evil.test`, `https://user:mdp@h.test/` → `Malformed` ; `user@host.com`, `//banque.test@evil.test` → `Search`.
+`https:////banque.test@evil.test`, `https://user:mdp@h.test/` → `Malformed`; `user@host.com`, `//banque.test@evil.test` → `Search`.
 
-Limite connue : `error: cannot borrow` et `c++: templates` donnent un schéma (`error`, `c++`) et
-non une recherche : `ForbiddenScheme`, avec une notice. C'est le prix de la décision 4. Le
-développeur qui colle une erreur de compilation doit la mettre entre guillemets ou la précéder d'un
-mot. Même cas pour `std::vec`. À l'inverse, `main.rs` et `node.js` donnent une `Page` (DNS vers un vrai
-domaine de premier niveau) : accepté par la décision 1. Si cela gêne, une règle « schéma suivi d'une espace → recherche » est un amendement de #116, pas
-de cet ADR.
+Known limitation: `error: cannot borrow` and `c++: templates` give a scheme (`error`, `c++`) and
+not a search: `ForbiddenScheme`, with a notice. That is the price of decision 4. A developer who
+pastes a compiler error must put it in quotes or precede it with a word. Same case for `std::vec`.
+Conversely, `main.rs` and `node.js` give a `Page` (DNS towards a real top-level domain): accepted
+by decision 1. If this gets in the way, a rule "scheme followed by a space → search" is an
+amendment of #116, not of this ADR.
 
-Les identifiants sont refusés partout (règles 2, 4 et 7) : un `user@hôte` est l'arme du
-détournement d'affichage (rang 2) et un mot de passe n'a pas à s'afficher dans la barre ni à
-traverser le pont vers l'interface (rang 3). Limite : une URL de page qui change d'elle-même
-(`UrlChanged`) n'est pas filtrée par cette règle ; c'est le sujet de #130.
+Credentials are refused everywhere (rules 2, 4 and 7): a `user@host` is the weapon of display
+hijacking (rank 2), and a password has no business being displayed in the bar nor crossing the
+bridge to the interface (rank 3). Limitation: a page URL that changes by itself (`UrlChanged`) is
+not filtered by this rule; that is the subject of #130.
 
-### 2. Moteur de recherche : modèle d'URL `https` validé dans le domaine
+### 2. Search engine: an `https` URL template validated in the domain
 
 `vigie_domain::SearchEngine::parse(template: &str) -> Result<SearchEngine, SearchEngineError>`.
 
-Le modèle doit satisfaire quatre conditions :
+The template must meet four conditions:
 
-- c'est une URL `https` (une URL `http` donne `NotHttps`, toute autre erreur `Malformed`) ;
-- il ne contient ni identifiant ni mot de passe (`Credentials`) ;
-- `{query}` y figure **exactement une fois** dans la chaîne sérialisée entière **et** cette occurrence
-  est dans `Url::query()` (U5). `url` garde `{query}` tel quel dans le fragment :
-  `https://ex.org/s?q={query}#{query}` donne deux occurrences, donc `Placeholder`. Sinon `Placeholder` ;
-- la requête est donc présente, par construction.
+- it is an `https` URL (an `http` URL gives `NotHttps`, any other error `Malformed`);
+- it contains neither a username nor a password (`Credentials`);
+- `{query}` appears in it **exactly once** in the whole serialised string **and** that occurrence
+  is in `Url::query()` (U5). `url` keeps `{query}` as is in the fragment:
+  `https://ex.org/s?q={query}#{query}` gives two occurrences, hence `Placeholder`. Otherwise `Placeholder`;
+- the query is therefore present, by construction.
 
-`SearchEngine::url_for(&SearchQuery) -> Result<WebUrl, SearchEngineError>` remplace `{query}` par
-`form_urlencoded::byte_serialize` (U6 ; espace → `+`). L'hôte et le schéma viennent du modèle
-validé, et la requête est encodée : le résultat attendu est donc une `WebUrl` `https` du même hôte. Un test
-de propriété le vérifie. La fonction renvoie tout de même un `Result` : l'analyse finale passe par
-`WebUrl::parse`, et son échec, impossible par construction, serait `SearchEngineError::Malformed`
-plutôt qu'une panique. `Browser::submit_address` le rapporte comme `AddressNotice::Malformed`.
+`SearchEngine::url_for(&SearchQuery) -> Result<WebUrl, SearchEngineError>` replaces `{query}` with
+`form_urlencoded::byte_serialize` (U6; space → `+`). The host and the scheme come from the
+validated template, and the query is encoded: the expected result is therefore an `https` `WebUrl`
+on the same host. A property test checks it. The function still returns a `Result`: the final
+parse goes through `WebUrl::parse`, and its failure, impossible by construction, would be
+`SearchEngineError::Malformed` rather than a panic. `Browser::submit_address` reports it as
+`AddressNotice::Malformed`.
 
-Vigie ne fournit aucun moteur par défaut (décision 2). La documentation donne un exemple avec
-`example.org`, jamais un vrai moteur.
+Vigie ships no default engine (decision 2). The documentation gives an example with
+`example.org`, never a real engine.
 
-### 3. Configuration : port dans `vigie-app`, TOML dans un nouvel adaptateur
+### 3. Configuration: port in `vigie-app`, TOML in a new adapter
 
-- Port `vigie_app::ports::Settings` :
-  `fn search_engine(&self) -> Result<Option<SearchEngine>, SettingsError>`. `Ok(None)` couvre deux
-  cas : pas de fichier, ou fichier sans section `[search]`.
+- Port `vigie_app::ports::Settings`:
+  `fn search_engine(&self) -> Result<Option<SearchEngine>, SettingsError>`. `Ok(None)` covers two
+  cases: no file, or a file without a `[search]` section.
   `SettingsError { Unreadable, TooLarge, Malformed, InvalidSearchEngine(SearchEngineError) }`.
-  Aucune variante ne transporte le contenu du fichier : le `Display` d'une erreur `toml` cite la
-  ligne fautive, il n'est donc jamais propagé.
-- Nouvel adaptateur `crates/vigie-adapter-config` (préfixe `vigie-adapter-`, donc couche adaptateur
-  pour `cargo xtask arch`). Dépendances : `serde` (workspace) et `toml` (workspace, que l'on remonte
-  à `1.2.2` selon C1).
-- Fichier : `$XDG_CONFIG_HOME/vigie/config.toml` si `XDG_CONFIG_HOME` est un chemin absolu. Sinon
-  `$HOME/.config/vigie/config.toml`. Sans aucun des deux : `Ok(None)`. La spécification XDG Base
-  Directory demande d'ignorer un chemin relatif ; la règle est lue dans la spécification par la
-  story qui l'implémente (non vérifié ici). La résolution est une fonction pure
-  `config_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf>`, testée sans I/O.
-- Le fichier pèse **64 Kio au plus** et doit être un **fichier régulier**. L'adaptateur applique
-  `fs::metadata` (qui suit les liens) avant l'ouverture : un répertoire, une FIFO ou un périphérique
-  (`/dev/zero`) donne `Unreadable`, sans ouverture. Après l'ouverture, `File::metadata` revérifie
-  `is_file()`. La **lecture elle-même est bornée** par `Read::take(MAX + 1)` : si plus de `MAX`
-  octets sont lus, `TooLarge`. La taille des métadonnées n'est qu'un refus rapide, pas la borne,
-  puisqu'un fichier peut grossir entre la vérification et la lecture. Limite résiduelle : un
-  fichier remplacé par une FIFO entre `metadata` et `open` bloquerait l'ouverture. Elle suppose un
-  attaquant qui écrit déjà dans `$XDG_CONFIG_HOME` ; on l'accepte et elle est notée dans la story.
-  Format :
+  No variant carries the file content: the `Display` of a `toml` error quotes the faulty line, so
+  it is never propagated.
+- New adapter `crates/vigie-adapter-config` (`vigie-adapter-` prefix, hence the adapter layer for
+  `cargo xtask arch`). Dependencies: `serde` (workspace) and `toml` (workspace, raised to `1.2.2`
+  according to C1).
+- File: `$XDG_CONFIG_HOME/vigie/config.toml` if `XDG_CONFIG_HOME` is an absolute path. Otherwise
+  `$HOME/.config/vigie/config.toml`. With neither: `Ok(None)`. The XDG Base Directory specification
+  says to ignore a relative path; the rule is read in the specification by the story that
+  implements it (not verified here). Resolution is a pure function
+  `config_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf>`, tested without I/O.
+- The file weighs **64 KiB at most** and must be a **regular file**. The adapter applies
+  `fs::metadata` (which follows links) before opening: a directory, a FIFO or a device
+  (`/dev/zero`) gives `Unreadable`, without opening. After opening, `File::metadata` checks
+  `is_file()` again. The **read itself is bounded** by `Read::take(MAX + 1)`: if more than `MAX`
+  bytes are read, `TooLarge`. The metadata size is only a fast refusal, not the bound, since a file
+  can grow between the check and the read. Residual limitation: a file replaced by a FIFO between
+  `metadata` and `open` would block the open. It assumes an attacker who can already write to
+  `$XDG_CONFIG_HOME`; we accept it and it is noted in the story.
+  Format:
 
   ```toml
   [search]
   template = "https://example.org/search?q={query}"
   ```
 
-  `deny_unknown_fields`. Une clé inconnue donne `Malformed` : on refuse plutôt que d'ignorer
-  silencieusement une faute de frappe.
-- Le shell lit la configuration **une fois** au démarrage. En cas d'erreur, il journalise la
-  variante (sans contenu), démarre sans moteur et la barre accepte les adresses (critère de #116).
-  Le rechargement à chaud est hors périmètre.
-- Alternative écartée : lire la configuration dans le shell. Le format fuirait vers la racine de
-  composition, et le critère `cargo xtask arch` de l'epic exige un port. Alternative écartée :
-  `dirs`. Deux variables d'environnement ne justifient pas une dépendance (ponytail).
+  `deny_unknown_fields`. An unknown key gives `Malformed`: we refuse rather than silently ignore a
+  typo.
+- The shell reads the configuration **once** at startup. On error, it logs the variant (without
+  content), starts without an engine, and the bar accepts addresses (criterion of #116).
+  Hot reloading is out of scope.
+- Rejected alternative: reading the configuration in the shell. The format would leak into the
+  composition root, and the epic's `cargo xtask arch` criterion requires a port. Rejected
+  alternative: `dirs`. Two environment variables do not justify a dependency (ponytail).
 
-### 4. Cas d'usage : `Browser::submit_address`
+### 4. Use case: `Browser::submit_address`
 
-- `Browser` garde `search: Option<SearchEngine>`, fixé par `Browser::with_search_engine`.
-- `submit_address(engine, &AddressInput)` :
-  - `Page(url)` : `load` dans l'onglet actif. S'il n'y a aucun onglet, `open_page` (décision 6) ;
-  - `Search(q)` avec un moteur : même chose, avec `url_for(q)` ;
-  - `Search(_)` sans moteur, ou toute `AddressError` : **aucun appel moteur**. On enregistre un
-    `AddressNotice` (`Empty`, `ForbiddenScheme`, `Malformed`, `NoSearchEngine`, `InputTooLong`).
-  - `UiMessageError::InputTooLong` (§5) n'a pas de `AddressInput` valide : `Browser` aura besoin
-    d'une méthode qui enregistre une notice sans passer par `submit_address` (à prévoir dans #123/#128).
-  - Un refus de saisie n'est pas une `BrowseError`. C'est une issue normale, affichée à
-    l'utilisateur et jamais journalisée comme une erreur. Seul un échec du moteur donne
-    `BrowseError::Engine`.
-- La notice s'efface à la saisie suivante qui aboutit, et au changement d'onglet actif.
+- `Browser` keeps `search: Option<SearchEngine>`, set by `Browser::with_search_engine`.
+- `submit_address(engine, &AddressInput)`:
+  - `Page(url)`: `load` in the active tab. If there is no tab, `open_page` (decision 6);
+  - `Search(q)` with an engine: the same, with `url_for(q)`;
+  - `Search(_)` without an engine, or any `AddressError`: **no engine call**. An `AddressNotice` is
+    recorded (`Empty`, `ForbiddenScheme`, `Malformed`, `NoSearchEngine`, `InputTooLong`).
+  - `UiMessageError::InputTooLong` (§5) has no valid `AddressInput`: `Browser` will need a method
+    that records a notice without going through `submit_address` (to plan in #123/#128).
+  - A refused input is not a `BrowseError`. It is a normal outcome, shown to the user and never
+    logged as an error. Only an engine failure gives `BrowseError::Engine`.
+- The notice is cleared on the next successful input, and when the active tab changes.
 - Projection `Browser::address_bar() -> AddressBar { text: Option<AddressText>, truncated: bool,
-  notice: Option<AddressNotice> }`. `text` vaut `WebUrl::as_str()` de l'onglet actif (U4 : ASCII, punycode,
-  bidi encodé), tronqué à `AddressInput::MAX_LEN` octets avec `…` ; `AddressBar` porte alors `truncated: bool`. Une adresse tronquée puis éditée dépasse toujours la borne (8 192 + `…`, soit 8 195 octets) : elle donne `InputTooLong`. La raison est le rang 4 : une page peut pousser
-  une URL de plusieurs Mio par `pushState`, et elle serait renvoyée à l'interface à chaque rendu.
+  notice: Option<AddressNotice> }`. `text` is the active tab's `WebUrl::as_str()` (U4: ASCII, punycode,
+  encoded bidi), truncated to `AddressInput::MAX_LEN` bytes with `…`; `AddressBar` then carries `truncated: bool`. A truncated address that is then edited still exceeds the limit (8,192 + `…`, i.e. 8,195 bytes): it gives `InputTooLong`. The reason is rank 4: a page can push
+  a URL of several MiB through `pushState`, and it would be sent back to the interface on every render.
 
-### 5. Protocole interface ↔ cœur (amende ADR-0006 §2)
+### 5. Interface ↔ core protocol (amends ADR-0006 §2)
 
-- Nouvelle commande `UiCommand::Go(AddressInput)`. Format filaire : `{"cmd":"go","text":"…"}`.
-  `UiCommand` perd `Copy`, et garde `Clone`, `PartialEq` et `Eq`.
-- `MAX_MESSAGE_LEN` passe de 256 octets à **65 536 octets**, borne unique pour tous les messages. En
-  JSON, une saisie de 8 192 octets peut grossir jusqu'à environ 6 fois (`\uXXXX`), soit environ
-  49 Kio. La borne reste vérifiée **avant** l'analyse. Alternative écartée : une borne par
-  commande. Elle obligerait à lire `cmd` avant de connaître la borne, donc à analyser avant de
-  borner.
-- Au-delà de `AddressInput::MAX_LEN` octets de texte décodé (même mesure que `AddressInput`, §1) : nouvelle variante
-  `UiMessageError::InputTooLong`. Le shell la traduit en `AddressNotice::InputTooLong` : l'utilisateur
-  voit un message, la saisie n'est pas perdue en silence. `maxlength="8192"` compte des caractères :
-  5 000 `é` (10 000 octets) passent le HTML et sont refusés par le cœur avec cette notice.
-- Un champ inconnu donne `Malformed`, pas `Unknown` : on aligne l'ADR sur le code et sur serde
-  (#109, point 1).
-- Le rendu devient `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null})`.
-  `notice` est un code fermé (`empty`, `forbidden_scheme`, `malformed`, `no_search_engine`,
-  `input_too_long`). Le texte en
-  français vit dans `chrome.html` : aucun texte libre ne passe par le pont.
+- New command `UiCommand::Go(AddressInput)`. Wire format: `{"cmd":"go","text":"…"}`.
+  `UiCommand` loses `Copy`, and keeps `Clone`, `PartialEq` and `Eq`.
+- `MAX_MESSAGE_LEN` goes from 256 bytes to **65,536 bytes**, a single limit for all messages. In
+  JSON, an 8,192-byte input can grow up to about 6 times (`\uXXXX`), i.e. about 49 KiB. The limit
+  is still checked **before** parsing. Rejected alternative: a limit per command. It would require
+  reading `cmd` before knowing the limit, hence parsing before bounding.
+- Beyond `AddressInput::MAX_LEN` bytes of decoded text (same measurement as `AddressInput`, §1): a new variant
+  `UiMessageError::InputTooLong`. The shell translates it into `AddressNotice::InputTooLong`: the
+  user sees a message, and the input is not silently lost. `maxlength="8192"` counts characters:
+  5,000 `é` (10,000 bytes) pass the HTML and are refused by the core with this notice.
+- An unknown field gives `Malformed`, not `Unknown`: the ADR is aligned with the code and with
+  serde (#109, point 1).
+- The render becomes `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null})`.
+  `notice` is a closed code (`empty`, `forbidden_scheme`, `malformed`, `no_search_engine`,
+  `input_too_long`). The French text lives in `chrome.html`: no free text crosses the bridge.
 
-### 6. Saisie en cours face à `UrlChanged` : l'interface garde le brouillon, le cœur fait foi pour l'adresse
+### 6. Input being typed versus `UrlChanged`: the interface keeps the draft, the core is authoritative for the address
 
-- Le brouillon ne quitte jamais la vue d'interface avant Entrée (rang 1). Le cœur n'en connaît rien.
-- À chaque rendu, le champ prend la valeur `address`, **sauf** s'il a le focus et que son contenu
-  diffère de la dernière adresse rendue (brouillon « sale »). Changer d'onglet suppose un clic
-  ailleurs, donc la perte du focus : l'adresse du nouvel onglet s'affiche alors. **Non vérifié** :
-  qu'un clic sur un bouton de `chrome.html` retire le focus à l'`<input>` (à ajouter à #119).
-- Si `truncated` est vrai et que le brouillon n'est pas « sale », Entrée n'envoie rien : le champ
-  contient une adresse coupée par `…`, qui ne serait pas l'adresse de la page.
-- Après Entrée, le brouillon redevient « propre », et le rendu suivant affiche l'adresse réelle,
-  **sauf** si une notice de refus est posée (`NoSearchEngine`, `InputTooLong`, `Malformed`…) : le
-  brouillon est alors gardé, pour que l'utilisateur le corrige au lieu de le retaper.
-- Le champ est un `<input>` placé **hors** de la liste reconstruite par `replaceChildren()` (#111).
-  Il est rempli par `.value` (texte, jamais HTML) et porte `maxlength="8192"` en défense
-  supplémentaire (en caractères, la borne en octets reste au cœur).
-- La vue d'interface reçoit `set_enable_dns_prefetching(false)`, comme les vues de page (#111) :
-  le « 0 requête pendant la frappe » ne repose pas sur un défaut de WebKit.
+- The draft never leaves the interface view before Enter (rank 1). The core knows nothing of it.
+- On each render, the field takes the `address` value, **unless** it has focus and its content
+  differs from the last rendered address ("dirty" draft). Switching tabs implies a click elsewhere,
+  hence the loss of focus: the new tab's address is then displayed. **Not verified**: that a click
+  on a button of `chrome.html` takes focus away from the `<input>` (to add to #119).
+- If `truncated` is true and the draft is not "dirty", Enter sends nothing: the field contains an
+  address cut by `…`, which would not be the page's address.
+- After Enter, the draft becomes "clean" again, and the next render shows the real address,
+  **unless** a refusal notice is set (`NoSearchEngine`, `InputTooLong`, `Malformed`…): the draft is
+  then kept, so that the user corrects it instead of retyping it.
+- The field is an `<input>` placed **outside** the list rebuilt by `replaceChildren()` (#111).
+  It is filled through `.value` (text, never HTML) and carries `maxlength="8192"` as extra defence
+  (in characters; the byte limit stays in the core).
+- The interface view gets `set_enable_dns_prefetching(false)`, like page views (#111): the
+  "0 requests while typing" does not rely on a WebKit default.
 
-### 7. Adresse après `pushState`
+### 7. Address after `pushState`
 
-L'adaptateur `WryPageEngine` émet `UrlChanged` aussi sur la notification `uri` (W1), dédoublonnée
-avec `LoadEvent::Committed`, à condition que la story de recherche confirme le déclenchement. Une
-URI qui n'est pas une `WebUrl` (`about:blank`) n'émet toujours rien : #70 point 2 reste suivi à
-part.
+The `WryPageEngine` adapter also emits `UrlChanged` on the `uri` notification (W1), deduplicated
+with `LoadEvent::Committed`, provided the research story confirms that it fires. A URI that is not
+a `WebUrl` (`about:blank`) still emits nothing: #70 point 2 remains tracked separately.
 
-## Conséquences
+## Consequences
 
-- Nouveau crate `vigie-adapter-config`, et `toml` remonté à `1.2.2` dans `[workspace.dependencies]`.
-  `proptest = "1.12.0"` devient dev-dependency de `vigie-domain`. Les listes blanches de
-  `vigie-domain` et `vigie-app` ne changent pas.
-- Les faits W1 (notification `uri` sur `pushState`) et W2 (focus clavier entre vues) sont établis
-  par une story de recherche, avant l'interface et l'adaptateur moteur.
-- Limite connue : un nom d'hôte sans point autre que `localhost` (`intranet`, `nas`) part en
-  recherche s'il est saisi sans schéma ni port. L'utilisateur tape `https://nas` ou `nas:443`.
-  Cette limite est assumée (décision 1).
-- Suivi (#130) : `WebUrl` dérive `Debug` (`web_url.rs:11`), donc `Destination::Page`
-  imprime l'URL entière, jeton compris. Le `Debug` masqué d'`AddressInput` ne protège rien tant que
-  `WebUrl` n'est pas masqué lui aussi, ou que `Destination` ne l'est pas.
-- Le brouillon « sale » (§6) dépend du focus de l'`<input>`. Si W2 se confirme (pas de `blur` quand
-  le clic va dans une vue de page), la barre reste figée sur le brouillon : à revoir après #119.
-- Sans moteur configuré, la première recherche affiche une explication et non un résultat. C'est
-  assumé (décision 2).
-- Non vérifié : W1, W2, et la règle XDG sur les chemins relatifs, lue par la story de configuration.
+- New crate `vigie-adapter-config`, and `toml` raised to `1.2.2` in `[workspace.dependencies]`.
+  `proptest = "1.12.0"` becomes a dev-dependency of `vigie-domain`. The allowlists of
+  `vigie-domain` and `vigie-app` do not change.
+- Facts W1 (`uri` notification on `pushState`) and W2 (keyboard focus between views) are
+  established by a research story, before the interface and the engine adapter.
+- Known limitation: a host name without a dot other than `localhost` (`intranet`, `nas`) goes to
+  search if typed without a scheme or port. The user types `https://nas` or `nas:443`.
+  This limitation is accepted (decision 1).
+- Follow-up (#130): `WebUrl` derives `Debug` (`web_url.rs:11`), so `Destination::Page`
+  prints the whole URL, token included. The masked `Debug` of `AddressInput` protects nothing as
+  long as `WebUrl` is not masked too, or `Destination` is not.
+- The "dirty" draft (§6) depends on the focus of the `<input>`. If W2 is confirmed (no `blur` when
+  the click goes into a page view), the bar stays stuck on the draft: to revisit after #119.
+- With no engine configured, the first search shows an explanation and not a result. This is
+  accepted (decision 2).
+- Not verified: W1, W2, and the XDG rule on relative paths, read by the configuration story.

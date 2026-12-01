@@ -1,20 +1,20 @@
-# Vue d'interface sous WebKitGTK : faits mesurés (epic #84, story #87)
+# Interface view under WebKitGTK: measured facts (epic #84, story #87)
 
-Environnement : conteneur Docker sur WSL2 (`Linux 6.6.87.2-microsoft-standard-WSL2`), Xvfb via `xvfb-run -a`,
+Environment: Docker container on WSL2 (`Linux 6.6.87.2-microsoft-standard-WSL2`), Xvfb via `xvfb-run -a`,
 WebKitGTK **2.54.3** (`pkg-config --modversion webkit2gtk-4.1`), wry **0.57.3**, tao **0.37.3** (`Cargo.lock`),
-serde_json **1.0.154**, ImageMagick 7.1.1-43 (`import`, lecture de pixels), strace 6.13. Commit de base `711e6dc`.
-Ce n'est pas une machine de bureau : les durées valent pour cet environnement.
+serde_json **1.0.154**, ImageMagick 7.1.1-43 (`import`, pixel reading), strace 6.13. Base commit `711e6dc`.
+This is not a desktop machine: the durations hold for this environment.
 
-**Sonde** : `docs/knowledge/moteur/interface-sonde.rs.txt` (extension `.txt` : elle n'est pas du code du dépôt).
-Pour la rejouer : la copier en `crates/vigie-adapter-wry/examples/probe.rs`, ajouter `serde_json = "1.0.154"` aux
-`[dependencies]` de la caisse (hors commit), puis `cargo build -p vigie-adapter-wry --example probe --offline`.
-Chaque scénario se lance par `xvfb-run -a target/debug/examples/probe <qN>`. Les vues sont toujours en
-`with_incognito(true)`, comme les vues de production (ADR-0005 §5). Fenêtre tao de 1000×600 à (0, 0), échelle 1.
+**Probe**: `docs/knowledge/moteur/interface-sonde.rs.txt` (`.txt` extension: it is not repository code).
+To replay it: copy it to `crates/vigie-adapter-wry/examples/probe.rs`, add `serde_json = "1.0.154"` to the crate's
+`[dependencies]` (not committed), then `cargo build -p vigie-adapter-wry --example probe --offline`.
+Each scenario runs with `xvfb-run -a target/debug/examples/probe <qN>`. Views always use
+`with_incognito(true)`, like production views (ADR-0005 §5). tao window of 1000×600 at (0, 0), scale 1.
 
-Chaque scénario de 1 à 4 est un **seul essai** (résultats déterministes : réponse oui/non ou égalité de chaînes) ;
-les chiffres du 5 sont sur 20 bascules ; le 6 sur un essai par cas.
+Each scenario from 1 to 4 is a **single run** (deterministic results: a yes/no answer or string equality);
+the figures in 5 are over 20 switches; 6 is one run per case.
 
-## 1. `with_html` : URI, origine, navigation initiale
+## 1. `with_html`: URI, origin, initial navigation
 
 ```
 xvfb-run -a target/debug/examples/probe q1
@@ -29,14 +29,14 @@ wry url() = Ok("about:blank")
   load Finished uri=Some("about:blank") +170ms
 ```
 
-- URI effective : **`about:blank`**. `location.origin` vu par le script : **`null`** (origine opaque).
-- `with_navigation_handler` reçoit **une seule** URI pendant le chargement initial : `about:blank`, avant `Started`.
-- **Règle** : « le premier appel du handler est admis, tous les suivants sont refusés » (un drapeau atomique mis
-  à faux au premier appel). Admettre « tout ce qui vaut `about:blank` » serait plus lâche : voir 2, `about:blank#frag`
-  arrive aussi au handler. Limite : si le moteur appelait un jour le handler plus d'une fois au chargement
-  initial, la vue d'interface resterait vide ; le test de la story qui la construit le détecte.
+- Effective URI: **`about:blank`**. `location.origin` as seen by the script: **`null`** (opaque origin).
+- `with_navigation_handler` receives **a single** URI during the initial load: `about:blank`, before `Started`.
+- **Rule**: "the handler's first call is allowed, all later ones are refused" (an atomic flag set to false on the
+  first call). Allowing "anything equal to `about:blank`" would be looser: see 2, `about:blank#frag` also reaches the
+  handler. Limit: if the engine ever called the handler more than once during the initial load, the interface view
+  would stay empty; the test of the story that builds it detects this.
 
-## 2. Navigation de l'interface, avec la règle du 1
+## 2. Navigation from the interface, with the rule from 1
 
 ```
 xvfb-run -a target/debug/examples/probe q2
@@ -58,54 +58,54 @@ vue vivante : p.textContent = Some("\"ui\"")
   nav(https://a.test/f?) -> false
 ```
 
-Réponse : **oui, tout est refusé sans casser la vue** (l'URI reste `about:blank`, le DOM reste lisible et
-modifiable). `location=`, `<a href>` cliqué par script, `location.replace` et `form.submit` passent par le handler
-(refusés). `history.pushState` ne parvient pas jusqu'au handler : il lève `SecurityError` (origine opaque), pour une
-URL relative comme absolue. Non vérifié : un clic réel de souris (le clic est lancé par `a.click()`), et
-`<a target=_blank>` / `window.open` (nouvelle fenêtre : `with_new_window_req_handler`, G7/G8 de l'ADR-0006, hors story).
+Answer: **yes, everything is refused without breaking the view** (the URI stays `about:blank`, the DOM stays readable
+and modifiable). `location=`, an `<a href>` clicked by script, `location.replace` and `form.submit` go through the
+handler (refused). `history.pushState` never reaches the handler: it throws `SecurityError` (opaque origin), for a
+relative URL as well as an absolute one. Not verified: a real mouse click (the click is triggered by `a.click()`), and
+`<a target=_blank>` / `window.open` (new window: `with_new_window_req_handler`, G7/G8 of ADR-0006, outside the story).
 
-## 3. CSP et `evaluate_script`
+## 3. CSP and `evaluate_script`
 
-CSP testée : `default-src 'none'; style-src 'unsafe-inline'; script-src 'none'` dans un `<meta http-equiv>`.
-Le scénario pose un script inline (`inline`), un `evaluate_script` envoyé juste après `build_as_child` donc avant
-`Committed` (`pre`), puis un autre après `Finished` (`post`) ; chacun ajoute son nom à `document.title`, lance
-`fetch("http://127.0.0.1:<port>/…")`, `fetch("https://a.test/…")` et ajoute un `<img src=http://127.0.0.1:<port>/…>`.
-Un serveur local compte les requêtes ; `strace -f -e trace=connect` compte les `connect` `AF_INET*`.
+CSP tested: `default-src 'none'; style-src 'unsafe-inline'; script-src 'none'` in a `<meta http-equiv>`.
+The scenario sets an inline script (`inline`), an `evaluate_script` sent right after `build_as_child`, hence before
+`Committed` (`pre`), then another after `Finished` (`post`); each one appends its name to `document.title`, runs
+`fetch("http://127.0.0.1:<port>/…")`, `fetch("https://a.test/…")` and adds an `<img src=http://127.0.0.1:<port>/…>`.
+A local server counts the requests; `strace -f -e trace=connect` counts the `AF_INET*` `connect` calls.
 
 ```
 xvfb-run -a strace -f -e trace=connect -o /tmp/q3-<v>.strace target/debug/examples/probe q3 <v>   # v = none | csp | sha
 grep AF_INET /tmp/q3-<v>.strace | sed 's/^[0-9]* //' | sort | uniq -c
 ```
 
-| Variante | Titre final | Requêtes reçues par le serveur local | `connect` `AF_INET*` |
+| Variant | Final title | Requests received by the local server | `AF_INET*` `connect` |
 |---|---|---|---|
-| `none` (témoin, sans CSP) | `t;inline;pre;post;` | 6 (`/inline-fetch`, `/pre-fetch`, `/pre-img`, `/inline-img`, `/post-fetch`, `/post-img`) | 3 vers `127.0.0.11:53` (DNS de `a.test`) + 6 vers `127.0.0.1:<port>` |
+| `none` (control, no CSP) | `t;inline;pre;post;` | 6 (`/inline-fetch`, `/pre-fetch`, `/pre-img`, `/inline-img`, `/post-fetch`, `/post-img`) | 3 to `127.0.0.11:53` (DNS for `a.test`) + 6 to `127.0.0.1:<port>` |
 | `csp` (`script-src 'none'`) | `t;pre;post;` | **0** | **0** |
-| `sha` (`script-src 'sha256-…'` du script inline) | `t;inline;pre;post;` | **0** | **0** |
+| `sha` (`script-src 'sha256-…'` of the inline script) | `t;inline;pre;post;` | **0** | **0** |
 
-(le titre de départ `t;` vient du `<title>`. Un seul essai par variante ; l'instant exact où `pre` s'exécute n'est pas
-établi sous `csp` : le journal de titres le montre après `Finished`, la seule certitude est qu'il s'exécute.)
+(the initial title `t;` comes from the `<title>`. A single run per variant; the exact moment `pre` runs is not
+established under `csp`: the title log shows it after `Finished`; the only certainty is that it runs.)
 
-- **`evaluate_script` s'exécute sous `script-src 'none'`**, appelé avant `Committed` (mis en file par wry, G6) comme
-  après `Finished` : `pre` et `post` sont dans le titre, et le callback de `post` rend sa valeur
-  (`callback post = Some("\"ret\"")`). WebKit n'applique donc pas la CSP de la page à `run_javascript`.
-- Le script **inline** est bloqué par `script-src 'none'` (absent du titre) et exécuté avec l'empreinte `sha256`
-  (empreinte calculée par `hashlib.sha256` sur le texte exact entre `<script>` et `</script>`).
-- Sous la CSP, `fetch`/`<img>` créés **par un script `evaluate_script`** sont bloqués : 0 requête, 0 `connect`
-  `AF_INET*` (pas même un DNS pour `a.test`). Sans CSP, les mêmes appels ouvrent 6 connexions locales et 3 de DNS.
-- **Variante CSP de l'ADR-0006 §4 qui s'applique : `script-src 'none'`** (la première). L'empreinte `sha256` n'est
-  pas nécessaire tant que l'interface n'a pas de script inline ; elle marche si on en veut un (le script de
-  l'interface est inline dans `chrome.html` : voir « Conséquence pour l'ADR » en fin de document). Non vérifié :
-  un gestionnaire d'événement (`addEventListener`) et `window.ipc.postMessage` posés par un script injecté par
-  `evaluate_script` ou `with_initialization_script` sous cette CSP.
+- **`evaluate_script` runs under `script-src 'none'`**, whether called before `Committed` (queued by wry, G6) or
+  after `Finished`: `pre` and `post` are in the title, and the `post` callback returns its value
+  (`callback post = Some("\"ret\"")`). So WebKit does not apply the page's CSP to `run_javascript`.
+- The **inline** script is blocked by `script-src 'none'` (missing from the title) and runs with the `sha256`
+  hash (hash computed by `hashlib.sha256` over the exact text between `<script>` and `</script>`).
+- Under the CSP, `fetch`/`<img>` created **by an `evaluate_script` script** are blocked: 0 requests, 0 `AF_INET*`
+  `connect` (not even a DNS lookup for `a.test`). Without the CSP, the same calls open 6 local connections and 3 DNS ones.
+- **ADR-0006 §4 CSP variant that applies: `script-src 'none'`** (the first one). The `sha256` hash is not needed as
+  long as the interface has no inline script; it works if one is wanted (the interface script is inline in
+  `chrome.html`: see "Consequence for the ADR" at the end of this document). Not verified: an event handler
+  (`addEventListener`) and `window.ipc.postMessage` set by a script injected through `evaluate_script` or
+  `with_initialization_script` under this CSP.
 
-## 4. JSON de `serde_json` dans `evaluate_script`
+## 4. `serde_json` JSON in `evaluate_script`
 
 ```
 xvfb-run -a target/debug/examples/probe q4
 ```
-Page sous la CSP du 3. Pour chaque chaîne, la sonde construit `serde_json::to_string(&[{"label": s}])`, évalue
-`var v = <littéral>; JSON.stringify(v[0].label)` et compare la chaîne renvoyée à `s`.
+Page under the CSP from 3. For each string, the probe builds `serde_json::to_string(&[{"label": s}])`, evaluates
+`var v = <literal>; JSON.stringify(v[0].label)` and compares the returned string with `s`.
 ```
 a\u{2028}b\u{2029}c                         littéral_brut_dangereux=true  identique=true
 x</script>y                                  littéral_brut_dangereux=true  identique=true
@@ -115,19 +115,19 @@ q"r\s                                        littéral_brut_dangereux=false iden
 tous identiques = true
 title via evaluate_script = Some("a\u{2028}</script>\"\\")
 ```
-`littéral_brut_dangereux=true` : `serde_json` 1.0.154 laisse U+2028, U+2029 et `</script>` **tels quels** dans le
-littéral (il n'échappe que `"`, `\` et les contrôles `< U+0020`). Il s'exécute sans erreur et rend la chaîne exacte,
-y compris U+202E, U+007F, les émoji et `<img … onerror=…>` (donnée, jamais exécutée). Le `</script>` est sans effet :
-`evaluate_script` n'injecte pas dans un élément `<script>` du HTML.
+`littéral_brut_dangereux=true` ("raw literal dangerous"): `serde_json` 1.0.154 leaves U+2028, U+2029 and `</script>`
+**as is** in the literal (it only escapes `"`, `\` and controls `< U+0020`). It runs without error and returns the
+exact string, including U+202E, U+007F, emoji and `<img … onerror=…>` (data, never executed). The `</script>` has no
+effect: `evaluate_script` does not inject into a `<script>` element of the HTML.
 
-## 5. `set_visible` / `set_bounds` sur deux vues superposées
+## 5. `set_visible` / `set_bounds` on two overlapping views
 
 ```
 xvfb-run -a target/debug/examples/probe q5
 ```
-Deux vues enfants A (rouge) et B (bleue), mêmes bornes `(300, 0, 400, 300)` posées par `set_bounds` après création,
-pixel lu par `import -window root -crop 1x1+500+150 txt:-` (serveur X, pas le tampon GTK : une capture GDK de la
-racine par cairo rendait un état périmé et a été écartée).
+Two child views A (red) and B (blue), same bounds `(300, 0, 400, 300)` set by `set_bounds` after creation,
+pixel read by `import -window root -crop 1x1+500+150 txt:-` (the X server, not the GTK buffer: a GDK capture of the
+root through cairo returned a stale state and was discarded).
 ```
 A et B visibles (B créée en dernier) : BLEU(B)
 A masquée : BLEU(B)
@@ -138,23 +138,24 @@ durée des appels hide+show: n=20 min=0.47ms médiane=0.48ms max=0.57ms
 jusqu'au premier draw de la vue affichée: n=20 min=11.06ms médiane=11.40ms max=11.68ms
 bascules dont l'état final est faux : 0/20
 ```
-- Une vue masquée **disparaît** (B masquée → on voit A). Une vue **réaffichée passe au premier plan** : A réaffichée
-  alors que B est visible → A au-dessus. Sinon l'ordre est celui de la création (B au-dessus de A).
-- Méthode de mesure (celle de la story de mesure) : `Instant` avant `hide(A)`, `Instant` après `show(B)`, puis
-  `Instant` au premier signal GTK `draw` de la vue affichée (`connect_draw` sur `webview()`, rendu après remise à zéro
-  du drapeau avant chaque bascule) ; 20 bascules alternées A→B, B→A, ~1 ms de granularité (`gtk::main_iteration_do` +
-  `sleep(1 ms)`). Appels : médiane **0,48 ms** (0,47–0,57). Jusqu'au premier `draw` : médiane **11,40 ms**
-  (11,06–11,68), n = 20. Après chaque bascule, 150 ms plus tard, la vue attendue est la seule visible : **0 faux sur 20**.
-- Non mesuré : le délai jusqu'au pixel effectif à l'écran (la capture `import` prend plus de temps que la bascule),
-  donc « premier `draw` » est une borne basse, pas la latence perçue. Xvfb sans compositeur, sans souris ni WM.
+- A hidden view **disappears** (B hidden → A is visible). A view that is **shown again comes to the front**: A shown
+  again while B is visible → A on top. Otherwise the order is the creation order (B above A).
+- Measurement method (the one used by the measurement story): `Instant` before `hide(A)`, `Instant` after `show(B)`,
+  then `Instant` at the first GTK `draw` signal of the shown view (`connect_draw` on `webview()`, rendered after
+  resetting the flag before each switch); 20 alternating switches A→B, B→A, ~1 ms granularity
+  (`gtk::main_iteration_do` + `sleep(1 ms)`). Calls: median **0.48 ms** (0.47–0.57). Until the first `draw`: median
+  **11.40 ms** (11.06–11.68), n = 20. After each switch, 150 ms later, the expected view is the only one visible:
+  **0 wrong out of 20**.
+- Not measured: the delay until the actual pixel on screen (the `import` capture takes longer than the switch),
+  so "first `draw`" is a lower bound, not the perceived latency. Xvfb without a compositor, without a mouse or WM.
 
-## 6. Mise en page : x = 313, vue noire à 150 px
+## 6. Layout: x = 313, black view at 150 px
 
 ```
 xvfb-run -a target/debug/examples/probe q6
 ```
-Vue rouge posée par `with_bounds(rect(x, 0, w, 500))` ; lecture de l'allocation GTK de la `WebView`, de l'origine de sa
-fenêtre GDK, et de pixels (`import`) sur la ligne y = 250 ; puis `set_bounds` avec les mêmes bornes.
+Red view placed by `with_bounds(rect(x, 0, w, 500))`; reading of the `WebView`'s GTK allocation, of the origin of its
+GDK window, and of pixels (`import`) on the line y = 250; then `set_bounds` with the same bounds.
 ```
 -- x=300 w=150  after with_bounds : alloc=(x -1, y -1, 1×1)    origin x=312   pixels 314..455 = noir (0,0,0)
                 after set_bounds : alloc=(0, 0, 150×500)       origin x=300   pixels 302..448 = rouge, 455 = fond (F6F5F4)
@@ -163,41 +164,42 @@ fenêtre GDK, et de pixels (`import`) sur la ligne y = 250 ; puis `set_bounds` a
 -- x=0   w=150  after with_bounds : alloc=(x -1, y -1, 1×1)    origin x=-1    pixels 2..155 = noir
                 after set_bounds : alloc=(0, 0, 150×500)       origin x=0     pixels 2..148 = rouge, 155 = fond
 ```
-- **Cause** : sur X11, wry crée la vue enfant dans une fenêtre X (`XCreateSimpleWindow`) à la position et à la taille
-  de `with_bounds`, enveloppée d'une `gtk::Window` étrangère (`wry-0.57.3/src/webkitgtk/mod.rs` l. 143-262).
-  `new_x11` n'appelle jamais `size_allocate` : GTK alloue la `WebView` selon sa propre taille naturelle.
-  Seul `set_bounds` (l. 978-996 : `move_`, `resize`, `size_allocate(0, 0, w, h)`) donne l'allocation voulue.
-  Observé : sans `set_bounds`, la vue de 300 px reçoit **313 × 521** et son origine GDK est à **x = 313** (l'écart
-  de l'ADR-0004), celle de 150 px reçoit une allocation de **1 × 1** à (-1, -1) : elle reste noire (la vue noire de
-  l'ADR-0004). Après `set_bounds` avec les mêmes bornes : allocation exacte, origine à 300, pixels rouges de 302 à 598.
-- **Une vue posée à x = 300 s'affiche à 300** (pixels sondés : fond à 295, rouge de 302 à 598, fond à 605 ; la colonne exacte
-  du bord n'est pas sondée) à condition d'appeler `set_bounds` après `build_as_child`.
-- Non établi : pourquoi 313 × 521 plutôt qu'une autre taille (valeurs naturelles de GTK, non lues).
+(`noir` = black, `rouge` = red, `fond` = background.)
+- **Cause**: on X11, wry creates the child view in an X window (`XCreateSimpleWindow`) at the position and size of
+  `with_bounds`, wrapped in a foreign `gtk::Window` (`wry-0.57.3/src/webkitgtk/mod.rs` l. 143-262).
+  `new_x11` never calls `size_allocate`: GTK allocates the `WebView` according to its own natural size.
+  Only `set_bounds` (l. 978-996: `move_`, `resize`, `size_allocate(0, 0, w, h)`) gives the intended allocation.
+  Observed: without `set_bounds`, the 300 px view receives **313 × 521** and its GDK origin is at **x = 313** (the gap
+  from ADR-0004); the 150 px one receives an allocation of **1 × 1** at (-1, -1): it stays black (the black view of
+  ADR-0004). After `set_bounds` with the same bounds: exact allocation, origin at 300, red pixels from 302 to 598.
+- **A view placed at x = 300 is displayed at 300** (probed pixels: background at 295, red from 302 to 598, background
+  at 605; the exact column of the edge is not probed) provided `set_bounds` is called after `build_as_child`.
+- Not established: why 313 × 521 rather than another size (GTK natural values, not read).
 
-## 7. Vue née masquée (hors des six questions, mais contredit l'ADR-0006 §1)
+## 7. View born hidden (outside the six questions, but contradicts ADR-0006 §1)
 
 ```
 xvfb-run -a target/debug/examples/probe q7      # with_visible(false)
-xvfb-run -a target/debug/examples/probe q8      # créée visible puis set_visible(false)
+xvfb-run -a target/debug/examples/probe q8      # created visible, then set_visible(false)
 ```
 ```
 née masquée (with_visible(false)) : x=450 -> #000000000000   (le fond est #F6F6F5F5F4F4 : un rectangle noir est visible)
 créée visible puis set_visible(false) aussitôt : x=450 -> #F6F6F5F5F4F4 (fond : rien d'affiché)
 puis set_visible(true) : x=450 -> #FFFF00000000 (rouge)
 ```
-`with_visible(false)` ne masque **pas** la fenêtre X conteneur : dans `new_x11`, `w.set_visible(false)` est appelé
-avant `w.x11.replace(…)` (l. 175-190), donc `set_visible_x11` ne trouve pas `x11` et ne fait rien. Une vue « née
-masquée » laisse un rectangle noir. `set_visible(false)` appelé après le build masque bien.
+`with_visible(false)` does **not** hide the containing X window: in `new_x11`, `w.set_visible(false)` is called
+before `w.x11.replace(…)` (l. 175-190), so `set_visible_x11` does not find `x11` and does nothing. A view "born
+hidden" leaves a black rectangle. `set_visible(false)` called after the build does hide it.
 
-## Conséquence pour l'ADR-0006 (signalée sur #84, pas de modification d'ADR ici)
+## Consequence for ADR-0006 (reported on #84, no ADR change here)
 
-1. §1 « une vue naît masquée » : `with_visible(false)` laisse un rectangle noir (7). Créer visible puis
-   `set_visible(false)` immédiatement.
-2. §1 `set_page_area` : il faut aussi un `set_bounds` juste après `build_as_child` (6). Le `with_bounds` seul de
-   `WryPageEngine::build_view` ne suffit que si la zone dépasse la taille naturelle de GTK.
-3. §4 CSP : variante `script-src 'none'` (3). Le script de l'interface ne peut alors pas être inline : il
-   devrait être injecté par `evaluate_script` (ou `with_initialization_script`, non testé), ou la variante `sha256` est
-   utilisée avec le script inline. À trancher par l'architecte.
-4. §4 règle de navigation : « le premier appel du handler est admis » (1, 2).
-5. Réaffichée, une vue passe au premier plan (5) : l'ordre masquer-puis-afficher de l'ADR est correct, et afficher
-   sans masquer la vue précédente la recouvre sans la masquer.
+1. §1 "a view is born hidden": `with_visible(false)` leaves a black rectangle (7). Create it visible, then
+   `set_visible(false)` immediately.
+2. §1 `set_page_area`: a `set_bounds` right after `build_as_child` is also needed (6). The `with_bounds` alone in
+   `WryPageEngine::build_view` is enough only if the area exceeds GTK's natural size.
+3. §4 CSP: variant `script-src 'none'` (3). The interface script then cannot be inline: it would have to be injected
+   by `evaluate_script` (or `with_initialization_script`, not tested), or the `sha256` variant is used with the inline
+   script. For the architect to decide.
+4. §4 navigation rule: "the handler's first call is allowed" (1, 2).
+5. When shown again, a view comes to the front (5): the ADR's hide-then-show order is correct, and showing a view
+   without hiding the previous one covers it without hiding it.

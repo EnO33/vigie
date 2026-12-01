@@ -1,42 +1,42 @@
-# ADR-0006 — Vue d'interface (barre d'onglets) et protocole interface ↔ cœur
+# ADR-0006 — Interface view (tab bar) and the interface ↔ core protocol
 
-- Statut : proposé (accepté au merge par le board)
-- Date : 2026-11-30
-- Epic : #84. Prérequis : ADR-0001 (hexagone), ADR-0002 (erreurs typées), ADR-0004 (chrome en
-  webview, option A), ADR-0005 (port `PageEngine`).
+- Status: proposed (accepted by the board on merge)
+- Date: 2026-11-30
+- Epic: #84. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0004 (chrome in a
+  webview, option A), ADR-0005 (`PageEngine` port).
 
-## Contexte
+## Context
 
-L'epic #84 ajoute la première interface de Vigie : une barre d'onglets verticale de 300 px, servie
-par une vue wry munie d'un pont IPC (ADR-0004, décision 2). C'est la seule vue qui parle à l'hôte :
-elle fixe la frontière de confiance entre interface et pages. Il faut aussi compléter le port
-`PageEngine` (ADR-0005, Conséquences : « n'affiche, ne masque ni ne redimensionne une vue »).
-Ordre de VISION.md : confidentialité > web hostile > robustesse > performance > remplaçabilité.
+Epic #84 adds Vigie's first interface: a 300 px vertical tab bar, served by a wry view fitted
+with an IPC bridge (ADR-0004, decision 2). It is the only view that talks to the host: it sets the
+trust boundary between the interface and the pages. The `PageEngine` port also has to be
+completed (ADR-0005, Consequences: "does not show, hide or resize a view").
+Order from VISION.md: privacy > hostile web > robustness > performance > replaceability.
 
-## Faits vérifiés à la source (2026-11-30)
+## Facts verified at the source (2026-11-30)
 
-Sources lues dans `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. WebKitGTK
-installé : 2.54.3 (`pkg-config --modversion webkit2gtk-4.1`).
+Sources read in `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. Installed
+WebKitGTK: 2.54.3 (`pkg-config --modversion webkit2gtk-4.1`).
 
-| # | Fait | Preuve |
+| # | Fact | Proof |
 |---|---|---|
-| G1 | `with_html` charge la page par `load_html(&html, None)` (aucune URI de base) ; la doc wry annonce une origine `null`. L'URI effective (`about:blank` ?) et ce que voit `with_navigation_handler` au chargement initial sont **non vérifiés**. | `wry-0.57.3/src/lib.rs` l. 1255-1263 ; `src/webkitgtk/mod.rs` l. 385-389 |
-| G2 | Chaque vue reçoit son propre `UserContentManager::new()` ; le handler `ipc` et `window.ipc` ne sont posés que sur la vue qui a un `ipc_handler`. Une vue de page n'a donc aucun accès au handler de la vue d'interface (prouvé à l'exécution dans `ui.md`, critère 2). | `webkitgtk/mod.rs` l. 408, 350-353, 731-760 ; `docs/knowledge/spike-moteur/ui.md` l. 40-48 |
-| G3 | Le handler IPC reçoit `Request<String>` dont l'URI est celle du **cadre principal**, quel que soit le cadre émetteur. L'URI ne prouve donc pas l'origine du message. | `lib.rs` l. 1165-1183 ; `webkitgtk/mod.rs` l. 746-748 |
-| G4 | `with_incognito(true)` donne à la vue un `WebContext::new_ephemeral()` propre : la vue d'interface ne partage ni contexte, ni processus réseau, ni stockage avec les pages. | `webkitgtk/mod.rs` l. 259-261 ; ADR-0005 F5 |
-| G5 | `WebView::set_visible(bool)` : pour une vue enfant X11, `XMapWindow`/`XUnmapWindow` de sa fenêtre, puis `show_all`/`hide` du widget. `set_bounds(Rect)` : `move_` + `resize` de la fenêtre GTK enfant, puis `size_allocate`. Effet visuel, ordre d'empilement et coût de bascule **non mesurés**. | `webkitgtk/mod.rs` l. 978-1037 |
-| G6 | `evaluate_script` passe par `eval` : avant le premier `LoadEvent::Committed`, le script est mis en file et exécuté au commit. L'effet d'une CSP `script-src 'none'` sur ces scripts (`run_javascript`) est **non vérifié**. | `lib.rs` l. 2103-2108 ; `webkitgtk/mod.rs` l. 360-377, 791-800 |
-| G7 | `with_navigation_handler` ne traite que `PolicyDecisionType::NavigationAction` (pas `NewWindowAction`, pas `Response`). | `webkitgtk/mod.rs` l. 562-580 |
-| G8 | `with_new_window_req_handler` ne reçoit que l'URL et `NewWindowFeatures` (opener) : l'action de navigation n'est pas transmise. `webkit2gtk::NavigationAction::is_user_gesture()` existe, mais il faut un `connect_create` posé directement sur `webview()` pour la lire. Son comportement pour un `window.open` lancé par script est **non vérifié** (décision 2 du PO : hors epic). | `webkitgtk/mod.rs` l. 503-507 ; `webkit2gtk-2.0.2/src/auto/navigation_action.rs` l. 76 |
-| G9 | `TabId` n'a aucun constructeur public (`TabId(u64)` privé) : l'interface ne peut pas désigner un onglet sans une conversion fournie par le domaine. | `crates/vigie-domain/src/tab.rs` l. 7 |
-| G10 | `vigie-app` n'admet que `thiserror` (`xtask/src/rules.rs` l. 42) ; les adaptateurs et le shell n'ont pas de liste blanche (l. 43). | `xtask/src/rules.rs` |
-| G11 | serde_json 1.0.154 (2026-10-11, non retirée, `MIT OR Apache-2.0`, MSRV 1.71) est la dernière version ; elle est déjà dans `Cargo.lock` (via `cargo_metadata`). serde 1.0.229 est déjà une dépendance de workspace. | `cargo info serde_json` ; `GET https://crates.io/api/v1/crates/serde_json/versions` ; `Cargo.lock` |
+| G1 | `with_html` loads the page through `load_html(&html, None)` (no base URI); the wry docs announce a `null` origin. The effective URI (`about:blank`?) and what `with_navigation_handler` sees on the initial load are **not verified**. | `wry-0.57.3/src/lib.rs` l. 1255-1263; `src/webkitgtk/mod.rs` l. 385-389 |
+| G2 | Each view gets its own `UserContentManager::new()`; the `ipc` handler and `window.ipc` are only set on the view that has an `ipc_handler`. A page view therefore has no access to the interface view's handler (proved at runtime in `ui.md`, criterion 2). | `webkitgtk/mod.rs` l. 408, 350-353, 731-760; `docs/knowledge/spike-moteur/ui.md` l. 40-48 |
+| G3 | The IPC handler receives a `Request<String>` whose URI is that of the **main frame**, whatever the sending frame. The URI therefore does not prove the origin of the message. | `lib.rs` l. 1165-1183; `webkitgtk/mod.rs` l. 746-748 |
+| G4 | `with_incognito(true)` gives the view its own `WebContext::new_ephemeral()`: the interface view shares no context, network process or storage with the pages. | `webkitgtk/mod.rs` l. 259-261; ADR-0005 F5 |
+| G5 | `WebView::set_visible(bool)`: for an X11 child view, `XMapWindow`/`XUnmapWindow` of its window, then `show_all`/`hide` of the widget. `set_bounds(Rect)`: `move_` + `resize` of the child GTK window, then `size_allocate`. Visual effect, stacking order and switching cost **not measured**. | `webkitgtk/mod.rs` l. 978-1037 |
+| G6 | `evaluate_script` goes through `eval`: before the first `LoadEvent::Committed`, the script is queued and run at commit. The effect of a `script-src 'none'` CSP on these scripts (`run_javascript`) is **not verified**. | `lib.rs` l. 2103-2108; `webkitgtk/mod.rs` l. 360-377, 791-800 |
+| G7 | `with_navigation_handler` only handles `PolicyDecisionType::NavigationAction` (not `NewWindowAction`, not `Response`). | `webkitgtk/mod.rs` l. 562-580 |
+| G8 | `with_new_window_req_handler` only receives the URL and `NewWindowFeatures` (opener): the navigation action is not passed on. `webkit2gtk::NavigationAction::is_user_gesture()` exists, but reading it requires a `connect_create` set directly on `webview()`. Its behaviour for a script-initiated `window.open` is **not verified** (PO decision 2: out of the epic). | `webkitgtk/mod.rs` l. 503-507; `webkit2gtk-2.0.2/src/auto/navigation_action.rs` l. 76 |
+| G9 | `TabId` has no public constructor (private `TabId(u64)`): the interface cannot designate a tab without a conversion provided by the domain. | `crates/vigie-domain/src/tab.rs` l. 7 |
+| G10 | `vigie-app` only allows `thiserror` (`xtask/src/rules.rs` l. 42); adapters and the shell have no allowlist (l. 43). | `xtask/src/rules.rs` |
+| G11 | serde_json 1.0.154 (2026-10-11, not yanked, `MIT OR Apache-2.0`, MSRV 1.71) is the latest version; it is already in `Cargo.lock` (through `cargo_metadata`). serde 1.0.229 is already a workspace dependency. | `cargo info serde_json`; `GET https://crates.io/api/v1/crates/serde_json/versions`; `Cargo.lock` |
 
-## Décision
+## Decision
 
-### 1. Port `PageEngine` : afficher, masquer, dimensionner
+### 1. `PageEngine` port: show, hide, size
 
-Trois méthodes s'ajoutent au port de `vigie-app` (aucun type wry/tao/gtk) :
+Three methods are added to the `vigie-app` port (no wry/tao/gtk type):
 
 ```rust
 fn show_view(&mut self, tab: TabId) -> Result<(), PageEngineError>;
@@ -44,85 +44,85 @@ fn hide_view(&mut self, tab: TabId) -> Result<(), PageEngineError>;
 fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError>;
 ```
 
-- `PageArea { x, y, width, height }` (pixels physiques, `u32`) est un type de `vigie-app` ;
-  `PageArea::new` refuse une largeur ou une hauteur nulle (`PageAreaError::Empty`) : la vérification
-  `checked_size` de l'adaptateur (Xlib `BadValue`) remonte au type.
-- `set_page_area` vaut pour **toutes** les vues, présentes et futures ; il ne fait rien si la zone
-  n'a pas changé (#81). Il remplace `WryPageEngine::resize`.
-- Une vue naît **masquée** : c'est le cas d'usage qui décide laquelle afficher. Le cas d'usage
-  masque l'ancienne vue active **avant** d'afficher la nouvelle (critère de l'epic).
-- La géométrie de la fenêtre se calcule dans `vigie-app` par une fonction pure
-  `layout(window: (u32, u32)) -> Result<Layout, PageAreaError>` : barre de `CHROME_WIDTH = 300`
-  px à gauche, pages sur le reste. Une fenêtre trop étroite (≤ 300 px) est une erreur typée, pas
-  une panique ; l'écart x = 313 et la vue noire à 150 px (ADR-0004) sont établis par la story de
-  recherche avant que la mise en page ne les compense.
+- `PageArea { x, y, width, height }` (physical pixels, `u32`) is a `vigie-app` type;
+  `PageArea::new` rejects a zero width or height (`PageAreaError::Empty`): the adapter's
+  `checked_size` check (Xlib `BadValue`) moves up into the type.
+- `set_page_area` applies to **all** views, present and future; it does nothing if the area has
+  not changed (#81). It replaces `WryPageEngine::resize`.
+- A view is born **hidden**: the use case decides which one to show. The use case hides the
+  previously active view **before** showing the new one (epic criterion).
+- The window geometry is computed in `vigie-app` by a pure function
+  `layout(window: (u32, u32)) -> Result<Layout, PageAreaError>`: a `CHROME_WIDTH = 300` px bar on
+  the left, pages on the rest. A window that is too narrow (≤ 300 px) is a typed error, not a
+  panic; the x = 313 offset and the black view at 150 px (ADR-0004) are established by the
+  research story before the layout compensates for them.
 
-### 2. Protocole interface → cœur : type fermé dans `vigie-app`, format filaire dans l'adaptateur
+### 2. Interface → core protocol: closed type in `vigie-app`, wire format in the adapter
 
-- `vigie-app` définit `UiCommand { Activate(TabId), Close(TabId), Reload(TabId), NewTab }` et
-  `Browser::handle(engine, UiCommand) -> Result<(), BrowseError>`. Aucune sérialisation dans `app`
-  (G10 inchangé).
-- Le domaine expose `TabId::from_raw(u64)` et `TabId::get(self) -> u64`. Forger un identifiant ne
-  donne rien : chaque cas d'usage vérifie l'existence (`TabStripError::NotFound`).
-- Le format filaire est **JSON**, décodé et encodé dans `vigie-adapter-wry` par serde (G11) sur des
-  structures privées de l'adaptateur (`#[serde(tag = "cmd", deny_unknown_fields)]`), jamais sur les
-  types de `app`. Le décodeur est une fonction pure `decode(&str) -> Result<UiCommand, UiMessageError>` :
-  message de plus de 256 octets refusé **avant** l'analyse (`TooLong`), JSON invalide (`Malformed`),
-  commande ou champ inconnu (`Unknown`). Le `TabId` absent de la barre est une erreur du cas d'usage
-  (`BrowseError::Tabs(NotFound)`), pas du décodeur. Les erreurs sont journalisées sans le contenu du
-  message.
-- Alternative écartée : un format texte maison (`activate 3`). Il évite serde au décodage mais pas à
-  l'encodage (§3), où l'échappement à la main d'un titre hostile dans un littéral JavaScript est le
-  risque principal (rang 2).
+- `vigie-app` defines `UiCommand { Activate(TabId), Close(TabId), Reload(TabId), NewTab }` and
+  `Browser::handle(engine, UiCommand) -> Result<(), BrowseError>`. No serialisation in `app`
+  (G10 unchanged).
+- The domain exposes `TabId::from_raw(u64)` and `TabId::get(self) -> u64`. Forging an identifier
+  gains nothing: each use case checks that it exists (`TabStripError::NotFound`).
+- The wire format is **JSON**, decoded and encoded in `vigie-adapter-wry` by serde (G11) on
+  structures private to the adapter (`#[serde(tag = "cmd", deny_unknown_fields)]`), never on the
+  `app` types. The decoder is a pure function `decode(&str) -> Result<UiCommand, UiMessageError>`:
+  a message longer than 256 bytes is rejected **before** parsing (`TooLong`), invalid JSON
+  (`Malformed`), unknown command or field (`Unknown`). A `TabId` missing from the bar is a use-case
+  error (`BrowseError::Tabs(NotFound)`), not a decoder error. Errors are logged without the message
+  content.
+- Rejected alternative: a home-made text format (`activate 3`). It avoids serde for decoding but
+  not for encoding (§3), where hand-escaping a hostile title into a JavaScript literal is the main
+  risk (rank 2).
 
-### 3. Cœur → interface : données non fiables rendues en texte
+### 3. Core → interface: untrusted data rendered as text
 
-- `vigie-app` projette l'état : `Browser::tab_bar() -> Vec<TabRow>` avec `TabRow { id, label,
-  active, renderer_lost }`. `label` suit la règle du titre de fenêtre : titre, à défaut hôte, à
-  défaut « Nouvel onglet ».
-- L'adaptateur encode la liste en JSON (serde_json) et appelle `evaluate_script("vigie.render(<json>)")`.
-  JSON est un sous-ensemble d'ECMAScript depuis ES2019 (U+2028/U+2029 admis) : un test X11 adverse
-  le confirme sous WebKitGTK 2.54.3 avec un titre qui contient U+2028, `</script>`, `"` et `\`.
-- Le script de l'interface ne crée le texte que par `textContent` (jamais `innerHTML`,
-  `insertAdjacentHTML`, `document.write`, attribut construit par concaténation). Un test adverse
-  vérifie qu'un titre `<img src=x onerror=…>` ne crée aucun élément.
+- `vigie-app` projects the state: `Browser::tab_bar() -> Vec<TabRow>` with `TabRow { id, label,
+  active, renderer_lost }`. `label` follows the window-title rule: the title, otherwise the host,
+  otherwise « Nouvel onglet ».
+- The adapter encodes the list as JSON (serde_json) and calls `evaluate_script("vigie.render(<json>)")`.
+  JSON is a subset of ECMAScript since ES2019 (U+2028/U+2029 allowed): an adversarial X11 test
+  confirms it under WebKitGTK 2.54.3 with a title containing U+2028, `</script>`, `"` and `\`.
+- The interface script creates text only through `textContent` (never `innerHTML`,
+  `insertAdjacentHTML`, `document.write`, or an attribute built by concatenation). An adversarial
+  test checks that a title `<img src=x onerror=…>` creates no element.
 
-### 4. Vue d'interface : embarquée, sans réseau, sans navigation
+### 4. Interface view: embedded, no network, no navigation
 
-- HTML, CSS et JS dans un seul fichier `crates/vigie-adapter-wry/assets/chrome.html`, intégré par
-  `include_str!` et chargé par `with_html` (G1). Jamais `with_custom_protocol` (ADR-0005 §5),
-  jamais `with_url`.
-- Même durcissement que les vues de page (`incognito`, `devtools(false)`, téléchargements refusés,
-  nouvelles fenêtres `Deny`), plus `with_ipc_handler`. Son `with_navigation_handler` refuse toute
-  navigation après le chargement initial (règle exacte selon G1, établie par la story de recherche).
-- CSP en `<meta>` : `default-src 'none'` ; `style-src 'unsafe-inline'` ; scripts : `script-src 'none'`
-  si `evaluate_script` reste permis sous cette CSP (G6), sinon empreinte `sha256` du seul script
-  inline, vérifiée par un test. Le choix suit la story de recherche.
-- Aucun `<iframe>` dans l'interface : seul le cadre principal parle à l'hôte (G3).
+- HTML, CSS and JS in a single file `crates/vigie-adapter-wry/assets/chrome.html`, embedded with
+  `include_str!` and loaded through `with_html` (G1). Never `with_custom_protocol` (ADR-0005 §5),
+  never `with_url`.
+- Same hardening as page views (`incognito`, `devtools(false)`, downloads refused, new windows
+  `Deny`), plus `with_ipc_handler`. Its `with_navigation_handler` refuses any navigation after the
+  initial load (exact rule according to G1, established by the research story).
+- CSP in a `<meta>`: `default-src 'none'`; `style-src 'unsafe-inline'`; scripts: `script-src 'none'`
+  if `evaluate_script` is still allowed under this CSP (G6), otherwise a `sha256` hash of the only
+  inline script, checked by a test. The choice follows the research story.
+- No `<iframe>` in the interface: only the main frame talks to the host (G3).
 
-### 5. Événements de l'interface : même chemin que ceux du moteur
+### 5. Interface events: same path as the engine's
 
-Le shell passe d'`EventLoop<PageEvent>` à `EventLoop<ShellEvent>` avec
-`ShellEvent { Page(PageEvent), Ui(Result<UiCommand, UiMessageError>) }` ; le handler IPC envoie au
-proxy comme le puits du moteur (ADR-0005 §2). Aucun cas d'usage ne tourne dans un rappel GTK.
+The shell moves from `EventLoop<PageEvent>` to `EventLoop<ShellEvent>` with
+`ShellEvent { Page(PageEvent), Ui(Result<UiCommand, UiMessageError>) }`; the IPC handler sends to
+the proxy like the engine sink (ADR-0005 §2). No use case runs inside a GTK callback.
 
-### 6. Dernier onglet fermé
+### 6. Last tab closed
 
-La fenêtre reste ouverte avec une barre vide et le bouton « Nouvel onglet » ; le titre de fenêtre
-retombe sur « Vigie » (`Browser::window_title`). Fermer la fenêtre sur un clic de barre surprendrait
-l'utilisateur sans rien protéger (rang 4).
+The window stays open with an empty bar and the « Nouvel onglet » button; the window title falls
+back to "Vigie" (`Browser::window_title`). Closing the window on a click in the bar would surprise
+the user without protecting anything (rank 4).
 
-## Conséquences
+## Consequences
 
-- `vigie-adapter-wry` gagne `serde` (workspace) et `serde_json = "1.0.154"` (nouvelle dépendance de
-  workspace). `vigie-app` et `vigie-domain` ne changent pas de liste blanche.
-- `ViewClosed` (page qui appelle `window.close()`) change désormais l'onglet actif : le cas d'usage a
-  besoin du moteur pour afficher le voisin, donc `on_page_event` prend `&mut dyn PageEngine`. Le
-  signalement par l'adaptateur reste #78.
-- Rien ne change pour `NewWindowRequested` : toujours `Deny` (décision 2 du PO). G8 donne la piste
-  (`connect_create` + `is_user_gesture`) pour l'epic qui ouvrira ces demandes en onglet.
-- Mémoire : une vue (donc un contexte éphémère) de plus que le nombre d'onglets ; RSS à 1 et 10
-  onglets mesurée et consignée (décision 3 du PO).
-- Non vérifié, à établir par la story de recherche : URI et origine effectives sous `with_html`,
-  décision de navigation au chargement initial, CSP et `evaluate_script`, effet et coût de
-  `set_visible`/`set_bounds`, cause de l'écart x = 313 et de la vue noire à 150 px.
+- `vigie-adapter-wry` gains `serde` (workspace) and `serde_json = "1.0.154"` (new workspace
+  dependency). `vigie-app` and `vigie-domain` keep their allowlists.
+- `ViewClosed` (a page calling `window.close()`) now changes the active tab: the use case needs
+  the engine to show the neighbour, so `on_page_event` takes `&mut dyn PageEngine`. Reporting it
+  from the adapter remains #78.
+- Nothing changes for `NewWindowRequested`: still `Deny` (PO decision 2). G8 gives the lead
+  (`connect_create` + `is_user_gesture`) for the epic that will open these requests in a tab.
+- Memory: one view (hence one ephemeral context) more than the number of tabs; RSS at 1 and 10
+  tabs measured and recorded (PO decision 3).
+- Not verified, to be established by the research story: effective URI and origin under
+  `with_html`, navigation decision on the initial load, CSP and `evaluate_script`, effect and cost
+  of `set_visible`/`set_bounds`, cause of the x = 313 offset and of the black view at 150 px.
