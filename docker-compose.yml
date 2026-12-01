@@ -4,25 +4,25 @@ services:
     build:
       context: .
       dockerfile: docker/agent.Dockerfile
-    # Facultatif : build et gates fonctionnent sans .env ; l'entrypoint exige ses variables au démarrage.
+    # Optional: build and gates work without .env; the entrypoint requires its variables at startup.
     env_file:
       - path: .env
         required: false
     environment:
-      # GateGuard d'ECC bloque la première édition et la première commande Bash de chaque
-      # session tant que l'agent n'a pas « présenté des faits ». La règle n°1 de CLAUDE.md
-      # (vérifier à la source avant de conclure) couvre déjà ce besoin : on désactive ce seul
-      # hook. Interrupteur documenté dans hooks/README.md d'ECC au SHA épinglé c05b2d6 ;
-      # il ne touche ni le dispatcher Bash ni la protection de configuration d'ECC.
+      # ECC's GateGuard blocks the first edit and the first Bash command of each session
+      # until the agent has "presented facts". Rule #1 of CLAUDE.md (verify at the source
+      # before concluding) already covers this need: we disable this one hook only. Switch
+      # documented in ECC's hooks/README.md at the pinned SHA c05b2d6; it touches neither
+      # the Bash dispatcher nor ECC's configuration protection.
       ECC_GATEGUARD: "off"
     volumes:
       - workspace:/workspace
       - cargo-registry:/usr/local/cargo/registry
     restart: unless-stopped
-    # Les vidages de crash passent par un pipe vers wsl-capture-crash (core_pattern de
-    # WSL2) : le noyau ignore RLIMIT_CORE=0 pour un pipe, seule la valeur 1 coupe le
-    # vidage. Sans ça, chaque abort d'un processus du conteneur écrit un .dmp sur C:
-    # (testé le 2026-11-27 : défaut et core=0 → vidage, core=1 → aucun).
+    # Crash dumps go through a pipe to wsl-capture-crash (WSL2 core_pattern): the kernel
+    # ignores RLIMIT_CORE=0 for a pipe, only the value 1 stops the dump. Without it, every
+    # abort of a container process writes a .dmp on C:
+    # (tested on 2026-11-27: default and core=0 → dump, core=1 → none).
     ulimits:
       core: 1
 

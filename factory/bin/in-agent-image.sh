@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Exécute une commande dans l'image des agents, sur le dépôt local monté en /workspace/repo.
-# Mêmes outils, mêmes versions que la factory : un résultat vert ici est vert là-bas.
+# Runs a command in the agents' image, on the local repository mounted at /workspace/repo.
+# Same tools, same versions as the factory: a green result here is green there.
 #   factory/bin/in-agent-image.sh bash factory/gates.sh --local
 #   factory/bin/in-agent-image.sh cargo mutants --workspace --exclude 'xtask/**'
 set -euo pipefail
@@ -10,11 +10,11 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  echo "image $IMAGE absente : construction (docker compose build)"
+  echo "image $IMAGE missing: building it (docker compose build)"
   docker compose build
 fi
 
-# Chemin hôte au format attendu par Docker Desktop (Windows) ou tel quel (Linux, macOS).
+# Host path in the format Docker Desktop expects (Windows), or as is (Linux, macOS).
 host_root="$(pwd -W 2>/dev/null || pwd)"
 tty_flag=()
 [ -t 0 ] && [ -t 1 ] && tty_flag=(-it)

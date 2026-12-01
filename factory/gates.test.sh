@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Tests du chemin « gates.sh --pr » : une étape rouge doit publier le status failure.
+# Tests of the "gates.sh --pr" path: a red step must publish the failure status.
 #   bash factory/gates.test.sh
-# Environnement jetable : un origin nu (main = HEAD courant, refs/pull/7/head = main + un commit
-# propre), un cargo factice qui échoue sur l'étape demandée et un gh factice qui consigne les
-# statuts publiés au lieu d'appeler GitHub.
+# Throwaway environment: a bare origin (main = current HEAD, refs/pull/7/head = main + a clean
+# commit), a fake cargo that fails on the requested step and a fake gh that records the
+# published statuses instead of calling GitHub.
 set -uo pipefail
 
 GATES="$(cd "$(dirname "$0")" && pwd)/gates.sh"
@@ -15,26 +15,26 @@ failures=0
 mkdir -p "$TMP/bin"
 cat >"$TMP/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
-# cargo factice : note l'étape, échoue si c'est FAIL_STEP. À l'étape test, échoue aussi si
-# REQUIRE_FILE manque, ou si tous les fichiers de BREAK_IF_ALL sont présents ensemble.
+# fake cargo: records the step, fails if it is FAIL_STEP. At the test step, also fails if
+# REQUIRE_FILE is missing, or if all the files of BREAK_IF_ALL are present together.
 echo "$1" >>"$GATES_TEST_DIR/calls"
-[ "$1" = "${FAIL_STEP:-}" ] && { echo "cargo factice : échec de $1" >&2; exit 1; }
+[ "$1" = "${FAIL_STEP:-}" ] && { echo "fake cargo: $1 failed" >&2; exit 1; }
 if [ "$1" = test ]; then
   if [ -n "${REQUIRE_FILE:-}" ] && [ ! -f "$REQUIRE_FILE" ]; then
-    echo "cargo factice : $REQUIRE_FILE absent" >&2; exit 1
+    echo "fake cargo: $REQUIRE_FILE missing" >&2; exit 1
   fi
   if [ -n "${BREAK_IF_ALL:-}" ]; then
     all=1; for f in $BREAK_IF_ALL; do [ -f "$f" ] || all=0; done
-    [ "$all" = 0 ] || { echo "cargo factice : combinaison cassée" >&2; exit 1; }
+    [ "$all" = 0 ] || { echo "fake cargo: broken combination" >&2; exit 1; }
   fi
 fi
 exit 0
 EOF
 cat >"$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-# gh factice : titre et corps de PR fixes ; « gh api …/statuses/… -f state=X » consigne X.
+# fake gh: fixed PR title and body; "gh api …/statuses/… -f state=X" records X.
 case "$1 $2" in
-  "pr view") printf 'docs: test\nCorps de la PR de test.\n' ;;
+  "pr view") printf 'docs: test\nBody of the test PR.\n' ;;
   api\ *)
     for arg in "$@"; do
       case "$arg" in
@@ -50,72 +50,72 @@ chmod +x "$TMP/bin/cargo" "$TMP/bin/gh"
 git init -q --bare --initial-branch=main "$TMP/origin.git"
 git -C "$REPO_ROOT" push -q "$TMP/origin.git" HEAD:refs/heads/main
 git clone -q "$TMP/origin.git" "$TMP/wd"
-# Base sans tests d'outils (tools/*_test.sh) : l'étape « outils » est testée à part, par les PR 13
-# à 15, avec des tests factices rapides.
+# Base without tool tests (tools/*_test.sh): the "tools" step is tested separately, by PRs 13
+# to 15, with fast fake tests.
 tool_tests="$(git -C "$TMP/wd" ls-files -- 'tools/*_test.sh')"
 if [ -n "$tool_tests" ]; then
-  git -C "$TMP/wd" rm -q -- $tool_tests  # découpage voulu : un chemin par mot
+  git -C "$TMP/wd" rm -q -- $tool_tests  # intended word splitting: one path per word
   git -C "$TMP/wd" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid \
-    commit -q -m "test: base sans tests d'outils"
+    commit -q -m "test: base without tool tests"
   git -C "$TMP/wd" push -q origin HEAD:refs/heads/main
 fi
 git -C "$TMP/wd" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid \
   commit -q --allow-empty -m "docs: test"
 git -C "$TMP/wd" push -q origin HEAD:refs/pull/7/head
-# PR 8 : remplace gates.sh par un script qui valide tout.
+# PR 8: replaces gates.sh with a script that approves everything.
 printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP/wd/factory/gates.sh"
 git -C "$TMP/wd" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid \
-  commit -q -am "chore: gates complaisants"
+  commit -q -am "chore: lenient gates"
 git -C "$TMP/wd" push -q origin HEAD:refs/pull/8/head
 
-# PR en retard sur main, toutes parties d'une base B plus ancienne. main avance ensuite :
-# C restaure un test de l'outillage absent de B, D modifie la 1re ligne du README, E ajoute
-# marqueur-main. Aucune PR ne touche un fichier protégé.
+# PRs behind main, all started from an older base B. main then moves on:
+# C restores a tooling test missing from B, D changes the 1st line of the README, E adds
+# marqueur-main. No PR touches a protected file.
 g() { git -C "$TMP/wd" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid "$@"; }
 g checkout -q -B base origin/main
 g rm -q factory/orchestrator-notify.test.sh
-g commit -q -m "chore: base sans le test ntfy"
+g commit -q -m "chore: base without the ntfy test"
 B="$(git -C "$TMP/wd" rev-parse HEAD)"
-# PR 9 : en retard, sans conflit.
+# PR 9: behind, no conflict.
 g checkout -q -B pr9 "$B"
-g commit -q --allow-empty -m "docs: PR partie de l'ancienne base"
+g commit -q --allow-empty -m "docs: PR started from the old base"
 g push -q origin pr9:refs/pull/9/head
-# PR 11 : modifie la même ligne du README que D (conflit).
+# PR 11: changes the same README line as D (conflict).
 g checkout -q -B pr11 "$B"
 sed -i '1s/.*/# Vigie (PR)/' "$TMP/wd/README.md"
-g commit -q -am "docs: titre du README côté PR"
+g commit -q -am "docs: README title on the PR side"
 g push -q origin pr11:refs/pull/11/head
-# PR 12 : ajoute marqueur-pr, qui ne casse qu'avec marqueur-main (E).
+# PR 12: adds marqueur-pr, which breaks only together with marqueur-main (E).
 g checkout -q -B pr12 "$B"
 echo pr >"$TMP/wd/marqueur-pr"; g add marqueur-pr
-g commit -q -m "feat: marqueur côté PR"
+g commit -q -m "feat: marker on the PR side"
 g push -q origin pr12:refs/pull/12/head
-# main : C, D, E.
+# main: C, D, E.
 g checkout -q base
 g checkout -q origin/main -- factory/orchestrator-notify.test.sh
-g commit -q -m "chore: main reçoit le test ntfy"
+g commit -q -m "chore: main gets the ntfy test"
 sed -i '1s/.*/# Vigie (main)/' "$TMP/wd/README.md"
-g commit -q -am "docs: titre du README côté main"
+g commit -q -am "docs: README title on the main side"
 echo main >"$TMP/wd/marqueur-main"; g add marqueur-main
-g commit -q -m "feat: marqueur côté main"
+g commit -q -m "feat: marker on the main side"
 g push -q origin base:refs/heads/main
 
-# PR 13 et 14 : un test d'outil (tools/*_test.sh) qui échoue, un qui réussit.
-tool_pr() {  # tool_pr <n> <code de sortie>
+# PRs 13 and 14: a tool test (tools/*_test.sh) that fails, one that passes.
+tool_pr() {  # tool_pr <n> <exit code>
   g checkout -q -B "pr$1" base
   mkdir -p "$TMP/wd/tools/demo"
-  printf '#!/usr/bin/env bash\necho "test d outil factice : code %s"\necho x >>"$GATES_TEST_DIR/tool-runs"\nexit %s\n' \
+  printf '#!/usr/bin/env bash\necho "fake tool test: code %s"\necho x >>"$GATES_TEST_DIR/tool-runs"\nexit %s\n' \
     "$2" "$2" >"$TMP/wd/tools/demo/factice_test.sh"
-  chmod +x "$TMP/wd/tools/demo/factice_test.sh"  # sinon, sous Linux, mode du disque ≠ index
+  chmod +x "$TMP/wd/tools/demo/factice_test.sh"  # otherwise, on Linux, disk mode ≠ index
   g add tools/demo/factice_test.sh
   g update-index --chmod=+x tools/demo/factice_test.sh
-  g commit -q -m "test: outil factice (code $2)"
+  g commit -q -m "test: fake tool (code $2)"
   g push -q origin "pr$1:refs/pull/$1/head"
 }
 tool_pr 13 1
 tool_pr 14 0
 
-# Lance « gates.sh --pr <N> » (7 par défaut) ; FAIL_STEP vide = aucun échec.
+# Runs "gates.sh --pr <N>" (7 by default); empty FAIL_STEP = no failure.
 run_pr() {
   : >"$TMP/calls"; : >"$TMP/statuses"; : >"$TMP/status-shas"; rm -f "$TMP/tool-runs"
   (cd "$TMP/wd" && PATH="$TMP/bin:$PATH" GATES_TEST_DIR="$TMP" FAIL_STEP="$1" \
@@ -126,72 +126,72 @@ last_status() { tail -n 1 "$TMP/statuses"; }
 
 check() {
   local label="$1" want="$2" got; got="$(last_status)"
-  if [ "$got" = "$want" ]; then echo "ok   $label : status $got"
+  if [ "$got" = "$want" ]; then echo "ok   $label: status $got"
   else
-    echo "FAIL $label : status « $got », attendu « $want »"; failures=$((failures + 1))
+    echo "FAIL $label: status \"$got\", expected \"$want\""; failures=$((failures + 1))
     sed 's/^/     | /' "$TMP/out" | tail -n 15
   fi
 }
 
 run_pr ""
-check "aucune étape rouge" success
+check "no red step" success
 
 for step in fmt clippy test xtask deny llvm-cov; do
   run_pr "$step"
-  check "étape cargo $step rouge" failure
-  # set -e doit arrêter les contrôles à l'étape rouge : la suivante ne tourne pas.
+  check "cargo step $step red" failure
+  # set -e must stop the checks at the red step: the next one does not run.
   next="$(grep -A1 -x "$step" "$TMP/calls" | sed -n 2p)"
   if [ -n "$next" ]; then
-    echo "FAIL étape cargo $step rouge : « $next » a tourné après l'échec"; failures=$((failures + 1))
+    echo "FAIL cargo step $step red: \"$next\" ran after the failure"; failures=$((failures + 1))
   fi
 done
 
-# PR en retard sans conflit : tests de l'outillage pris sur main, gates jugés sur la fusion
-# (le cargo factice exige marqueur-main, qui n'existe que sur main).
+# PR behind without conflict: tooling tests taken from main, gates judged on the merge
+# (the fake cargo requires marqueur-main, which only exists on main).
 export REQUIRE_FILE=marqueur-main
 run_pr "" 9
-check "PR en retard sans conflit : gates sur la fusion avec main" success
+check "PR behind without conflict: gates on the merge with main" success
 unset REQUIRE_FILE
 head9="$(git -C "$TMP/wd" rev-parse refs/heads/pr9)"
-if [ "$(sort -u "$TMP/status-shas")" = "$head9" ]; then echo "ok   status publié sur la tête de la PR, pas sur la fusion"
-else echo "FAIL status publié sur « $(sort -u "$TMP/status-shas" | paste -sd' ' -) », attendu $head9"; failures=$((failures + 1)); fi
+if [ "$(sort -u "$TMP/status-shas")" = "$head9" ]; then echo "ok   status published on the PR head, not on the merge"
+else echo "FAIL status published on \"$(sort -u "$TMP/status-shas" | paste -sd' ' -)\", expected $head9"; failures=$((failures + 1)); fi
 
-# PR en conflit avec main : failure, message explicite, aucune étape cargo.
+# PR in conflict with main: failure, explicit message, no cargo step.
 run_pr "" 11
-check "PR en conflit avec main" failure
-if grep -q "branche en conflit avec main : à mettre à jour" "$TMP/out"; then echo "ok   PR en conflit : message explicite"
-else echo "FAIL PR en conflit : message absent"; failures=$((failures + 1)); fi
-if [ -s "$TMP/calls" ]; then echo "FAIL PR en conflit : cargo a tourné"; failures=$((failures + 1))
-else echo "ok   PR en conflit : aucune étape cargo"; fi
+check "PR in conflict with main" failure
+if grep -q "branch conflicts with main: needs updating" "$TMP/out"; then echo "ok   PR in conflict: explicit message"
+else echo "FAIL PR in conflict: message missing"; failures=$((failures + 1)); fi
+if [ -s "$TMP/calls" ]; then echo "FAIL PR in conflict: cargo ran"; failures=$((failures + 1))
+else echo "ok   PR in conflict: no cargo step"; fi
 
-# PR en retard qui ne casse qu'une fois fusionnée avec main.
+# PR behind that breaks only once merged with main.
 export BREAK_IF_ALL="marqueur-main marqueur-pr"
 run_pr "" 12
-check "PR en retard qui casse une fois fusionnée" failure
+check "PR behind that breaks once merged" failure
 unset BREAK_IF_ALL
 
-# Étape « outils » : les tools/*_test.sh de la PR tournent, et leur échec fait échouer les gates.
+# "tools" step: the PR's tools/*_test.sh run, and their failure fails the gates.
 run_pr "" 14
-check "test d'outil qui réussit" success
+check "tool test that passes" success
 expect_tool_runs() {
   if [ "$(grep -c x "$TMP/tool-runs" 2>/dev/null || echo 0)" = "$2" ]; then echo "ok   $1"
-  else echo "FAIL $1 : test d'outil lancé $(grep -c x "$TMP/tool-runs" 2>/dev/null || echo 0) fois, attendu $2"
+  else echo "FAIL $1: tool test run $(grep -c x "$TMP/tool-runs" 2>/dev/null || echo 0) times, expected $2"
     failures=$((failures + 1)); fi
 }
-expect_tool_runs "test d'outil de la PR exécuté" 1
+expect_tool_runs "PR tool test executed" 1
 run_pr "" 13
-check "test d'outil qui échoue" failure
-# GATES_SKIP_TOOL_TESTS est retiré (env -u) sur le chemin --pr : il ne peut pas masquer l'échec.
+check "tool test that fails" failure
+# GATES_SKIP_TOOL_TESTS is removed (env -u) on the --pr path: it cannot hide the failure.
 export GATES_SKIP_TOOL_TESTS=1
 run_pr "" 13
-check "test d'outil qui échoue, GATES_SKIP_TOOL_TESTS=1 dans l'environnement" failure
-expect_tool_runs "GATES_SKIP_TOOL_TESTS ignoré en mode --pr" 1
+check "tool test that fails, GATES_SKIP_TOOL_TESTS=1 in the environment" failure
+expect_tool_runs "GATES_SKIP_TOOL_TESTS ignored in --pr mode" 1
 unset GATES_SKIP_TOOL_TESTS
 
-# Les contrôles viennent du gates.sh de confiance, pas de la copie de la PR.
+# The checks come from the trusted gates.sh, not from the PR's copy.
 run_pr "" 8
-check "PR qui remplace gates.sh par « exit 0 »" failure
+check "PR that replaces gates.sh with \"exit 0\"" failure
 
 echo
-if [ "$failures" -eq 0 ]; then echo "✓ gates.sh --pr : tous les tests passent"
-else echo "✗ gates.sh --pr : $failures échec(s)"; exit 1; fi
+if [ "$failures" -eq 0 ]; then echo "✓ gates.sh --pr: all tests pass"
+else echo "✗ gates.sh --pr: $failures failure(s)"; exit 1; fi

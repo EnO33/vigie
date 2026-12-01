@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Installe les plugins/skills de factory/plugins.lock, chacun au SHA exact épinglé.
-# Clone local au SHA → marketplace locale → install. Aucune résolution de « latest » ici.
+# Installs the plugins/skills of factory/plugins.lock, each at its exact pinned SHA.
+# Local clone at the SHA → local marketplace → install. No "latest" resolution here.
 set -euo pipefail
 
-LOCK="${1:?usage : install-plugins.sh <plugins.lock>}"
+LOCK="${1:?usage: install-plugins.sh <plugins.lock>}"
 DEST="${PLUGINS_DIR:-$HOME/.factory-plugins}"
 SKILLS_DIR="$HOME/.claude/skills"
 mkdir -p "$DEST" "$SKILLS_DIR"
@@ -15,7 +15,7 @@ grep -vE '^\s*(#|$)' "$LOCK" | while read -r repo sha target _; do
   git -C "$dir" fetch --quiet --depth 1 "https://github.com/$repo.git" "$sha"
   git -C "$dir" checkout --quiet FETCH_HEAD
   got="$(git -C "$dir" rev-parse HEAD)"
-  [ "$got" = "$sha" ] || { echo "SHA inattendu pour $repo : $got" >&2; exit 1; }
+  [ "$got" = "$sha" ] || { echo "unexpected SHA for $repo: $got" >&2; exit 1; }
 
   case "$target" in
     skill:*)
@@ -31,6 +31,6 @@ grep -vE '^\s*(#|$)' "$LOCK" | while read -r repo sha target _; do
       echo "plugin $target ← $repo@${sha:0:7}"
       ;;
     *)
-      echo "cible invalide : $target" >&2; exit 1 ;;
+      echo "invalid target: $target" >&2; exit 1 ;;
   esac
 done

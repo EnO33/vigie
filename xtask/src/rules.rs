@@ -1,8 +1,8 @@
-//! Règles d'architecture (ADR-0001). Pur : aucune I/O, entièrement testé.
+//! Architecture rules (ADR-0001). Pure: no I/O, fully tested.
 
 use std::fmt;
 
-/// Couche d'un crate, déduite de son nom.
+/// Layer of a crate, derived from its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
     Domain,
@@ -24,7 +24,7 @@ impl Layer {
         }
     }
 
-    /// Dépendances internes autorisées : uniquement vers l'intérieur de l'hexagone.
+    /// Allowed internal dependencies: only towards the inside of the hexagon.
     const fn may_depend_on(self, target: Self) -> bool {
         match self {
             Self::Domain | Self::Tooling => false,
@@ -34,8 +34,8 @@ impl Layer {
         }
     }
 
-    /// Dépendances externes autorisées. `None` = libre (contrôlé par `cargo deny`).
-    /// Élargir une liste = ADR obligatoire.
+    /// Allowed external dependencies. `None` = free (checked by `cargo deny`).
+    /// Widening a list requires an ADR.
     const fn external_allowlist(self) -> Option<&'static [&'static str]> {
         match self {
             Self::Domain => Some(&["thiserror", "url"]),
@@ -45,19 +45,19 @@ impl Layer {
     }
 }
 
-/// Vue d'un crate du workspace, réduite à ce que les règles examinent.
+/// View of a workspace crate, reduced to what the rules examine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CrateInfo {
     pub(crate) name: String,
-    /// Dépendances `normal` et `build` vers d'autres crates du workspace.
+    /// `normal` and `build` dependencies on other workspace crates.
     pub(crate) internal_deps: Vec<String>,
-    /// Dépendances `normal` et `build` venant d'un registre.
+    /// `normal` and `build` dependencies coming from a registry.
     pub(crate) external_deps: Vec<String>,
-    /// Le manifeste contient `[lints] workspace = true`.
+    /// The manifest contains `[lints] workspace = true`.
     pub(crate) inherits_workspace_lints: bool,
 }
 
-/// Violation d'une règle d'architecture.
+/// Violation of an architecture rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Violation {
     UnknownLayer { krate: String },
@@ -71,23 +71,23 @@ impl fmt::Display for Violation {
         match self {
             Self::UnknownLayer { krate } => write!(
                 f,
-                "{krate} : nom hors convention (vigie-domain, vigie-app, vigie-adapter-*, vigie-shell)"
+                "{krate}: name outside the convention (vigie-domain, vigie-app, vigie-adapter-*, vigie-shell)"
             ),
             Self::ForbiddenInternal { from, to } => {
-                write!(f, "{from} → {to} : dépendance interdite entre couches")
+                write!(f, "{from} → {to}: forbidden dependency between layers")
             }
             Self::ExternalNotAllowed { krate, dependency } => write!(
                 f,
-                "{krate} → {dependency} : hors liste blanche de la couche (ADR requis)"
+                "{krate} → {dependency}: not in the layer's allowlist (ADR required)"
             ),
             Self::MissingWorkspaceLints { krate } => {
-                write!(f, "{krate} : `[lints] workspace = true` manquant")
+                write!(f, "{krate}: missing `[lints] workspace = true`")
             }
         }
     }
 }
 
-/// Vérifie toutes les règles sur l'ensemble des crates du workspace.
+/// Checks every rule on all the workspace crates.
 pub(crate) fn check(crates: &[CrateInfo]) -> Vec<Violation> {
     crates
         .iter()
@@ -300,7 +300,7 @@ mod tests {
         .iter()
         .map(ToString::to_string)
         .collect();
-        assert!(messages[0].contains("hors convention"));
+        assert!(messages[0].contains("outside the convention"));
         assert!(messages[1].contains("a → b"));
         assert!(messages[2].contains("a → c"));
         assert!(messages[3].contains("[lints]"));

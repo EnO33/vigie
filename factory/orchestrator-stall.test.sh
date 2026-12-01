@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Tests du garde-fou « passage sans effet » de factory/orchestrator.sh.
+# Tests of the "pass with no effect" safeguard of factory/orchestrator.sh.
 #   bash factory/orchestrator-stall.test.sh
-# Un passage d'agent qui ne change ni l'état, ni les labels, ni la tête de PR de sa cible met
-# celle-ci de côté STALL_HOURS heures : la sélection passe au candidat suivant au lieu de boucler.
-# gh factice : issues en JSON dans $FAKE/issues/<n>.json ; claude factice : effet choisi par test.
+# An agent pass that changes neither the state, the labels nor the PR head of its target sets
+# that target aside for STALL_HOURS hours: selection moves on to the next candidate instead of looping.
+# Fake gh: issues as JSON in $FAKE/issues/<n>.json; fake claude: effect chosen per test.
 set -uo pipefail
 
 ORCH="$(cd "$(dirname "$0")" && pwd)/orchestrator.sh"
@@ -20,7 +20,7 @@ expr="$(arg_after --jq "$@")"; expr="${expr:-.}"
 all() { cat "$FAKE"/issues/*.json 2>/dev/null | jq -s .; }
 path=""; for a in "$@"; do case "$a" in repos/*) path="${a%%\?*}"; break ;; esac; done
 case "$1 $2" in
-  "api graphql") cat "$FAKE/closed-count" ;;  # nombre d'issues fermées (--jq du vrai gh appliqué)
+  "api graphql") cat "$FAKE/closed-count" ;;  # number of closed issues (the real gh's --jq applied)
   "api "*)
     case "$path" in
       */timeline) n="${path%/timeline}"; jq -r "$expr" "$FAKE/timeline-${n##*/}.json" 2>/dev/null ;;
@@ -50,7 +50,7 @@ case "$1 $2" in
     jq -r "$expr" <<<"$data" ;;
 esac
 EOF
-# claude factice : note « <agent> <cible> » ; effet « touch » = ajoute un label à la cible.
+# Fake claude: records "<agent> <target>"; effect "touch" = adds a label to the target.
 cat >"$TMP/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 prompt="" agent=""
@@ -82,116 +82,117 @@ export REPO=test/vigie GIT_AUTHOR_EMAIL=t@example.invalid LOG_DIR="$TMP/logs" ST
 # shellcheck source=orchestrator.sh
 source "$ORCH"
 set +e
-# Hors sujet ici : synchro Git, epics finis, missions hebdomadaires ; notify consigné.
+# Out of scope here: Git sync, finished epics, weekly missions; notify is recorded.
 sync_main() { :; }
 close_finished_epics() { :; }
 weekly_due() { return 1; }
-notify() { echo "$1 | ${5:-}" >>"$FAKE/notifs"; }  # titre | message
+notify() { echo "$1 | ${5:-}" >>"$FAKE/notifs"; }  # title | message
 
-expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 : « $3 », attendu « $2 »"; failures=$((failures + 1)); fi; }
+expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: \"$3\", expected \"$2\""; failures=$((failures + 1)); fi; }
 runs() { paste -sd, "$FAKE/runs" 2>/dev/null; }
 notifs() { grep -c . "$FAKE/notifs" 2>/dev/null || echo 0; }
 reset_runs() { rm -f "$FAKE/runs" "$FAKE/notifs"; }
 
-# --- passages sans effet : chaque cible passe une fois, puis la sélection passe à la suivante
+# --- passes with no effect: each target runs once, then selection moves on to the next one
 echo none >"$FAKE/effect"
 for _ in 1 2 3 4; do tick >/dev/null 2>&1; done
-expect "4 ticks sans effet : #23, puis #30, puis la planification, puis plus rien" \
+expect "4 ticks with no effect: #23, then #30, then planning, then nothing" \
   "developer 23,developer 30,product-owner plan" "$(runs)"
-expect "une notification « sans effet » par cible mise de côté" 3 "$(grep -c 'sans effet' "$FAKE/notifs")"
-grep -q "^La factory est inactive" "$FAKE/notifs" && echo "ok   4e tick sans travail : notification « inactive »" \n  || { echo "FAIL 4e tick sans travail : pas de notification « inactive »"; failures=$((failures + 1)); }
-grep -q "Agent developer sans effet sur #23" "$FAKE/notifs" && echo "ok   notification nommant l'agent et la cible" \
-  || { echo "FAIL notification sans agent ni cible"; failures=$((failures + 1)); }
+expect "one \"no effect\" notification per set-aside target" 3 "$(grep -c 'had no effect' "$FAKE/notifs")"
+grep -q "^The factory is idle" "$FAKE/notifs" && echo "ok   4th tick with no work: \"idle\" notification" \
+  || { echo "FAIL 4th tick with no work: no \"idle\" notification"; failures=$((failures + 1)); }
+grep -q "Agent developer had no effect on #23" "$FAKE/notifs" && echo "ok   notification naming the agent and the target" \
+  || { echo "FAIL notification without agent or target"; failures=$((failures + 1)); }
 
-# --- la cible change d'état (le board la relabellise) : reprise
+# --- the target changes state (the board relabels it): picked up again
 reset_runs
 issue 23 type:chore status:ready prio:p1 area:factory
 tick >/dev/null 2>&1
-expect "état changé hors agent : #23 repris" "developer 23" "$(runs)"
+expect "state changed outside an agent: #23 picked up again" "developer 23" "$(runs)"
 
-# --- 24 h écoulées : reprise
+# --- 24 h elapsed: picked up again
 reset_runs
 read -r _ fp <"$STATE_DIR/stalled-30"
 echo "$(( $(date -u +%s) - 25 * 3600 )) $fp" >"$STATE_DIR/stalled-30"
 tick >/dev/null 2>&1
-expect "mise de côté expirée : #30 repris" "developer 30" "$(runs)"
+expect "set-aside expired: #30 picked up again" "developer 30" "$(runs)"
 
-# --- passage avec effet : pas de mise de côté, pas de notification
+# --- pass with an effect: not set aside, no notification
 reset_runs; rm -f "$STATE_DIR"/stalled-*
 echo touch >"$FAKE/effect"
 tick >/dev/null 2>&1
-expect "passage avec effet : agent lancé" "developer 23" "$(runs)"
-[ ! -f "$STATE_DIR/stalled-23" ] && echo "ok   passage avec effet : pas de mise de côté" \
-  || { echo "FAIL passage avec effet mis de côté"; failures=$((failures + 1)); }
-expect "passage avec effet : aucune notification « sans effet »" 0 "$(notifs)"
+expect "pass with an effect: agent run" "developer 23" "$(runs)"
+[ ! -f "$STATE_DIR/stalled-23" ] && echo "ok   pass with an effect: not set aside" \
+  || { echo "FAIL pass with an effect set aside"; failures=$((failures + 1)); }
+expect "pass with an effect: no \"no effect\" notification" 0 "$(notifs)"
 
-# --- agent en échec (limite d'usage) : pas de mise de côté
+# --- failed agent (usage limit): not set aside
 reset_runs; rm -f "$STATE_DIR"/stalled-*
 echo none >"$FAKE/effect"
 FAKE_CLAUDE_RC=1 tick >/dev/null 2>&1
-[ ! -f "$STATE_DIR/stalled-23" ] && echo "ok   agent en échec : pas de mise de côté" \
-  || { echo "FAIL agent en échec mis de côté"; failures=$((failures + 1)); }
+[ ! -f "$STATE_DIR/stalled-23" ] && echo "ok   failed agent: not set aside" \
+  || { echo "FAIL failed agent set aside"; failures=$((failures + 1)); }
 
-# --- revue sans fin : au 4e passage en status:changes-requested, la PR est bloquée
+# --- endless review: on the 4th pass through status:changes-requested, the PR is blocked
 reset_runs; rm -f "$FAKE"/issues/*.json "$STATE_DIR"/stalled-*
 jq -n '{number: 40, state: "open", pull_request: {}, sub_issues_summary: {total: 0},
   labels: [{name: "status:changes-requested"}]}' >"$FAKE/issues/40.json"
-timeline() {  # timeline <n> : n passages en status:changes-requested, plus un autre label
+timeline() {  # timeline <n>: n passes through status:changes-requested, plus another label
   jq -n --argjson n "$1" '[range($n) | {event: "labeled", label: {name: "status:changes-requested"}}]
     + [{event: "labeled", label: {name: "status:in-review"}}, {event: "commented"}]' >"$FAKE/timeline-40.json"
 }
 timeline 3
 tick >/dev/null 2>&1
-expect "3 passages : le développeur corrige la PR" "developer 40" "$(runs)"
+expect "3 passes: the developer fixes the PR" "developer 40" "$(runs)"
 reset_runs; rm -f "$STATE_DIR"/stalled-*
 timeline 4
 tick >/dev/null 2>&1
-expect "4e passage : plus de développeur" "" "$(runs)"
-expect "4e passage : PR en status:blocked, sans status:changes-requested" "status:blocked" \
+expect "4th pass: no more developer" "" "$(runs)"
+expect "4th pass: PR in status:blocked, without status:changes-requested" "status:blocked" \
   "$(jq -r '[.labels[].name] | join(",")' "$FAKE/issues/40.json")"
-grep -q "PR #40 : 4 tours de revue sans accord" "$FAKE/notifs" 2>/dev/null \
-  && echo "ok   4e passage : notification « PR #40 : 4 tours de revue sans accord »" \
-  || { echo "FAIL 4e passage : notification absente"; failures=$((failures + 1)); }
-[ -s "$FAKE/comment-40" ] && echo "ok   4e passage : commentaire sur la PR" \
-  || { echo "FAIL 4e passage : pas de commentaire"; failures=$((failures + 1)); }
+grep -q "PR #40: 4 review rounds without agreement" "$FAKE/notifs" 2>/dev/null \
+  && echo "ok   4th pass: notification \"PR #40: 4 review rounds without agreement\"" \
+  || { echo "FAIL 4th pass: notification missing"; failures=$((failures + 1)); }
+[ -s "$FAKE/comment-40" ] && echo "ok   4th pass: comment on the PR" \
+  || { echo "FAIL 4th pass: no comment"; failures=$((failures + 1)); }
 reset_runs
 tick >/dev/null 2>&1
-case "$(runs)" in *"developer 40"*) echo "FAIL PR bloquée reprise au tick suivant"; failures=$((failures + 1)) ;;
-  *) echo "ok   PR bloquée : pas reprise au tick suivant" ;; esac
+case "$(runs)" in *"developer 40"*) echo "FAIL blocked PR picked up at the next tick"; failures=$((failures + 1)) ;;
+  *) echo "ok   blocked PR: not picked up at the next tick" ;; esac
 
-# --- réveil : une issue fermée (merge ou à la main) lève les mises de côté, sauf « plan »
+# --- wake-up: a closed issue (merge or manual) releases set-aside targets, except "plan"
 stall_now() { local k; for k in "$@"; do echo "$(date -u +%s) x" >"$STATE_DIR/stalled-$k"; done; }
 stalled_keys() { ls "$STATE_DIR" | sed -n 's/^stalled-//p' | sort | paste -sd' ' -; }
 rm -f "$STATE_DIR"/stalled-* "$STATE_DIR/closed-issues"
 stall_now 19 20 plan
 echo 12 >"$FAKE/closed-count"; wake_on_closed_issues
-expect "premier relevé : rien d'effacé" "19 20 plan" "$(stalled_keys)"
+expect "first count: nothing released" "19 20 plan" "$(stalled_keys)"
 wake_on_closed_issues
-expect "même nombre d'issues fermées : rien d'effacé" "19 20 plan" "$(stalled_keys)"
+expect "same number of closed issues: nothing released" "19 20 plan" "$(stalled_keys)"
 echo 13 >"$FAKE/closed-count"; wake_on_closed_issues
-expect "une issue fermée de plus : mises de côté levées, sauf « plan »" "plan" "$(stalled_keys)"
-echo erreur >"$FAKE/closed-count"; stall_now 19; wake_on_closed_issues
-expect "relevé illisible : rien d'effacé" "19 plan" "$(stalled_keys)"
+expect "one more closed issue: set-aside targets released, except \"plan\"" "plan" "$(stalled_keys)"
+echo error >"$FAKE/closed-count"; stall_now 19; wake_on_closed_issues
+expect "unreadable count: nothing released" "19 plan" "$(stalled_keys)"
 
-# --- factory inactive : une notification par changement de la liste des mises de côté
+# --- idle factory: one notification per change of the list of set-aside targets
 rm -f "$FAKE/notifs" "$STATE_DIR"/stalled-* "$STATE_DIR/idle-list"
 stall_now 20 19
 notify_idle; notify_idle
-expect "inactive : une seule notification pour la même liste" 1 "$(notifs)"
-grep -qE "^La factory est inactive : #19, #20 mises de côté jusqu'à (demain )?[0-9]{2}:[0-9]{2} UTC" "$FAKE/notifs" \
-  && echo "ok   inactive : « #19, #20 mises de côté jusqu'à HH:MM UTC »" \
-  || { echo "FAIL inactive : titre « $(head -n 1 "$FAKE/notifs") »"; failures=$((failures + 1)); }
+expect "idle: a single notification for the same list" 1 "$(notifs)"
+grep -qE "^The factory is idle: #19, #20 set aside until (tomorrow )?[0-9]{2}:[0-9]{2} UTC" "$FAKE/notifs" \
+  && echo "ok   idle: \"#19, #20 set aside until HH:MM UTC\"" \
+  || { echo "FAIL idle: title \"$(head -n 1 "$FAKE/notifs")\""; failures=$((failures + 1)); }
 stall_now 23; notify_idle
-expect "inactive : nouvelle notification quand la liste change" 2 "$(notifs)"
+expect "idle: new notification when the list changes" 2 "$(notifs)"
 for k in 19 20 23; do echo "$(( $(date -u +%s) - 25 * 3600 )) x" >"$STATE_DIR/stalled-$k"; done
 notify_idle
-expect "inactive : mises de côté expirées, liste vide, aucune notification" 2 "$(notifs)"
+expect "idle: set-aside targets expired, empty list, no notification" 2 "$(notifs)"
 rm -f "$FAKE/notifs" "$STATE_DIR/last-heartbeat"; stall_now 19
 heartbeat
-grep -qE "Inactive : #19 mise de côté jusqu'à (demain )?[0-9]{2}:[0-9]{2} UTC" "$FAKE/notifs" \
-  && echo "ok   signe de vie : mises de côté" \
-  || { echo "FAIL signe de vie : « $(cat "$FAKE/notifs") »"; failures=$((failures + 1)); }
+grep -qE "Idle: #19 set aside until (tomorrow )?[0-9]{2}:[0-9]{2} UTC" "$FAKE/notifs" \
+  && echo "ok   heartbeat: set-aside targets" \
+  || { echo "FAIL heartbeat: \"$(cat "$FAKE/notifs")\""; failures=$((failures + 1)); }
 
 echo
-if [ "$failures" -eq 0 ]; then echo "✓ garde-fou sans effet : tous les tests passent"
-else echo "✗ garde-fou sans effet : $failures échec(s)"; exit 1; fi
+if [ "$failures" -eq 0 ]; then echo "✓ no-effect safeguard: all tests pass"
+else echo "✗ no-effect safeguard: $failures failure(s)"; exit 1; fi

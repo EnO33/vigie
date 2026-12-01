@@ -1,8 +1,8 @@
-# PROTÉGÉ (board). Plugins et skills Claude Code, épinglés par SHA de commit.
-# Règle de choix (skill check-versions) : dernière release stable publiée depuis >= 7 jours,
-# à défaut dernier commit de la branche par défaut vieux de >= 7 jours. Exception : correctif de sécurité.
-# Champs : dépôt  sha  cible  référence  date-de-la-référence  vérifié-le
-# cible = plugin@marketplace, ou skill:<chemin dans le dépôt> pour une skill sans plugin.
+# PROTECTED (board). Claude Code plugins and skills, pinned by commit SHA.
+# Selection rule (check-versions skill): latest stable release published >= 7 days ago,
+# otherwise the latest commit of the default branch that is >= 7 days old. Exception: security fix.
+# Fields: repository  sha  target  reference  reference-date  verified-on
+# target = plugin@marketplace, or skill:<path in the repository> for a skill without a plugin.
 DietrichGebert/ponytail          7801d061243d7b753bad0e0b3c057cd250b11755  ponytail@ponytail                 v5.3.3         2026-10-29  2026-11-26
 Nutlope/hallmark                 04977e15f3dfd6ee4b74c887dac3eb52665d6c92  hallmark@hallmark                 main           2026-11-11  2026-11-26
 affaan-m/ECC                     c05b2d6614f62f6db0047669aa4eefb223d478f9  ecc@ecc                           v2.2.3         2026-10-01  2026-11-26

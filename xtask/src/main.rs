@@ -1,6 +1,6 @@
-//! Outillage du workspace Vigie.
+//! Tooling for the Vigie workspace.
 //!
-//! `cargo xtask arch` : vérifie les règles d'architecture (ADR-0001).
+//! `cargo xtask arch`: checks the architecture rules (ADR-0001).
 
 mod rules;
 
@@ -15,24 +15,24 @@ use crate::rules::CrateInfo;
 
 #[derive(Debug, thiserror::Error)]
 enum XtaskError {
-    #[error("usage : cargo xtask arch")]
+    #[error("usage: cargo xtask arch")]
     Usage,
-    #[error("commande inconnue : {0}")]
+    #[error("unknown command: {0}")]
     UnknownCommand(String),
-    #[error("cargo metadata a échoué : {0}")]
+    #[error("cargo metadata failed: {0}")]
     Metadata(#[from] cargo_metadata::Error),
-    #[error("lecture impossible : {0}")]
+    #[error("cannot read: {0}")]
     Io(#[from] io::Error),
-    #[error("manifeste illisible ({path}) : {source}")]
+    #[error("unreadable manifest ({path}): {source}")]
     Manifest {
         path: String,
         source: toml::de::Error,
     },
-    #[error("{0} violation(s) d'architecture")]
+    #[error("{0} architecture violation(s)")]
     Violations(usize),
 }
 
-/// Seule partie du manifeste qui nous intéresse : `[lints] workspace = true`.
+/// The only part of the manifest we care about: `[lints] workspace = true`.
 #[derive(Deserialize)]
 struct Manifest {
     lints: Option<LintsSection>,
@@ -47,8 +47,8 @@ fn main() -> ExitCode {
     let mut out = io::stderr().lock();
     let result = run(std::env::args().nth(1).as_deref(), &mut out);
     let reported = match &result {
-        Ok(()) => writeln!(out, "architecture : OK"),
-        Err(error) => writeln!(out, "erreur : {error}"),
+        Ok(()) => writeln!(out, "architecture: OK"),
+        Err(error) => writeln!(out, "error: {error}"),
     };
     match (result, reported) {
         (Ok(()), Ok(())) => ExitCode::SUCCESS,

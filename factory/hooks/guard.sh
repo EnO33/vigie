@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Hook PreToolUse (agents de la factory uniquement, FACTORY_AGENT=1).
-# Exit 2 = action refusée, le message stderr est renvoyé à l'agent.
+# PreToolUse hook (factory agents only, FACTORY_AGENT=1).
+# Exit 2 = action denied, the stderr message is sent back to the agent.
 #
-# Défense en profondeur, pas une frontière de sécurité : ce hook reconnaît les formes usuelles
-# des commandes interdites (gh, curl, wget). Il ne voit ni un script python ou node, ni une
-# commande encodée ou reconstruite à l'exécution, et ne cherche pas à les voir. Les vraies
-# barrières sont ailleurs : ruleset de main, gates objectifs, droits limités du token.
-# Tests : bash factory/hooks/guard.test.sh (lancés par l'étape « hooks » de factory/gates.sh).
+# Defence in depth, not a security boundary: this hook recognises the usual forms of the
+# forbidden commands (gh, curl, wget). It sees neither a python or node script, nor a command
+# encoded or rebuilt at run time, and does not try to. The real barriers are elsewhere: the
+# main ruleset, the objective gates, the token's limited rights.
+# Tests: bash factory/hooks/guard.test.sh (run by the "hooks" step of factory/gates.sh).
 set -euo pipefail
 [ "${FACTORY_AGENT:-0}" = "1" ] || exit 0
 
@@ -15,16 +15,16 @@ PROTECTED_RE='^(VISION\.md|CLAUDE\.md|docs/(factory|engineering)/|clippy\.toml|d
 input="$(cat)"
 tool="$(jq -r '.tool_name' <<<"$input")"
 
-deny() { echo "refusé par la factory : $1" >&2; exit 2; }
+deny() { echo "denied by the factory: $1" >&2; exit 2; }
 
-# Forme unique d'un chemin : C:\…, C:/… et /c/… (Windows) comme Linux.
+# A single form for a path: C:\…, C:/… and /c/… (Windows) like Linux.
 canon() {
   local p="${1//\\//}"
   if command -v cygpath >/dev/null 2>&1; then p="$(cygpath -u "$p")"; fi
   realpath -m "$p"
 }
 
-# Chemin relatif à la racine du dépôt ; un worktree d'agent (../wt/<n>/) compte comme le dépôt.
+# Path relative to the repository root; an agent worktree (../wt/<n>/) counts as the repository.
 relative_to_repo() {
   local rel
   rel="$(realpath -m --relative-to="$(canon "$ROOT")" "$(canon "$1")")"
@@ -33,40 +33,40 @@ relative_to_repo() {
 
 no_attribution() {
   if grep -qiE -f "$ROOT/factory/attribution.patterns" <<<"$1"; then
-    deny "attribution IA interdite (commit, PR, issue) : seul le compte du board apparaît"
+    deny "AI attribution forbidden (commit, PR, issue): only the board's account appears"
   fi
 }
 
 case "$tool" in
   Bash)
     cmd="$(jq -r '.tool_input.command // ""' <<<"$input")"
-    grep -qE 'push[^|;&]*(--force|-f( |$))' <<<"$cmd" && deny "pas de force-push"
-    grep -qE -- '--no-verify' <<<"$cmd" && deny "pas de --no-verify"
-    grep -qE 'core\.hooksPath' <<<"$cmd" && deny "les hooks Git du dépôt ne se désactivent pas"
-    grep -qE 'gh[[:space:]]+pr[[:space:]]+merge' <<<"$cmd" && deny "seul l'orchestrateur merge"
-    grep -qE 'gh[[:space:]]+pr[[:space:]]+review[^|;&]*--approve' <<<"$cmd" && deny "approbation via labels uniquement"
-    grep -qE 'gh[[:space:]]+(pr|issue)[[:space:]]+edit[^|;&]*--add-label[^|;&]*\bboard\b' <<<"$cmd" && deny "le label board est réservé au board"
-    # Même règle à la création : --label/-l board, seul ou dans une liste « x,board ».
+    grep -qE 'push[^|;&]*(--force|-f( |$))' <<<"$cmd" && deny "no force-push"
+    grep -qE -- '--no-verify' <<<"$cmd" && deny "no --no-verify"
+    grep -qE 'core\.hooksPath' <<<"$cmd" && deny "the repository's Git hooks cannot be disabled"
+    grep -qE 'gh[[:space:]]+pr[[:space:]]+merge' <<<"$cmd" && deny "only the orchestrator merges"
+    grep -qE 'gh[[:space:]]+pr[[:space:]]+review[^|;&]*--approve' <<<"$cmd" && deny "approval through labels only"
+    grep -qE 'gh[[:space:]]+(pr|issue)[[:space:]]+edit[^|;&]*--add-label[^|;&]*\bboard\b' <<<"$cmd" && deny "the board label is reserved for the board"
+    # Same rule at creation: --label/-l board, alone or in a list "x,board".
     grep -qE 'gh[[:space:]]+(pr|issue)[[:space:]]+create[^|;&]*[[:space:]](--label|-l)([[:space:]]+|=)["'\'']?([^[:space:]"'\'',]*,[[:space:]]*)*board([,"'\''[:space:]]|$)' <<<"$cmd" \
-      && deny "le label board est réservé au board"
-    # Endpoints du board et de l'orchestrateur : merge, statut des gates, règles du dépôt.
+      && deny "the board label is reserved for the board"
+    # Board and orchestrator endpoints: merge, gates status, repository rules.
     grep -qE 'gh[[:space:]]+api[^|;&]*/(merges?|statuses|rulesets|interaction-limits|branches/[^[:space:]]+/protection)([/?"'\''[:space:]]|$)' <<<"$cmd" \
-      && deny "endpoint réservé au board et à l'orchestrateur (merge, statuts, règles du dépôt)"
-    grep -qE '(^|[[:space:]])--admin([[:space:]=]|$)' <<<"$cmd" && deny "pas de --admin : aucun contournement des règles de branche"
-    # Mêmes opérations en GraphQL : merge, auto-merge, rulesets, protection de branche.
+      && deny "endpoint reserved for the board and the orchestrator (merge, statuses, repository rules)"
+    grep -qE '(^|[[:space:]])--admin([[:space:]=]|$)' <<<"$cmd" && deny "no --admin: no bypassing of branch rules"
+    # Same operations in GraphQL: merge, auto-merge, rulesets, branch protection.
     if grep -qE 'graphql' <<<"$cmd" \
       && grep -qE '\b(mergePullRequest|mergeBranch|enablePullRequest(Auto|Agent)Merge|(create|update|delete)(RepositoryRuleset|BranchProtectionRule))\b' <<<"$cmd"; then
-      deny "mutation GraphQL réservée au board et à l'orchestrateur (merge, rulesets, protection)"
+      deny "GraphQL mutation reserved for the board and the orchestrator (merge, rulesets, protection)"
     fi
-    # Appels directs à l'API GitHub : passer par gh, que ce hook sait lire.
-    grep -qE '\b(curl|wget)\b[^|;&]*api\.github\.com' <<<"$cmd" && deny "pas de curl/wget vers api.github.com : utilise gh"
+    # Direct calls to the GitHub API: go through gh, which this hook can read.
+    grep -qE '\b(curl|wget)\b[^|;&]*api\.github\.com' <<<"$cmd" && deny "no curl/wget to api.github.com: use gh"
     no_attribution "$cmd"
     ;;
   Edit|Write|MultiEdit|NotebookEdit)
     path="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // ""' <<<"$input")"
     rel="$(relative_to_repo "$path")"
     grep -qE "$PROTECTED_RE" <<<"$rel" \
-      && deny "$rel est protégé (board uniquement). Ouvre une issue area:factory."
+      && deny "$rel is protected (board only). Open an area:factory issue."
     ;;
 esac
 exit 0
