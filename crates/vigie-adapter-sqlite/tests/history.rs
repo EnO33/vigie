@@ -399,6 +399,16 @@ fn rows_that_do_not_read_back_are_skipped() {
         [],
     )
     .unwrap();
+    // Wrong storage types (the schema is not STRICT): all skipped, none fatal.
+    for sql in [
+        "INSERT INTO entry (url, last_visit) VALUES ('https://text.test/', 'abc')",
+        "INSERT INTO entry (url, last_visit) VALUES (x'68747470733a2f2f622e746573742f', 3)",
+        "INSERT INTO entry (url, title, last_visit) VALUES ('https://blobtitle.test/', x'6162', 4)",
+        "INSERT INTO entry (url, title, last_visit) \
+         VALUES ('https://badutf8.test/', CAST(x'ff80' AS TEXT), 6)",
+    ] {
+        raw.execute(sql, []).unwrap();
+    }
     let found = h.search(&query(""), 10).unwrap();
     assert_eq!(urls(&found), vec!["https://good.test/"]);
 }
@@ -489,18 +499,7 @@ fn witness_is_found_on_disk_before_erasing() {
 fn search_timing_on_10000_entries() {
     let tmp = Tmp::new();
     let mut h = SqliteHistory::open(&tmp.db()).unwrap();
-    for i in 0..10_000_u64 {
-        h.record_visit(
-            &url(&format!("https://filler{i}.test/page")),
-            VisitTime::from_millis(i),
-        )
-        .unwrap();
-        h.set_title(
-            &url(&format!("https://filler{i}.test/page")),
-            &PageTitle::parse(&format!("filler {i}")).unwrap(),
-        )
-        .unwrap();
-    }
+    filler(&mut h, 10_000);
     let start = std::time::Instant::now();
     let found = h.search(&query("filler 99"), 200).unwrap();
     println!(

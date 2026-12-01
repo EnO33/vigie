@@ -181,26 +181,24 @@ impl History for SqliteHistory {
     ) -> Result<Vec<HistoryEntry>, HistoryError> {
         // Saturate: a limit beyond i64::MAX is "everything" anyway.
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut statement;
-        let rows = if query.is_empty() {
-            statement = self
-                .conn
-                .prepare(&format!(
-                    "{SELECT} ORDER BY last_visit DESC, id DESC LIMIT ?1"
-                ))
-                .map_err(|e| map_error(&e))?;
-            statement.query_map(params![limit], read_row)
+        let (sql, pattern) = if query.is_empty() {
+            (
+                format!("{SELECT} ORDER BY last_visit DESC, id DESC LIMIT ?2"),
+                None,
+            )
         } else {
-            statement = self
-                .conn
-                .prepare(&format!(
+            (
+                format!(
                     "{SELECT} WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' \
                      ORDER BY last_visit DESC, id DESC LIMIT ?2"
-                ))
-                .map_err(|e| map_error(&e))?;
-            statement.query_map(params![like_pattern(query.as_str()), limit], read_row)
-        }
-        .map_err(|e| map_error(&e))?;
+                ),
+                Some(like_pattern(query.as_str())),
+            )
+        };
+        let mut statement = self.conn.prepare(&sql).map_err(|e| map_error(&e))?;
+        let rows = statement
+            .query_map(params![pattern, limit], read_row)
+            .map_err(|e| map_error(&e))?;
         let mut entries = Vec::new();
         for row in rows {
             // A row edited by hand that no longer reads back is skipped, not fatal.
@@ -250,20 +248,23 @@ fn like_pattern(text: &str) -> String {
     pattern
 }
 
-/// `None` when the stored row is not a valid entry.
+/// `None` when the stored row is not a valid entry, including wrong storage types
+/// (the schema is not STRICT, so a hand edit can store any type in any column).
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<HistoryEntry>> {
-    let id: i64 = row.get(0)?;
-    let url: String = row.get(1)?;
-    let title: Option<String> = row.get(2)?;
-    let last_visit: i64 = row.get(3)?;
-    Ok(build_entry(id, &url, title.as_deref(), last_visit))
+    let (id, url, title, last_visit) = (
+        row.get_ref(0)?.as_i64(),
+        row.get_ref(1)?.as_str(),
+        row.get_ref(2)?.as_str_or_null(),
+        row.get_ref(3)?.as_i64(),
+    );
+    let (Ok(id), Ok(url), Ok(title), Ok(last_visit)) = (id, url, title, last_visit) else {
+        return Ok(None);
+    };
+    Ok(build_entry(id, url, title, last_visit))
 }
 
 fn build_entry(id: i64, url: &str, title: Option<&str>, last_visit: i64) -> Option<HistoryEntry> {
-    let title = match title {
-        Some(t) => Some(PageTitle::parse(t).ok()?),
-        None => None,
-    };
+    let title = title.map(PageTitle::parse).transpose().ok()?;
     Some(HistoryEntry {
         id: HistoryEntryId::from_raw(u64::try_from(id).ok()?),
         url: HistoryUrl::from_web_url(&WebUrl::parse(url).ok()?).ok()?,
