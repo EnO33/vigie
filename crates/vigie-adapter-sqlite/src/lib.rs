@@ -88,10 +88,9 @@ impl SqliteHistory {
             .create_new(true)
             .mode(0o600)
             .open(path)
+            && e.kind() != ErrorKind::AlreadyExists
         {
-            if e.kind() != ErrorKind::AlreadyExists {
-                return Err(HistoryError::Unavailable);
-            }
+            return Err(HistoryError::Unavailable);
         }
         // Neither CREATE nor URI: the file already exists, with the right mode.
         let mut conn = Connection::open_with_flags(
