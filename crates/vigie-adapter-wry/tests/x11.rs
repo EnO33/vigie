@@ -15,6 +15,8 @@ use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::UiMessageError;
 use vigie_adapter_wry::{EnvironmentError, WryChrome, WryPageEngine, X11Environment};
 use vigie_app::address_bar::AddressBar;
+use vigie_app::browse::HistoryStatus;
+use vigie_app::history_view::HistoryView;
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
@@ -891,6 +893,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     };
     // Aucune pause : `render` juste après `new` doit s'afficher (le shell fait de même).
     hostile_labels(&mut ui)?;
+    history_rendering(&ui)?;
     let rows = close_click(&mut ui)?;
     malformed_and_navigation(&ui, &rows)?;
     address_typing(&ui)?;
@@ -1157,6 +1160,28 @@ fn set_area_resizes(ui: &Ui) -> Result<(), String> {
     while chrome_js(&ui.chrome, "innerWidth + 'x' + innerHeight")? != "\"250x400\"" {
         check(start.elapsed() < TIMEOUT, "taille de la vue après set_area")?;
         pump(Duration::from_millis(50), || false);
+    }
+    Ok(())
+}
+
+/// `render_history` reaches `vigie.renderHistory`; a stub stands in for the interface script,
+/// which belongs to another story.
+fn history_rendering(ui: &Ui) -> Result<(), String> {
+    chrome_js(
+        &ui.chrome,
+        "window.__h = undefined; vigie.renderHistory = a => { window.__h = a.open + ':' + a.status; }; 1",
+    )?;
+    let open = HistoryView {
+        status: HistoryStatus::Disabled,
+        rows: Vec::new(),
+    };
+    for (view, expected) in [(Some(&open), "\"true:disabled\""), (None, "\"false:null\"")] {
+        ui.chrome.render_history(view).map_err(|e| e.to_string())?;
+        let start = Instant::now();
+        while chrome_js(&ui.chrome, "String(window.__h)")? != expected {
+            check(start.elapsed() < TIMEOUT, "history panel not rendered")?;
+            pump(Duration::from_millis(50), || false);
+        }
     }
     Ok(())
 }
