@@ -15,7 +15,7 @@
 
 ## M2 — BYOK AI
 
-6. **Keychain**: `SecretStore` adapter on the OS keychain.
+6. **Keychain** ([#199](https://github.com/EnO33/vigie/issues/199)): `SecretStore` adapter on the OS keychain.
 7. **`LlmProvider` port** + Anthropic, OpenAI, Mistral, Ollama adapters (streaming).
 8. **AI panel**: conversation, provider choice, error handling (invalid key, quota).
 
