@@ -5,7 +5,6 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
-use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -81,16 +80,15 @@ impl SqliteHistory {
                 .create(parent)
                 .map_err(|_| HistoryError::Unavailable)?;
         }
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-        {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(_) => return Err(HistoryError::Unavailable),
-        }
+        // Exclusive create sets the mode; "already exists" is the normal case. Any other failure
+        // leaves no file, so the open below fails with `Unavailable`.
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path),
+        );
         // Neither CREATE nor URI: the file already exists, with the right mode.
         let mut conn = Connection::open_with_flags(
             path,
