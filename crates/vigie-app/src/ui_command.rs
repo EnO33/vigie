@@ -1,6 +1,6 @@
 //! Protocole fermé des demandes de l'interface au navigateur.
 
-use vigie_domain::{AddressInput, HistoryQuery, TabId};
+use vigie_domain::{AddressInput, HistoryEntryId, HistoryQuery, TabId};
 
 /// Ce que la barre d'onglets peut demander ; liste fermée, sans sérialisation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,4 +19,10 @@ pub enum UiCommand {
     HistorySearch(HistoryQuery),
     /// Close the history panel and drop its result.
     HistoryClose,
+    /// Load a displayed entry in the active tab and close the panel.
+    HistoryOpen(HistoryEntryId),
+    /// Delete a displayed entry, then refresh the list.
+    HistoryRemove(HistoryEntryId),
+    /// Delete the whole history; the interface has already confirmed.
+    HistoryClear,
 }

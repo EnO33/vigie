@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::fmt;
 
 use vigie_domain::{
-    AddressInput, Destination, HistoryEntry, HistoryQuery, HistoryUrl, SearchEngine, TabId,
-    TabStrip, TabStripError, WebUrl, classify,
+    AddressInput, Destination, HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl,
+    SearchEngine, TabId, TabStrip, TabStripError, WebUrl, classify,
 };
 
 use crate::address_bar::{AddressBar, AddressNotice, AddressText};
@@ -30,6 +30,9 @@ pub enum BrowseError {
     /// Le moteur de pages a échoué.
     #[error(transparent)]
     Engine(#[from] PageEngineError),
+    /// The history port failed, or the entry is not in the displayed result.
+    #[error(transparent)]
+    History(#[from] HistoryError),
 }
 
 /// State of the navigation history.
@@ -53,8 +56,9 @@ pub struct Browser {
     notice: Option<AddressNotice>,
     history: Option<(Box<dyn History>, Box<dyn Clock>)>,
     history_status: HistoryStatus,
-    /// Last search result; `Some` while the history panel is open.
-    history_panel: Option<Vec<HistoryEntry>>,
+    /// Last query and its result; `Some` while the history panel is open. The query is
+    /// kept only here and never logged.
+    history_panel: Option<(HistoryQuery, Vec<HistoryEntry>)>,
 }
 
 // Manual: tabs hold addresses and titles, which must never reach a debug output.
@@ -67,7 +71,10 @@ impl fmt::Debug for Browser {
             .field("search", &self.search)
             .field("notice", &self.notice)
             .field("history_status", &self.history_status)
-            .field("history_rows", &self.history_panel.as_ref().map(Vec::len))
+            .field(
+                "history_rows",
+                &self.history_panel.as_ref().map(|(_, rows)| rows.len()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -134,11 +141,20 @@ impl Browser {
                 return Ok(());
             }
         };
+        self.load_in_active(engine, &url)
+    }
+
+    /// Loads `url` in the active tab, or in a new one if there is none.
+    fn load_in_active(
+        &mut self,
+        engine: &mut dyn PageEngine,
+        url: &WebUrl,
+    ) -> Result<(), BrowseError> {
         // `open_page` change d'onglet actif donc efface la notice : on la rend si le moteur échoue.
         let previous = self.notice;
         let result = match self.active_id() {
-            Some(tab) => engine.load(tab, &url).map_err(BrowseError::from),
-            None => self.open_page(engine, &url).map(|_| ()),
+            Some(tab) => engine.load(tab, url).map_err(BrowseError::from),
+            None => self.open_page(engine, url).map(|_| ()),
         };
         self.notice = if result.is_ok() { None } else { previous };
         result
@@ -385,13 +401,68 @@ impl Browser {
                 self.history_panel = None;
                 Ok(())
             }
+            UiCommand::HistoryOpen(id) => self.open_history_entry(engine, id),
+            UiCommand::HistoryRemove(id) => self.remove_history_entry(id),
+            UiCommand::HistoryClear => self.clear_history(),
         }
+    }
+
+    /// The displayed entry `id`, or `NotFound`: forged ids never reach the port.
+    fn displayed_entry(&self, id: HistoryEntryId) -> Result<&HistoryEntry, BrowseError> {
+        self.history_panel
+            .as_ref()
+            .and_then(|(_, entries)| entries.iter().find(|entry| entry.id == id))
+            .ok_or(BrowseError::History(HistoryError::NotFound))
+    }
+
+    fn open_history_entry(
+        &mut self,
+        engine: &mut dyn PageEngine,
+        id: HistoryEntryId,
+    ) -> Result<(), BrowseError> {
+        let url = self.displayed_entry(id)?.url.as_web_url().clone();
+        self.load_in_active(engine, &url)?;
+        self.history_panel = None;
+        Ok(())
+    }
+
+    fn remove_history_entry(&mut self, id: HistoryEntryId) -> Result<(), BrowseError> {
+        self.displayed_entry(id)?;
+        let Some((history, _)) = &mut self.history else {
+            return Err(BrowseError::History(HistoryError::NotFound));
+        };
+        if let Err(error) = history.remove(id) {
+            // `NotFound` means the port is fine, only the entry is gone.
+            if error != HistoryError::NotFound {
+                self.history_status = HistoryStatus::Unavailable(error);
+            }
+            return Err(error.into());
+        }
+        if let Some((query, _)) = self.history_panel.take() {
+            self.search_history(&query);
+        }
+        Ok(())
+    }
+
+    fn clear_history(&mut self) -> Result<(), BrowseError> {
+        let Some((history, _)) = &mut self.history else {
+            return Ok(());
+        };
+        if let Err(error) = history.clear() {
+            self.history_status = HistoryStatus::Unavailable(error);
+            return Err(error.into());
+        }
+        self.history_status = HistoryStatus::Enabled;
+        if let Some((_, entries)) = &mut self.history_panel {
+            entries.clear();
+        }
+        Ok(())
     }
 
     /// History panel projection; `None` when the panel is closed.
     #[must_use]
     pub fn history_view(&self) -> Option<HistoryView> {
-        let entries = self.history_panel.as_ref()?;
+        let (_, entries) = self.history_panel.as_ref()?;
         Some(HistoryView {
             status: self.history_status,
             rows: entries.iter().map(HistoryRow::from).collect(),
@@ -401,7 +472,7 @@ impl Browser {
     /// Opens the panel with the matches of `query`; a port failure is not fatal.
     fn search_history(&mut self, query: &HistoryQuery) {
         let Some((history, _)) = &self.history else {
-            self.history_panel = Some(Vec::new());
+            self.history_panel = Some((query.clone(), Vec::new()));
             return;
         };
         let result = history.search(query, HISTORY_ROWS);
@@ -410,7 +481,7 @@ impl Browser {
             Err(error) => (HistoryStatus::Unavailable(error), Vec::new()),
         };
         self.history_status = status;
-        self.history_panel = Some(entries);
+        self.history_panel = Some((query.clone(), entries));
     }
 
     /// Barre d'onglets, en lecture seule.
@@ -1006,6 +1077,7 @@ mod tests {
             UiCommand::Go(AddressInput::new("example.com").unwrap()),
             UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
             UiCommand::HistoryClose,
+            UiCommand::HistoryClear,
         ];
         for command in cases {
             fake.calls.clear();
@@ -1026,7 +1098,13 @@ mod tests {
                     let n = browser.active_id().unwrap();
                     vec![EngineCall::Load(n, url("https://example.com/"))]
                 }
-                UiCommand::HistorySearch(_) | UiCommand::HistoryClose => vec![],
+                UiCommand::HistorySearch(_)
+                | UiCommand::HistoryClose
+                | UiCommand::HistoryClear
+                | UiCommand::HistoryOpen(_)
+                | UiCommand::HistoryRemove(_) => {
+                    vec![]
+                }
             };
             assert_eq!(fake.calls, expected);
         }
@@ -1052,7 +1130,7 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        use vigie_domain::{HistoryQuery, PageTitle, VisitTime};
+        use vigie_domain::{HistoryEntryId, HistoryQuery, PageTitle, VisitTime};
 
         use super::*;
         use crate::ports::fake_clock::FakeClock;
@@ -1409,6 +1487,202 @@ mod tests {
             b.handle(&mut fake, q("")).unwrap();
             assert_eq!(b.history_view().unwrap().status, HistoryStatus::Enabled);
             assert_eq!(b.history_view().unwrap().rows.len(), 1);
+        }
+
+        fn id_of(h: &Rc<RefCell<FakeHistory>>, raw: &str) -> HistoryEntryId {
+            let all = HistoryQuery::new("").unwrap();
+            let found = h.borrow().search(&all, 10).unwrap();
+            found.iter().find(|e| e.url == hu(raw)).unwrap().id
+        }
+
+        fn not_found() -> Result<(), BrowseError> {
+            Err(BrowseError::History(HistoryError::NotFound))
+        }
+
+        #[test]
+        fn open_loads_in_active_tab_and_closes_panel() {
+            let (mut b, mut fake, tab, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://a.test/");
+            fake.calls.clear();
+            b.handle(&mut fake, UiCommand::HistoryOpen(id)).unwrap();
+            assert_eq!(
+                fake.calls,
+                vec![EngineCall::Load(tab, url("https://a.test/"))]
+            );
+            assert_eq!(b.tabs().tabs().len(), 1);
+            assert_eq!(b.history_view(), None);
+        }
+
+        #[test]
+        fn open_without_tab_creates_one() {
+            let h = Rc::new(RefCell::new(FakeHistory::new()));
+            let mut b = Browser::new()
+                .with_history(Box::new(Rc::clone(&h)), Box::new(Rc::new(FakeClock::at(1))));
+            let mut fake = FakePageEngine::default();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://a.test/");
+            b.handle(&mut fake, UiCommand::HistoryOpen(id)).unwrap();
+            let n = b.active_id().unwrap();
+            assert_eq!(
+                fake.calls,
+                vec![
+                    EngineCall::CreateView(n),
+                    EngineCall::Show(n),
+                    EngineCall::Load(n, url("https://a.test/"))
+                ]
+            );
+        }
+
+        #[test]
+        fn open_engine_failure_keeps_panel() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://a.test/");
+            fake.fail_next("boom");
+            assert!(b.handle(&mut fake, UiCommand::HistoryOpen(id)).is_err());
+            assert!(b.history_view().is_some());
+        }
+
+        #[test]
+        fn forged_ids_are_not_found_without_any_call() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            visit(&h, "https://b.test/", 2);
+            // Only `a` is displayed; `b` exists in the port but not in the result.
+            b.handle(&mut fake, q("a.test")).unwrap();
+            let hidden = id_of(&h, "https://b.test/");
+            fake.calls.clear();
+            let port_calls = h.borrow().calls().len();
+            for raw in [0, 99, u64::MAX, hidden.get()] {
+                let id = HistoryEntryId::from_raw(raw);
+                assert_eq!(b.handle(&mut fake, UiCommand::HistoryOpen(id)), not_found());
+                assert_eq!(
+                    b.handle(&mut fake, UiCommand::HistoryRemove(id)),
+                    not_found()
+                );
+            }
+            assert_eq!(fake.calls, vec![]);
+            assert_eq!(h.borrow().calls().len(), port_calls);
+            assert!(b.history_view().is_some());
+        }
+
+        #[test]
+        fn remove_deletes_and_refreshes_with_last_query() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            visit(&h, "https://a.test/two", 2);
+            visit(&h, "https://other.test/", 3);
+            b.handle(&mut fake, q(" a.test ")).unwrap();
+            let id = id_of(&h, "https://a.test/");
+            b.handle(&mut fake, UiCommand::HistoryRemove(id)).unwrap();
+            assert_eq!(urls(&h), ["https://other.test/", "https://a.test/two"]);
+            let rows = b.history_view().unwrap().rows;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].url.as_str(), "https://a.test/two");
+            assert_eq!(b.history_status(), HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn reused_id_after_removal_is_not_found() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://a.test/");
+            b.handle(&mut fake, UiCommand::HistoryRemove(id)).unwrap();
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryRemove(id)),
+                not_found()
+            );
+            assert_eq!(b.handle(&mut fake, UiCommand::HistoryOpen(id)), not_found());
+        }
+
+        #[test]
+        fn remove_port_not_found_is_reported() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://a.test/");
+            // Removed behind the panel's back.
+            h.borrow_mut().remove(id).unwrap();
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryRemove(id)),
+                not_found()
+            );
+            assert_eq!(b.history_status(), HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn remove_failure_sets_status_and_keeps_entry() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://a.test/");
+            h.borrow().fail_next(HistoryError::ReadOnly);
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryRemove(id)),
+                Err(BrowseError::History(HistoryError::ReadOnly))
+            );
+            assert_eq!(
+                b.history_status(),
+                HistoryStatus::Unavailable(HistoryError::ReadOnly)
+            );
+            assert_eq!(urls(&h), ["https://a.test/"]);
+        }
+
+        #[test]
+        fn clear_empties_history_and_rows() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            b.handle(&mut fake, UiCommand::HistoryClear).unwrap();
+            assert_eq!(urls(&h), Vec::<String>::new());
+            let view = b.history_view().unwrap();
+            assert_eq!(view.rows, vec![]);
+            assert_eq!(view.status, HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn clear_failure_sets_status_and_keeps_data() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            h.borrow().fail_next(HistoryError::ReadOnly);
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryClear),
+                Err(BrowseError::History(HistoryError::ReadOnly))
+            );
+            assert_eq!(
+                b.history_status(),
+                HistoryStatus::Unavailable(HistoryError::ReadOnly)
+            );
+            assert_eq!(urls(&h), ["https://a.test/"]);
+            assert_eq!(b.history_view().unwrap().rows.len(), 1);
+        }
+
+        #[test]
+        fn disabled_history_actions() {
+            let mut b = Browser::new();
+            let mut fake = FakePageEngine::default();
+            b.handle(&mut fake, q("")).unwrap();
+            let id = HistoryEntryId::from_raw(2);
+            assert_eq!(b.handle(&mut fake, UiCommand::HistoryOpen(id)), not_found());
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryRemove(id)),
+                not_found()
+            );
+            assert_eq!(b.handle(&mut fake, UiCommand::HistoryClear), Ok(()));
+            assert_eq!(b.history_status(), HistoryStatus::Disabled);
+            assert_eq!(fake.calls, vec![]);
+        }
+
+        #[test]
+        fn browse_error_display_has_no_address() {
+            let shown = BrowseError::History(HistoryError::NotFound).to_string();
+            assert_eq!(shown, HistoryError::NotFound.to_string());
         }
 
         #[test]
