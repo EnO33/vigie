@@ -83,17 +83,15 @@ impl SqliteHistory {
         }
         // Exclusive create sets the mode; "already exists" is the normal case. Any other failure
         // leaves no file, so the open below fails with `Unavailable`.
-        match OpenOptions::new()
+        if let Err(e) = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(path)
         {
-            Ok(_) => {}
-            Err(e) => match e.kind() {
-                ErrorKind::AlreadyExists => {}
-                _ => return Err(HistoryError::Unavailable),
-            },
+            if e.kind() != ErrorKind::AlreadyExists {
+                return Err(HistoryError::Unavailable);
+            }
         }
         // Neither CREATE nor URI: the file already exists, with the right mode.
         let mut conn = Connection::open_with_flags(
