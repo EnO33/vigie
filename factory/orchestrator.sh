@@ -320,6 +320,24 @@ halt_gate() {
 
 # ---------------------------------------------------------------- steps
 
+# GitHub takes a few seconds to take a freshly posted factory/gates status into account: a merge
+# sent right after it is refused ("the base branch policy prohibits the merge", PRs #60 and #213,
+# status posted 7 s before the refusal). Wait until GitHub reports a mergeable state, within a
+# bound; past it, the merge is attempted anyway and its refusal handled as before.
+MERGE_WAIT_TRIES="${MERGE_WAIT_TRIES:-12}"
+MERGE_WAIT_SECONDS="${MERGE_WAIT_SECONDS:-5}"
+
+wait_mergeable() {
+  local pr="$1" i state
+  for ((i = 1; i <= MERGE_WAIT_TRIES; i++)); do
+    state="$(gh pr view "$pr" --repo "$REPO" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null)" \
+      || state=""
+    case "${state%$'\r'}" in CLEAN | HAS_HOOKS | UNSTABLE) return 0 ;; esac
+    sleep "$MERGE_WAIT_SECONDS"
+  done
+  log "PR #$pr: GitHub still reports \"${state:-?}\" after $MERGE_WAIT_TRIES checks, merging anyway"
+}
+
 merge_if_green() {
   local pr="$1" head title closes merge_out
   head="$(gh pr view "$pr" --repo "$REPO" --json headRefOid --jq .headRefOid)"
@@ -329,6 +347,7 @@ merge_if_green() {
     # GitHub), and only if the PR head is the one the gates validated.
     title="$(gh pr view "$pr" --repo "$REPO" --json title --jq .title)"
     closes="$(gh pr view "$pr" --repo "$REPO" --json body --jq .body | grep -oiE '^(closes|fixes) #[0-9]+' || true)"
+    wait_mergeable "$pr"
     if merge_out="$(gh pr merge "$pr" --repo "$REPO" --squash --delete-branch \
         --match-head-commit "$head" \
         --author-email "$GIT_AUTHOR_EMAIL" \
