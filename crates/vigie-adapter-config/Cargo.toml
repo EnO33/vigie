@@ -1,0 +1,16 @@
+[package]
+name = "vigie-adapter-config"
+description = "Adaptateur de configuration : lit config.toml (XDG) pour le port Settings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+vigie-domain = { path = "../vigie-domain", version = "0.1.0" }
+vigie-app = { path = "../vigie-app", version = "0.1.0" }
+
+[lints]
+workspace = true
