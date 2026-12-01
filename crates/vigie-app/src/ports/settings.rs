@@ -11,6 +11,13 @@ pub trait Settings {
     /// [`SettingsError`] si la configuration est illisible, trop grande, mal formée
     /// ou contient un modèle de moteur invalide.
     fn search_engine(&self) -> Result<Option<SearchEngine>, SettingsError>;
+
+    /// Historique activé ? `true` par défaut (pas de fichier, de section ou de clé).
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError`] si la configuration est illisible, trop grande ou mal formée.
+    fn history_enabled(&self) -> Result<bool, SettingsError>;
 }
 
 /// Échecs de lecture de la configuration. Aucune variante ne porte de chemin ni de contenu.
@@ -56,6 +63,16 @@ mod tests {
             let settings: &dyn Settings = &fake;
             assert_eq!(settings.search_engine(), expected);
         }
+    }
+
+    #[test]
+    fn fake_history_defaults_to_enabled_and_is_programmable() {
+        let fake = FakeSettings::new(Ok(None));
+        assert_eq!(fake.history_enabled(), Ok(true));
+        let fake = fake.with_history(Ok(false));
+        assert_eq!(fake.history_enabled(), Ok(false));
+        let fake = fake.with_history(Err(SettingsError::Malformed));
+        assert_eq!(fake.history_enabled(), Err(SettingsError::Malformed));
     }
 
     #[test]
