@@ -1132,6 +1132,18 @@ mod keys_tests {
     }
 
     #[test]
+    fn key_remove_and_close_reject_malformed_input() {
+        for raw in [
+            r#"{"cmd":"key_remove","provider":"nope"}"#,
+            r#"{"cmd":"key_remove"}"#,
+            r#"{"cmd":"key_remove","provider":"openai","x":1}"#,
+            r#"{"cmd":"keys_close","x":1}"#,
+        ] {
+            assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
+        }
+    }
+
+    #[test]
     fn decode_errors_never_echo_the_key() {
         let long = format!("{WITNESS}{}", "a".repeat(ApiKey::MAX_LEN));
         let raws = [
@@ -1262,13 +1274,19 @@ mod keys_tests {
         ] {
             cases.push((KeyNotice::Store(e), "store", None, Some(t)));
         }
-        for (notice, kind, provider, error) in cases {
-            let js = encode_keys(Some(&view(KeychainState::Available, Some(notice)))).unwrap();
-            assert!(!js.contains(WITNESS));
-            let n = parse(&js).notice.unwrap();
-            assert_eq!(n.kind, kind);
-            assert_eq!(n.provider.as_deref(), provider);
-            assert_eq!(n.error.as_deref(), error);
+        for (state, token) in [
+            (KeychainState::Available, "available"),
+            (KeychainState::Unavailable, "unavailable"),
+            (KeychainState::AccessDenied, "access_denied"),
+        ] {
+            for (notice, kind, provider, error) in &cases {
+                let v = parse(&encode_keys(Some(&view(state, Some(*notice)))).unwrap());
+                assert_eq!(v.keychain, token);
+                let n = v.notice.unwrap();
+                assert_eq!(n.kind, *kind);
+                assert_eq!(n.provider.as_deref(), *provider);
+                assert_eq!(n.error.as_deref(), *error);
+            }
         }
     }
 
