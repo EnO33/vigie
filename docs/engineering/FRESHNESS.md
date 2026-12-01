@@ -1,45 +1,45 @@
-# Fraîcheur — ne pas coder avec les connaissances périmées des agents
+# Freshness — do not code with the agents' outdated knowledge
 
-Les modèles ont une date de coupure. Ils connaissent des versions de crates et des API qui ont
-peut-être changé. Règle d'or : **la mémoire du modèle n'est jamais une source de vérité**.
+Models have a cutoff date. They know crate versions and APIs that may have changed since.
+Golden rule: **the model's memory is never a source of truth**.
 
-## Sources de vérité, par ordre
+## Sources of truth, in order
 
-1. **Le code source exact de la version résolue**, présent localement :
-   `~/.cargo/registry/src/*/<crate>-<version>/` (la version est dans `Cargo.lock`).
-2. **La doc générée localement** : `cargo doc -p <crate> --no-deps`, puis lire `target/doc/`.
-3. **Le registre** : `cargo info <crate>` (dernière version, features, MSRV).
-4. Les notes de version / CHANGELOG du crate (dans le dossier source, ou en ligne).
-5. En dernier : la mémoire du modèle, uniquement pour des concepts stables du langage.
+1. **The exact source code of the resolved version**, available locally:
+   `~/.cargo/registry/src/*/<crate>-<version>/` (the version is in `Cargo.lock`).
+2. **Locally generated docs**: `cargo doc -p <crate> --no-deps`, then read `target/doc/`.
+3. **The registry**: `cargo info <crate>` (latest version, features, MSRV).
+4. The crate's release notes / CHANGELOG (in the source folder, or online).
+5. Last: the model's memory, only for stable language concepts.
 
-## Règles appliquées
+## Rules in force
 
-| Règle | Mécanisme |
+| Rule | Mechanism |
 |---|---|
-| Toolchain toujours à jour | `rust-toolchain.toml` → `channel = "stable"` (flottant) ; image Docker `rust:1` |
-| Édition la plus récente | `edition = "2024"`, montée d'édition = issue ouverte par `tech-watch` |
-| Jamais de version écrite de mémoire | avant d'ajouter un crate : `cargo info <crate>`, puis version dans `[workspace.dependencies]`, puis `cargo add <crate> -p <membre>` |
-| API dépréciées refusées | lint `deprecated = "deny"` |
-| Dépendances suivies | Dependabot (cargo, docker) quotidien + agent `dependency-steward` |
-| Vulnérabilités / crates yankés | `cargo deny check` dans les gates |
-| Contexte injecté à chaque session | hook `SessionStart` : date du jour, `rustc -V`, `cargo -V`, dépendances directes résolues |
-| Veille hebdomadaire | agent `tech-watch` : notes de version Rust + crates clés → `docs/knowledge/LOG.md` + issues |
+| Toolchain always up to date | `rust-toolchain.toml` → `channel = "stable"` (floating); Docker image `rust:1` |
+| Latest edition | `edition = "2024"`; an edition bump = an issue opened by `tech-watch` |
+| Never a version written from memory | before adding a crate: `cargo info <crate>`, then the version in `[workspace.dependencies]`, then `cargo add <crate> -p <member>` |
+| Deprecated APIs refused | lint `deprecated = "deny"` |
+| Dependencies tracked | Dependabot (cargo, docker) daily + the `dependency-steward` agent |
+| Vulnerabilities / yanked crates | `cargo deny check` in the gates |
+| Context injected at every session | `SessionStart` hook: today's date, `rustc -V`, `cargo -V`, resolved direct dependencies |
+| Weekly watch | `tech-watch` agent: Rust and key crate release notes → `docs/knowledge/LOG.md` + issues |
 
-## Délai de 7 jours et périmètre
+## 7-day delay and scope
 
-- Toujours la **dernière version stable** publiée depuis **au moins 7 jours**. Plus récente : notée,
-  pas adoptée, sauf correctif de sécurité. Jamais de pré-release.
-- La règle vaut pour **tout** ce qui a une version : toolchain, crates, images Docker, Node, CLI,
-  plugins Claude Code (`factory/plugins.lock`), réglages de Claude Code (schéma officiel).
-- Procédure unique : skill `check-versions`.
+- Always the **latest stable release** published **at least 7 days ago**. A newer one is noted,
+  not adopted, except for a security fix. Never a pre-release.
+- The rule applies to **everything** that has a version: toolchain, crates, Docker images, Node,
+  CLIs, Claude Code plugins (`factory/plugins.lock`), Claude Code settings (official schema).
+- Single procedure: the `check-versions` skill.
 
-## Ne pas conclure trop vite
+## Do not conclude too fast
 
-Un indice n'est pas une preuve. Avant d'affirmer qu'une API existe, qu'une version corrige un bug,
-qu'un réglage fait ce qu'on croit : une commande ou une lecture de source, citée. Ce qui n'a pas pu
-être vérifié est écrit « non vérifié ».
+A hint is not proof. Before asserting that an API exists, that a version fixes a bug, that a
+setting does what we think: a command or a reading of the source, cited. Whatever could not be
+verified is written down as "not verified".
 
-## Quand un agent n'est pas sûr d'une API
+## When an agent is unsure about an API
 
-Il **lit la source** de la version résolue avant d'écrire le code. Un reviewer qui voit un appel
-dont l'existence n'est pas évidente demande la preuve (chemin du fichier source).
+It **reads the source** of the resolved version before writing the code. A reviewer who sees a
+call whose existence is not obvious asks for the proof (path of the source file).

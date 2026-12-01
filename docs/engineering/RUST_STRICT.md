@@ -1,68 +1,68 @@
-# Rust strict — l'équivalent de `strict: true` + `no-explicit-any`
+# Strict Rust — the equivalent of `strict: true` + `no-explicit-any`
 
-Tout est **appliqué par la machine** (lints dans `Cargo.toml`, `clippy.toml`, `deny.toml`,
-`cargo xtask arch`). Une règle qui n'est pas vérifiée automatiquement n'existe pas.
+Everything is **enforced by the machine** (lints in `Cargo.toml`, `clippy.toml`, `deny.toml`,
+`cargo xtask arch`). A rule that is not checked automatically does not exist.
 
-## Correspondance TypeScript → Rust
+## TypeScript → Rust mapping
 
-| Interdit en TS strict | Équivalent Rust interdit | Ce qu'on fait à la place | Appliqué par |
+| Forbidden in strict TS | Forbidden Rust equivalent | What we do instead | Enforced by |
 |---|---|---|---|
-| `any` | `unsafe`, `transmute`, casts `as` | conversions `From` / `TryFrom` | `unsafe_code = forbid`, `clippy::as_conversions` |
-| `unknown` | `serde_json::Value`, `Box<dyn Any>`, `Box<dyn Error>`, `anyhow` | types concrets, enums d'erreur `thiserror` | `clippy.toml` disallowed-types, `deny.toml` bans |
+| `any` | `unsafe`, `transmute`, `as` casts | `From` / `TryFrom` conversions | `unsafe_code = forbid`, `clippy::as_conversions` |
+| `unknown` | `serde_json::Value`, `Box<dyn Any>`, `Box<dyn Error>`, `anyhow` | concrete types, `thiserror` error enums | `clippy.toml` disallowed-types, `deny.toml` bans |
 | `try/catch` | `std::panic::catch_unwind` | `Result<T, E>` + `?` | `clippy.toml` disallowed-methods |
-| exception non gérée | `unwrap`, `expect`, `panic!`, `todo!`, `unreachable!`, indexation `v[i]`, overflow arithmétique | `?`, `.get(i)`, `checked_*`, `saturating_*` | lints `clippy::*` en `deny` |
-| `// @ts-ignore` | `#[allow(...)]` | `#[expect(lint, reason = "...")]` justifié, relu par le reviewer | `clippy::allow_attributes`, `allow_attributes_without_reason` |
-| `default:` dans un switch sur union | `_ =>` sur un enum | match exhaustif | `clippy::wildcard_enum_match_arm` |
-| promesse ignorée | `Result` ignoré, `let _ = f()` | traiter ou propager | `unused_must_use`, `let_underscore_must_use` |
+| unhandled exception | `unwrap`, `expect`, `panic!`, `todo!`, `unreachable!`, indexing `v[i]`, arithmetic overflow | `?`, `.get(i)`, `checked_*`, `saturating_*` | `clippy::*` lints at `deny` |
+| `// @ts-ignore` | `#[allow(...)]` | a justified `#[expect(lint, reason = "...")]`, checked by the reviewer | `clippy::allow_attributes`, `allow_attributes_without_reason` |
+| `default:` in a switch on a union | `_ =>` on an enum | exhaustive match | `clippy::wildcard_enum_match_arm` |
+| ignored promise | ignored `Result`, `let _ = f()` | handle or propagate | `unused_must_use`, `let_underscore_must_use` |
 | `console.log` | `println!`, `dbg!` | `tracing` | `print_stdout`, `dbg_macro` |
 
-Dans les **tests**, `unwrap`/`expect`/`panic` sont tolérés (`clippy.toml`) : un test qui échoue
-*doit* paniquer.
+In **tests**, `unwrap`/`expect`/`panic` are tolerated (`clippy.toml`): a failing test *must*
+panic.
 
-## Gestion des erreurs
+## Error handling
 
-- Chaque crate expose **ses propres enums d'erreur** (`thiserror`), un variant par cas métier.
-- Les erreurs d'une couche inférieure sont **enveloppées** (`#[from]`) ou **traduites**, jamais
-  aplaties en `String`.
-- Le binaire final renvoie `std::process::ExitCode` après un `match` exhaustif sur l'erreur racine.
-- Profil release : `panic = "abort"`. Si une panique survient malgré tout (dépendance), elle est
-  bruyante et immédiate, jamais avalée.
+- Each crate exposes **its own error enums** (`thiserror`), one variant per domain case.
+- Errors from a lower layer are **wrapped** (`#[from]`) or **translated**, never flattened
+  into a `String`.
+- The final binary returns `std::process::ExitCode` after an exhaustive `match` on the root error.
+- Release profile: `panic = "abort"`. If a panic still happens (in a dependency), it is loud and
+  immediate, never swallowed.
 
-## Modélisation : « parse, don't validate »
+## Modelling: "parse, don't validate"
 
-- Pas de `String` / `u64` nus pour des concepts métier : **newtypes** (`TabId`, `WebUrl`, `ApiKey`).
-- Un newtype ne se construit **que** via un constructeur faillible (`parse`, `TryFrom`) :
-  un `WebUrl` existant est toujours valide.
-- Les secrets ont un `Debug` masqué et ne sont jamais `Display`.
-- États exclusifs → enum, pas de booléens combinés.
+- No bare `String` / `u64` for domain concepts: **newtypes** (`TabId`, `WebUrl`, `ApiKey`).
+- A newtype is built **only** through a fallible constructor (`parse`, `TryFrom`):
+  an existing `WebUrl` is always valid.
+- Secrets have a masked `Debug` and are never `Display`.
+- Mutually exclusive states → an enum, not combined booleans.
 
-## Segmentation (architecture hexagonale)
+## Layering (hexagonal architecture)
 
 ```
 crates/
-  vigie-domain        types métier purs : pas d'I/O, pas d'async, pas d'horloge
-  vigie-app           cas d'usage + ports (traits) ; dépend de domain uniquement
-  vigie-adapter-*     implémentations des ports (moteur web, LLM, trousseau, stockage)
-  vigie-shell         binaire, racine de composition : seul crate qui connaît tout le monde
-xtask/                outillage (gate d'architecture)
+  vigie-domain        pure domain types: no I/O, no async, no clock
+  vigie-app           use cases + ports (traits); depends on domain only
+  vigie-adapter-*     port implementations (web engine, LLM, keychain, storage)
+  vigie-shell         binary, composition root: the only crate that knows everyone
+xtask/                tooling (architecture gate)
 ```
 
-| Crate | Peut dépendre de (workspace) | Dépendances externes |
+| Crate | May depend on (workspace) | External dependencies |
 |---|---|---|
-| domain | rien | liste blanche (`xtask/src/rules.rs`) |
-| app | domain | liste blanche |
-| adapter-* | domain, app (jamais un autre adapter) | libre (passe `cargo deny`) |
-| shell | tout sauf xtask | libre |
+| domain | nothing | allowlist (`xtask/src/rules.rs`) |
+| app | domain | allowlist |
+| adapter-* | domain, app (never another adapter) | free (must pass `cargo deny`) |
+| shell | everything except xtask | free |
 
-Toute violation fait échouer `cargo xtask arch`. Élargir une liste blanche = ADR obligatoire.
+Any violation fails `cargo xtask arch`. Widening an allowlist requires an ADR.
 
 ## Tests (TDD)
 
-1. **Red** : écrire le test qui exprime le critère d'acceptation, le voir échouer.
-2. **Green** : le code minimal qui passe.
-3. **Refactor** : nettoyer, lints verts.
+1. **Red**: write the test that expresses the acceptance criterion, watch it fail.
+2. **Green**: the minimal code that passes.
+3. **Refactor**: clean up, lints green.
 
-- Tests unitaires dans le module (`#[cfg(test)]`), tests d'intégration dans `tests/`.
-- Les ports sont testés avec des **fakes** en mémoire, jamais de mock magique.
-- `cargo mutants` sur le diff : un mutant survivant = un test manquant.
-- Propriétés et parsers : `proptest` / fuzzing quand l'entrée vient du web.
+- Unit tests in the module (`#[cfg(test)]`), integration tests in `tests/`.
+- Ports are tested with in-memory **fakes**, never with magic mocks.
+- `cargo mutants` on the diff: a surviving mutant = a missing test.
+- Properties and parsers: `proptest` / fuzzing when the input comes from the web.

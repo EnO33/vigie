@@ -1,104 +1,104 @@
-# La software factory
+# The software factory
 
-Une entreprise miniature : chaque agent a **un rôle, un périmètre, des droits**. Le backlog GitHub
-est la seule mémoire partagée. Aucun humain dans la boucle de décision : les décisions sont prises
-par les agents et **validées par des gates objectifs**, pas par un autre LLM seul.
+A miniature company: each agent has **one role, one scope, its own rights**. The GitHub backlog
+is the only shared memory. No human in the decision loop: agents make the decisions and they are
+**validated by objective gates**, not by another LLM alone.
 
-## Organigramme
+## Org chart
 
-| Rôle | Agent (`.claude/agents/`) | Modèle | Produit | Ne fait jamais |
+| Role | Agent (`.claude/agents/`) | Model | Produces | Never does |
 |---|---|---|---|---|
-| Board (humain) | — | — | `VISION.md`, rapport hebdo lu en asynchrone, kill switch | bloquer le flux |
-| Product Owner | `product-owner` | opus | Epics, priorités, `docs/ROADMAP.md` | écrire du code |
-| Architecte | `architect` | opus | Sub-issues prêtes à coder, ADR | implémenter une story |
-| Développeur | `developer` | sonnet | Une PR par story, en TDD | toucher aux fichiers protégés |
-| Reviewer | `reviewer` | opus | Revue qualité (`/code-review`, `/simplify`) | corriger lui-même le code |
-| Auditeur sécurité | `security-auditor` | opus | Revue sécurité (`/security-review`) + modèle de menace | approuver une PR non auditée |
-| Steward dépendances | `dependency-steward` | haiku | Tri des PR Dependabot | monter une version majeure sans issue |
-| Veille techno | `tech-watch` | sonnet | `docs/knowledge/LOG.md`, issues de mise à jour | modifier du code |
+| Board (human) | — | — | `VISION.md`, weekly report read asynchronously, kill switch | block the flow |
+| Product Owner | `product-owner` | opus | Epics, priorities, `docs/ROADMAP.md` | write code |
+| Architect | `architect` | opus | Ready-to-code sub-issues, ADRs | implement a story |
+| Developer | `developer` | sonnet | One PR per story, in TDD | touch protected files |
+| Reviewer | `reviewer` | opus | Quality review (`/code-review`, `/simplify`) | fix the code itself |
+| Security auditor | `security-auditor` | opus | Security review (`/security-review`) + threat model | approve an unaudited PR |
+| Dependency steward | `dependency-steward` | haiku | Triage of Dependabot PRs | bump a major version without an issue |
+| Tech watch | `tech-watch` | sonnet | `docs/knowledge/LOG.md`, upgrade issues | modify code |
 
-## Machine à états (labels GitHub)
+## State machine (GitHub labels)
 
 ```
-Epic   : status:backlog ─PO─▶ status:ready ─Architecte─▶ status:in-progress ─(toutes sub-issues closes)─▶ fermée
+Epic   : status:backlog ─PO─▶ status:ready ─Architect─▶ status:in-progress ─(all sub-issues closed)─▶ closed
 Story  : status:ready ─Dev─▶ status:in-progress ─PR─▶ status:in-review
-         status:in-review ─Reviewer + Sécu─▶ review:approved + security:approved ─gates verts─▶ merge (fermée)
+         status:in-review ─Reviewer + Security─▶ review:approved + security:approved ─green gates─▶ merge (closed)
                           └──────────────▶ status:changes-requested ─Dev─▶ status:in-review
-         status:blocked : dépendance non résolue, l'architecte arbitre
+         status:blocked : unresolved dependency, the architect arbitrates
 ```
 
-Labels annexes : `type:epic|story|bug|chore`, `prio:p0|p1|p2`, `area:domain|app|adapter|shell|factory`.
+Other labels: `type:epic|story|bug|chore`, `prio:p0|p1|p2`, `area:domain|app|adapter|shell|factory`.
 
-## Boucle de l'orchestrateur (`factory/orchestrator.sh`)
+## Orchestrator loop (`factory/orchestrator.sh`)
 
-Système **pull** : on finit avant de commencer. À chaque tick, la première règle qui s'applique gagne :
+A **pull** system: finish before starting. On each tick, the first rule that applies wins:
 
-1. PR en `status:changes-requested` → `developer` corrige.
-2. PR en `status:in-review` sans verdict → `reviewer` puis `security-auditor`.
-3. PR approuvée deux fois → `factory/gates.sh` → merge squash si vert, sinon `changes-requested`.
-4. PR Dependabot ouverte → `dependency-steward`.
-5. Story `status:ready` (WIP < `WIP_LIMIT`) → `developer`.
-6. Epic `status:ready` sans sub-issues → `architect`.
-7. Rien de prêt → `product-owner` planifie le prochain epic.
+1. PR in `status:changes-requested` → `developer` fixes it.
+2. PR in `status:in-review` without a verdict → `reviewer`, then `security-auditor`.
+3. PR approved twice → `factory/gates.sh` → squash merge if green, otherwise `changes-requested`.
+4. Open Dependabot PR → `dependency-steward`.
+5. Story in `status:ready` (WIP < `WIP_LIMIT`) → `developer`.
+6. Epic in `status:ready` without sub-issues → `architect`.
+7. Nothing ready → `product-owner` plans the next epic.
 
-Une fois par semaine : `tech-watch`, puis rapport du `product-owner` (issue `type:report`).
-Quand la limite d'usage Claude est atteinte, l'orchestrateur attend et reprend (backoff).
+Once a week: `tech-watch`, then the `product-owner` report (a `type:report` issue).
+When the Claude usage limit is reached, the orchestrator waits and resumes (backoff).
 
-## Gates (`factory/gates.sh`) — ce qui remplace la revue humaine
+## Gates (`factory/gates.sh`) — what replaces human review
 
-| Gate | Commande | Bloque si |
+| Gate | Command | Blocks if |
 |---|---|---|
-| Format | `cargo fmt --check` | diff de formatage |
-| Lints stricts | `cargo clippy --all-targets -- -D warnings` | un seul warning |
-| Tests | `cargo test --workspace --locked` | un échec |
-| Architecture | `cargo xtask arch` | dépendance interdite entre couches |
-| Supply chain | `cargo deny check` | CVE, licence, crate banni (`anyhow`…), source inconnue |
-| Couverture | `cargo llvm-cov --fail-under-lines 80` | < 80 % |
-| Mutation | `cargo mutants --in-diff` | un mutant survivant sur le code modifié |
-| Intégrité | diff des fichiers protégés | une PR affaiblit les règles |
-| Attribution | commits, titre et corps de PR vs `factory/attribution.patterns` | une mention de Claude/IA, un `Co-Authored-By` |
+| Format | `cargo fmt --check` | formatting diff |
+| Strict lints | `cargo clippy --all-targets -- -D warnings` | a single warning |
+| Tests | `cargo test --workspace --locked` | a failure |
+| Architecture | `cargo xtask arch` | a forbidden dependency between layers |
+| Supply chain | `cargo deny check` | CVE, licence, banned crate (`anyhow`…), unknown source |
+| Coverage | `cargo llvm-cov --fail-under-lines 80` | < 80 % |
+| Mutation | `cargo mutants --in-diff` | a surviving mutant in changed code |
+| Integrity | diff of protected files | a PR weakens the rules |
+| Attribution | commits, PR title and body vs `factory/attribution.patterns` | a mention of Claude/AI, a `Co-Authored-By` |
 
-Le résultat est publié en **commit status** `factory/gates` sur GitHub. Tout tourne en local, dans Docker.
-Le merge (squash) se fait au nom du board, avec un message maîtrisé, et seulement si la tête de PR
-est celle que les gates ont validée (`--match-head-commit`).
+The result is published as the `factory/gates` **commit status** on GitHub. Everything runs
+locally, in Docker. The (squash) merge is done in the board's name, with a controlled message,
+and only if the PR head is the one the gates validated (`--match-head-commit`).
 
-## Un seul compte GitHub : le tien
+## A single GitHub account: yours
 
-La factory utilise ton token et ton identité Git : **seul ton compte apparaît** comme auteur et
-contributeur. Aucun compte bot, aucune attribution IA (réglage `attribution` de Claude Code vide,
-hook `commit-msg`, hook PreToolUse et gate « attribution »). Les commits squash des PR Dependabot
-sont aussi signés de ton adresse ; Dependabot reste l'auteur de ses PR, c'est inévitable.
+The factory uses your token and your Git identity: **only your account appears** as author and
+contributor. No bot account, no AI attribution (Claude Code's `attribution` setting left empty,
+`commit-msg` hook, PreToolUse hook and the "attribution" gate). Squash commits of Dependabot PRs
+are also signed with your address; Dependabot remains the author of its PRs, which is unavoidable.
 
-## Fichiers protégés (anti-triche)
+## Protected files (anti-cheating)
 
-Un agent pressé peut être tenté d'affaiblir un lint pour passer. Les agents ne peuvent pas modifier
-(hook PreToolUse) et les gates refusent toute PR qui modifie : `VISION.md`, `CLAUDE.md`, `docs/factory/`, `docs/engineering/`,
+An agent in a hurry may be tempted to weaken a lint to get through. Agents cannot modify
+(PreToolUse hook), and the gates reject any PR that modifies: `VISION.md`, `CLAUDE.md`, `docs/factory/`, `docs/engineering/`,
 `clippy.toml`, `deny.toml`, `rustfmt.toml`, `rust-toolchain.toml`, `.claude/`, `.zed/`, `.githooks/`, `.github/`, `docker/`, `docker-compose.yml`,
-`factory/` (dont `plugins.lock`), `xtask/`, `.cargo/`, ou les sections `[workspace.lints*]` et
-`[profile*]` du `Cargo.toml` racine.
+`factory/` (including `plugins.lock`), `xtask/`, `.cargo/`, or the `[workspace.lints*]` and
+`[profile*]` sections of the root `Cargo.toml`.
 
-Le board change ces fichiers dans une PR portant le label **`board`** : la factory l'ignore
-totalement, et le board la merge lui-même (droit d'administrateur sur la règle de branche).
+The board changes these files in a PR labelled **`board`**: the factory ignores it entirely,
+and the board merges it itself (administrator rights on the branch rule).
 
-## Skills et plugins
+## Skills and plugins
 
-Épinglés par SHA dans `factory/plugins.lock` (dernière release ≥ 7 jours), installés dans l'image
-Docker par `factory/bin/install-plugins.sh`. Correspondance rôle → skills : `CLAUDE.md`.
+Pinned by SHA in `factory/plugins.lock` (latest release ≥ 7 days old), installed in the Docker
+image by `factory/bin/install-plugins.sh`. Role → skills mapping: `CLAUDE.md`.
 
-| Source | Apport |
+| Source | Contribution |
 |---|---|
-| caveman (JuliusBrussee) | communication compressée (hooks) |
-| ponytail (DietrichGebert) | simplicité, YAGNI (hooks), `ponytail-review` |
-| ECC (affaan-m) | `rust-patterns`, `rust-testing`, `hexagonal-architecture`, `architecture-decision-records`, `security-review` ; ~28 hooks Node |
+| caveman (JuliusBrussee) | compressed communication (hooks) |
+| ponytail (DietrichGebert) | simplicity, YAGNI (hooks), `ponytail-review` |
+| ECC (affaan-m) | `rust-patterns`, `rust-testing`, `hexagonal-architecture`, `architecture-decision-records`, `security-review`; ~28 Node hooks |
 | mattpocock/skills | `to-spec`, `to-tickets`, `domain-modeling`, `code-review`, `diagnosing-bugs`, `tdd` |
-| impeccable (pbakaus), hallmark (Nutlope) | qualité de l'interface (crate shell) |
-| security-audit (Cloudflare) | audit complet via `security-audit-run` |
-| Skills du projet | `check-versions`, `tdd`, `work-issue`, `next-issue`, `plan-epic`, `security-audit-run` (adaptées de tes projets) |
+| impeccable (pbakaus), hallmark (Nutlope) | interface quality (shell crate) |
+| security-audit (Cloudflare) | full audit via `security-audit-run` |
+| Project skills | `check-versions`, `tdd`, `work-issue`, `next-issue`, `plan-epic`, `security-audit-run` (adapted from your projects) |
 
-## Économie de tokens
+## Token economy
 
-- **caveman** pour tout ce qui est échange inter-agents, commentaires de revue, logs.
-  Les issues, ADR et la doc restent en prose claire (audit humain possible).
-- Petites stories (≤ 1 jour humain, ≤ ~300 lignes de diff) : moins de contexte par session.
-- Modèle adapté au rôle (haiku → sonnet → opus).
-- `WIP_LIMIT=1` au départ.
+- **caveman** for all inter-agent exchanges, review comments and logs.
+  Issues, ADRs and docs stay in clear prose, in English (a human can audit them).
+- Small stories (≤ 1 human day, ≤ ~300 lines of diff): less context per session.
+- Model matched to the role (haiku → sonnet → opus).
+- `WIP_LIMIT=1` to start with.

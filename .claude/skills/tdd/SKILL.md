@@ -1,49 +1,50 @@
 ---
 name: tdd
-description: Boucle red-green-refactor pour Vigie en Rust — test qui échoue d'abord, code minimal, refactor sous vert, couche la plus intérieure d'abord (domain, app, adapters, shell). Use for any new behaviour or bug fix, "/tdd", "en TDD".
-argument-hint: "<comportement à ajouter ou bug à corriger>"
+description: Red-green-refactor loop for Vigie in Rust — failing test first, minimal code, refactor while green, innermost layer first (domain, app, adapters, shell). Use for any new behaviour or bug fix, "/tdd", "in TDD".
+argument-hint: "<behaviour to add or bug to fix>"
 ---
 
 # tdd
 
-Comportement : `$ARGUMENTS`.
+Behaviour: `$ARGUMENTS`.
 
-## 0. Choisir la couche (la plus intérieure d'abord)
+## 0. Pick the layer (innermost first)
 
-1. `crates/vigie-domain` : types et fonctions purs (newtypes, invariants, transitions d'état).
-   Tests simples, aucun fake.
-2. `crates/vigie-app` : cas d'usage avec des **fakes** des ports écrits dans le module de test
-   (`InMemory…`, `Failing…`). Jamais de crate de mock.
-3. `crates/vigie-adapter-*` : contre des fixtures réelles anonymisées (`tests/fixtures/`, avec un
-   `.md` voisin : source, version, date). Aucun appel réseau réel dans les tests.
-4. `crates/vigie-shell` : composition uniquement ; un test d'intégration qui démarre et s'arrête.
+1. `crates/vigie-domain`: pure types and functions (newtypes, invariants, state transitions).
+   Simple tests, no fakes.
+2. `crates/vigie-app`: use cases with **fakes** of the ports written in the test module
+   (`InMemory…`, `Failing…`). Never a mocking crate.
+3. `crates/vigie-adapter-*`: against real anonymised fixtures (`tests/fixtures/`, with a
+   neighbouring `.md`: source, version, date). No real network call in tests.
+4. `crates/vigie-shell`: composition only; an integration test that starts and stops.
 
 ## 1. Red
 
-- Un test pour le plus petit comportement suivant, nommé d'après lui :
+- A test for the next smallest behaviour, named after it:
   `fn closing_active_tab_activates_right_neighbour()`.
-- Lancer uniquement lui : `cargo test -p <crate> <nom>`. Il doit échouer **sur l'assertion**,
-  pas sur une erreur de compilation. Bug : le premier test reproduit le bug.
+- Run only that one: `cargo test -p <crate> <name>`. It must fail **on the assertion**,
+  not on a compilation error. Bug: the first test reproduces the bug.
 
 ## 2. Green
 
-- Le minimum de code qui passe. Aucune option ni abstraction « pour plus tard ».
-- Toujours dans les règles de `docs/engineering/RUST_STRICT.md` : `Result` typé, pas de panique.
+- The least code that passes. No option or abstraction "for later".
+- Always within the rules of `docs/engineering/RUST_STRICT.md`: typed `Result`, no panic.
 
 ## 3. Refactor
 
-- Sous vert uniquement : duplication, noms, fonction > ~40 lignes, fichier > ~300 lignes.
-- `cargo clippy -p <crate> --all-targets -- -D warnings` vert.
+- Only while green: duplication, names, function > ~40 lines, file > ~300 lines.
+- `cargo clippy -p <crate> --all-targets -- -D warnings` green.
 
-## 4. Élargir, puis finir
+## 4. Widen, then finish
 
-- Cas suivants : entrée vide, invalide, limite (`u64::MAX`, chaîne vide, Unicode), erreur de port,
-  entrée hostile venue du web (pour tout ce qui parse).
-- Propriétés : `proptest` quand l'espace d'entrée est grand (vérifier la version avec `check-versions`).
-- Fini : `factory/gates.sh --local` vert (couverture ≥ 80 %, mutants tués sur le diff).
+- Next cases: empty input, invalid input, limits (`u64::MAX`, empty string, Unicode), port error,
+  hostile input from the web (for anything that parses).
+- Properties: `proptest` when the input space is large (check the version with `check-versions`).
+- Done: `factory/gates.sh --local` green (coverage ≥ 80 %, mutants killed on the diff).
 
-## Règles
+## Rules
 
-- Pas de code de production sans un test qui l'a exigé. Jamais affaiblir ni supprimer un test pour passer.
-- Pas de réseau, pas d'horloge réelle (horloge injectée par un port), pas de `sleep`, pas de dépendance d'ordre.
-- Pas de `git stash` : committer le travail en cours sur la branche (la PR est squashée).
+- No production code without a test that required it. Never weaken or delete a test to pass.
+- No network, no real clock (clock injected through a port), no `sleep`, no order dependency.
+- No `git stash`: commit work in progress on the branch (the PR is squashed).
+- Test names, comments and messages in English.

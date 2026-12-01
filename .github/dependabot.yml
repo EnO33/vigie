@@ -5,8 +5,8 @@ updates:
     schedule:
       interval: daily
     open-pull-requests-limit: 5
-    # Règle des 7 jours (docs/engineering/FRESHNESS.md) : pas de PR pour une version publiée depuis
-    # moins de 7 jours. Ne s'applique pas aux mises à jour de sécurité (doc Dependabot, « cooldown »).
+    # 7-day rule (docs/engineering/FRESHNESS.md): no PR for a version published less than
+    # 7 days ago. Does not apply to security updates (Dependabot docs, "cooldown").
     cooldown:
       default-days: 7
     labels: [type:chore, area:factory]
@@ -19,7 +19,7 @@ updates:
     schedule:
       interval: weekly
     labels: [type:chore, area:factory]
-    # Règle des 7 jours (docs/engineering/FRESHNESS.md) : pas de PR pour une version publiée depuis
-    # moins de 7 jours. Ne s'applique pas aux mises à jour de sécurité (doc Dependabot, « cooldown »).
+    # 7-day rule (docs/engineering/FRESHNESS.md): no PR for a version published less than
+    # 7 days ago. Does not apply to security updates (Dependabot docs, "cooldown").
     cooldown:
       default-days: 7
