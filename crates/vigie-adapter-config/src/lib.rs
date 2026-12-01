@@ -1,0 +1,252 @@
+//! Adaptateur de configuration : lit `config.toml` pour le port [`Settings`].
+//! Le format TOML ne vit qu'ici.
+
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use vigie_app::ports::{Settings, SettingsError};
+use vigie_domain::SearchEngine;
+
+/// Taille maximale du fichier : 64 Kio.
+const MAX_BYTES: u64 = 64 * 1024;
+
+/// Chemin de `config.toml` selon la spécification XDG Base Directory :
+/// `$XDG_CONFIG_HOME` s'il est absolu (un chemin relatif ou vide est ignoré),
+/// sinon `$HOME/.config`, sinon `None`.
+#[must_use]
+pub fn config_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let base = xdg
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            home.filter(|h| !h.is_empty())
+                .map(|h| Path::new(h).join(".config"))
+        })?;
+    Some(base.join("vigie").join("config.toml"))
+}
+
+/// Lit la configuration dans un fichier TOML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TomlSettings {
+    path: Option<PathBuf>,
+}
+
+impl TomlSettings {
+    /// Fichier déduit de `XDG_CONFIG_HOME` et `HOME`.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let path = config_path(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        );
+        Self { path }
+    }
+
+    /// Fichier à un chemin donné.
+    #[must_use]
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: Some(path.into()),
+        }
+    }
+
+    /// Contenu du fichier, `None` s'il n'existe pas.
+    fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+        let meta = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(SettingsError::Unreadable),
+        };
+        if meta.len() > MAX_BYTES {
+            return Err(SettingsError::TooLarge);
+        }
+        let file = File::open(path).map_err(|_| SettingsError::Unreadable)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|_| SettingsError::Unreadable)?;
+        if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_BYTES) {
+            return Err(SettingsError::TooLarge);
+        }
+        Ok(Some(bytes))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    search: Option<Search>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    template: Option<String>,
+}
+
+impl Settings for TomlSettings {
+    fn search_engine(&self) -> Result<Option<SearchEngine>, SettingsError> {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        let Some(bytes) = Self::read(path)? else {
+            return Ok(None);
+        };
+        // L'erreur de `toml` cite la ligne fautive : on ne la propage jamais.
+        let text = std::str::from_utf8(&bytes).map_err(|_| SettingsError::Malformed)?;
+        let doc: Document = toml::from_str(text).map_err(|_| SettingsError::Malformed)?;
+        let Some(template) = doc.search.and_then(|s| s.template) else {
+            return Ok(None);
+        };
+        Ok(Some(SearchEngine::parse(&template)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vigie_domain::SearchEngineError;
+
+    fn os(s: &str) -> &OsStr {
+        OsStr::new(s)
+    }
+
+    #[test]
+    fn path_rules() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(config_path(Some(os("/x")), None), p("/x/vigie/config.toml"));
+        assert_eq!(
+            config_path(Some(os("rel")), Some(os("/h"))),
+            p("/h/.config/vigie/config.toml")
+        );
+        assert_eq!(
+            config_path(Some(os("")), Some(os("/h"))),
+            p("/h/.config/vigie/config.toml")
+        );
+        assert_eq!(
+            config_path(None, Some(os("/h"))),
+            p("/h/.config/vigie/config.toml")
+        );
+        assert_eq!(config_path(None, None), None);
+        assert_eq!(config_path(Some(os("rel")), None), None);
+    }
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("vigie-cfg-{}-{name}", std::process::id()));
+            fs::create_dir_all(&d).unwrap();
+            Self(d)
+        }
+        fn file(&self, content: &[u8]) -> TomlSettings {
+            let p = self.0.join("config.toml");
+            fs::write(&p, content).unwrap();
+            TomlSettings::at(p)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            drop(fs::remove_dir_all(&self.0));
+        }
+    }
+
+    #[test]
+    fn missing_or_empty_is_none() {
+        let d = Dir::new("none");
+        assert_eq!(TomlSettings::at(d.0.join("nope")).search_engine(), Ok(None));
+        assert_eq!(d.file(b"").search_engine(), Ok(None));
+        assert_eq!(d.file(b"[search]\n").search_engine(), Ok(None));
+        assert_eq!(TomlSettings { path: None }.search_engine(), Ok(None));
+    }
+
+    #[test]
+    fn valid_template() {
+        let d = Dir::new("ok");
+        let s = d.file(b"[search]\ntemplate = \"https://example.org/s?q={query}\"\n");
+        let expected = SearchEngine::parse("https://example.org/s?q={query}").unwrap();
+        assert_eq!(s.search_engine(), Ok(Some(expected)));
+    }
+
+    #[test]
+    fn invalid_templates() {
+        let d = Dir::new("tpl");
+        assert_eq!(
+            d.file(b"[search]\ntemplate = \"http://e.org/?q={query}\"")
+                .search_engine(),
+            Err(SettingsError::InvalidSearchEngine(
+                SearchEngineError::NotHttps
+            ))
+        );
+        assert_eq!(
+            d.file(b"[search]\ntemplate = \"https://e.org/\"")
+                .search_engine(),
+            Err(SettingsError::InvalidSearchEngine(
+                SearchEngineError::Placeholder
+            ))
+        );
+    }
+
+    #[test]
+    fn malformed() {
+        let d = Dir::new("bad");
+        for content in [
+            &b"[search"[..],
+            b"[search]\ntemplat = \"x\"",
+            b"[search]\ntemplate = 3",
+            b"other = 1",
+            b"\xff\xfe",
+        ] {
+            assert_eq!(
+                d.file(content).search_engine(),
+                Err(SettingsError::Malformed)
+            );
+        }
+    }
+
+    #[test]
+    fn size_limit() {
+        let d = Dir::new("big");
+        let limit = usize::try_from(MAX_BYTES).unwrap();
+        let mut ok = b"#".repeat(limit);
+        assert_eq!(d.file(&ok).search_engine(), Ok(None));
+        ok.push(b'#');
+        assert_eq!(d.file(&ok).search_engine(), Err(SettingsError::TooLarge));
+    }
+
+    #[test]
+    fn directory_is_unreadable() {
+        let d = Dir::new("dir");
+        assert_eq!(
+            TomlSettings::at(&d.0).search_engine(),
+            Err(SettingsError::Unreadable)
+        );
+    }
+
+    #[test]
+    fn no_read_permission_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new("perm");
+        let s = d.file(b"");
+        let p = d.0.join("config.toml");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+        if File::open(&p).is_ok() {
+            // root ignore les droits : le cas n'est pas testable.
+            return;
+        }
+        assert_eq!(s.search_engine(), Err(SettingsError::Unreadable));
+    }
+
+    #[test]
+    fn errors_do_not_leak_content() {
+        let d = Dir::new("leak");
+        let err = d
+            .file(b"SECRET-TOKEN = 1\n[search")
+            .search_engine()
+            .unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("SECRET-TOKEN"));
+    }
+}
