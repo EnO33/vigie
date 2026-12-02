@@ -342,14 +342,15 @@ by `ui_drive.py shot`; kept with `KC_KEEP=<dir>`).
   `crates/vigie-adapter-keyring/examples/store_raw.rs` (keyring-core `set_secret`, service `vigie`).
 - *Invalid entries read as "configured"* by design (ADR-0009: `Malformed` counts as configured so the user can replace
   or remove it). What a later *use* of such a key does is out of scope (no LLM provider yet) and **not measured**.
-- **Criterion not met: exit code 0 not obtained** (bug #229). The criterion asks for exit 0 at the end of the run. The shell has no signal handler,
-  so SIGTERM ends it with 143; the closing path that exits normally is `WindowEvent::CloseRequested`. An X
+- **Criterion met since #252/#253: exit code 0 obtained** (bug #229). *Historical, at measurement time (before #252):* the
+  shell had no signal handler, so SIGTERM ended it with 143, and the WM_DELETE_WINDOW probe below hit the wrong window,
+  so "exit 0 not obtained" was recorded. Since #252 SIGTERM, SIGINT and SIGHUP exit 0. The closing path that exits normally is `WindowEvent::CloseRequested`. An X
   `WM_DELETE_WINDOW` client message sent by XTest/Xlib to the top-level window (`XSendEvent` returned success) did
   **not** close it under Xvfb without a window manager. Cause found (#253): the probe hit the wrong window. GDK keeps
   an unmapped 10x10 "leader" window (title `vigie-shell`) that also advertises `WM_DELETE_WINDOW`; the real top-level
   is the 800x600 window titled `Vigie`. Sent to the leader the message is ignored; sent to the top-level it ends
   the shell with exit 0, with no window manager (Xvfb only, tao 0.37.3 `delete-event` -> `CloseRequested`). The shell is not at fault;
-  `tools/engine/close_window.py` picks the largest window and `shell_scenario.sh` (`close_case`) guards it.
+  `tools/engine/close_window.py` picks the window titled `Vigie` and `shell_scenario.sh` (`close_case`) guards it.
   Renderer lost (#229, SIGHUP): after #252 SIGHUP gives exit 0 and no WebKit child survives; killing only the web
   process (SIGHUP to `WebKitWebProcess`) leaves the shell alive, and the engine handles `web-process-terminated`
   (`vigie-adapter-wry`, test in `tests/x11.rs`). The pre-#252 state was not re-measured. What is verified: no abnormal death

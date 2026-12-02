@@ -1,10 +1,11 @@
-"""Sends WM_DELETE_WINDOW (what a window manager's close button sends) to the shell's top-level window.
+"""Sends WM_DELETE_WINDOW (what a window manager's close button sends) to the window titled `Vigie`.
 
-`close_window.py`: exit 0 if the message was sent, 1 if no window advertises WM_DELETE_WINDOW.
+`close_window.py`: exit 0 if the message was sent, 1 if no such window or the send failed, 2 if the display
+cannot be opened.
 
 Several windows advertise the protocol: GDK keeps a tiny unmapped "leader" window (10x10, titled with the
-program name) next to the real top-level. Only the largest one is the top-level; sending to the leader is
-ignored, which is what made #229 look like "the close request is not honoured under Xvfb".
+program name, `vigie-shell`) next to the real top-level, titled `Vigie`. Sending to the leader is ignored,
+which is what made #229 look like "the close request is not honoured under Xvfb".
 """
 
 import ctypes
@@ -19,10 +20,16 @@ x11.XInternAtom.restype = ctypes.c_ulong
 x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
 x11.XQueryTree.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_void_p] * 4
 x11.XGetWMProtocols.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
-x11.XGetGeometry.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_void_p] * 7
+x11.XFetchName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_char_p)]
+x11.XSetErrorHandler.restype = ctypes.c_void_p
+x11.XSendEvent.restype = ctypes.c_int
 x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
 x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 x11.XFree.argtypes = [ctypes.c_void_p]
+
+TITLE = b"Vigie"
+# A window destroyed mid-walk raises BadWindow; the default handler would exit the process.
+ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda _display, _event: 0)
 
 
 class ClientMessage(ctypes.Structure):
@@ -61,10 +68,13 @@ def descendants(display, window):
         yield from descendants(display, kid)
 
 
-def area(display, window):
-    values = [ctypes.c_ulong() for _ in range(7)]
-    x11.XGetGeometry(display, window, *[ctypes.byref(v) for v in values])
-    return values[3].value * values[4].value
+def has_title(display, window):
+    name = ctypes.c_char_p()
+    if not x11.XFetchName(display, window, ctypes.byref(name)) or name.value is None:
+        return False
+    found = name.value == TITLE
+    x11.XFree(name)
+    return found
 
 
 def accepts_delete(display, window, delete):
@@ -80,22 +90,25 @@ def accepts_delete(display, window, delete):
 def main():
     display = x11.XOpenDisplay(None)
     if not display:
-        return 1
+        return 2
+    x11.XSetErrorHandler(ERROR_HANDLER)
     protocols = x11.XInternAtom(display, b"WM_PROTOCOLS", 0)
     delete = x11.XInternAtom(display, b"WM_DELETE_WINDOW", 0)
-    candidates = [w for w in descendants(display, x11.XDefaultRootWindow(display)) if accepts_delete(display, w, delete)]
-    if not candidates:
+    target = next(
+        (w for w in descendants(display, x11.XDefaultRootWindow(display)) if has_title(display, w) and accepts_delete(display, w, delete)),
+        None,
+    )
+    if target is None:
         return 1
-    target = max(candidates, key=lambda w: area(display, w))
     event = Event()
     event.client.type = CLIENT_MESSAGE
     event.client.window = target
     event.client.message_type = protocols
     event.client.format = 32
     event.client.data[0] = delete
-    x11.XSendEvent(display, target, 0, 0, ctypes.byref(event))
+    sent = x11.XSendEvent(display, target, 0, 0, ctypes.byref(event))
     x11.XSync(display, 0)
-    return 0
+    return 0 if sent else 1
 
 
 sys.exit(main())
