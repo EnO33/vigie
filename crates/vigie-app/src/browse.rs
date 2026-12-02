@@ -323,7 +323,17 @@ impl Browser {
                         .ok()
                         .map(|url| history.record_visit(&url, clock.now()))
                 });
-                self.tabs.set_url(tab, url).ok();
+                // A repeated commit (reload) keeps the tab as is: `set_url` would wipe the title.
+                if self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .find(|t| t.id() == tab)
+                    .and_then(|t| t.url())
+                    != Some(&url)
+                {
+                    self.tabs.set_url(tab, url).ok();
+                }
             }
             PageEventKind::TitleChanged(title) => {
                 self.tabs.set_title(tab, title.clone()).ok();
@@ -1336,6 +1346,30 @@ mod tests {
             send(&mut b, &mut e, t, PageEventKind::UrlChanged(url(&long)));
             assert!(no_port_call(&h));
             assert_eq!(b.history_status(), HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn same_address_revisit_keeps_tab_title() {
+            let (mut b, mut e, t, h, clock) = rig();
+            let same = || PageEventKind::UrlChanged(url("https://a.test/"));
+            send(&mut b, &mut e, t, same());
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("T")));
+            clock.advance(500);
+            send(&mut b, &mut e, t, same());
+            assert_eq!(b.tabs().tabs()[0].title(), Some(&title("T")));
+            let found = h
+                .borrow()
+                .search(&HistoryQuery::new("").unwrap(), 10)
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].last_visit, VisitTime::from_millis(1_500));
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://b.test/")),
+            );
+            assert_eq!(b.tabs().tabs()[0].title(), None);
         }
 
         #[test]

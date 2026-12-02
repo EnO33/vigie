@@ -272,6 +272,34 @@ fn history_and_reload(fx: &mut Fx) -> Result<(), String> {
     check(
         matches!((started, finished), (Some(first), Some(last)) if first < last),
         "ordre LoadStarted < LoadFinished au reload",
+    )?;
+    // #184: a reload and a load of the address already shown each commit again.
+    let log = |what: &str, evs: &Events| {
+        writeln!(
+            std::io::stderr(),
+            "{what}: {:?}",
+            evs.borrow()
+                .iter()
+                .map(|e| e.kind.clone())
+                .collect::<Vec<_>>()
+        )
+        .ok();
+    };
+    log("reload", events);
+    check(
+        url_changed(events) == [b.as_str().to_owned()],
+        "reload: UrlChanged attendu une fois",
+    )?;
+    events.borrow_mut().clear();
+    ok(engine.load(t, &b))?;
+    check(
+        pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
+        "même adresse",
+    )?;
+    log("même adresse", events);
+    check(
+        url_changed(events) == [b.as_str().to_owned()],
+        "même adresse: UrlChanged attendu une fois",
     )
 }
 

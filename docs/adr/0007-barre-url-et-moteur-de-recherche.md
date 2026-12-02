@@ -238,7 +238,8 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
 ### 7. Address after `pushState`
 
 The `WryPageEngine` adapter also emits `UrlChanged` on the `uri` notification (W1), deduplicated
-with `LoadEvent::Committed`, provided the research story confirms that it fires. A URI that is not
+for same-document changes only: every main-frame `LoadEvent::Committed` emits, even for the
+address already shown (reload, #184), provided the research story confirms that it fires. A URI that is not
 a `WebUrl` (`about:blank`) still emits nothing: #70 point 2 remains tracked separately.
 
 ## Consequences

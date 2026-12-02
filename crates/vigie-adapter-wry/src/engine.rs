@@ -58,7 +58,9 @@ impl UrlTracker {
             return None;
         }
         let uri = uri?;
-        if self.last.as_ref() == Some(&uri) {
+        // A main-frame commit repeats the current address (reload, same-address navigation):
+        // it is a visit. Same-document paths stay deduplicated.
+        if signal != UrlSignal::Committed && self.last.as_ref() == Some(&uri) {
             return None;
         }
         self.last = Some(uri.clone());
@@ -335,6 +337,44 @@ mod tests {
         assert_eq!(
             t.observe(UrlSignal::LoadingStopped, u("http://a.test/slow")),
             None
+        );
+    }
+
+    #[test]
+    fn commit_of_same_address_is_emitted_again() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(
+            t.observe(UrlSignal::Committed, u("http://a.test/")),
+            u("http://a.test/")
+        );
+        assert_eq!(t.observe(IDLE, u("http://a.test/")), None);
+        assert_eq!(
+            t.observe(UrlSignal::LoadingStopped, u("http://a.test/")),
+            None
+        );
+        assert_eq!(t.observe(BUSY, u("http://a.test/")), None);
+    }
+
+    #[test]
+    fn reload_sequence_emits_twice() {
+        let mut t = UrlTracker::default();
+        let a = || u("http://a.test/");
+        let mut n = 0;
+        for _ in 0..2 {
+            n += usize::from(t.observe(BUSY, a()).is_some());
+            n += usize::from(t.observe(UrlSignal::Committed, a()).is_some());
+            n += usize::from(t.observe(UrlSignal::LoadingStopped, a()).is_some());
+        }
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn spoofed_busy_notification_never_leaks_before_commit() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(BUSY, u("http://evil.test/")), None);
+        assert_eq!(
+            t.observe(UrlSignal::Committed, u("http://a.test/")),
+            u("http://a.test/")
         );
     }
 
