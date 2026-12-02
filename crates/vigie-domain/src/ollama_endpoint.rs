@@ -141,6 +141,7 @@ mod tests {
             ("ftp://127.0.0.1", NotHttp),
             ("file:///tmp/x", NotHttp),
             ("http://user:pass@127.0.0.1:11434", HasCredentials),
+            ("http://:pw@127.0.0.1:11434", HasCredentials),
             ("http://127.0.0.1:11434/v1", HasPathOrQuery),
             ("http://127.0.0.1:11434/?a=b", HasPathOrQuery),
             ("http://127.0.0.1:11434/#x", HasPathOrQuery),
@@ -169,6 +170,12 @@ mod tests {
             OllamaEndpoint::parse("http://3232235786"),
             Err(OllamaEndpointError::NotLoopback)
         );
+    }
+
+    #[test]
+    fn display_is_the_normalised_form() {
+        let endpoint = OllamaEndpoint::parse("http://localhost:11434").unwrap();
+        assert_eq!(endpoint.to_string(), "http://127.0.0.1:11434/");
     }
 
     #[test]
