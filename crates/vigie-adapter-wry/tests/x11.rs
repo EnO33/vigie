@@ -78,6 +78,12 @@ fn page(path: &str) -> &'static str {
         ),
         "/blank" => "<script>setTimeout(() => { location = \"about:blank\" }, 300)</script>",
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
+        "/link" => concat!(
+            "<title>l</title><a id=l href=\"/link\">x</a><script>",
+            "if (!window.name) { window.name = \"1\";",
+            "setTimeout(() => document.getElementById(\"l\").click(), 300) }",
+            "</script>"
+        ),
         _ => "<title>Vigie test</title><p>ok</p>",
     }
 }
@@ -271,8 +277,58 @@ fn history_and_reload(fx: &mut Fx) -> Result<(), String> {
     let finished = kinds.iter().position(|k| k == &PageEventKind::LoadFinished);
     check(
         matches!((started, finished), (Some(first), Some(last)) if first < last),
-        "ordre LoadStarted < LoadFinished au reload",
+        "LoadStarted < LoadFinished order on reload",
+    )?;
+    // #184: a reload, a load of the address already shown and a link click to it each commit again.
+    pump(Duration::from_millis(500), || false);
+    log_events("reload", events);
+    check(
+        url_changed(events) == [b.as_str().to_owned()],
+        "reload: UrlChanged expected once",
+    )?;
+    events.borrow_mut().clear();
+    ok(engine.load(t, &b))?;
+    check(
+        pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
+        "same address",
+    )?;
+    pump(Duration::from_millis(500), || false);
+    log_events("same address", events);
+    check(
+        url_changed(events) == [b.as_str().to_owned()],
+        "same address: UrlChanged expected once",
+    )?;
+    events.borrow_mut().clear();
+    let link = url(*port, "/link")?;
+    ok(engine.load(t, &link))?;
+    check(
+        pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
+        "/link",
+    )?;
+    // The page clicks its own link once (`window.name` guards against a loop).
+    check(
+        pump(TIMEOUT, || url_changed(events).len() >= 2),
+        "link click to the current page",
+    )?;
+    pump(Duration::from_millis(500), || false);
+    log_events("link click", events);
+    check(
+        url_changed(events) == [link.as_str().to_owned(), link.as_str().to_owned()],
+        "link click: UrlChanged expected twice",
     )
+}
+
+fn log_events(what: &str, events: &Events) {
+    writeln!(
+        std::io::stderr(),
+        "{what}: {:?}",
+        events
+            .borrow()
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect::<Vec<_>>()
+    )
+    .ok();
 }
 
 fn url_changed(events: &Events) -> Vec<String> {
