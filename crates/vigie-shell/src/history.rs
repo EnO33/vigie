@@ -19,10 +19,10 @@ pub(crate) fn compose_history(
     home: Option<&OsStr>,
     mut log: impl FnMut(&dyn Display),
 ) -> Browser {
-    // Like `search_engine`: an unreadable setting falls back to the default, enabled.
+    // Fail closed: an unreadable configuration never turns recording on.
     let enabled = settings.history_enabled().unwrap_or_else(|e| {
         log(&e);
-        true
+        false
     });
     if !enabled {
         return browser;
@@ -128,11 +128,21 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_setting_is_logged_and_history_stays_enabled() {
+    fn unreadable_setting_is_logged_and_history_stays_disabled() {
         let (cfg, data) = (Dir::new(), Dir::new());
         let (status, lines) = run(&settings(&cfg, "[history\n"), &data);
-        assert_eq!(status, HistoryStatus::Enabled);
+        assert_eq!(status, HistoryStatus::Disabled);
         assert_eq!(lines.len(), 1);
+        assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn error_outside_history_never_reenables_a_disabled_history() {
+        let (cfg, data) = (Dir::new(), Dir::new());
+        let content = "[history]\nenabled = false\n[search]\ntemplat = \"x\"\n";
+        let (status, _) = run(&settings(&cfg, content), &data);
+        assert_eq!(status, HistoryStatus::Disabled);
+        assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
     }
 
     #[test]
