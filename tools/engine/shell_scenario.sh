@@ -189,8 +189,29 @@ signal_case() {
   return "$rc"
 }
 
+# Close request: WM_DELETE_WINDOW (a window manager's close button) ends the shell with 0, with no window manager.
+close_case() {
+  local out pid i rc=1 code=0
+  out=$(mktemp)
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
+  pid=$!
+  for i in $(seq 100); do grep -qxF VIGIE_SPIKE_READY "$out" && break; sleep 0.1; done
+  if grep -qxF VIGIE_SPIKE_READY "$out" && python3 -I tools/engine/close_window.py; then
+    for i in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then kill "$pid"; fi
+    wait "$pid" || code=$?
+    [ "$code" -eq 0 ] && rc=0
+  else
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  [ "$rc" -eq 0 ] || echo "close scenario: exit code $code, expected 0" >&2
+  rm -f "$out"
+  return "$rc"
+}
+
 if [ "${1:-}" = --inner ]; then
-  run && signal_case TERM && signal_case INT && signal_case HUP && config_case missing && config_case invalid && typed_case && history_case on && history_case off
+  run && signal_case TERM && signal_case INT && signal_case HUP && close_case && config_case missing && config_case invalid && typed_case && history_case on && history_case off
 else
   cargo build -p vigie-shell --locked
   xvfb-run -a "$0" --inner
