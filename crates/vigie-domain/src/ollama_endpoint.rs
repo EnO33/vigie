@@ -8,7 +8,8 @@ use url::{Host, Url};
 ///
 /// Only built through [`OllamaEndpoint::parse`]: the host is always a loopback address,
 /// the scheme is `http`, and there are no credentials, path, query or fragment.
-/// `localhost` is rewritten to `127.0.0.1` so no name resolution is ever involved.
+/// `localhost` is rewritten to `127.0.0.1` so no name resolution is ever involved
+/// (a server bound only to `[::1]` is therefore not reachable through `localhost`, ADR-0010).
 /// IPv4-mapped IPv6 addresses (`[::ffff:127.0.0.1]`) are rejected: they are not loopback
 /// for `Ipv6Addr::is_loopback`, and accepting them would add a second spelling for no gain.
 /// Decimal and hex IPv4 forms are normalised by `url` before the loopback check.
@@ -36,7 +37,7 @@ pub enum OllamaEndpointError {
 }
 
 impl OllamaEndpoint {
-    /// Provisional default; the port is unconfirmed until the wire facts story.
+    /// Ollama's default address (`docs/knowledge/llm/wire-facts.md`, from `envconfig/config.go`).
     pub const DEFAULT: &'static str = "http://127.0.0.1:11434";
 
     /// Parses an endpoint (surrounding whitespace ignored).
@@ -45,7 +46,7 @@ impl OllamaEndpoint {
     ///
     /// See [`OllamaEndpointError`]; checks run in the order of its variants.
     pub fn parse(input: &str) -> Result<Self, OllamaEndpointError> {
-        let mut url = Url::parse(input.trim()).map_err(|_| OllamaEndpointError::NotUrl)?;
+        let mut url = Url::parse(input).map_err(|_| OllamaEndpointError::NotUrl)?;
         if url.scheme() != "http" {
             return Err(OllamaEndpointError::NotHttp);
         }
@@ -182,18 +183,44 @@ mod tests {
         }
     }
 
+    /// URL-shaped hosts: random and loopback IPv4/IPv6, numeric forms, domains.
+    fn url_host() -> impl Strategy<Value = String> {
+        prop_oneof![
+            any::<[u8; 4]>().prop_map(|[a, b, c, d]| format!("{a}.{b}.{c}.{d}")),
+            any::<[u8; 4]>().prop_map(|[_, b, c, d]| format!("127.{b}.{c}.{d}")),
+            any::<[u8; 4]>().prop_map(|[_, b, c, d]| format!("10.{b}.{c}.{d}")),
+            any::<u32>().prop_map(|n| n.to_string()),
+            any::<u32>().prop_map(|n| format!("0x{n:x}")),
+            any::<[u16; 8]>().prop_map(|s| format!("[{}]", std::net::Ipv6Addr::from(s))),
+            Just("[::1]".to_owned()),
+            Just("[::]".to_owned()),
+            any::<[u8; 4]>().prop_map(|[a, b, c, d]| format!("[::ffff:{a}.{b}.{c}.{d}]")),
+            Just("localhost".to_owned()),
+            "[a-z]{1,8}".prop_map(|d| format!("{d}.localhost")),
+            "[a-z]{1,8}(\\.[a-z]{1,3}){0,2}",
+        ]
+    }
+
     proptest! {
         #[test]
-        fn accepted_hosts_are_loopback(input in "\\PC{0,60}") {
+        fn accepted_hosts_are_loopback(host in url_host(), port in 0u16..=u16::MAX) {
+            let input = format!("http://{host}:{port}");
             if let Ok(endpoint) = OllamaEndpoint::parse(&input) {
-                let url = endpoint.chat_url();
-                let loopback = match url.host() {
+                let loopback = match endpoint.chat_url().host() {
                     Some(Host::Ipv4(ip)) => ip.is_loopback(),
                     Some(Host::Ipv6(ip)) => ip.is_loopback(),
                     _ => false,
                 };
-                prop_assert!(loopback);
+                prop_assert!(loopback, "{input}");
             }
+        }
+
+        #[test]
+        fn non_loopback_ipv4_is_rejected(octets in any::<[u8; 4]>()) {
+            prop_assume!(octets.first() != Some(&127));
+            let [a, b, c, d] = octets;
+            let input = format!("http://{a}.{b}.{c}.{d}");
+            prop_assert_eq!(OllamaEndpoint::parse(&input), Err(OllamaEndpointError::NotLoopback));
         }
 
         #[test]
