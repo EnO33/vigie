@@ -119,6 +119,11 @@ fn start() -> Result<Shell, ShellError> {
     // Avant `EventLoop::new()` : tao panique sans display.
     let env = X11Environment::check()?;
     let event_loop = EventLoopBuilder::<ShellEvent>::with_user_event().build();
+    // Early, so a signal during startup also ends in a clean exit.
+    let signal_proxy = event_loop.create_proxy();
+    spawn_signal_watcher(move || {
+        forward(|e| signal_proxy.send_event(e), ShellEvent::Shutdown);
+    })?;
     // Lue une seule fois, avant la fenêtre ; une configuration invalide n'est pas fatale.
     let settings = TomlSettings::from_env();
     let search = settings.search_engine().unwrap_or_else(|e| {
@@ -143,7 +148,6 @@ fn start() -> Result<Shell, ShellError> {
     let (page_proxy, ui_proxy) = (event_loop.create_proxy(), event_loop.create_proxy());
     // The keychain is not queried here: the first `keys_open` does, on the worker.
     let keys = spawn_keys_worker(KeyringStore::new(), event_loop.create_proxy())?;
-    spawn_signal_watcher(event_loop.create_proxy())?;
     let mut engine = WryPageEngine::new(
         env.clone(),
         Rc::clone(&window),

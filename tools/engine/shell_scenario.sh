@@ -70,6 +70,7 @@ run() {
     cat "$err" >&2
   fi
   kill "$shell_pid" "$srv" 2>/dev/null || true
+  wait "$shell_pid" 2>/dev/null || true
   rm -rf "$site" "$out" "$err"
   return "$rc"
 }
@@ -96,6 +97,7 @@ config_case() {
   fi
   [ "$rc" -eq 0 ] || { echo "scénario configuration ($mode) en échec" >&2; cat "$err" >&2; }
   kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
   rm -rf "$cfg" "$out" "$err"
   return "$rc"
 }
@@ -126,6 +128,7 @@ open(sys.argv[2], "wb").write(c.recv(1))' "$port" "$hello" &
   [ "$(od -An -tx1 "$hello" | tr -d ' \n')" = 16 ] && rc=0
   [ "$rc" -eq 0 ] || echo "scénario saisie d'adresse : pas de ClientHello https reçu" >&2
   kill "$pid" "$lis" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
   rm -f "$out" "$hello"
   return "$rc"
 }
@@ -166,8 +169,28 @@ history_case() {
   return "$rc"
 }
 
+# Termination signals: the shell exits 0 (not 128 + signal) on SIGTERM, SIGINT and SIGHUP.
+signal_case() {
+  local sig=$1 out pid i rc=1 code=0
+  out=$(mktemp)
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
+  pid=$!
+  for i in $(seq 100); do grep -qxF VIGIE_SPIKE_READY "$out" && break; sleep 0.1; done
+  if grep -qxF VIGIE_SPIKE_READY "$out"; then
+    kill "-$sig" "$pid"
+    wait "$pid" || code=$?
+    [ "$code" -eq 0 ] && rc=0
+  else
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  [ "$rc" -eq 0 ] || echo "scénario signal $sig : code de sortie $code, attendu 0" >&2
+  rm -f "$out"
+  return "$rc"
+}
+
 if [ "${1:-}" = --inner ]; then
-  run && config_case missing && config_case invalid && typed_case && history_case on && history_case off
+  run && signal_case TERM && signal_case INT && signal_case HUP && config_case missing && config_case invalid && typed_case && history_case on && history_case off
 else
   cargo build -p vigie-shell --locked
   xvfb-run -a "$0" --inner

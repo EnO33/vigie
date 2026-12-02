@@ -7,9 +7,7 @@ use std::thread::Builder;
 
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
-use tao::event_loop::EventLoopProxy;
-
-use crate::events::ShellEvent;
+use signal_hook::low_level::emulate_default_handler;
 
 /// Why the signal watcher could not start.
 #[derive(Debug, thiserror::Error)]
@@ -19,27 +17,37 @@ pub(crate) enum SignalsError {
     Start(#[from] std::io::Error),
 }
 
-/// Starts a thread that sends [`ShellEvent::Shutdown`] on the first termination signal.
+/// Starts a thread that calls `notify` on the first termination signal. Every later one gets
+/// the default action, so a stuck event loop can still be killed.
 ///
 /// # Errors
 ///
 /// [`SignalsError::Start`] if the handlers or the thread cannot be set up.
-pub(crate) fn spawn_signal_watcher(proxy: EventLoopProxy<ShellEvent>) -> Result<(), SignalsError> {
-    watch(&[SIGTERM, SIGINT, SIGHUP], move || {
-        proxy.send_event(ShellEvent::Shutdown).is_ok()
+pub(crate) fn spawn_signal_watcher(
+    notify: impl FnOnce() + Send + 'static,
+) -> Result<(), SignalsError> {
+    watch(&[SIGTERM, SIGINT, SIGHUP], notify, |signal| {
+        // Nothing to report to: the process is about to die of this signal anyway.
+        emulate_default_handler(signal).ok();
     })
 }
 
-/// Calls `notify` once, on the first of `signals`. The thread is detached: it ends with the
-/// process.
+/// Calls `notify` on the first of `signals`, then `repeat` with each later one. `Signals` lives
+/// as long as the thread: dropping it would leave the signals ignored, not default. The thread is
+/// detached: it ends with the process.
 fn watch(
     signals: &[i32],
-    notify: impl FnOnce() -> bool + Send + 'static,
+    notify: impl FnOnce() + Send + 'static,
+    mut repeat: impl FnMut(i32) + Send + 'static,
 ) -> Result<(), SignalsError> {
     let mut signals = Signals::new(signals)?;
     Builder::new().name("vigie-signals".into()).spawn(move || {
-        if signals.forever().next().is_some() && !notify() {
-            crate::report(&"event loop closed before the shutdown signal");
+        let mut notify = Some(notify);
+        for signal in signals.forever() {
+            match notify.take() {
+                Some(notify) => notify(),
+                None => repeat(signal),
+            }
         }
     })?;
     Ok(())
@@ -56,10 +64,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_registered_signal_triggers_the_notification() {
+    fn the_first_signal_notifies_and_later_ones_repeat() {
         let (tx, rx) = mpsc::channel();
-        watch(&[SIGUSR1], move || tx.send(()).is_ok()).unwrap();
+        let repeat_tx = tx.clone();
+        watch(
+            &[SIGUSR1],
+            move || tx.send("notify").unwrap(),
+            move |_| repeat_tx.send("repeat").unwrap(),
+        )
+        .unwrap();
         raise(SIGUSR1).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok("notify"));
+        raise(SIGUSR1).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok("repeat"));
+    }
+
+    #[test]
+    fn the_watcher_listens_for_sighup() {
+        let (tx, rx) = mpsc::channel();
+        spawn_signal_watcher(move || tx.send(()).unwrap()).unwrap();
+        raise(SIGHUP).unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
     }
 }

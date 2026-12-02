@@ -97,7 +97,8 @@ pub(crate) fn apply(
         // Saisie refusée : une notice dans la barre, pas une erreur (ADR-0007 §4).
         ShellEvent::Ui(Err(UiMessageError::InputTooLong)) => browser.input_too_long(),
         ShellEvent::Ui(command) => browser.handle(engine, command?)?,
-        // Routed by `keys_action` before `apply`; nothing for the browser.
+        // `Keys` is routed by `keys_action` before `apply`, `Shutdown` is handled by the loop
+        // itself; nothing for the browser.
         ShellEvent::Keys(_) | ShellEvent::Shutdown => {}
     }
     Ok(())
