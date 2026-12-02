@@ -42,6 +42,33 @@ pub(crate) fn keys_action(event: ShellEvent) -> Result<KeysAction, ShellEvent> {
     }
 }
 
+/// What the loop does after [`keys_action`], given whether the view is open.
+#[derive(Debug)]
+pub(crate) enum KeysStep {
+    /// Queue the command on the worker.
+    Send(KeyCommand),
+    /// Draw the view, or hide it for `None`.
+    Render(Option<KeysView>),
+    /// Nothing to do.
+    Ignore,
+}
+
+/// Tracks whether the view is open, so a late worker answer cannot reopen a closed view.
+pub(crate) fn keys_step(open: &mut bool, action: KeysAction) -> KeysStep {
+    match action {
+        KeysAction::Send(command) => {
+            *open = true;
+            KeysStep::Send(command)
+        }
+        KeysAction::Hide => {
+            *open = false;
+            KeysStep::Render(None)
+        }
+        KeysAction::Show(_) if !*open => KeysStep::Ignore,
+        KeysAction::Show(view) => KeysStep::Render(Some(view)),
+    }
+}
+
 /// Échec du traitement d'un événement ; la boucle le journalise et continue.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EventError {
@@ -392,6 +419,38 @@ mod tests {
         ));
         assert!(keys_action(ShellEvent::Ui(Ok(UiCommand::NewTab))).is_err());
         assert!(keys_action(ShellEvent::Ui(Err(UiMessageError::Malformed))).is_err());
+    }
+
+    #[test]
+    fn a_late_answer_does_not_reopen_a_closed_view() {
+        use vigie_app::keys_view::{KeychainState, KeysView};
+        let view = || KeysView {
+            keychain: KeychainState::Available,
+            rows: Vec::new(),
+            notice: None,
+        };
+        let mut open = false;
+        assert!(matches!(
+            keys_step(&mut open, KeysAction::Show(view())),
+            KeysStep::Ignore
+        ));
+        assert!(matches!(
+            keys_step(&mut open, KeysAction::Send(KeyCommand::Open)),
+            KeysStep::Send(_)
+        ));
+        assert!(matches!(
+            keys_step(&mut open, KeysAction::Show(view())),
+            KeysStep::Render(Some(_))
+        ));
+        assert!(matches!(
+            keys_step(&mut open, KeysAction::Hide),
+            KeysStep::Render(None)
+        ));
+        assert!(!open);
+        assert!(matches!(
+            keys_step(&mut open, KeysAction::Show(view())),
+            KeysStep::Ignore
+        ));
     }
 
     #[test]

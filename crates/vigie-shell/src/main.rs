@@ -24,7 +24,7 @@ use vigie_app::layout::layout;
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
 
 use crate::args::{ArgsError, parse_args};
-use crate::events::{KeysAction, ShellEvent, Shown, apply, keys_action};
+use crate::events::{KeysStep, ShellEvent, Shown, apply, keys_action, keys_step};
 use crate::history::compose_history;
 use crate::keys::{KeysWorker, KeysWorkerError, spawn_keys_worker};
 use crate::ready::{ReadyMarker, emit};
@@ -207,24 +207,18 @@ fn main() -> ExitCode {
         if let Event::UserEvent(event) = event {
             let event = match keys_action(event) {
                 Ok(action) => {
-                    let view = match action {
-                        KeysAction::Send(command) => {
-                            keys_open = true;
+                    match keys_step(&mut keys_open, action) {
+                        KeysStep::Send(command) => {
                             if let Err(error) = keys.send(command) {
                                 report(&error);
                             }
-                            return;
                         }
-                        KeysAction::Hide => {
-                            keys_open = false;
-                            None
+                        KeysStep::Render(view) => {
+                            if let Err(error) = chrome.render_keys(view.as_ref()) {
+                                report(&error);
+                            }
                         }
-                        // A late answer must not reopen a view the user closed.
-                        KeysAction::Show(_) if !keys_open => return,
-                        KeysAction::Show(view) => Some(view),
-                    };
-                    if let Err(error) = chrome.render_keys(view.as_ref()) {
-                        report(&error);
+                        KeysStep::Ignore => {}
                     }
                     return;
                 }

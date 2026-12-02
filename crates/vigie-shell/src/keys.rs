@@ -108,8 +108,9 @@ fn notice_kind(notice: &KeyNotice) -> &'static str {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
-    use std::sync::{Arc, Barrier, Mutex};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use vigie_app::ai::{ApiKey, ProviderKind};
@@ -119,18 +120,22 @@ mod tests {
 
     use super::*;
 
+    type Gate = Arc<Mutex<Receiver<()>>>;
     type Shared = Arc<Mutex<HashMap<ProviderKind, String>>>;
 
     /// Store whose `store` can wait on a barrier (a simulated unlock prompt).
     struct TestStore {
         keys: Shared,
-        gate: Option<Arc<Barrier>>,
+        gate: Option<Gate>,
     }
 
     impl SecretStore for TestStore {
         fn store(&mut self, provider: ProviderKind, key: ApiKey) -> Result<(), SecretStoreError> {
             if let Some(gate) = &self.gate {
-                gate.wait();
+                let released = gate.lock().is_ok_and(|g| g.recv_timeout(WAIT).is_ok());
+                if !released {
+                    return Err(SecretStoreError::Failed);
+                }
             }
             let mut keys = self.keys.lock().map_err(|_| SecretStoreError::Failed)?;
             keys.insert(provider, key.expose().to_owned());
@@ -149,9 +154,9 @@ mod tests {
         }
     }
 
-    const WAIT: Duration = Duration::from_secs(10);
+    const WAIT: Duration = Duration::from_secs(5);
 
-    fn start(gate: Option<Arc<Barrier>>) -> (KeysWorker, Shared, mpsc::Receiver<KeysView>) {
+    fn start(gate: Option<Gate>) -> (KeysWorker, Shared, Receiver<KeysView>) {
         let keys = Shared::default();
         let (tx, rx) = channel();
         let store = TestStore {
@@ -196,12 +201,12 @@ mod tests {
 
     #[test]
     fn send_does_not_wait_for_a_blocked_store() {
-        let gate = Arc::new(Barrier::new(2));
-        let (worker, keys, rx) = start(Some(Arc::clone(&gate)));
+        let (release, gate) = channel();
+        let (worker, keys, rx) = start(Some(Arc::new(Mutex::new(gate))));
         worker.send(set(ProviderKind::Mistral)).unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         assert!(keys.lock().unwrap().is_empty());
-        gate.wait();
+        release.send(()).unwrap();
         let view = rx.recv_timeout(WAIT).unwrap();
         assert_eq!(view.notice, Some(KeyNotice::Saved(ProviderKind::Mistral)));
         assert!(worker.join());
@@ -304,15 +309,17 @@ mod tests {
     }
 
     #[test]
-    fn notice_kinds_carry_no_provider() {
-        let all = [
-            KeyNotice::Saved(ProviderKind::OpenAi),
-            KeyNotice::Removed(ProviderKind::OpenAi),
-            KeyNotice::KeyNotRequired(ProviderKind::Ollama),
-            KeyNotice::Store(SecretStoreError::Unavailable),
-        ];
-        for notice in all {
-            assert!(!notice_kind(&notice).to_lowercase().contains("openai"));
-        }
+    fn notice_kinds_are_fixed_words_without_provider() {
+        let kind = |n| notice_kind(&n);
+        assert_eq!(kind(KeyNotice::Saved(ProviderKind::OpenAi)), "saved");
+        assert_eq!(kind(KeyNotice::Removed(ProviderKind::OpenAi)), "removed");
+        assert_eq!(
+            kind(KeyNotice::KeyNotRequired(ProviderKind::Ollama)),
+            "key not required"
+        );
+        assert_eq!(
+            kind(KeyNotice::Store(SecretStoreError::Unavailable)),
+            "keychain failure"
+        );
     }
 }
