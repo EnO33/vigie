@@ -2,6 +2,14 @@
 
 use std::fmt;
 
+mod conversation;
+
+pub use conversation::{
+    AnswerChunk, CancelToken, Conversation, ConversationError, MAX_CONVERSATION_BYTES,
+    MAX_MESSAGE_BYTES, MAX_MESSAGES, MAX_MODEL_NAME_BYTES, Message, MessageText, MessageTextError,
+    ModelName, ModelNameError, Role,
+};
+
 /// Supported AI providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProviderKind {
