@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-qTMoVanke6VTfuwymqZFTKOv/L5sfKBfmVenM4k0XLU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-a2+OKPcOBpdW922rVxNv1juRrbiwOhcfLGhsO2/QNmI='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -29,6 +29,16 @@
   button.entry .addr { font-size: 12px; color: #4a4a4a; }
   button:focus-visible, #history-query:focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
   #history-clear { margin: 4px 0; width: 100%; }
+  #keys { padding: 0 4px 4px; }
+  #keys-head { display: flex; justify-content: flex-end; padding: 4px 0; }
+  #keys-banner, #keys-notice { margin: 0; padding: 2px 4px; min-height: 1.2em; font-size: 13px; color: #8a1c1c; }
+  #keys-rows { padding: 0; }
+  #keys-rows li { flex-wrap: wrap; padding: 4px 0; }
+  #keys-rows .provider { font-weight: bold; }
+  #keys-rows .key-state { flex: 1; font-size: 13px; color: #4a4a4a; }
+  #keys-rows input { box-sizing: border-box; flex: 1 1 100%; font: inherit; padding: 4px 8px; border: 1px solid #6b6b6b; border-radius: 4px; background: #fff; color: #222; }
+  #keys-rows input:focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
+  button:disabled, #keys-rows input:disabled { cursor: not-allowed; opacity: 0.6; }
 </style>
 </head>
 <body>
@@ -39,6 +49,7 @@
 <ul id="tabs"></ul>
 <button id="new" type="button">Nouvel onglet</button>
 <button id="history-open" type="button">Historique</button>
+<button id="keys-open" type="button">Clés IA</button>
 <section id="history" aria-label="Historique" hidden>
 <div id="history-head">
 <input id="history-query" type="text" maxlength="512" autocomplete="off" spellcheck="false" aria-label="Rechercher dans l'historique">
@@ -47,6 +58,12 @@
 <p id="history-status" role="status"></p>
 <ul id="history-rows"></ul>
 <button id="history-clear" type="button">Tout effacer</button>
+</section>
+<section id="keys" aria-label="Clés IA" hidden>
+<div id="keys-head"><button id="keys-close" type="button">Fermer</button></div>
+<p id="keys-banner" role="status"></p>
+<p id="keys-notice" role="status"></p>
+<ul id="keys-rows"></ul>
 </section>
 <script data-vigie>
 "use strict";
@@ -139,12 +156,21 @@ const statusText = (state) => {
   return typeof state.reason === "string" && Object.hasOwn(REASONS, state.reason) ? REASONS[state.reason] : REASONS.unavailable;
 };
 const post = (payload) => window.ipc.postMessage(JSON.stringify(payload));
+const keysPanel = document.getElementById("keys");
+const keysOpenButton = document.getElementById("keys-open");
+let keysShown = false;
+const layout = () => {
+  const covered = !panel.hidden || keysShown;
+  keysPanel.hidden = !keysShown;
+  tabsList.hidden = covered;
+  newButton.hidden = covered;
+  openButton.hidden = covered;
+  keysOpenButton.hidden = covered;
+};
 const showPanel = (open) => {
   const wasOpen = !panel.hidden;
   panel.hidden = !open;
-  tabsList.hidden = open;
-  newButton.hidden = open;
-  openButton.hidden = open;
+  layout();
   // The focused element was just hidden: give focus back to the button that opened the panel.
   if (!open && wasOpen) openButton.focus();
 };
@@ -226,6 +252,140 @@ window.vigie.renderHistory = (state) => {
     item.appendChild(entry);
     item.appendChild(button("Supprimer", () => entryCommand("history_remove", row.id), "remove", "Supprimer " + row.label));
     rowsList.appendChild(item);
+  }
+};
+
+// "AI keys" view. The key lives only in the input until `Save`, and is emptied right after
+// `postMessage`; nothing the shell sends back can carry a key (the view data has no such field).
+const MAX_KEY_BYTES = 1024; // ApiKey::MAX_LEN
+// Known edge: JS `trim()` and Rust `str::trim` differ on a few code points (e.g. U+FEFF). A key
+// that passes this check but fails `decode` is dropped by the shell with no notice. Accepted.
+const PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI", mistral: "Mistral", ollama: "Ollama" };
+const KEY_STATES = { configured: "configurée", not_configured: "non configurée", no_key_needed: "local, sans clé" };
+const KEYCHAIN_BANNERS = {
+  unavailable: "Aucun service de trousseau : les clés ne peuvent pas être enregistrées, la navigation n'est pas affectée.",
+  access_denied: "Trousseau verrouillé ou accès refusé.",
+};
+const KEY_ERRORS = {
+  empty: "clé vide",
+  too_long: "clé trop longue",
+  contains_whitespace: "la clé contient des espaces",
+  invalid_character: "la clé contient un caractère invalide",
+  unavailable: "aucun service de trousseau",
+  access_denied: "trousseau verrouillé ou accès refusé",
+  malformed: "valeur du trousseau illisible",
+  failed: "échec du trousseau",
+};
+const KEY_TOO_LONG = "Clé trop longue (1 024 octets maximum).";
+const KEY_WORKING = "En cours…";
+const known = (table, code) => typeof code === "string" && Object.hasOwn(table, code) ? table[code] : undefined;
+const keyNoticeText = (notice) => {
+  if (notice == null) return "";
+  const name = known(PROVIDERS, notice.provider) ?? "";
+  const reason = known(KEY_ERRORS, notice.error);
+  switch (notice.kind) {
+    case "saved": return "Clé enregistrée (" + name + ").";
+    case "removed": return "Clé retirée (" + name + ").";
+    case "key_not_required": return name + " n'utilise pas de clé.";
+    case "rejected": return "Clé refusée (" + name + ") : " + (reason ?? "invalide") + ".";
+    case "store": return "Erreur du trousseau : " + (reason ?? "échec") + ".";
+    default: return "Erreur.";
+  }
+};
+const keysBanner = document.getElementById("keys-banner");
+const keysNotice = document.getElementById("keys-notice");
+const keysRows = document.getElementById("keys-rows");
+let removal;
+const resetRemoval = () => {
+  if (removal === undefined) return;
+  clearTimeout(removal.timer);
+  removal.button.textContent = "Retirer";
+  removal = undefined;
+};
+// Between sending and the next `renderKeys` (the worker may wait on an unlock prompt).
+const keysWorking = () => {
+  resetRemoval();
+  for (const control of keysRows.querySelectorAll("button, input")) control.disabled = true;
+  keysNotice.textContent = KEY_WORKING;
+};
+const saveKey = (provider, field) => {
+  const value = field.value;
+  field.value = "";
+  if (new TextEncoder().encode(value.trim()).length > MAX_KEY_BYTES) {
+    keysNotice.textContent = KEY_TOO_LONG;
+    return;
+  }
+  post({ cmd: "key_set", provider, key: value });
+  keysWorking();
+};
+const removeKey = (provider, b) => {
+  if (removal?.provider === provider) {
+    resetRemoval();
+    post({ cmd: "key_remove", provider });
+    keysWorking();
+    return;
+  }
+  resetRemoval();
+  b.textContent = "Confirmer le retrait";
+  removal = { provider, button: b, timer: setTimeout(resetRemoval, CONFIRM_MS) };
+};
+keysOpenButton.onclick = () => {
+  keysShown = true;
+  layout();
+  keysNotice.textContent = "";
+  post({ cmd: "keys_open" });
+  document.getElementById("keys-close").focus();
+};
+document.getElementById("keys-close").onclick = () => {
+  resetRemoval();
+  keysShown = false;
+  layout();
+  keysOpenButton.focus();
+  post({ cmd: "keys_close" });
+};
+window.vigie.renderKeys = (state) => {
+  resetRemoval();
+  keysRows.replaceChildren();
+  if (state == null) {
+    keysBanner.textContent = "";
+    keysNotice.textContent = "";
+    keysShown = false;
+    layout();
+    return;
+  }
+  keysShown = true;
+  layout();
+  const locked = state.keychain !== "available";
+  keysBanner.textContent = known(KEYCHAIN_BANNERS, state.keychain) ?? "";
+  keysNotice.textContent = keyNoticeText(state.notice);
+  for (const row of state.rows ?? []) {
+    const name = known(PROVIDERS, row.provider);
+    if (name === undefined) continue;
+    const item = document.createElement("li");
+    const title = document.createElement("span");
+    title.className = "provider";
+    title.textContent = name;
+    const status = document.createElement("span");
+    status.className = "key-state";
+    status.textContent = known(KEY_STATES, row.state) ?? "";
+    item.append(title, status);
+    if (row.state !== "no_key_needed") {
+      const field = document.createElement("input");
+      field.type = "password";
+      field.autocomplete = "off";
+      field.spellcheck = false;
+      field.disabled = locked;
+      field.setAttribute("aria-label", "Clé " + name);
+      const save = button("Enregistrer", () => saveKey(row.provider, field), "save", "Enregistrer la clé " + name);
+      save.disabled = locked;
+      item.append(field, save);
+      if (row.state === "configured") {
+        const remove = button("Retirer", () => removeKey(row.provider, remove), "remove", "Retirer la clé " + name);
+        remove.disabled = locked;
+        item.appendChild(remove);
+      }
+    }
+    keysRows.appendChild(item);
   }
 };
 </script>
