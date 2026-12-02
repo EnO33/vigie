@@ -1,0 +1,10 @@
+data: {"id":"fixture","object":"chat.completion.chunk","created":1764633600,"model":"mistral-small-2603","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"fixture","object":"chat.completion.chunk","created":1764633600,"model":"mistral-small-2603","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}
+
+data: {"id":"fixture","object":"chat.completion.chunk","created":1764633600,"model":"mistral-small-2603","choices":[{"index":0,"delta":{"content":"!"},"finish_reason":null}]}
+
+data: {"id":"fixture","object":"chat.completion.chunk","created":1764633600,"model":"mistral-small-2603","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
