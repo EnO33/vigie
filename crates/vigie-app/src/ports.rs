@@ -51,17 +51,21 @@ pub(crate) mod fake_clock;
 #[cfg(test)]
 pub(crate) mod fake_history;
 #[cfg(test)]
+pub(crate) mod fake_llm;
+#[cfg(test)]
 pub(crate) mod fake_page_engine;
 #[cfg(test)]
 pub(crate) mod fake_secret_store;
 #[cfg(test)]
 pub(crate) mod fake_settings;
 pub mod history;
+pub mod llm;
 pub mod page_engine;
 pub mod settings;
 
 pub use clock::Clock;
 pub use history::{History, HistoryError};
+pub use llm::{LlmError, LlmProvider, LlmRequest, StreamEnd};
 pub use page_engine::{
     HistoryStep, PageArea, PageAreaError, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
