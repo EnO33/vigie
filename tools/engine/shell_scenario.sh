@@ -199,7 +199,7 @@ close_case() {
   if grep -qxF VIGIE_SPIKE_READY "$out"; then
     local sent=1
     # The top-level may not be mapped right after the marker: retry the send.
-    for i in $(seq 30); do python3 -I "$here/close_window.py"; r=$?; [ "$r" -eq 0 ] && { sent=0; break; }; [ "$r" -eq 2 ] && break; sleep 0.1; done
+    for i in $(seq 30); do r=0; python3 -I "$here/close_window.py" || r=$?; [ "$r" -eq 0 ] && { sent=0; break; }; [ "$r" -eq 2 ] && break; sleep 0.1; done
     if [ "$sent" -ne 0 ]; then
       echo "close scenario: no Vigie window to send WM_DELETE_WINDOW to" >&2
       kill -KILL "$pid" 2>/dev/null || true
