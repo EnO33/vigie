@@ -275,6 +275,26 @@ ready_work() {
 }
 next_ready_story() { ready_work | first_unstalled; }
 
+# Untriaged work: story, chore or bug in status:backlog or without any status:* label. Board and
+# area:factory issues are left out: they wait for the board (protected files), not for the PO.
+untriaged_count() {
+  gh issue list --repo "$REPO" --state open --limit 200 --json number,labels \
+    --jq "[.[] | $NOT_BOARD | $WORK_TYPES
+           | select([.labels[].name] | index(\"area:factory\") | not)
+           | select([.labels[].name] | (index(\"status:backlog\") or (any(startswith(\"status:\")) | not)))]
+          | length"
+}
+
+# The product-owner triages the backlog at most once per UTC day, and only if there is something to triage.
+backlog_triage_due() {
+  local count
+  [ "$(cat "$STATE_DIR/last-triage" 2>/dev/null)" != "$(date -u +%F)" ] || return 1
+  count="$(untriaged_count 2>/dev/null)" || return 1
+  count="${count%$'\r'}"
+  [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -gt 0 ]
+}
+mark_backlog_triaged() { date -u +%F >"$STATE_DIR/last-triage"; }
+
 blocked_issues() {
   gh issue list --repo "$REPO" --state open --label status:blocked --json number --jq '.[].number'
 }
@@ -515,6 +535,12 @@ tick() {
 
   n="$(blocked_issues | first_unstalled)"
   if [ -n "$n" ]; then run_guarded architect "$n" "Mission: unblock issue #$n."; return; fi
+
+  # Nothing ready: the backlog is triaged (and its useful items made ready) before a new epic is planned.
+  if backlog_triage_due; then
+    run_agent product-owner "Mission: triage the backlog." && mark_backlog_triaged
+    return
+  fi
 
   if [ -z "$(epics_with_status status:ready)" ] && [ -z "$(epics_with_status status:in-progress)" ] \
       && ! is_stalled plan; then

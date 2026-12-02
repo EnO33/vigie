@@ -89,6 +89,26 @@ expect_eq "then nothing more on the same day" "" "$(triage_tick)"
 echo "bbb 2000-01-01" >"$STATE_DIR/steward-pr22"
 expect_eq "next day, same head: re-check" "22" "$(triage_tick)"
 
+# Backlog triage by the product-owner: once per UTC day, only if there is untriaged work
+# (story/chore/bug in status:backlog or without any status:*), never an epic, a report or a board issue.
+due() { if backlog_triage_due; then echo due; else echo no; fi; }
+{
+  issue 30 type:epic status:backlog
+  issue 31 type:report
+  issue 32 type:chore status:backlog board
+  issue 33 type:story status:ready
+  issue 36 type:chore area:factory
+} | jq -s . >"$GH_FIXTURE"
+expect_eq "nothing to triage (epic, report, board, ready, factory): not due" "no" "$(due)"
+{ issue 34 type:chore status:backlog; } | jq -s . >"$GH_FIXTURE"
+expect_eq "backlog chore: due" "due" "$(due)"
+{ issue 35 type:bug prio:p1; } | jq -s . >"$GH_FIXTURE"
+expect_eq "bug without any status: due" "due" "$(due)"
+mark_backlog_triaged
+expect_eq "already triaged today: not due" "no" "$(due)"
+echo "2000-01-01" >"$STATE_DIR/last-triage"
+expect_eq "triaged on another day: due again" "due" "$(due)"
+
 echo
 if [ "$failures" -eq 0 ]; then echo "✓ orchestrator.sh: all tests pass"
 else echo "✗ orchestrator.sh: $failures failure(s)"; exit 1; fi
