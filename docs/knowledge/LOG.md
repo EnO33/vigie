@@ -4,12 +4,17 @@ Verified, dated, sourced facts. Most recent first.
 
 ## 2026-12-02 — LLM wire facts (#233, ADR-0010)
 
-- Key echo, live with a witness key: Anthropic and Mistral 401 bodies contain no part of it; **OpenAI echoes a masked
+- Key echo, live with a witness key: Anthropic and Mistral 401 **bodies** contain no part of it (header values: not
+  verified); **OpenAI echoes a masked
   form** (first 8 and last 4 characters) in the 401 body, and base64 of the body in the `x-error-json` header.
 - Mistral: host `https://api.mistral.ai`, `Authorization: Bearer`, auth error body `{"detail":"…"}`. Ollama (tag
   v0.40.19): default `127.0.0.1:11434`, errors `{"error":"…"}`, 404 for an unknown model, a mid-stream error is an extra
   NDJSON line, the stream ends at `done:true`. Anthropic `anthropic-version: 2026-10-21` still current; the 400 spend
   limit has no distinguishing `error.type` (maps to `Rejected`).
+- **Ollama cloud/remote models leave the machine**: a `:cloud` model name (or a local model with `RemoteHost`) is
+  proxied by `/api/chat` to ollama.com, so a loopback endpoint does not guarantee a local conversation, and 401/403/502
+  can happen. Recommendation for #236/#241: reject the `:cloud` suffix in `ModelName` for Ollama, or ask the architect.
+  Source: `server/routes.go` l. 3080-3089, `server/model_resolver.go`, `server/cloud_proxy.go` (row L8).
 - Default models: `gpt-6-luna`, `mistral-small-2603`, `gemma3:4b`. Not verified: OpenAI and Mistral unknown-model,
   too-large and mid-stream error shapes. Details: `llm/wire-facts.md`.
 
