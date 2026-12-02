@@ -2,6 +2,20 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-02 — keychain measurements (#210)
+
+- gnome-keyring in the container: `gnome-keyring-daemon --unlock --components=secrets` (password on stdin) under
+  `dbus-run-session` creates and unlocks the `login` collection, which the `default` alias points to; one daemon
+  serves `org.freedesktop.secrets`. Wait for `Locked = false` before the first call (a racing `secret-tool` makes D-Bus
+  activate a second instance). Locked: `Service.Lock` over D-Bus (prompt is a real `gcr-prompter` window, cancellable
+  by XTest) or a daemon started without `--unlock` (no `login` collection, prompt cannot show).
+- `vigie-shell` release at `eb3f3f4`: witness key 0 occurrences after set/replace/remove; keychain readback correct;
+  0 `AF_INET`/`AF_INET6` in 60 s (navigation alone and set/replace/remove cycles, 3 keys at startup); median startup
+  283 ms (3 keys) and 284 ms (keychain absent); no panic in absent, locked, refused-prompt, no-unlock and invalid-entry
+  cases; `vigie-app` key use cases 100 % line coverage. Not obtained: exit code 0 (X close request not honoured
+  without a window manager, SIGTERM gives 143). Details: `moteur/vigie-shell-mesures.md` §10.
+- `secret-tool` refuses non-UTF-8 secrets ("password not valid UTF-8").
+
 ## 2026-12-01 — keychain crates for epic #199 (ADR-0009)
 
 - `keyring` 4.2.0 (2026-08-29) caches the platform store in a `LazyLock`: a Secret Service absent
