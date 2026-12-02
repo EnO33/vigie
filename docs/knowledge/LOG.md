@@ -12,8 +12,8 @@ Verified, dated, sourced facts. Most recent first.
 - `vigie-shell` release at `eb3f3f4`: witness key 0 occurrences after set/replace/remove; keychain readback correct;
   0 `AF_INET`/`AF_INET6` in 60 s (navigation alone and set/replace/remove cycles, 3 keys at startup); median startup
   283 ms (3 keys) and 284 ms (keychain absent); no panic in absent, locked, refused-prompt, no-unlock and invalid-entry
-  cases; `vigie-app` key use cases 100 % line coverage. Not obtained: exit code 0 (X close request not honoured
-  without a window manager, SIGTERM gives 143). Details: `moteur/vigie-shell-mesures.md` §10.
+  cases; `vigie-app` key use cases 100 % line coverage. Criterion not met: exit code 0 (X close request not honoured
+  without a window manager, SIGTERM gives 143; cause not verified), bug #229. Details: `moteur/vigie-shell-mesures.md` §10.
 - `secret-tool` refuses non-UTF-8 secrets ("password not valid UTF-8").
 
 ## 2026-12-01 — keychain crates for epic #199 (ADR-0009)

@@ -53,6 +53,8 @@ start_daemon() {
     [ "$(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] && break
     sleep 0.1
   done
+  [ "$(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] \
+    || { echo "setup failed: login collection still locked" >&2; return 1; }
   echo "setup: processes=[$(pgrep -a gnome-keyring | tr '\n' ';')] bus_owner_pid=$(busctl --user list | awk -v n=$SECRETS '$1 == n { print $2 }'), login $(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>&1)"
 }
 case_setup() { # <mode>
@@ -156,8 +158,10 @@ c_nopanic() {
 if [ "${1:-}" = --case ]; then
   MODE=$2 FUNC=$3
   case_setup "$MODE" "$FUNC"
-  # The daemons outlive their bus: stop them (every gnome-keyring-daemon and gcr-prompter of this user).
-  trap 'pkill -u "$(id -u)" -x gnome-keyring-d || true; pkill -u "$(id -u)" -x gcr-prompter || true' EXIT
+  # The daemons outlive their bus: stop the ones this case started.
+  # Only the processes started after this point: on a desktop the user's own keyring must survive.
+  PRE_PIDS=" $(pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' | tr '\n' ' ') "
+  trap 'for p in $(pgrep -u "$(id -u)" -x "gnome-keyring-d|gcr-prompter"); do case "$PRE_PIDS" in *" $p "*) ;; *) kill "$p" || true ;; esac; done' EXIT
   "$FUNC"
   exit
 fi

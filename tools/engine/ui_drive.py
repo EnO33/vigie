@@ -7,12 +7,12 @@
   ui_drive.py typing SECONDES          clique dans le champ d'adresse puis tape des textes variés pendant SECONDES, sans Entrée
   ui_drive.py history                  panneau Historique : ouvre, cherche « filler 999 » (11 lignes), supprime la première,
                                        « Tout effacer » (deux clics : confirmation), ferme. Positions mesurées sur capture.
-  ui_drive.py shot FICHIER             capture PNG de la racine (diagnostic)
-  ui_drive.py click X Y                clic XTest (ex. bouton « Cancel » de l'invite de déverrouillage du trousseau)
-  ui_drive.py keys-open|keys-close     ouvre / ferme la vue « Clés IA »
-  ui_drive.py keys-set LIGNE TEXTE     saisit et enregistre (LIGNE : 0 Anthropic, 1 OpenAI, 2 Mistral) ; vue ouverte
-  ui_drive.py keys-remove LIGNE        « Retirer » (deux clics) ; vue ouverte
-  ui_drive.py keys-cycle SECONDES      ouvre la vue puis enregistre, remplace, retire (OpenAI) en boucle
+  ui_drive.py shot FICHIER             PNG screenshot of the root window (diagnostics)
+  ui_drive.py click X Y                XTest click (e.g. the "Cancel" button of the keychain unlock prompt)
+  ui_drive.py keys-open|keys-close     opens / closes the "Clés IA" (AI keys) view
+  ui_drive.py keys-set ROW TEXT           types and saves (ROW: 0 Anthropic, 1 OpenAI, 2 Mistral); view open
+  ui_drive.py keys-remove ROW          "Retirer" (two clicks); view open
+  ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
 
@@ -158,13 +158,13 @@ def wait_pixel(x, y, color, timeout=5.0):
     return False
 
 
-KEYS_OPEN = (125, 140)  # « Clés IA » (un onglet), mesuré sur capture 800x600
+KEYS_OPEN = (125, 140)  # "Clés IA" (one tab), measured on an 800x600 screenshot
 KEYS_CLOSE = (262, 74)
-KEYS_ROW_STEP = 83  # écart vertical entre deux fournisseurs : 0 Anthropic, 1 OpenAI, 2 Mistral
+KEYS_ROW_STEP = 83  # vertical gap between two providers: 0 Anthropic, 1 OpenAI, 2 Mistral
 
 
 def keys_set(row, text):
-    """Saisit text dans le champ du fournisseur puis « Enregistrer » ; laisse 1,5 s au trousseau."""
+    """Types text in the provider's field, then "Enregistrer"; gives the keychain 1.5 s."""
     dy = row * KEYS_ROW_STEP
     click(150, 167 + dy)
     time.sleep(0.3)
@@ -174,7 +174,7 @@ def keys_set(row, text):
 
 
 def keys_remove(row):
-    """« Retirer » du fournisseur : deux clics (confirmation)."""
+    """"Retirer" for the provider: two clicks (confirmation)."""
     dy = row * KEYS_ROW_STEP
     click(134, 196 + dy)
     time.sleep(0.3)
@@ -183,7 +183,7 @@ def keys_remove(row):
 
 
 def shot(path, width, height):
-    """Capture de la racine en PNG (diagnostic : trouver les positions des boutons)."""
+    """PNG screenshot of the root window (diagnostics: find button positions)."""
     import struct
     import zlib
     image = x11.XGetImage(display, root, 0, 0, width, height, 0xFFFFFFFF, 2)
@@ -281,7 +281,7 @@ def main():
         click(int(sys.argv[2]), int(sys.argv[3]))
         time.sleep(1)
     elif cmd == "keys-open":
-        time.sleep(1)  # pas de wait_row : sans onglet actif blanc (trousseau absent), il échouerait
+        time.sleep(1)  # no wait_row: with no active white tab (keychain absent) it would fail
         click(*KEYS_OPEN)
         time.sleep(1)
         mark_driven()
@@ -292,7 +292,7 @@ def main():
         keys_remove(int(sys.argv[2]))
         mark_driven()
     elif cmd == "keys-cycle":
-        # Vue ouverte, puis des cycles « enregistrer, remplacer, retirer » (ligne OpenAI) pendant SECONDES.
+        # Opens the view, then runs save, replace, remove cycles (OpenAI row) for SECONDS.
         time.sleep(1)
         click(*KEYS_OPEN)
         time.sleep(1)

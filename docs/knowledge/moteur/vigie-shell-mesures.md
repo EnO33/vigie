@@ -275,7 +275,7 @@ printf 'throwaway-password' | gnome-keyring-daemon --unlock --components=secrets
 - **Absent**: a bus configured without service directories (`nosvc.conf`, written by the script), otherwise D-Bus
   would activate `gnome-keyring-daemon` itself. `secret-tool` then fails with "The name org.freedesktop.secrets was
   not provided by any .service files".
-- The daemons outlive their bus: the script kills every `gnome-keyring-d` and `gcr-prompter` of the user on exit.
+- The daemons outlive their bus: the script kills the `gnome-keyring-d` and `gcr-prompter` processes started during the case on exit.
 
 ### Witness key: 0 occurrences, readback correct
 
@@ -298,13 +298,14 @@ Threshold met. **Caveat:** the shell is stopped with SIGTERM (exit 143), see "No
 
 ### Network: 0 beyond the baseline
 
-`measure-keychain.sh network`: 3 keys stored with `secret-tool` before each run (startup reads them),
+`measure-keychain.sh network`: 3 keys stored with `secret-tool` before each run (the shell does not query the keychain at startup: the first
+`keys_open` does, `main.rs`),
 `measure-shell.sh network --duration 60` (strace `-f -e trace=connect,sendto,sendmsg,sendmmsg`, AF_INET/AF_INET6 only).
 
 | run | `network_calls` | destinations |
 |---|---|---|
-| navigation alone (shell idle, 3 keys at startup) | 0 | none |
-| 58 s of set, replace, remove cycles on the OpenAI row (`keys-cycle`, 3 keys at startup) | 0 | none |
+| navigation alone (shell idle, 3 keys stored) | 0 | none |
+| 58 s of set, replace, remove cycles on the OpenAI row (`keys-cycle`, 3 keys stored) | 0 | none |
 
 `appels_navigation_seule=0 appels_cles=0 destinations_en_plus=0 seuil=tenu` (the labels come from the shared
 verdict function, `appels_cles` = with the keys view). AF_UNIX (D-Bus) is not counted by the tool. Threshold met.
@@ -317,7 +318,7 @@ ran 8 times, each ending with `keys: removed`.
 
 | keychain | median | min | max |
 |---|---|---|---|
-| present, 3 keys | **283 ms** | 272 | 317 |
+| present, 3 keys stored (not read at startup) | **283 ms** | 272 | 317 |
 | absent (no Secret Service) | **284 ms** | 273 | 309 |
 
 Threshold < 1 s met in both cases (the keychain status is read on the worker thread, ADR-0009 §5, so startup does not
@@ -341,7 +342,7 @@ by `ui_drive.py shot`; kept with `KC_KEEP=<dir>`).
   `crates/vigie-adapter-keyring/examples/store_raw.rs` (keyring-core `set_secret`, service `vigie`).
 - *Invalid entries read as "configured"* by design (ADR-0009: `Malformed` counts as configured so the user can replace
   or remove it). What a later *use* of such a key does is out of scope (no LLM provider yet) and **not measured**.
-- **Exit code 0 not obtained.** The criterion asks for exit 0 at the end of the run. The shell has no signal handler,
+- **Criterion not met: exit code 0 not obtained** (bug #229). The criterion asks for exit 0 at the end of the run. The shell has no signal handler,
   so SIGTERM ends it with 143; the closing path that exits normally is `WindowEvent::CloseRequested`. An X
   `WM_DELETE_WINDOW` client message sent by XTest/Xlib to the top-level window (`XSendEvent` returned success) did
   **not** close it under Xvfb without a window manager; why is **not verified**. What is verified: no abnormal death
@@ -356,9 +357,12 @@ by `ui_drive.py shot`; kept with `KC_KEEP=<dir>`).
 worker design says so; only the view and process liveness were checked). Memory. A real desktop keychain (KWallet,
 macOS, Windows): out of scope for the epic. Everything is for this environment only (Docker on WSL2, Xvfb, no desktop).
 
-No threshold missed except the exit-code detail above, which is an inability of the driver, not a failure of the shell:
-no `type:bug` opened.
+One criterion not met: exit code 0 at the end of the run (cause not verified: the shell has no SIGTERM handler, and the
+X close request was not honoured under Xvfb). Bug #229 opened, linked to epic #199.
+
+**Not measured.** The `keys-*` driver commands do not check pixels, so `VIGIE_DRIVE_OK` does not prove the clicks acted (the
+view states were read on screenshots). Keys stored, then keyring locked, then view opened and `get_password` on locked items.
 
 ## Summary
 
-No red criterion (§1 to §10): no `type:bug` or `prio:p0` issue opened by this story.
+One criterion not met in §10 (exit code 0 at the end of the run): `type:bug` #229 opened. Every other criterion (§1 to §10) is met.
