@@ -3,6 +3,7 @@
 #   shell_drive.sh typing SECONDES      frappe continue sans Entrée
 #   shell_drive.sh search TEXTE         saisie + Entrée (XDG_CONFIG_HOME vient de l'appelant)
 #   shell_drive.sh history              parcours du panneau Historique (XDG_DATA_HOME vient de l'appelant)
+#   shell_drive.sh keys-cycle SECONDS   "Clés IA" view: save, replace, remove in a loop (D-Bus and keychain come from the caller)
 #   shell_drive.sh idle                 aucune action (référence)
 # VIGIE_DRIVE_URL : page ouverte au démarrage (optionnel).
 # VIGIE_DRIVE_OK (chemin) : fichier créé par le pilote dès qu'une frappe a eu lieu, supprimé s'il échoue.

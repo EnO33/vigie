@@ -7,6 +7,12 @@
   ui_drive.py typing SECONDES          clique dans le champ d'adresse puis tape des textes variés pendant SECONDES, sans Entrée
   ui_drive.py history                  panneau Historique : ouvre, cherche « filler 999 » (11 lignes), supprime la première,
                                        « Tout effacer » (deux clics : confirmation), ferme. Positions mesurées sur capture.
+  ui_drive.py shot FICHIER             PNG screenshot of the root window (diagnostics)
+  ui_drive.py click X Y                XTest click (e.g. the "Cancel" button of the keychain unlock prompt)
+  ui_drive.py keys-open|keys-close     opens / closes the "Clés IA" (AI keys) view
+  ui_drive.py keys-set ROW TEXT           types and saves (ROW: 0 Anthropic, 1 OpenAI, 2 Mistral); view open
+  ui_drive.py keys-remove ROW          "Retirer" (two clicks); view open
+  ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
 
@@ -152,6 +158,53 @@ def wait_pixel(x, y, color, timeout=5.0):
     return False
 
 
+KEYS_OPEN = (125, 140)  # "Clés IA" (one tab), measured on an 800x600 screenshot
+KEYS_CLOSE = (262, 74)
+KEYS_ROW_STEP = 83  # vertical gap between two providers: 0 Anthropic, 1 OpenAI, 2 Mistral
+
+
+def keys_set(row, text):
+    """Types text in the provider's field, then "Enregistrer"; gives the keychain 1.5 s."""
+    dy = row * KEYS_ROW_STEP
+    click(150, 167 + dy)
+    time.sleep(0.3)
+    type_text(text)
+    click(51, 196 + dy)
+    time.sleep(1.5)
+
+
+def keys_remove(row):
+    """"Retirer" for the provider: two clicks (confirmation)."""
+    dy = row * KEYS_ROW_STEP
+    click(134, 196 + dy)
+    time.sleep(0.3)
+    click(134, 196 + dy)
+    time.sleep(1.5)
+
+
+def shot(path, width, height):
+    """PNG screenshot of the root window (diagnostics: find button positions)."""
+    import struct
+    import zlib
+    image = x11.XGetImage(display, root, 0, 0, width, height, 0xFFFFFFFF, 2)
+    img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        for x in range(width):
+            o = y * img.bytes_per_line + x * 4
+            raw += bytes((img.data[o + 2], img.data[o + 1], img.data[o]))
+    x11.XFree(image)
+
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b"")
+    open(path, "wb").write(png)
+
+
 def window_height():
     import subprocess
     end = time.monotonic() + 10.0  # le shell peut encore démarrer
@@ -222,6 +275,36 @@ def main():
         click(244, 76)  # « Fermer »
         time.sleep(1)
         mark_driven()
+    elif cmd == "shot":
+        shot(sys.argv[2], width, height)
+    elif cmd == "click":
+        click(int(sys.argv[2]), int(sys.argv[3]))
+        time.sleep(1)
+    elif cmd == "keys-open":
+        time.sleep(1)  # no wait_row: with no active white tab (keychain absent) it would fail
+        click(*KEYS_OPEN)
+        time.sleep(1)
+        mark_driven()
+    elif cmd == "keys-set":
+        keys_set(int(sys.argv[2]), sys.argv[3])
+        mark_driven()
+    elif cmd == "keys-remove":
+        keys_remove(int(sys.argv[2]))
+        mark_driven()
+    elif cmd == "keys-cycle":
+        # Opens the view, then runs save, replace, remove cycles (OpenAI row) for SECONDS.
+        time.sleep(1)
+        click(*KEYS_OPEN)
+        time.sleep(1)
+        end = time.monotonic() + float(sys.argv[2])
+        while time.monotonic() < end:
+            for value in ("sk-vigie-cycle-one", "sk-vigie-cycle-two"):
+                keys_set(1, value)
+            keys_remove(1)
+            mark_driven()
+    elif cmd == "keys-close":
+        click(*KEYS_CLOSE)
+        time.sleep(0.5)
     elif cmd == "idle":
         wait_row(height, None)
         mark_driven()

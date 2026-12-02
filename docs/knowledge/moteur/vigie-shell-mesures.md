@@ -236,6 +236,133 @@ environment only (Docker on WSL2, no desktop); one run per non-repeated scenario
 
 No threshold missed: no `type:bug` issue opened.
 
+## 10. AI keys in the OS keychain (epic #199, story #210)
+
+Commit `eb3f3f42a478e2ca0a36f0022604550b61dc0374` (`main` after #226), release build, same environment as above
+(Docker on WSL2, WebKitGTK 2.54.3). Everything runs through `tools/engine/measure-keychain.sh <scenario>`
+(`env`, `witness`, `network`, `startup`, `nopanic`; static test `measure-keychain_test.sh`): Xvfb, then one private
+`dbus-run-session` per mode, throwaway `HOME`/`XDG_*` directories, the UI driven by XTest (`ui_drive.py keys-*`).
+Prerequisites: `cargo build --release --locked -p vigie-shell` and
+`cargo build --release --locked -p vigie-adapter-keyring --example store_raw`.
+
+### Step 0: environment (settled)
+
+Procedure (inside `dbus-run-session`, exactly what `measure-keychain.sh` does):
+
+```
+printf 'throwaway-password' | gnome-keyring-daemon --unlock --components=secrets
+# wait until: busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login \
+#             org.freedesktop.Secret.Collection Locked      -> b false
+```
+
+- **One daemon serves `org.freedesktop.secrets`**: the one started with `--unlock` (`busctl --user list`: same pid on
+  `org.freedesktop.secrets` and `org.gnome.keyring`; `pgrep` finds one process). The caveat is a race: a `secret-tool`
+  call made before the daemon owns the bus name made D-Bus log `Activating service name='org.freedesktop.secrets'
+  requested by secret-tool store`, i.e. an activated instance. That the activated instance has no password is
+  **not verified**; the script therefore waits for `Locked = false` before anything else.
+- **Collections**: `login` and `session`. The alias `default` points to `/org/freedesktop/secrets/collection/login`
+  (`Service.ReadAlias`). With `--unlock` and a password the daemon **creates** `login` on the fly
+  (`$XDG_DATA_HOME/keyrings/login.keyring`, outside `$XDG_DATA_HOME/vigie`).
+- `secret-tool store` / `lookup` / `clear` work (store rc 0, lookup prints the secret, clear then lookup: empty, rc 1).
+- **Locked, two ways**, both reproducible:
+  - *locked through D-Bus*: unlock as above, then `Service.Lock ao 1 …/collection/login` (`Locked = true`);
+  - *no unlock*: `gnome-keyring-daemon --start --components=secrets` without password: no `login` collection at all,
+    alias `default` = `/`, `Collections` = `session` only.
+  In both, a write wakes `org.gnome.keyring.SystemPrompter` (D-Bus-activated `gcr-prompter`). In the locked case
+  it opens a real window (570x150, "Authentication required", Password / Cancel) on the X display; in the
+  no-unlock case `gcr-prompter` logs `couldn't connect to session bus` and shows nothing. `secret-tool store` hangs
+  in both (killed by `timeout 20`, rc 124): the same blocking as K6 of ADR-0009.
+- **Absent**: a bus configured without service directories (`nosvc.conf`, written by the script), otherwise D-Bus
+  would activate `gnome-keyring-daemon` itself. `secret-tool` then fails with "The name org.freedesktop.secrets was
+  not provided by any .service files".
+- The daemons outlive their bus: the script kills the `gnome-keyring-d` and `gcr-prompter` processes started during the case on exit.
+
+### Witness key: 0 occurrences, readback correct
+
+`measure-keychain.sh witness`: two random witnesses; through the UI: set (OpenAI row), replace, remove.
+
+```
+lookup[openai]=sk-vigie-witness-969715206 rc=0     (after set)
+lookup[openai]=sk-vigie-witness-126022901 rc=0     (after replace)
+lookup[openai]=<empty> rc=1                         (after remove)
+hits[...]: $XDG_DATA_HOME/vigie=0 $XDG_CONFIG_HOME/vigie=0 stdout=0 stderr=0 whole_XDG_DATA_HOME=0 whole_HOME=0
+```
+
+Both witnesses, `grep -rac` over `$XDG_DATA_HOME/vigie` (1 file: the history database), `$XDG_CONFIG_HOME/vigie`
+(absent), the shell's stdout and stderr, and also the whole `$XDG_DATA_HOME` and `$HOME` (this includes the keyring
+file, which is encrypted: a zero there proves nothing about the keychain, it only shows nothing else was written).
+**Log level:** the shell has no log framework and no level setting (`grep` for `RUST_LOG`/`tracing`/`log::` finds
+nothing; its only output is `report()` lines on stderr). "trace" is therefore approximated by
+`G_MESSAGES_DEBUG=all` (GLib/GTK/WebKit debug messages): 7 stderr lines, none with a key.
+Threshold met. **Caveat:** the shell is stopped with SIGTERM (exit 143), see "No panic".
+
+### Network: 0 beyond the baseline
+
+`measure-keychain.sh network`: 3 keys stored with `secret-tool` before each run (the shell does not query the keychain at startup: the first
+`keys_open` does, `main.rs`),
+`measure-shell.sh network --duration 60` (strace `-f -e trace=connect,sendto,sendmsg,sendmmsg`, AF_INET/AF_INET6 only).
+
+| run | `network_calls` | destinations |
+|---|---|---|
+| navigation alone (shell idle, 3 keys stored) | 0 | none |
+| 58 s of set, replace, remove cycles on the OpenAI row (`keys-cycle`, 3 keys stored) | 0 | none |
+
+`appels_navigation_seule=0 appels_cles=0 destinations_en_plus=0 seuil=tenu` (the labels come from the shared
+verdict function, `appels_cles` = with the keys view). AF_UNIX (D-Bus) is not counted by the tool. Threshold met.
+The 60 s window starts at the ready marker; the driver starts the cycles right after it (1 s pause), and the cycles
+ran 8 times, each ending with `keys: removed`.
+
+### Startup: 0.28 s in both cases
+
+`measure-keychain.sh startup` = `tools/engine/measure-scenarios.sh startup` (10 runs, local page) inside each mode:
+
+| keychain | median | min | max |
+|---|---|---|---|
+| present, 3 keys stored (not read at startup) | **283 ms** | 272 | 317 |
+| absent (no Secret Service) | **284 ms** | 273 | 309 |
+
+Threshold < 1 s met in both cases (the keychain status is read on the worker thread, ADR-0009 §5, so startup does not
+wait for D-Bus). Same median as §1 (271 ms before the epic).
+
+### No panic
+
+`measure-keychain.sh nopanic`: shell started, view opened, a key typed for Mistral and saved. In every mode: process
+alive until the end, `panics=0` (no `panicked` on stderr), no window freeze. Screenshots were read by hand (PNG captured
+by `ui_drive.py shot`; kept with `KC_KEEP=<dir>`).
+
+| case | how | view state observed | exit |
+|---|---|---|---|
+| keychain absent | bus without activatable services | banner "Aucun service de trousseau : les clés ne peuvent pas être enregistrées, la navigation n'est pas affectée.", inputs and Save disabled | 143 (SIGTERM) |
+| keychain locked | `Service.Lock` through D-Bus | the view opens, rows "non configurée", no banner; **Save** opens the unlock prompt window and the view waits; navigation unaffected | 143 |
+| unlock prompt refused | click "Cancel" in that window (XTest) | notice "Erreur du trousseau : trousseau verrouillé ou accès refusé", rows editable again, stderr `keys: keychain failure` | 143 |
+| no unlock | daemon without `--unlock` | same notice as the refused prompt right after Save (no prompt window appears) | 143 |
+| invalid entries | `sk a` stored by `secret-tool` for OpenAI; bytes `ff fe fd` for Anthropic | both rows "configurée"; Save on Mistral works ("Clé enregistrée (Mistral)."), no error | 143 |
+
+- *Non-UTF-8:* `secret-tool store` refuses it ("password not valid UTF-8"), so the entry is planted by the example
+  `crates/vigie-adapter-keyring/examples/store_raw.rs` (keyring-core `set_secret`, service `vigie`).
+- *Invalid entries read as "configured"* by design (ADR-0009: `Malformed` counts as configured so the user can replace
+  or remove it). What a later *use* of such a key does is out of scope (no LLM provider yet) and **not measured**.
+- **Criterion not met: exit code 0 not obtained** (bug #229). The criterion asks for exit 0 at the end of the run. The shell has no signal handler,
+  so SIGTERM ends it with 143; the closing path that exits normally is `WindowEvent::CloseRequested`. An X
+  `WM_DELETE_WINDOW` client message sent by XTest/Xlib to the top-level window (`XSendEvent` returned success) did
+  **not** close it under Xvfb without a window manager; why is **not verified**. What is verified: no abnormal death
+  (a panic aborts: `panic = "abort"`, exit 134, and `panicked` on stderr; neither happened).
+
+### Coverage
+
+`cargo llvm-cov --locked -p vigie-app --summary-only`: `keys_view.rs` 100.00 % lines (228/228), `ai.rs` 100.00 %,
+`ui_command.rs` 100.00 %, `ports/fake_secret_store.rs` 100.00 %; whole crate 99.80 % lines. Threshold (>= 80 %) met.
+
+**Not measured.** Whether the shell stays responsive to *page* navigation while the unlock prompt is open (the
+worker design says so; only the view and process liveness were checked). Memory. A real desktop keychain (KWallet,
+macOS, Windows): out of scope for the epic. Everything is for this environment only (Docker on WSL2, Xvfb, no desktop).
+
+One criterion not met: exit code 0 at the end of the run (cause not verified: the shell has no SIGTERM handler, and the
+X close request was not honoured under Xvfb). Bug #229 opened, linked to epic #199.
+
+**Not measured.** The `keys-*` driver commands do not check pixels, so `VIGIE_DRIVE_OK` does not prove the clicks acted (the
+view states were read on screenshots). Keys stored, then keyring locked, then view opened and `get_password` on locked items.
+
 ## Summary
 
-No red criterion (§1 to §9): no `type:bug` or `prio:p0` issue opened by this story.
+One criterion not met in §10 (exit code 0 at the end of the run): `type:bug` #229 opened. Every other criterion (§1 to §10) is met.
