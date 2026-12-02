@@ -1,7 +1,7 @@
 # ADR-0008 — Local history: `History` port, SQLite adapter, real deletion
 
 - Status: proposed (accepted by the board on merge)
-- Date: 2026-12-01
+- Date: 2026-12-01; amended 2026-12-02 (#189, decision 10)
 - Epic: #155. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0005 (`PageEngine`
   port), ADR-0006 (interface ↔ core protocol), ADR-0007 (local configuration, message limit).
 
@@ -73,7 +73,7 @@ pub trait History {
     fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError>;
     fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError>;
     fn search(&self, query: &HistoryQuery, limit: usize) -> Result<Vec<HistoryEntry>, HistoryError>;
-    fn remove(&mut self, id: HistoryEntryId) -> Result<(), HistoryError>;
+    fn remove(&mut self, id: HistoryEntryId, url: &HistoryUrl) -> Result<(), HistoryError>;
     fn clear(&mut self) -> Result<(), HistoryError>;
 }
 pub trait Clock { fn now(&self) -> VisitTime; }
@@ -176,6 +176,52 @@ ADR-0007 §3): the shell does not open the adapter, so it creates neither direct
 
 No address, no title, no search query, no path in a log, a `Debug` or an error `Display`. The
 shell logs the `Display` of `HistoryError`, which contains none of these.
+
+### 10. A removal is conditioned on the address (amendment, #189)
+
+Context: `id INTEGER PRIMARY KEY` without `AUTOINCREMENT` reuses the id of a deleted row when it
+was the highest, and every id after a `clear` (H13). With concurrent instances (decision 5), a
+panel can show an id that another instance deleted and then gave to another address; a
+`HistoryRemove` would then delete an entry the user never selected.
+
+Rule (PO, VISION.md principle 4): an id shown to the user never designates another entry, and a
+removal never deletes an entry the user did not select, across `clear` and across instances.
+
+- **Port**: `remove(id, url)` deletes the row only if **both** match:
+  `DELETE FROM entry WHERE id = ?1 AND url = ?2`. Zero rows → `NotFound`. The `History` trait docs
+  state the rule; `FakeHistory` follows it (it is the executable reference of the contract).
+- **Core**: `Browser::remove_history_entry` takes the `url` of the **displayed** entry it already
+  keeps (decision 8). No change to `UiCommand`, to the wire format or to the interface: the address
+  never travels back from the web view.
+- **Schema unchanged**, `user_version` stays `1`: no migration, and no file that an older Vigie
+  would refuse as `Incompatible`.
+- Why this is enough: one row per address (decision 4), so `(id, url)` is the entry the user saw.
+  If the id was reused, the address differs → `NotFound`. If the same address came back under
+  the same id, deleting it is what the user asked for ("every trace of the address").
+- Rejected: `AUTOINCREMENT` + `user_version` 2. SQLite cannot add `AUTOINCREMENT` with
+  `ALTER TABLE`: the table must be rebuilt (12-step procedure, H14); a v2 file opened by an older
+  Vigie gives `Incompatible`, so history is lost on a downgrade; SQLite itself advises against
+  `AUTOINCREMENT` when not strictly needed (H13). It protects the id, while the condition on the
+  address protects the removal, which is what the PO rule asks for.
+
+Related behaviour of the same use cases (same issue):
+
+- `clear_history` without a port returns `Err(BrowseError::History(e))` with `e` the error of
+  `Unavailable(e)`, and `HistoryError::Unavailable` when the status is `Disabled`: a file from an
+  earlier session may exist, and the core never reports an erase that did not happen.
+- `NotFound` on remove refreshes the panel (same query), then returns `Err(NotFound)`: the stale
+  row disappears.
+- A remove that succeeds and whose refresh then fails returns `Ok(())`: the removal happened; the
+  refresh failure is shown by the status `Unavailable(e)` of the panel (decision 7).
+
+Additional facts (read on 2026-12-02):
+
+| # | Fact | Proof |
+|---|---|---|
+| H13 | Without `AUTOINCREMENT`, "ROWIDs from previously deleted rows might be reused". `AUTOINCREMENT` prevents it through `sqlite_sequence` and "should be avoided if not strictly needed". | https://www.sqlite.org/autoinc.html; reuse reproduced on SQLite 3.46.1 in #189 |
+| H14 | `ALTER TABLE` supports rename, add/drop column and (3.53.0) `SET/DROP NOT NULL`; changing a `PRIMARY KEY` needs the 12-step table rebuild. | https://www.sqlite.org/lang_altertable.html |
+
+Not verified: reuse on the bundled SQLite 3.54.1; the adapter test of the story establishes it.
 
 ## Consequences
 
