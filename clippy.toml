@@ -1,30 +1,34 @@
-# PROTÉGÉ (board uniquement)
+# PROTECTED (board only)
 
-# Un test qui échoue doit paniquer : tolérances limitées aux tests.
+# A failing test must panic: these tolerances are limited to tests.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 
-# Doublons transitifs de wry/gtk (#53), relevés par clippy sur l'adaptateur wry le 2026-11-29.
-# Ajouter une entrée seulement pour un doublon transitif qu'on ne peut pas éliminer.
+# Transitive duplicates we cannot remove, as reported by clippy:
+# - wry/gtk stack (#53, 2026-11-29), toml (#149, 2026-12-01);
+# - crypto stack (#224, 2026-12-02): sha2 0.10 via wry 0.57.3, sha2 0.11 via secret-service 5.2.0
+#   (ADR-0009), with digest, block-buffer, crypto-common, cpufeatures.
+# Add an entry only for a transitive duplicate that cannot be removed.
 allowed-duplicate-crates = [
-  "bitflags", "jni-sys", "proc-macro-crate", "serde_spanned", "syn", "thiserror", "thiserror-impl",
+  "bitflags", "block-buffer", "cpufeatures", "crypto-common", "digest", "jni-sys",
+  "proc-macro-crate", "serde_spanned", "sha2", "syn", "thiserror", "thiserror-impl",
   "toml_datetime", "toml_edit", "windows-sys", "winnow",
 ]
 
-# Équivalents de `unknown` et `try/catch`
+# Equivalents of `unknown` and `try/catch`
 disallowed-types = [
-  { path = "std::any::Any", reason = "équivalent de `unknown` : utiliser un type concret" },
-  { path = "serde_json::Value", reason = "équivalent de `unknown` : désérialiser vers une struct typée", allow-invalid = true },
-  { path = "serde_json::Map", reason = "équivalent de `unknown` : désérialiser vers une struct typée", allow-invalid = true },
-  { path = "toml::Value", reason = "équivalent de `unknown` : désérialiser vers une struct typée", allow-invalid = true },
-  { path = "toml::Table", reason = "équivalent de `unknown` : désérialiser vers une struct typée", allow-invalid = true },
+  { path = "std::any::Any", reason = "equivalent of `unknown`: use a concrete type" },
+  { path = "serde_json::Value", reason = "equivalent of `unknown`: deserialise into a typed struct", allow-invalid = true },
+  { path = "serde_json::Map", reason = "equivalent of `unknown`: deserialise into a typed struct", allow-invalid = true },
+  { path = "toml::Value", reason = "equivalent of `unknown`: deserialise into a typed struct", allow-invalid = true },
+  { path = "toml::Table", reason = "equivalent of `unknown`: deserialise into a typed struct", allow-invalid = true },
 ]
 disallowed-methods = [
-  { path = "std::panic::catch_unwind", reason = "pas de try/catch : utiliser Result" },
-  { path = "std::panic::resume_unwind", reason = "pas d'exceptions" },
-  { path = "std::process::abort", reason = "utiliser une erreur typée remontée jusqu'à main" },
-  { path = "std::env::set_var", reason = "état global non synchronisé" },
-  { path = "std::env::remove_var", reason = "état global non synchronisé" },
+  { path = "std::panic::catch_unwind", reason = "no try/catch: use Result" },
+  { path = "std::panic::resume_unwind", reason = "no exceptions" },
+  { path = "std::process::abort", reason = "use a typed error propagated up to main" },
+  { path = "std::env::set_var", reason = "unsynchronised global state" },
+  { path = "std::env::remove_var", reason = "unsynchronised global state" },
 ]
