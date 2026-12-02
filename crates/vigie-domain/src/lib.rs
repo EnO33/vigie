@@ -5,6 +5,7 @@
 
 pub mod address;
 pub mod history;
+pub mod ollama_endpoint;
 pub mod page_title;
 pub mod search_engine;
 pub mod tab;
@@ -17,6 +18,7 @@ pub use history::{
     HistoryEntry, HistoryEntryId, HistoryQuery, HistoryQueryError, HistoryUrl, HistoryUrlError,
     VisitTime,
 };
+pub use ollama_endpoint::{OllamaEndpoint, OllamaEndpointError};
 pub use page_title::{PageTitle, PageTitleError};
 pub use search_engine::{SearchEngine, SearchEngineError};
 pub use tab::{Tab, TabId, TabStrip, TabStripError};
