@@ -59,6 +59,23 @@ impl MessageText {
         Ok(Self(trimmed.to_owned()))
     }
 
+    /// Wraps a model answer byte for byte (no trimming).
+    ///
+    /// # Errors
+    ///
+    /// [`MessageTextError`] if the answer is blank or longer than [`MAX_MESSAGE_BYTES`].
+    pub fn from_answer(text: String) -> Result<Self, MessageTextError> {
+        if text.trim().is_empty() {
+            return Err(MessageTextError::Empty);
+        }
+        if text.len() > MAX_MESSAGE_BYTES {
+            return Err(MessageTextError::TooLong {
+                max: MAX_MESSAGE_BYTES,
+            });
+        }
+        Ok(Self(text))
+    }
+
     /// The text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -81,7 +98,8 @@ pub struct Message {
     pub text: MessageText,
 }
 
-/// Non-empty, bounded conversation whose last message comes from the user.
+/// Non-empty, bounded conversation that starts with the user, alternates roles and
+/// ends with the user.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Conversation(Vec<Message>);
 
@@ -103,6 +121,9 @@ pub enum ConversationError {
         /// The maximum total size in bytes.
         max: usize,
     },
+    /// Roles are not `User, Assistant, User, …`.
+    #[error("messages must start with the user and alternate")]
+    NotAlternating,
     /// The last message is from the assistant: nothing to answer.
     #[error("last message is not from the user")]
     LastNotFromUser,
@@ -121,13 +142,18 @@ impl Conversation {
         if messages.len() > MAX_MESSAGES {
             return Err(ConversationError::TooManyMessages { max: MAX_MESSAGES });
         }
-        let total = messages
-            .iter()
-            .fold(0_usize, |sum, m| sum.saturating_add(m.text.0.len()));
-        if total > MAX_CONVERSATION_BYTES {
+        if total_bytes(&messages) > MAX_CONVERSATION_BYTES {
             return Err(ConversationError::TooLarge {
                 max: MAX_CONVERSATION_BYTES,
             });
+        }
+        let expected = [Role::User, Role::Assistant].into_iter().cycle();
+        if !messages
+            .iter()
+            .map(|m| m.role)
+            .eq(expected.take(messages.len()))
+        {
+            return Err(ConversationError::NotAlternating);
         }
         if messages.last().map(|m| m.role) != Some(Role::User) {
             return Err(ConversationError::LastNotFromUser);
@@ -144,12 +170,19 @@ impl Conversation {
 
 impl fmt::Debug for Conversation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let bytes = self
-            .0
-            .iter()
-            .fold(0_usize, |sum, m| sum.saturating_add(m.text.0.len()));
-        write!(f, "Conversation(messages={}, bytes={bytes})", self.0.len())
+        write!(
+            f,
+            "Conversation(messages={}, bytes={})",
+            self.0.len(),
+            total_bytes(&self.0)
+        )
     }
+}
+
+fn total_bytes(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .fold(0_usize, |sum, m| sum.saturating_add(m.text.0.len()))
 }
 
 /// Model identifier: 1 to 128 bytes of `[A-Za-z0-9._:/-]`.
@@ -290,21 +323,85 @@ mod tests {
             Conversation::new(vec![msg(Role::User, "a"), msg(Role::Assistant, "b")]),
             Err(ConversationError::LastNotFromUser)
         );
-        let many = |n: usize| vec![msg(Role::User, "a"); n];
-        assert!(Conversation::new(many(MAX_MESSAGES)).is_ok());
+        assert!(Conversation::new(many(MAX_MESSAGES - 1)).is_ok());
         assert_eq!(
             Conversation::new(many(MAX_MESSAGES + 1)),
             Err(ConversationError::TooManyMessages { max: MAX_MESSAGES })
         );
     }
 
+    /// `n` alternating messages starting with the user.
+    fn many(n: usize) -> Vec<Message> {
+        (0..n)
+            .map(|i| {
+                msg(
+                    if i % 2 == 0 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    "a",
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn conversation_requires_alternation() {
+        use Role::{Assistant as A, User as U};
+        for roles in [vec![A, U], vec![U, U], vec![U, A, A, U]] {
+            let msgs = roles.into_iter().map(|r| msg(r, "x")).collect();
+            assert_eq!(
+                Conversation::new(msgs),
+                Err(ConversationError::NotAlternating)
+            );
+        }
+    }
+
+    #[test]
+    fn from_answer_keeps_bytes_and_bounds() {
+        let code = "  fn main() {}\n";
+        assert_eq!(
+            MessageText::from_answer(code.to_owned()).unwrap().as_str(),
+            code
+        );
+        for blank in ["", " \n\t"] {
+            assert_eq!(
+                MessageText::from_answer(blank.to_owned()),
+                Err(MessageTextError::Empty)
+            );
+        }
+        let odd = "a\u{202E}\0";
+        assert_eq!(
+            MessageText::from_answer(odd.to_owned()).unwrap().as_str(),
+            odd
+        );
+        let too_long = Err(MessageTextError::TooLong {
+            max: MAX_MESSAGE_BYTES,
+        });
+        assert!(MessageText::from_answer("a".repeat(MAX_MESSAGE_BYTES)).is_ok());
+        assert_eq!(
+            MessageText::from_answer("a".repeat(MAX_MESSAGE_BYTES + 1)),
+            too_long
+        );
+        let at_limit = "é".repeat(MAX_MESSAGE_BYTES / 2);
+        assert!(MessageText::from_answer(at_limit.clone()).is_ok());
+        assert_eq!(MessageText::from_answer(format!("{at_limit}é")), too_long);
+    }
+
     #[test]
     fn conversation_total_size_limit() {
-        let big = |n: usize| msg(Role::User, &"a".repeat(n));
-        let full = vec![big(MAX_MESSAGE_BYTES); 4];
-        assert!(Conversation::new(full.clone()).is_ok());
-        let mut over = full;
-        over.push(big(1));
+        let build = |last: usize| {
+            vec![
+                msg(Role::User, &"a".repeat(MAX_MESSAGE_BYTES)),
+                msg(Role::Assistant, &"a".repeat(MAX_MESSAGE_BYTES)),
+                msg(Role::User, &"a".repeat(MAX_MESSAGE_BYTES)),
+                msg(Role::Assistant, &"a".repeat(MAX_MESSAGE_BYTES - 1)),
+                msg(Role::User, &"a".repeat(last)),
+            ]
+        };
+        assert!(Conversation::new(build(1)).is_ok());
+        let over = build(2);
         assert_eq!(
             Conversation::new(over),
             Err(ConversationError::TooLarge {
@@ -340,7 +437,7 @@ mod tests {
 
     proptest::proptest! {
         #[test]
-        fn ok_model_names_match_charset(raw in proptest::prelude::any::<String>()) {
+        fn ok_model_names_match_charset(raw in "[A-Za-z0-9._:/ é-]{0,140}") {
             if let Ok(name) = ModelName::parse(&raw) {
                 let v = name.as_str();
                 proptest::prop_assert!((1..=128).contains(&v.len()));
@@ -350,14 +447,15 @@ mod tests {
         }
 
         #[test]
-        fn ok_conversations_end_with_user(roles in proptest::collection::vec(proptest::prelude::any::<bool>(), 0..10)) {
+        fn conversation_ok_iff_alternating_and_bounded(roles in proptest::collection::vec(proptest::prelude::any::<bool>(), 0..210)) {
+            let valid = roles.len() % 2 == 1
+                && roles.len() <= MAX_MESSAGES
+                && roles.iter().enumerate().all(|(i, u)| *u == (i % 2 == 0));
             let msgs = roles
                 .into_iter()
                 .map(|u| msg(if u { Role::User } else { Role::Assistant }, "x"))
                 .collect();
-            if let Ok(conv) = Conversation::new(msgs) {
-                proptest::prop_assert_eq!(conv.messages().last().map(|m| m.role), Some(Role::User));
-            }
+            proptest::prop_assert_eq!(Conversation::new(msgs).is_ok(), valid);
         }
     }
 
@@ -373,6 +471,7 @@ mod tests {
         let conv = Conversation::new(vec![msg(Role::User, w)]).unwrap();
         let shown = [
             format!("{:?}", MessageText::parse(w).unwrap()),
+            format!("{:?}", MessageText::from_answer(w.to_owned()).unwrap()),
             format!("{:?}", AnswerChunk::new(w)),
             format!("{conv:?}"),
         ];

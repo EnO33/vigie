@@ -97,7 +97,6 @@ mod tests {
         ];
         for (err, text) in all {
             assert_eq!(err.to_string(), text);
-            assert_eq!(format!("{err:?}").len(), format!("{err:?}").trim().len());
             assert!(!format!("{err:?}").contains(' '));
         }
     }
