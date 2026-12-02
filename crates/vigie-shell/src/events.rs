@@ -405,10 +405,15 @@ mod tests {
             format!(r#"{{"cmd":"key_set","key":"{witness}""#),
         ];
         for raw in raws {
-            let decoded = decode(&raw);
-            let shown = match &decoded {
-                Err(error) => format!("{error} {error:?}"),
-                Ok(_) => format!("{:?}", ShellEvent::Ui(decoded)),
+            // What the loop reports: `report(&error)` writes the `Display` text.
+            let event = ShellEvent::Ui(decode(&raw));
+            let debug = format!("{event:?}");
+            let shown = match keys_action(event) {
+                Ok(_) => debug.clone(),
+                Err(event) => match apply(&mut Browser::new(), &mut Fake, event) {
+                    Err(error) => format!("{error} {error:?} {debug}"),
+                    Ok(()) => debug.clone(),
+                },
             };
             assert!(
                 !shown.contains(witness) && !shown.contains("xxxx"),

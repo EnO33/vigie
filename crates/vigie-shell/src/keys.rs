@@ -236,6 +236,73 @@ mod tests {
         assert!(worker.join());
     }
 
+    /// Counts every keychain call.
+    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl SecretStore for Counting {
+        fn store(&mut self, _: ProviderKind, _: ApiKey) -> Result<(), SecretStoreError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        fn load(&self, _: ProviderKind) -> Result<Option<ApiKey>, SecretStoreError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(None)
+        }
+        fn delete(&mut self, _: ProviderKind) -> Result<(), SecretStoreError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_keychain_is_not_queried_before_the_first_open() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (tx, rx) = channel();
+        let sender = Mutex::new(tx);
+        let worker = spawn_with(Counting(Arc::clone(&calls)), move |view| {
+            sender.lock().is_ok_and(|s| s.send(view).is_ok())
+        })
+        .unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(calls.load(SeqCst), 0);
+        worker.send(KeyCommand::Open).unwrap();
+        rx.recv_timeout(WAIT).unwrap();
+        assert!(calls.load(SeqCst) > 0);
+        assert!(worker.join());
+    }
+
+    /// Body run in a child process with a dead session bus (see the test below).
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "child body of no_session_bus_shows_the_keychain_unavailable"]
+    fn dead_bus_child() {
+        let (tx, rx) = channel();
+        let sender = Mutex::new(tx);
+        let worker = spawn_with(vigie_adapter_keyring::KeyringStore::new(), move |view| {
+            sender.lock().is_ok_and(|s| s.send(view).is_ok())
+        })
+        .unwrap();
+        worker.send(KeyCommand::Open).unwrap();
+        let view = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(view.keychain, KeychainState::Unavailable);
+        assert!(worker.join());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_session_bus_shows_the_keychain_unavailable() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "keys::tests::dead_bus_child", "--ignored"])
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                "unix:path=/nonexistent/vigie-bus",
+            )
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
     #[test]
     fn notice_kinds_carry_no_provider() {
         let all = [
