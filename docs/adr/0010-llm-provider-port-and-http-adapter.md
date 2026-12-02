@@ -37,7 +37,7 @@ Publication dates come from the crates.io API `GET /api/v1/crates/<name>`.
 | L12 | Mistral: `POST /v1/chat/completions`, fields `model`, `messages` (`role`, `content`), `stream`. With `stream: true`, data-only SSE ending with `data: [DONE]`, chunks with `choices[].delta.content`. Auth header and host: not shown on the page read (**not verified**). | https://docs.mistral.ai/api/endpoint/chat |
 | L13 | Ollama `POST /api/chat`: fields `model`, `messages`, `stream` (streams by default). It sends a series of JSON objects with `message.content` and `"done": false`, then a final object with `"done": true`. All examples use `http://localhost:11434`. The doc states neither the default port nor the error format (**not verified**). | https://github.com/ollama/ollama/blob/main/docs/api.md |
 
-**Not verified on this date**, so left to story "LLM wire facts" (first story of the epic): the
+**Not verified on this date**, so left to story #233 "LLM wire facts" (first story of the epic): the
 error statuses and bodies of OpenAI, Mistral and Ollama, and whether they echo part of the key;
 how mid-stream errors look on OpenAI and Mistral; the Mistral host and auth header; Ollama's
 default port in its source code; the default model of OpenAI, Mistral and Ollama. Decision §6
