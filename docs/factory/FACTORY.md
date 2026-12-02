@@ -9,7 +9,7 @@ is the only shared memory. No human in the decision loop: agents make the decisi
 | Role | Agent (`.claude/agents/`) | Model | Produces | Never does |
 |---|---|---|---|---|
 | Board (human) | — | — | `VISION.md`, weekly report read asynchronously, kill switch | block the flow |
-| Product Owner | `product-owner` | opus | Epics, priorities, `docs/ROADMAP.md` | write code |
+| Product Owner | `product-owner` | opus | Epics, priorities, backlog triage, `docs/ROADMAP.md` | write code |
 | Architect | `architect` | opus | Ready-to-code sub-issues, ADRs | implement a story |
 | Developer | `developer` | sonnet | One PR per story, in TDD | touch protected files |
 | Reviewer | `reviewer` | opus | Quality review (`/code-review`, `/simplify`) | fix the code itself |
@@ -21,7 +21,7 @@ is the only shared memory. No human in the decision loop: agents make the decisi
 
 ```
 Epic   : status:backlog ─PO─▶ status:ready ─Architect─▶ status:in-progress ─(all sub-issues closed)─▶ closed
-Story  : status:ready ─Dev─▶ status:in-progress ─PR─▶ status:in-review
+Story  : status:backlog ─PO (triage)─▶ status:ready ─Dev─▶ status:in-progress ─PR─▶ status:in-review
          status:in-review ─Reviewer + Security─▶ review:approved + security:approved ─green gates─▶ merge (closed)
                           └──────────────▶ status:changes-requested ─Dev─▶ status:in-review
          status:blocked : unresolved dependency, the architect arbitrates
@@ -39,7 +39,11 @@ A **pull** system: finish before starting. On each tick, the first rule that app
 4. Open Dependabot PR → `dependency-steward`.
 5. Story in `status:ready` (WIP < `WIP_LIMIT`) → `developer`.
 6. Epic in `status:ready` without sub-issues → `architect`.
-7. Nothing ready → `product-owner` plans the next epic.
+7. Issue in `status:blocked` → `architect` arbitrates.
+8. Untriaged story, chore or bug (`status:backlog` or no `status:*`, outside `board` and
+   `area:factory`), at most once per UTC day → `product-owner` triages the backlog: closes what is
+   done, obsolete or duplicated, makes at most 3 useful issues `status:ready`.
+9. Nothing ready → `product-owner` plans the next epic.
 
 Once a week: `tech-watch`, then the `product-owner` report (a `type:report` issue).
 When the Claude usage limit is reached, the orchestrator waits and resumes (backoff).
