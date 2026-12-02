@@ -209,13 +209,16 @@ impl History for SqliteHistory {
         Ok(entries)
     }
 
-    fn remove(&mut self, id: HistoryEntryId) -> Result<(), HistoryError> {
+    fn remove(&mut self, id: HistoryEntryId, url: &HistoryUrl) -> Result<(), HistoryError> {
         let Ok(id) = i64::try_from(id.get()) else {
             return Err(HistoryError::NotFound); // no row can have such an id
         };
         match self
             .conn
-            .execute("DELETE FROM entry WHERE id = ?1", params![id])
+            .execute(
+                "DELETE FROM entry WHERE id = ?1 AND url = ?2",
+                params![id, url.as_str()],
+            )
             .map_err(|e| map_error(&e))?
         {
             0 => Err(HistoryError::NotFound),
