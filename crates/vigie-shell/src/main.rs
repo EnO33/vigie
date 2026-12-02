@@ -6,6 +6,7 @@ mod events;
 mod history;
 mod keys;
 mod ready;
+mod signals;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -28,6 +29,7 @@ use crate::events::{KeysStep, ShellEvent, Shown, apply, keys_action, keys_step};
 use crate::history::compose_history;
 use crate::keys::{KeysWorker, KeysWorkerError, spawn_keys_worker};
 use crate::ready::{ReadyMarker, emit};
+use crate::signals::{SignalsError, spawn_signal_watcher};
 
 /// Erreur racine : une variante par code de sortie.
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +50,8 @@ enum ShellError {
     Layout(#[from] PageAreaError),
     #[error(transparent)]
     Keys(#[from] KeysWorkerError),
+    #[error(transparent)]
+    Signals(#[from] SignalsError),
 }
 
 impl ShellError {
@@ -60,7 +64,8 @@ impl ShellError {
             | Self::Engine(_)
             | Self::Chrome(_)
             | Self::Layout(_)
-            | Self::Keys(_) => ExitCode::FAILURE,
+            | Self::Keys(_)
+            | Self::Signals(_) => ExitCode::FAILURE,
         }
     }
 }
@@ -114,6 +119,11 @@ fn start() -> Result<Shell, ShellError> {
     // Avant `EventLoop::new()` : tao panique sans display.
     let env = X11Environment::check()?;
     let event_loop = EventLoopBuilder::<ShellEvent>::with_user_event().build();
+    // Early, so a signal during startup also ends in a clean exit.
+    let signal_proxy = event_loop.create_proxy();
+    spawn_signal_watcher(move || {
+        forward(|e| signal_proxy.send_event(e), ShellEvent::Shutdown);
+    })?;
     // Lue une seule fois, avant la fenêtre ; une configuration invalide n'est pas fatale.
     let settings = TomlSettings::from_env();
     let search = settings.search_engine().unwrap_or_else(|e| {
@@ -204,7 +214,9 @@ fn main() -> ExitCode {
     let mut keys_open = false;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
-        if let Event::UserEvent(event) = event {
+        if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
+            *flow = ControlFlow::Exit;
+        } else if let Event::UserEvent(event) = event {
             let event = match keys_action(event) {
                 Ok(action) => {
                     match keys_step(&mut keys_open, action) {
