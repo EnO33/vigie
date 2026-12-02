@@ -162,9 +162,8 @@ pub enum PageEventKind {
     LoadFinished,
     /// Le titre de la page a changé.
     TitleChanged(PageTitle),
-    /// L'adresse de la page a changé. Émis à chaque validation de chargement du cadre principal,
-    /// donc il peut répéter l'adresse courante (rechargement) ; dédupliqué pour les changements
-    /// dans le même document.
+    /// The page address changed. Emitted on every main-frame load commit, so it can repeat the
+    /// current address (reload); deduplicated for same-document changes.
     UrlChanged(WebUrl),
     /// Le processus de rendu a été perdu.
     RendererLost,
