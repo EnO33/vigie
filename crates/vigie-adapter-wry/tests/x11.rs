@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use gtk::prelude::{Cast, ContainerExt};
 use tao::event_loop::EventLoop;
+use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::UiMessageError;
-use vigie_adapter_wry::{EnvironmentError, WryChrome, WryPageEngine, X11Environment};
+use vigie_adapter_wry::{EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment};
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::ProviderKind;
 use vigie_app::browse::HistoryStatus;
@@ -29,7 +30,6 @@ use vigie_domain::{
 };
 use webkit2gtk::glib::{LogLevels, ObjectExt, log_set_always_fatal};
 use webkit2gtk::{SettingsExt, WebViewExt};
-use wry::raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
 
 type Events = Rc<RefCell<Vec<PageEvent>>>;
 
@@ -139,7 +139,8 @@ fn url(port: u16, path: &str) -> Result<WebUrl, String> {
 }
 
 struct Fx {
-    engine: WryPageEngine<Window>,
+    engine: WryPageEngine,
+    window: Window,
     events: Events,
     port: u16,
     t: TabId,
@@ -147,6 +148,14 @@ struct Fx {
 
 fn ok(r: Result<(), PageEngineError>) -> Result<(), String> {
     r.map_err(|err| err.to_string())
+}
+
+/// The view host of a tao window: one `gtk::Fixed` in its default box.
+fn host_of(env: &X11Environment, window: &Window) -> Result<ViewHost, String> {
+    let window_box = window
+        .default_vbox()
+        .ok_or("fenêtre sans boîte par défaut")?;
+    Ok(ViewHost::new(env.clone(), window_box))
 }
 
 fn run_engine(env: X11Environment) -> Result<(), String> {
@@ -157,12 +166,14 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
         .map_err(|err| err.to_string())?;
     let events: Events = Rc::default();
     let sink = Rc::clone(&events);
-    let engine = WryPageEngine::new(env, window, Rc::new(move |ev| sink.borrow_mut().push(ev)));
+    let host = host_of(&env, &window)?;
+    let engine = WryPageEngine::new(env, host, Rc::new(move |ev| sink.borrow_mut().push(ev)));
     let t = TabStrip::new()
         .open(url(port, "/")?)
         .map_err(|err| err.to_string())?;
     let mut fx = Fx {
         engine,
+        window,
         events,
         port,
         t,
@@ -175,6 +186,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     hardening(&mut fx)?;
     self_closed_view(&mut fx)?;
     visibility_and_area(&mut fx)?;
+    hosted_in_one_fixed(&mut fx)?;
     closed_view(&mut fx)
 }
 
@@ -184,6 +196,7 @@ fn initial_and_load(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     // F4 : pas de chargement initial.
@@ -227,6 +240,7 @@ fn history_and_reload(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     let (a, b) = (url(*port, "/a")?, url(*port, "/b")?);
@@ -299,6 +313,7 @@ fn url_changes(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
@@ -388,6 +403,7 @@ fn url_changes_slow(fx: &mut Fx, start: Instant) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
@@ -442,6 +458,7 @@ fn adversarial(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     events.borrow_mut().clear();
@@ -527,6 +544,7 @@ fn hardening(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     // Isolation de l'hôte : aucun pont ipc/webkit, le titre est la seule voie.
@@ -648,6 +666,112 @@ fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
     )
 }
 
+/// Position and size of a view inside the `Fixed`.
+fn allocation(w: &webkit2gtk::WebView) -> (i32, i32, i32, i32) {
+    let a = gtk::prelude::WidgetExt::allocation(w);
+    (a.x(), a.y(), a.width(), a.height())
+}
+
+/// The view's toplevel is the tao window: one toplevel for every view (ADR-0011).
+fn in_tao_window(w: &webkit2gtk::WebView, window: &Window) -> bool {
+    gtk::prelude::WidgetExt::toplevel(w)
+        == Some(window.gtk_window().clone().upcast::<gtk::Widget>())
+}
+
+/// A strip whose next ids do not collide with the views `run_engine` keeps open (ids 0 to 2).
+fn strip_after_fx() -> Result<TabStrip, String> {
+    let mut strip = TabStrip::new();
+    for _ in 0..3 {
+        strip.open_blank().map_err(|e| e.to_string())?;
+    }
+    Ok(strip)
+}
+
+fn new_view(fx: &mut Fx, tab: TabId) -> Result<webkit2gtk::WebView, String> {
+    let known = webviews();
+    ok(fx.engine.create_view(tab))?;
+    webviews()
+        .into_iter()
+        .find(|w| !known.contains(w))
+        .ok_or_else(|| "vue introuvable".to_owned())
+}
+
+/// Views live in the tao window and keep their bounds across a window resize and `set_page_area`.
+fn hosted_in_one_fixed(fx: &mut Fx) -> Result<(), String> {
+    let mut strip = strip_after_fx()?;
+    let (a, b) = (
+        strip.open_blank().map_err(|e| e.to_string())?,
+        strip.open_blank().map_err(|e| e.to_string())?,
+    );
+    let area = PageArea::new(300, 0, 500, 400).map_err(|e| e.to_string())?;
+    ok(fx.engine.set_page_area(area))?;
+    let wa = new_view(fx, a)?;
+    check(
+        in_tao_window(&wa, &fx.window),
+        "vue de page hors de la fenêtre tao",
+    )?;
+    ok(fx.engine.show_view(a))?;
+    check(
+        pump(TIMEOUT, || allocation(&wa) == (300, 0, 500, 400)),
+        &format!("zone initiale : {:?}", allocation(&wa)),
+    )?;
+    // Relayout of the `Fixed` without a new `set_page_area` (wry 0.57.3 bug, ADR-0011 F3).
+    fx.window
+        .set_inner_size(tao::dpi::PhysicalSize::new(900, 700));
+    pump(Duration::from_secs(1), || false);
+    check(
+        allocation(&wa) == (300, 0, 500, 400),
+        &format!("zone perdue au redimensionnement : {:?}", allocation(&wa)),
+    )?;
+    // A hidden view and a visible one both end up at the new area.
+    let wb = new_view(fx, b)?;
+    let moved = PageArea::new(300, 0, 450, 350).map_err(|e| e.to_string())?;
+    ok(fx.engine.set_page_area(moved))?;
+    ok(fx.engine.show_view(b))?;
+    check(
+        pump(TIMEOUT, || {
+            allocation(&wa) == (300, 0, 450, 350) && allocation(&wb) == (300, 0, 450, 350)
+        }),
+        &format!(
+            "nouvelle zone : {:?} {:?}",
+            allocation(&wa),
+            allocation(&wb)
+        ),
+    )?;
+    ok(fx.engine.close_view(a))?;
+    ok(fx.engine.close_view(b))?;
+    many_views(fx)
+}
+
+/// Ten views, nine closed, then a resize: no panic, the survivor keeps its bounds.
+fn many_views(fx: &mut Fx) -> Result<(), String> {
+    let mut strip = strip_after_fx()?;
+    let mut tabs = Vec::new();
+    for _ in 0..10 {
+        tabs.push(strip.open_blank().map_err(|e| e.to_string())?);
+    }
+    let area = PageArea::new(300, 0, 400, 300).map_err(|e| e.to_string())?;
+    ok(fx.engine.set_page_area(area))?;
+    let mut last = None;
+    for t in &tabs {
+        last = Some(new_view(fx, *t)?);
+    }
+    let survivor = last.ok_or("aucune vue")?;
+    for t in tabs.iter().take(9) {
+        ok(fx.engine.close_view(*t))?;
+    }
+    let survivor_tab = tabs.last().copied().ok_or("aucun onglet")?;
+    ok(fx.engine.show_view(survivor_tab))?;
+    fx.window
+        .set_inner_size(tao::dpi::PhysicalSize::new(800, 600));
+    pump(Duration::from_secs(1), || false);
+    check(
+        allocation(&survivor) == (300, 0, 400, 300),
+        &format!("survivante : {:?}", allocation(&survivor)),
+    )?;
+    ok(fx.engine.close_view(survivor_tab))
+}
+
 /// `show_view`, `hide_view` et `set_page_area` agissent sur la vraie `WebKitWebView`.
 fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
     let mut strip = TabStrip::new();
@@ -667,16 +791,9 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
         !gtk::prelude::WidgetExt::is_visible(&wv),
         "vue visible avant show_view",
     )?;
-    // Le conteneur X doit être démappé, pas seulement le widget (sinon rectangle noir).
-    let viewable = |w: &webkit2gtk::WebView| {
-        gtk::prelude::WidgetExt::toplevel(w)
-            .and_then(|t| gtk::prelude::WidgetExt::window(&t))
-            .is_some_and(|g| g.is_visible())
-    };
-    check(
-        pump(TIMEOUT, || !viewable(&wv)),
-        "fenêtre X11 mappée avant show_view",
-    )?;
+    // Plus de fenêtre X par vue (ADR-0011) : le widget lui-même doit être démappé.
+    let mapped = |w: &webkit2gtk::WebView| gtk::prelude::WidgetExt::is_mapped(w);
+    check(!mapped(&wv), "vue mappée avant show_view")?;
     ok(engine.hide_view(t3))?;
     check(
         !gtk::prelude::WidgetExt::is_visible(&wv),
@@ -684,8 +801,8 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
     )?;
     ok(engine.show_view(t3))?;
     check(
-        pump(TIMEOUT, || viewable(&wv)),
-        "fenêtre X11 non mappée après show_view",
+        pump(TIMEOUT, || mapped(&wv)),
+        "vue non mappée après show_view",
     )?;
     check(
         gtk::prelude::WidgetExt::is_visible(&wv),
@@ -703,17 +820,11 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
             gtk::prelude::WidgetExt::allocation(&wv)
         ),
     )?;
-    // Géométrie de la fenêtre X11 enfant que wry déplace (celle que lit `WebView::bounds()`).
     let wide = PageArea::new(300, 0, 724, 768).map_err(|e| e.to_string())?;
     ok(engine.set_page_area(wide))?;
-    let geometry = |w: &webkit2gtk::WebView| {
-        gtk::prelude::WidgetExt::toplevel(w)
-            .and_then(|t| gtk::prelude::WidgetExt::window(&t))
-            .map(|g| g.geometry())
-    };
     check(
-        pump(TIMEOUT, || geometry(&wv) == Some((300, 0, 724, 768))),
-        &format!("géométrie X11 inattendue : {:?}", geometry(&wv)),
+        pump(TIMEOUT, || allocation(&wv) == (300, 0, 724, 768)),
+        &format!("allocation inattendue : {:?}", allocation(&wv)),
     )?;
     ok(engine.close_view(t3))?;
     show_one_of_two(fx)
@@ -767,15 +878,6 @@ fn closed_view(fx: &mut Fx) -> Result<(), String> {
     check(engine.close_view(t) == gone, "close après close")
 }
 
-/// Fenêtre partagée entre le moteur de pages et la vue d'interface.
-struct Shared(Rc<Window>);
-
-impl HasWindowHandle for Shared {
-    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        self.0.window_handle()
-    }
-}
-
 type Received = Rc<RefCell<Vec<Result<UiCommand, UiMessageError>>>>;
 
 fn no_address() -> AddressBar {
@@ -802,7 +904,7 @@ fn row(strip: &mut TabStrip, title: &str) -> Result<TabRow, String> {
 
 /// Évalue `js` dans la vue d'interface et renvoie son résultat (JSON) ; réessaie tant que la vue
 /// n'est pas chargée (`evaluate_with_callback` le refuse alors).
-fn chrome_js(chrome: &WryChrome<Shared>, js: &str) -> Result<String, String> {
+fn chrome_js(chrome: &WryChrome, js: &str) -> Result<String, String> {
     let out = Arc::new(Mutex::new(None));
     let start = Instant::now();
     loop {
@@ -832,7 +934,7 @@ fn chrome_js(chrome: &WryChrome<Shared>, js: &str) -> Result<String, String> {
 fn open_chrome(
     env: X11Environment,
     sink: Rc<dyn Fn(Result<UiCommand, UiMessageError>)>,
-) -> Result<(WryChrome<Shared>, Rc<Window>), String> {
+) -> Result<(WryChrome, Rc<Window>, ViewHost), String> {
     let event_loop = EventLoop::new();
     let window = Rc::new(
         WindowBuilder::new()
@@ -840,14 +942,14 @@ fn open_chrome(
             .map_err(|err| err.to_string())?,
     );
     let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
-    let chrome =
-        WryChrome::new(env, Shared(Rc::clone(&window)), area, sink).map_err(|e| e.to_string())?;
-    Ok((chrome, window))
+    let host = host_of(&env, &window)?;
+    let chrome = WryChrome::new(env, host.clone(), area, sink).map_err(|e| e.to_string())?;
+    Ok((chrome, window, host))
 }
 
 /// Interface seule, affichée 10 s : à lancer sous `strace -f -e trace=connect` (0 `connect` `AF_INET*`).
 fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
-    let (chrome, _window) = open_chrome(env, Rc::new(|_| {}))?;
+    let (chrome, _window, _host) = open_chrome(env, Rc::new(|_| {}))?;
     let mut strip = TabStrip::new();
     chrome
         .render(&[row(&mut strip, "un onglet")?], &no_address())
@@ -858,9 +960,10 @@ fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
 
 /// Fenêtre, interface et ce qu'elle a envoyé au puits.
 struct Ui {
-    chrome: WryChrome<Shared>,
+    chrome: WryChrome,
     received: Received,
     window: Rc<Window>,
+    host: ViewHost,
     strip: TabStrip,
 }
 
@@ -890,13 +993,23 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     let port = serve()?;
     let received: Received = Rc::default();
     let sink = Rc::clone(&received);
-    let (chrome, window) = open_chrome(env.clone(), Rc::new(move |m| sink.borrow_mut().push(m)))?;
+    let (chrome, window, host) =
+        open_chrome(env.clone(), Rc::new(move |m| sink.borrow_mut().push(m)))?;
     let mut ui = Ui {
         chrome,
         received,
         window,
+        host,
         strip: TabStrip::new(),
     };
+    let chrome_view = webviews()
+        .into_iter()
+        .next()
+        .ok_or("vue d'interface absente")?;
+    check(
+        in_tao_window(&chrome_view, &ui.window),
+        "vue d'interface hors de la fenêtre tao",
+    )?;
     // Aucune pause : `render` juste après `new` doit s'afficher (le shell fait de même).
     hostile_labels(&mut ui)?;
     history_panel(&ui)?;
@@ -1683,7 +1796,7 @@ fn page_cannot_reach_bridge(env: &X11Environment, ui: &mut Ui, port: u16) -> Res
     let page_sink = Rc::clone(&events);
     let mut engine = WryPageEngine::new(
         env.clone(),
-        Shared(Rc::clone(&ui.window)),
+        ui.host.clone(),
         Rc::new(move |ev| page_sink.borrow_mut().push(ev)),
     );
     let t = ui.strip.open_blank().map_err(|e| e.to_string())?;

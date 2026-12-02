@@ -11,11 +11,11 @@ use vigie_domain::{TabId, WebUrl};
 use webkit2gtk::glib::{ObjectExt, SignalHandlerId};
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
-use wry::raw_window_handle::HasWindowHandle;
-use wry::{Rect, WebView, WebViewBuilder, WebViewExtUnix};
+use wry::{Rect, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use crate::environment::X11Environment;
 use crate::policy;
+use crate::view_host::ViewHost;
 
 type Sink = Rc<dyn Fn(PageEvent)>;
 
@@ -23,10 +23,10 @@ type Sink = Rc<dyn Fn(PageEvent)>;
 const DEFAULT_SIZE: PhysicalSize<u32> = PhysicalSize::new(1024, 768);
 
 /// Moteur de pages basé sur wry, parent fourni par le shell.
-pub struct WryPageEngine<W: HasWindowHandle> {
-    // Les champs se droppent dans l'ordre : les vues avant leur fenêtre parente.
+pub struct WryPageEngine {
+    // Les champs se droppent dans l'ordre : les vues avant leur hôte.
     views: BTreeMap<TabId, View>,
-    window: W,
+    host: ViewHost,
     sink: Sink,
     /// Zone courante ; `None` avant le premier `set_page_area`.
     area: Option<PageArea>,
@@ -121,12 +121,12 @@ fn area_changed(current: Option<PageArea>, new: PageArea) -> bool {
     current != Some(new)
 }
 
-impl<W: HasWindowHandle> WryPageEngine<W> {
+impl WryPageEngine {
     /// Le jeton [`X11Environment`] prouve que GTK est initialisé sur X11.
-    pub fn new(_env: X11Environment, window: W, sink: Sink) -> Self {
+    pub fn new(_env: X11Environment, host: ViewHost, sink: Sink) -> Self {
         Self {
             views: BTreeMap::new(),
-            window,
+            host,
             sink,
             area: None,
         }
@@ -145,12 +145,13 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
                 response
             })
             .with_bounds(bounds(self.area))
-            .build_as_child(&self.window)
+            .build_gtk(self.host.fixed())
             .map_err(|e| engine_error(&e))?;
         // Sous la taille naturelle de GTK, `with_bounds` seul laisse une allocation fausse (#97).
-        view.set_bounds(bounds(self.area))
+        self.host
+            .place(&view, bounds(self.area))
             .map_err(|e| engine_error(&e))?;
-        // `with_visible(false)` ne démappe pas la fenêtre X11 (rectangle noir, #97) : masquer après coup.
+        // Masquer après coup : `with_visible(false)` laissait un rectangle noir (#97).
         view.set_visible(false).map_err(|e| engine_error(&e))?;
         let webview = view.webview();
         // Réglages posés avant tout `load_url` ; sans eux, la vue est jetée.
@@ -231,7 +232,7 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
     }
 }
 
-impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
+impl PageEngine for WryPageEngine {
     fn create_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
         if self.views.contains_key(&tab) {
             return Err(PageEngineError::ViewAlreadyExists(tab));
@@ -287,7 +288,7 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
         let rect = bounds(Some(area));
         self.views
             .values()
-            .try_for_each(|v| v.webview.set_bounds(rect))
+            .try_for_each(|v| self.host.place(&v.webview, rect))
             .map_err(|e| engine_error(&e))?;
         // Mémorisée après succès.
         self.area = Some(area);
