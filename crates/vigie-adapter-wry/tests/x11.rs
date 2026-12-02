@@ -15,13 +15,15 @@ use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::UiMessageError;
 use vigie_adapter_wry::{EnvironmentError, WryChrome, WryPageEngine, X11Environment};
 use vigie_app::address_bar::AddressBar;
+use vigie_app::ai::ProviderKind;
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::HistoryView;
+use vigie_app::keys_view::{KeyNotice, KeyRow, KeyState, KeychainState, KeysView};
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
 use vigie_app::tab_bar::{TabLabel, TabRow};
-use vigie_app::ui_command::UiCommand;
+use vigie_app::ui_command::{ApiKeyInput, KeyCommand, UiCommand};
 use vigie_domain::{
     AddressInput, HistoryEntryId, HistoryQuery, PageTitle, TabId, TabStrip, WebUrl,
 };
@@ -897,6 +899,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     hostile_labels(&mut ui)?;
     history_panel(&ui)?;
     history_rendering(&ui)?;
+    keys_view(&ui)?;
     let rows = close_click(&mut ui)?;
     malformed_and_navigation(&ui, &rows)?;
     address_typing(&ui)?;
@@ -1382,6 +1385,214 @@ fn history_rendering(ui: &Ui) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+const WITNESS: &str = "sk-vigie-witness-0123456789";
+
+fn keys_view_of(keychain: KeychainState, openai: KeyState, notice: Option<KeyNotice>) -> KeysView {
+    let row = |provider, state| KeyRow { provider, state };
+    KeysView {
+        keychain,
+        rows: vec![
+            row(ProviderKind::Anthropic, KeyState::NotConfigured),
+            row(ProviderKind::OpenAi, openai),
+            row(ProviderKind::Mistral, KeyState::NotConfigured),
+            row(ProviderKind::Ollama, KeyState::NoKeyNeeded),
+        ],
+        notice,
+    }
+}
+
+fn render_keys_wait(
+    ui: &Ui,
+    view: Option<&KeysView>,
+    js: &str,
+    expected: &str,
+) -> Result<(), String> {
+    ui.chrome.render_keys(view).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    while chrome_js(&ui.chrome, js)? != expected {
+        check(start.elapsed() < TIMEOUT, "keys view not rendered")?;
+        pump(Duration::from_millis(50), || false);
+    }
+    Ok(())
+}
+
+/// Types `value` in the first key field and clicks its "Save" button.
+fn type_and_save(ui: &Ui, value: &str) -> Result<(), String> {
+    eval_ok(
+        ui,
+        &format!(
+            "var f = document.querySelectorAll('#keys-rows input')[1]; f.value = {value:?}; \
+             f.parentNode.querySelector('button.save').click(); 1"
+        ),
+    )
+}
+
+const FIELD_VALUES: &str =
+    "JSON.stringify([...document.querySelectorAll('#keys-rows input')].map((i) => i.value))";
+const KEYS_NOTICE: &str = "document.getElementById('keys-notice').textContent";
+
+fn keys_set(provider: ProviderKind, key: &str) -> UiCommand {
+    UiCommand::Keys(KeyCommand::Set(provider, ApiKeyInput::new(key.to_owned())))
+}
+
+/// The "AI keys" view: rows, masked input emptied on save, two-step remove, keychain banner,
+/// key too long, no key in the rendered DOM.
+fn keys_view(ui: &Ui) -> Result<(), String> {
+    ui.received.borrow_mut().clear();
+    let view = keys_view_of(KeychainState::Available, KeyState::Configured, None);
+    render_keys_wait(
+        ui,
+        Some(&view),
+        "String(document.querySelectorAll('#keys-rows li').length)",
+        "\"4\"",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "JSON.stringify([...document.querySelectorAll('#keys-rows li')].map((l) => l.querySelector('.key-state').textContent))",
+        )? == r#""[\"non configurée\",\"configurée\",\"non configurée\",\"local, sans clé\"]""#,
+        "four row states",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.querySelectorAll('#keys-rows input[type=password][autocomplete=off]').length)",
+        )? == "\"3\"",
+        "three masked inputs",
+    )?;
+    check(
+        chrome_js(&ui.chrome, FIELD_VALUES)? == r#""[\"\",\"\",\"\"]""#,
+        "inputs empty",
+    )?;
+    // Save: message received, input emptied.
+    type_and_save(ui, WITNESS)?;
+    expect_sent(
+        ui,
+        &[Ok(keys_set(ProviderKind::OpenAi, WITNESS))],
+        "key_set",
+    )?;
+    check(
+        chrome_js(&ui.chrome, FIELD_VALUES)? == r#""[\"\",\"\",\"\"]""#,
+        "input emptied",
+    )?;
+    keys_size_limit(ui, &view)?;
+    keys_remove(ui, &view)?;
+    keys_banner_and_witness(ui)
+}
+
+/// Key size: 1 025 bytes and 513 x é blocked, 1 024 sent.
+fn keys_size_limit(ui: &Ui, view: &KeysView) -> Result<(), String> {
+    for long in ["a".repeat(1025), "é".repeat(513)] {
+        render_keys_wait(ui, Some(view), KEYS_NOTICE, "\"\"")?;
+        type_and_save(ui, &long)?;
+        check(
+            chrome_js(&ui.chrome, KEYS_NOTICE)? == "\"Clé trop longue (1 024 octets maximum).\"",
+            "too long notice",
+        )?;
+        no_message(ui, "oversized key sent")?;
+        check(
+            chrome_js(&ui.chrome, FIELD_VALUES)? == r#""[\"\",\"\",\"\"]""#,
+            "long input emptied",
+        )?;
+    }
+    render_keys_wait(ui, Some(view), KEYS_NOTICE, "\"\"")?;
+    let edge = "a".repeat(1024);
+    type_and_save(ui, &edge)?;
+    expect_sent(
+        ui,
+        &[Ok(keys_set(ProviderKind::OpenAi, &edge))],
+        "1 024 bytes sent",
+    )?;
+    Ok(())
+}
+
+/// Remove: one click sends nothing and resets; two clicks send one message.
+fn keys_remove(ui: &Ui, view: &KeysView) -> Result<(), String> {
+    // Remove: one click sends nothing and resets; two clicks send one message.
+    render_keys_wait(ui, Some(view), KEYS_NOTICE, "\"\"")?;
+    let remove = "document.querySelector('#keys-rows button.remove')";
+    eval_ok(ui, &format!("{remove}.click(); 1"))?;
+    check(
+        chrome_js(&ui.chrome, &format!("{remove}.textContent"))? == "\"Confirmer le retrait\"",
+        "confirmation asked",
+    )?;
+    pump(Duration::from_millis(5500), || false);
+    check(
+        ui.received.borrow().is_empty(),
+        "key_remove sent without confirmation",
+    )?;
+    check(
+        chrome_js(&ui.chrome, &format!("{remove}.textContent"))? == "\"Retirer\"",
+        "remove button reset",
+    )?;
+    eval_ok(ui, &format!("{remove}.click(); {remove}.click(); 1"))?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Keys(KeyCommand::Remove(
+            ProviderKind::OpenAi,
+        )))],
+        "single key_remove",
+    )?;
+    check(
+        chrome_js(&ui.chrome, KEYS_NOTICE)? == "\"En cours…\"",
+        "working state",
+    )?;
+    Ok(())
+}
+
+/// Keychain banner, and the witness never coming back through the render path.
+fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
+    // Keychain unavailable: banner, everything disabled, nothing suggests another store.
+    let down = keys_view_of(KeychainState::Unavailable, KeyState::NotConfigured, None);
+    render_keys_wait(
+        ui,
+        Some(&down),
+        "document.getElementById('keys-banner').textContent.length > 0 ? 'banner' : ''",
+        "\"banner\"",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String([...document.querySelectorAll('#keys-rows input, #keys-rows button')].every((c) => c.disabled))",
+        )? == "\"true\"",
+        "controls disabled",
+    )?;
+    // The witness never comes back through the render path.
+    let saved = keys_view_of(
+        KeychainState::Available,
+        KeyState::Configured,
+        Some(KeyNotice::Saved(ProviderKind::OpenAi)),
+    );
+    render_keys_wait(
+        ui,
+        Some(&saved),
+        KEYS_NOTICE,
+        "\"Clé enregistrée (OpenAI).\"",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.body.textContent.includes('sk-vigie-witness'))",
+        )? == "\"false\"",
+        "witness in DOM text",
+    )?;
+    check(
+        chrome_js(&ui.chrome, FIELD_VALUES)? == r#""[\"\",\"\",\"\"]""#,
+        "inputs empty after saved",
+    )?;
+    // Open and close controls.
+    eval_ok(ui, "document.getElementById('keys-close').click(); 1")?;
+    expect_sent(ui, &[Ok(UiCommand::Keys(KeyCommand::Close))], "keys_close")?;
+    eval_ok(ui, "document.getElementById('keys-open').click(); 1")?;
+    expect_sent(ui, &[Ok(UiCommand::Keys(KeyCommand::Open))], "keys_open")?;
+    render_keys_wait(
+        ui,
+        None,
+        "String(document.getElementById('keys').hidden)",
+        "\"true\"",
+    )
 }
 
 fn hostile_labels(ui: &mut Ui) -> Result<(), String> {

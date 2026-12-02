@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use vigie_app::address_bar::AddressBar;
 use vigie_app::history_view::HistoryView;
+use vigie_app::keys_view::KeysView;
 use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
@@ -20,7 +21,7 @@ use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewExtU
 
 use crate::engine::{ViewConfig, bounds};
 use crate::environment::X11Environment;
-use crate::ui_protocol::{UiMessageError, decode, encode_history, encode_render};
+use crate::ui_protocol::{UiMessageError, decode, encode_history, encode_keys, encode_render};
 
 type Sink = Rc<dyn Fn(Result<UiCommand, UiMessageError>)>;
 
@@ -62,6 +63,7 @@ impl InitialLoadOnly {
 enum Slot {
     Render,
     History,
+    Keys,
 }
 
 /// Scripts requested before the page finished loading: wry drops the callbacks of queued
@@ -183,6 +185,16 @@ impl<W: HasWindowHandle> WryChrome<W> {
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
     pub fn render_history(&self, view: Option<&HistoryView>) -> Result<(), ChromeError> {
         self.send(Slot::History, encode_history(view)?)
+    }
+
+    /// Shows the "AI keys" view, or hides it with `None`. Before the page has loaded, the last
+    /// view is kept and sent then, after the history panel.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Encode`] or [`ChromeError::Script`].
+    pub fn render_keys(&self, view: Option<&KeysView>) -> Result<(), ChromeError> {
+        self.send(Slot::Keys, encode_keys(view)?)
     }
 
     fn send(&self, slot: Slot, script: String) -> Result<(), ChromeError> {
@@ -322,6 +334,15 @@ mod tests {
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
         assert_eq!(l.submit(Slot::History, "h2;".into()), None);
         assert_eq!(l.finish(), ["r;", "h2;"]);
+    }
+
+    #[test]
+    fn keys_follow_history_before_load() {
+        let l = Loading::default();
+        assert_eq!(l.submit(Slot::Keys, "k;".into()), None);
+        assert_eq!(l.submit(Slot::History, "h;".into()), None);
+        assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        assert_eq!(l.finish(), ["r;", "h;", "k;"]);
     }
 
     #[test]
