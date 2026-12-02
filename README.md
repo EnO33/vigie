@@ -12,15 +12,22 @@ Vigie is a code name. The full product vision is in [VISION.md](VISION.md).
 
 ## Status
 
-Early development (`0.1.0`), Linux only for now. Milestone M1 (the browser shell) is under way:
+Early development (`0.1.0`), Linux only for now. Milestone M1 (the browser shell) is done,
+milestone M2 (BYOK AI) is under way:
 
 | Feature | State |
 |---|---|
 | Web engine (WebKitGTK through [wry](https://github.com/tauri-apps/wry)) | ✅ done |
 | Vertical tab bar | ✅ done |
 | URL bar: address or search, nothing sent while typing | ✅ done |
-| Local history (SQLite, on your machine only) | 🚧 in progress ([#155](https://github.com/EnO33/vigie/issues/155)) |
-| AI panel with your own key (M2) | ⏳ planned |
+| Local history (SQLite, on your machine only, searchable, erasable for good) | ✅ done |
+| AI keys in the OS keychain (never on disk, never shown back) | ✅ done |
+| AI providers: Anthropic, OpenAI, Mistral, Ollama | 🚧 in progress ([#230](https://github.com/EnO33/vigie/issues/230)) |
+| AI panel | ⏳ planned |
+
+Known issue: under a window manager (WSLg, GNOME, KDE…), text fields do not receive keyboard
+input, neither in the interface nor in pages; clicks work
+([#247](https://github.com/EnO33/vigie/issues/247)).
 
 The order of the next milestones is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -41,6 +48,10 @@ GDK_BACKEND=x11 cargo run -p vigie-shell -- https://example.org
 `rust-toolchain.toml` pins the toolchain channel: rustup installs it on the first build.
 `GDK_BACKEND=x11` is needed where GTK would otherwise pick Wayland (WSLg, Wayland desktops).
 
+AI keys go to the OS keychain through the Secret Service (GNOME Keyring or another provider).
+Without one, Vigie browses normally and the "Clés IA" view says that no keychain is available:
+there is no plain-text fallback.
+
 ### Configuration
 
 Optional, in `$XDG_CONFIG_HOME/vigie/config.toml` (by default `~/.config/vigie/config.toml`):
@@ -52,7 +63,7 @@ Optional, in `$XDG_CONFIG_HOME/vigie/config.toml` (by default `~/.config/vigie/c
 template = "https://duckduckgo.com/?q={query}"
 
 [history]
-# Local history (on by default once it ships).
+# Local history, on by default. false: nothing is recorded.
 enabled = true
 ```
 
@@ -66,6 +77,7 @@ crates/vigie-app             use cases + ports (traits)
 crates/vigie-adapter-wry     web engine: wry / WebKitGTK, tab bar view
 crates/vigie-adapter-config  config.toml reader
 crates/vigie-adapter-sqlite  local history storage
+crates/vigie-adapter-keyring AI keys in the OS keychain
 crates/vigie-shell           the binary: composition root
 xtask/                       architecture gate
 ```
@@ -91,7 +103,9 @@ Vigie is built and maintained by an **autonomous software factory** of AI agents
 architect, developer, reviewer, security auditor, dependency steward, tech watch). The GitHub
 backlog is their only shared memory, and every change must pass objective gates before merging:
 format, strict lints, tests, architecture rules, supply chain (`cargo deny`), coverage ≥ 80 %,
-mutation testing on the diff, protected-file integrity. A human (the "board") owns the vision,
+mutation testing on the diff, protected-file integrity. When nothing is ready to code, the
+product owner triages the backlog (at most once a day): it closes what is done or obsolete, and
+makes the most useful issues ready for the developer. A human (the "board") owns the vision,
 the rules and the final say. See [docs/factory/FACTORY.md](docs/factory/FACTORY.md).
 
 ### Running the factory
