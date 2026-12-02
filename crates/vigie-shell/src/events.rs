@@ -18,6 +18,8 @@ pub(crate) enum ShellEvent {
     Ui(Result<UiCommand, UiMessageError>),
     /// Answer of the keychain worker.
     Keys(KeysView),
+    /// A termination signal arrived: leave the loop.
+    Shutdown,
 }
 
 /// What the UI thread does with an "AI keys" event.
@@ -38,7 +40,7 @@ pub(crate) fn keys_action(event: ShellEvent) -> Result<KeysAction, ShellEvent> {
         ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Close))) => Ok(KeysAction::Hide),
         ShellEvent::Ui(Ok(UiCommand::Keys(command))) => Ok(KeysAction::Send(command)),
         ShellEvent::Keys(view) => Ok(KeysAction::Show(view)),
-        other @ (ShellEvent::Page(_) | ShellEvent::Ui(_)) => Err(other),
+        other @ (ShellEvent::Page(_) | ShellEvent::Ui(_) | ShellEvent::Shutdown) => Err(other),
     }
 }
 
@@ -96,7 +98,7 @@ pub(crate) fn apply(
         ShellEvent::Ui(Err(UiMessageError::InputTooLong)) => browser.input_too_long(),
         ShellEvent::Ui(command) => browser.handle(engine, command?)?,
         // Routed by `keys_action` before `apply`; nothing for the browser.
-        ShellEvent::Keys(_) => {}
+        ShellEvent::Keys(_) | ShellEvent::Shutdown => {}
     }
     Ok(())
 }
