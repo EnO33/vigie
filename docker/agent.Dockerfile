@@ -33,10 +33,14 @@ RUN apt-get update \
 #   gnome-keyring 48.0-1, libsecret-tools 0.21.7-1: a Secret Service (gnome-keyring-daemon) and
 #     secret-tool, for the keychain measurements of epic #199 (#202, ADR-0009). Read with
 #     apt-cache policy on 2026-12-01 (Debian 13.8).
+#   openbox 3.6.1-12+b2: a window manager under Xvfb, for the keyboard-focus regression test of
+#     #247 (ADR-0011): without a WM, focus follows the pointer and the bug does not show. Pulls
+#     ~20 packages (imlib2, ghostscript libraries). Read with apt-cache policy on 2026-12-02;
+#     `xvfb-run -a sh -c 'openbox & sleep 1; kill -0 $!'` exits 0 (#257).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libwebkit2gtk-4.1-dev libgtk-3-dev libnss3 libasound2t64 xvfb xauth strace \
-      gnome-keyring libsecret-tools \
+      gnome-keyring libsecret-tools openbox \
  && rm -rf /var/lib/apt/lists/*
 
 # Toolchain aligned with rust-toolchain.toml (channel = "stable")
