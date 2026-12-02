@@ -433,26 +433,32 @@ impl Browser {
     }
 
     fn remove_history_entry(&mut self, id: HistoryEntryId) -> Result<(), BrowseError> {
-        self.displayed_entry(id)?;
+        let url = self.displayed_entry(id)?.url.clone();
         let Some((history, _)) = &mut self.history else {
             return Err(BrowseError::History(HistoryError::NotFound));
         };
-        if let Err(error) = history.remove(id) {
-            // `NotFound` means the port is fine, only the entry is gone.
-            if error != HistoryError::NotFound {
+        let result = history.remove(id, &url);
+        match result {
+            Err(error) if error != HistoryError::NotFound => {
                 self.history_status = HistoryStatus::Unavailable(error);
+                return Err(error.into());
             }
-            return Err(error.into());
+            // `NotFound`: the port is fine, the row is gone or reused. Refresh the panel.
+            // A refresh failing after a removal that worked only sets the status.
+            _ => {}
         }
         if let Some((query, _)) = self.history_panel.take() {
             self.search_history(&query);
         }
-        Ok(())
+        result.map_err(Into::into)
     }
 
     fn clear_history(&mut self) -> Result<(), BrowseError> {
         let Some((history, _)) = &mut self.history else {
-            return Ok(());
+            return Err(BrowseError::History(match self.history_status {
+                HistoryStatus::Unavailable(error) => error,
+                HistoryStatus::Enabled | HistoryStatus::Disabled => HistoryError::Unavailable,
+            }));
         };
         if let Err(error) = history.clear() {
             self.history_status = HistoryStatus::Unavailable(error);
@@ -1083,7 +1089,6 @@ mod tests {
             UiCommand::Go(AddressInput::new("example.com").unwrap()),
             UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
             UiCommand::HistoryClose,
-            UiCommand::HistoryClear,
         ];
         for command in cases {
             fake.calls.clear();
@@ -1626,12 +1631,57 @@ mod tests {
             b.handle(&mut fake, q("")).unwrap();
             let id = id_of(&h, "https://a.test/");
             // Removed behind the panel's back.
-            h.borrow_mut().remove(id).unwrap();
+            h.borrow_mut().remove(id, &hu("https://a.test/")).unwrap();
             assert_eq!(
                 b.handle(&mut fake, UiCommand::HistoryRemove(id)),
                 not_found()
             );
             assert_eq!(b.history_status(), HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn remove_with_reused_id_spares_the_other_entry_and_refreshes() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://x.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://x.test/");
+            // Behind the panel's back: X goes away and Y takes over the same id.
+            h.borrow_mut().remove(id, &hu("https://x.test/")).unwrap();
+            visit(&h, "https://y.test/", 2);
+            assert_eq!(id_of(&h, "https://y.test/"), id);
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryRemove(id)),
+                not_found()
+            );
+            assert_eq!(urls(&h), ["https://y.test/"]);
+            let rows = b.history_view().unwrap().rows;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].url.as_str(), "https://y.test/");
+        }
+
+        #[test]
+        fn remove_ok_then_refresh_failure_is_ok_with_unavailable_status() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://a.test/");
+            h.borrow().fail_after_remove(HistoryError::Busy);
+            assert_eq!(b.handle(&mut fake, UiCommand::HistoryRemove(id)), Ok(()));
+            assert_eq!(
+                b.history_view().unwrap().status,
+                HistoryStatus::Unavailable(HistoryError::Busy)
+            );
+            assert_eq!(urls(&h), Vec::<String>::new());
+        }
+
+        #[test]
+        fn clear_without_port_reports_why() {
+            let mut fake = FakePageEngine::default();
+            let mut b = Browser::new().with_history_unavailable(HistoryError::Corrupt);
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryClear),
+                Err(BrowseError::History(HistoryError::Corrupt))
+            );
         }
 
         #[test]
@@ -1693,7 +1743,10 @@ mod tests {
                 b.handle(&mut fake, UiCommand::HistoryRemove(id)),
                 not_found()
             );
-            assert_eq!(b.handle(&mut fake, UiCommand::HistoryClear), Ok(()));
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryClear),
+                Err(BrowseError::History(HistoryError::Unavailable))
+            );
             assert_eq!(b.history_status(), HistoryStatus::Disabled);
             assert_eq!(fake.calls, vec![]);
         }

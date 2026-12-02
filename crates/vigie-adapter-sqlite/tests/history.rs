@@ -422,16 +422,71 @@ fn remove_deletes_one_entry_and_unknown_id_is_not_found() {
     h.record_visit(&url("https://b.test/"), VisitTime::from_millis(2))
         .unwrap();
     let all = h.search(&query(""), 10).unwrap();
-    h.remove(all[0].id).unwrap();
+    h.remove(all[0].id, &all[0].url).unwrap();
     assert_eq!(
         urls(&h.search(&query(""), 10).unwrap()),
         vec!["https://a.test/"]
     );
-    assert_eq!(h.remove(all[0].id).unwrap_err(), HistoryError::NotFound);
     assert_eq!(
-        h.remove(HistoryEntryId::from_raw(u64::MAX)).unwrap_err(),
+        h.remove(all[0].id, &all[0].url).unwrap_err(),
         HistoryError::NotFound
     );
+    assert_eq!(
+        h.remove(HistoryEntryId::from_raw(u64::MAX), &all[0].url)
+            .unwrap_err(),
+        HistoryError::NotFound
+    );
+}
+
+#[test]
+fn remove_after_id_reuse_is_not_found_and_spares_the_new_entry() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let (a, b, c) = (
+        url("https://a.test/"),
+        url("https://b.test/"),
+        url("https://c.test/"),
+    );
+    h.record_visit(&a, VisitTime::from_millis(1)).unwrap();
+    h.record_visit(&b, VisitTime::from_millis(2)).unwrap();
+    let id_b = h.search(&query("b.test"), 1).unwrap()[0].id;
+    h.remove(id_b, &b).unwrap();
+    h.record_visit(&c, VisitTime::from_millis(3)).unwrap();
+    let id_c = h.search(&query("c.test"), 1).unwrap()[0].id;
+    // Records the observed behaviour: rowid without AUTOINCREMENT reuses the freed id.
+    assert_eq!(id_c, id_b);
+    assert_eq!(h.remove(id_b, &b).unwrap_err(), HistoryError::NotFound);
+    assert_eq!(
+        urls(&h.search(&query("c.test"), 10).unwrap()),
+        vec!["https://c.test/"]
+    );
+}
+
+#[test]
+fn remove_across_clear_is_not_found_and_spares_the_new_entry() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let (a, b) = (url("https://a.test/"), url("https://b.test/"));
+    h.record_visit(&a, VisitTime::from_millis(1)).unwrap();
+    let id_a = h.search(&query(""), 1).unwrap()[0].id;
+    h.clear().unwrap();
+    h.record_visit(&b, VisitTime::from_millis(2)).unwrap();
+    assert_eq!(h.remove(id_a, &a).unwrap_err(), HistoryError::NotFound);
+    assert_eq!(
+        urls(&h.search(&query(""), 10).unwrap()),
+        vec!["https://b.test/"]
+    );
+}
+
+#[test]
+fn remove_treats_percent_and_underscore_in_the_address_literally() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let (plain, wild) = (url("https://a.test/abc"), url("https://a.test/a_%"));
+    h.record_visit(&plain, VisitTime::from_millis(1)).unwrap();
+    let id = h.search(&query(""), 1).unwrap()[0].id;
+    assert_eq!(h.remove(id, &wild).unwrap_err(), HistoryError::NotFound);
+    h.remove(id, &plain).unwrap();
 }
 
 #[test]
@@ -462,8 +517,8 @@ fn erased_address_and_title_leave_no_trace_on_disk() {
             if erase_all {
                 h.clear().unwrap();
             } else {
-                let id = h.search(&query(&witness), 1).unwrap()[0].id;
-                h.remove(id).unwrap();
+                let found = h.search(&query(&witness), 1).unwrap();
+                h.remove(found[0].id, &found[0].url).unwrap();
             }
             drop(h);
             // The directory held the witness before erasing only if it was ever written.
