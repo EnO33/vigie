@@ -342,10 +342,18 @@ by `ui_drive.py shot`; kept with `KC_KEEP=<dir>`).
   `crates/vigie-adapter-keyring/examples/store_raw.rs` (keyring-core `set_secret`, service `vigie`).
 - *Invalid entries read as "configured"* by design (ADR-0009: `Malformed` counts as configured so the user can replace
   or remove it). What a later *use* of such a key does is out of scope (no LLM provider yet) and **not measured**.
-- **Criterion not met: exit code 0 not obtained** (bug #229). The criterion asks for exit 0 at the end of the run. The shell has no signal handler,
-  so SIGTERM ends it with 143; the closing path that exits normally is `WindowEvent::CloseRequested`. An X
-  `WM_DELETE_WINDOW` client message sent by XTest/Xlib to the top-level window (`XSendEvent` returned success) did
-  **not** close it under Xvfb without a window manager; why is **not verified**. What is verified: no abnormal death
+- **Criterion met since #252/#253: exit code 0 obtained** (bug #229). Exit 0 is obtained and guarded by `tools/engine/shell_scenario.sh` (`signal_case`, `close_case`), not by `measure-keychain.sh nopanic`: that script was **not re-run** after #252, so the table above still shows the 143 measured at the time. *Historical, at measurement time (before #252):* the
+  shell had no signal handler, so SIGTERM ended it with 143, and the WM_DELETE_WINDOW probe below hit the wrong window,
+  so "exit 0 not obtained" was recorded. Since #252 SIGTERM, SIGINT and SIGHUP exit 0. The closing path that exits normally is `WindowEvent::CloseRequested`. An X
+  `WM_DELETE_WINDOW` client message sent by XTest/Xlib to what was taken for the top-level window (in fact the GDK
+  leader; `XSendEvent` returned success) did **not** close the shell under Xvfb without a window manager. Cause found (#253): the probe hit the wrong window. GDK keeps
+  an unmapped 10x10 "leader" window (title `vigie-shell`) that also advertises `WM_DELETE_WINDOW`; the real top-level
+  is the 800x600 window titled `Vigie`. Sent to the leader the message is ignored; sent to the top-level it ends
+  the shell with exit 0, with no window manager (Xvfb only, tao 0.37.3 `delete-event` -> `CloseRequested`). The shell is not at fault;
+  `tools/engine/close_window.py` picks the window titled `Vigie` and `shell_scenario.sh` (`close_case`) guards it.
+  Renderer lost (#229, SIGHUP): after #252 SIGHUP gives exit 0 and no WebKit child survives; killing only the web
+  process (SIGHUP to `WebKitWebProcess`) leaves the shell alive, and the engine handles `web-process-terminated`
+  (`vigie-adapter-wry`, test in `tests/x11.rs`). The pre-#252 state was not re-measured. What is verified: no abnormal death
   (a panic aborts: `panic = "abort"`, exit 134, and `panicked` on stderr; neither happened).
 
 ### Coverage
@@ -357,12 +365,13 @@ by `ui_drive.py shot`; kept with `KC_KEEP=<dir>`).
 worker design says so; only the view and process liveness were checked). Memory. A real desktop keychain (KWallet,
 macOS, Windows): out of scope for the epic. Everything is for this environment only (Docker on WSL2, Xvfb, no desktop).
 
-One criterion not met: exit code 0 at the end of the run (cause not verified: the shell has no SIGTERM handler, and the
-X close request was not honoured under Xvfb). Bug #229 opened, linked to epic #199.
+One criterion was not met at measurement time: exit code 0 at the end of the run. *Historical (pre-#252/#253):* the shell
+had no SIGTERM handler and the close request had been sent to the GDK leader window. Cause found in #253, exit 0 since
+#252; see the bullet above. Bug #229 opened, linked to epic #199.
 
 **Not measured.** The `keys-*` driver commands do not check pixels, so `VIGIE_DRIVE_OK` does not prove the clicks acted (the
 view states were read on screenshots). Keys stored, then keyring locked, then view opened and `get_password` on locked items.
 
 ## Summary
 
-One criterion not met in §10 (exit code 0 at the end of the run): `type:bug` #229 opened. Every other criterion (§1 to §10) is met.
+One criterion was not met in §10 at measurement time (exit code 0 at the end of the run): `type:bug` #229 opened, met since #252/#253. Every other criterion (§1 to §10) is met.

@@ -34,7 +34,7 @@ spawn_shell() { # <name> : the shell on an empty page, at the most verbose level
   local i; for i in $(seq 100); do grep -qxF VIGIE_SPIKE_READY "$CASE/$1.out" && return 0; sleep 0.1; done
   echo "shell did not start" >&2; cat "$CASE/$1.err" >&2; return 1
 }
-# stop_shell <name> : SIGTERM (the X close request is not honoured without a window manager: see §10), exit status and panics.
+# stop_shell <name> : SIGTERM (the shell exits 0 on it since #252; a WM_DELETE_WINDOW sent to the "Vigie" window works too, see §10), exit status and panics.
 stop_shell() {
   local code=0
   kill -0 "$SHELL_PID" 2>/dev/null || echo "$1: shell DEAD before the end"
