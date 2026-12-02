@@ -338,6 +338,61 @@ halt_gate() {
   return 1
 }
 
+# ---------------------------------------------------------------- disk
+
+# Agent worktrees (`../wt/<n>` of the developer, `rev<n>`…) each keep a target/ of ~7 GB: 75 of them
+# filled the host disk on 2026-12-02 (361 GB). A worktree goes once its issue or PR <n> is closed;
+# one whose name has no number goes after WT_IDLE_HOURS without change. An unreadable state keeps it.
+WT_DIR="${WT_DIR:-$(dirname "$WORKDIR")/wt}"
+WT_IDLE_HOURS="${WT_IDLE_HOURS:-24}"
+
+sweep_worktrees() {
+  local dir name n state
+  [ -d "$WT_DIR" ] || return 0
+  for dir in "$WT_DIR"/*/; do
+    dir="${dir%/}"
+    [ -d "$dir" ] || continue
+    name="${dir##*/}"
+    n="${name//[!0-9]/}"
+    if [ -n "$n" ]; then
+      state="$(gh api "repos/$REPO/issues/$n" --jq '.state' 2>/dev/null)" || continue
+      [ "${state%$'\r'}" = closed ] || continue
+    else
+      [ -n "$(find "$dir" -maxdepth 0 -mmin +$((WT_IDLE_HOURS * 60)))" ] || continue
+    fi
+    git -C "$WORKDIR" worktree remove --force "$dir" 2>/dev/null || rm -rf "$dir"
+    log "worktree $name removed"
+  done
+  git -C "$WORKDIR" worktree prune 2>/dev/null || true
+}
+
+# Docker's data disk is a virtual disk that grows on the host: `df` inside the container shows its
+# virtual size (~1 TB), not the host's free space. The guard therefore bounds the space used.
+MAX_DISK_USED_GB="${MAX_DISK_USED_GB:-150}"
+
+disk_used_gb() { df -P -k "$(dirname "$WORKDIR")" 2>/dev/null | awk 'NR == 2 { print int($3 / 1048576) }'; }
+
+# Returns 0 if the factory must pause: more than MAX_DISK_USED_GB used on the workspace disk.
+# Notifies once per transition (state file $STATE_DIR/disk-full). Unreadable usage: no pause.
+disk_gate() {
+  local used marker="$STATE_DIR/disk-full"
+  used="$(disk_used_gb)"
+  [[ "$used" =~ ^[0-9]+$ ]] || return 1
+  if [ "$used" -gt "$MAX_DISK_USED_GB" ]; then
+    if [ ! -f "$marker" ]; then
+      touch "$marker"
+      notify "Factory paused: disk full" high floppy_disk "" \
+        "$used GB used on the workspace disk (limit $MAX_DISK_USED_GB GB). Free space, then the factory resumes on its own."
+    fi
+    return 0
+  fi
+  if [ -f "$marker" ]; then
+    rm -f "$marker"
+    notify "Factory resumed: disk space back" default arrow_forward "" "$used GB used (limit $MAX_DISK_USED_GB GB)."
+  fi
+  return 1
+}
+
 # ---------------------------------------------------------------- steps
 
 # GitHub takes a few seconds to take a freshly posted factory/gates status into account: a merge
@@ -562,7 +617,13 @@ main() {
     if halt_gate; then
       log "factory:halt issue open: paused"
     else
-      tick || log "tick failed, carrying on at the next one"
+      # Before the disk guard: removing finished worktrees is what frees the space.
+      sweep_worktrees || log "worktree sweep failed"
+      if disk_gate; then
+        log "workspace disk above ${MAX_DISK_USED_GB} GB: paused"
+      else
+        tick || log "tick failed, carrying on at the next one"
+      fi
     fi
     sleep "$TICK_SECONDS"
   done

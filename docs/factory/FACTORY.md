@@ -48,6 +48,14 @@ A **pull** system: finish before starting. On each tick, the first rule that app
 Once a week: `tech-watch`, then the `product-owner` report (a `type:report` issue).
 When the Claude usage limit is reached, the orchestrator waits and resumes (backoff).
 
+Disk: before each tick, the orchestrator removes the agent worktrees (`/workspace/wt/<n>`, each
+with a `target/` of several GB) whose issue or PR `<n>` is closed, and those without a number left
+unchanged for 24 h (`WT_IDLE_HOURS`). If the workspace disk still holds more than
+`MAX_DISK_USED_GB` (150 by default), the factory pauses and notifies the board, then resumes on
+its own once space is back. Docker's data disk grows on the host and does not shrink by itself:
+after a big cleanup, compact `docker_data.vhdx` (Docker Desktop stopped, `diskpart` →
+`compact vdisk`).
+
 ## Gates (`factory/gates.sh`) — what replaces human review
 
 | Gate | Command | Blocks if |
