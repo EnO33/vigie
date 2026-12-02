@@ -19,4 +19,13 @@ fi
 # The repository's commit-msg hook: rejects any AI attribution
 git -C /workspace/repo config core.hooksPath .githooks
 
+# The orchestrator is loaded once, here: bring the clone to origin/main first (same steps as
+# sync_main), otherwise a restart after a merge runs the previous orchestrator.sh until the next
+# restart (seen on 2026-12-02 with #256). A failed fetch starts with the local copy.
+if ! { git -C /workspace/repo fetch --prune origin \
+    && git -C /workspace/repo checkout --quiet main \
+    && git -C /workspace/repo reset --quiet --hard origin/main; }; then
+  echo "entrypoint: sync with origin/main failed, starting with the local copy" >&2
+fi
+
 exec bash /workspace/repo/factory/orchestrator.sh
