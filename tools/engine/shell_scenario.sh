@@ -191,7 +191,7 @@ signal_case() {
 
 # Close request: WM_DELETE_WINDOW (a window manager's close button) ends the shell with 0, with no window manager.
 close_case() {
-  local out pid i rc=1 code=0
+  local out pid i r rc=1 code=0
   out=$(mktemp)
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
   pid=$!
@@ -199,7 +199,7 @@ close_case() {
   if grep -qxF VIGIE_SPIKE_READY "$out"; then
     local sent=1
     # The top-level may not be mapped right after the marker: retry the send.
-    for i in $(seq 30); do python3 -I "$here/close_window.py" && { sent=0; break; }; sleep 0.1; done
+    for i in $(seq 30); do python3 -I "$here/close_window.py"; r=$?; [ "$r" -eq 0 ] && { sent=0; break; }; [ "$r" -eq 2 ] && break; sleep 0.1; done
     if [ "$sent" -ne 0 ]; then
       echo "close scenario: no Vigie window to send WM_DELETE_WINDOW to" >&2
       kill -KILL "$pid" 2>/dev/null || true
@@ -211,7 +211,6 @@ close_case() {
         echo "close scenario: shell still alive after WM_DELETE_WINDOW" >&2
         kill -KILL "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
-        code=1
       else
         wait "$pid" || code=$?
         if [ "$code" -eq 0 ]; then rc=0; else echo "close scenario: exit code $code, expected 0" >&2; fi
