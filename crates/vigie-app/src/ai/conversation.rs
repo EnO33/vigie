@@ -13,7 +13,7 @@ pub enum Role {
     Assistant,
 }
 
-/// Non-empty, trimmed message text. `Debug` shows the length only.
+/// Non-empty message text; user input is trimmed, answers are kept byte for byte. `Debug` shows the length only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MessageText(String);
 
@@ -31,7 +31,7 @@ pub enum MessageTextError {
     },
 }
 
-/// Maximum size of one message, in bytes, after trimming.
+/// Maximum size of one message, in bytes.
 pub const MAX_MESSAGE_BYTES: usize = 262_144;
 /// Maximum number of messages in a conversation.
 pub const MAX_MESSAGES: usize = 200;
@@ -324,6 +324,11 @@ mod tests {
             Err(ConversationError::LastNotFromUser)
         );
         assert!(Conversation::new(many(MAX_MESSAGES - 1)).is_ok());
+        // Exactly at the limit: size passes, then the last message is from the assistant.
+        assert_eq!(
+            Conversation::new(many(MAX_MESSAGES)),
+            Err(ConversationError::LastNotFromUser)
+        );
         assert_eq!(
             Conversation::new(many(MAX_MESSAGES + 1)),
             Err(ConversationError::TooManyMessages { max: MAX_MESSAGES })
