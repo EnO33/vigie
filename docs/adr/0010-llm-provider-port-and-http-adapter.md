@@ -1,0 +1,255 @@
+# ADR-0010 — `LlmProvider` port, one blocking HTTP adapter (ureq + rustls), AI worker thread
+
+- Status: proposed (accepted by the board on merge)
+- Date: 2026-12-02
+- Epic: #230. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0003 (BYOK),
+  ADR-0008 (sensitive data never logged), ADR-0009 (keychain, worker thread).
+
+## Context
+
+Epic #230 asks for an `LlmProvider` port in `vigie-app` and four adapters (Anthropic, OpenAI,
+Mistral, Ollama) with streaming, cancellation and typed errors. There is no UI in this epic. The PO
+left these choices to the architect: the HTTP client and TLS stack, one crate per provider or per
+protocol, OpenAI Chat Completions or Responses, how the stream reaches the shell without blocking
+the UI thread, zeroising the key, and the wire facts. Order from VISION.md: privacy > hostile web
+> secrets > robustness > performance > replaceability.
+
+## Facts verified at the source (2026-12-02)
+
+Crate sources read in `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`. Trees
+come from a throwaway crate (`cargo tree -e normal --target x86_64-unknown-linux-gnu`) checked
+with this repository's `deny.toml` (`cargo deny check licenses bans sources advisories`).
+Publication dates come from the crates.io API `GET /api/v1/crates/<name>`.
+
+| # | Fact | Proof |
+|---|---|---|
+| L1 | `ureq` 3.5.2 (2026-11-12, 20 days, `MIT OR Apache-2.0`, MSRV 1.85) is a **blocking** client with no async runtime. With `default-features = false, features = ["rustls-no-provider"]` + `rustls` 0.23.46 (`ring`, `std`, `tls12`) + `rustls-native-certs` 0.8.5, the Linux tree has 27 crates, **no tokio**, and passes `cargo deny` with the current `deny.toml` (only warning: a `windows-sys` duplicate). | throwaway crate, `cargo tree`, `cargo deny` |
+| L2 | `rustls`: top version on crates.io is `0.24.0-dev.3` (pre-release, not eligible). Latest stable: **0.23.46** (2026-10-14, `Apache-2.0 OR ISC OR MIT`, MSRV 1.71). `ring` 0.17.14 (2025-03-11, `Apache-2.0 AND ISC`). `rustls-native-certs` 0.8.5 (2026-10-13, `Apache-2.0 OR ISC OR MIT`). | crates.io API |
+| L3 | The ureq `rustls` feature pulls `webpki-roots` (`CDLA-Permissive-2.0`). The `platform-verifier` feature pulls `rustls-platform-verifier` 0.7.1, which depends on `webpki-root-certs` (`CDLA-Permissive-2.0`) for `wasm32`. `deny.toml` has no `targets` and does not allow that licence, so `cargo deny` **fails** with either feature. On Linux the platform verifier is itself `rustls-native-certs` + webpki. | `ureq-3.5.2` features (`cargo info`); `rustls-platform-verifier-0.7.1/Cargo.toml` l. 94-119; `cargo deny` output |
+| L4 | ureq defaults: `proxy: Proxy::try_from_env()` (reads `HTTPS_PROXY`/`ALL_PROXY`…), `max_redirects: 10`, `http_status_as_error: true`, `https_only: false`, every timeout `None` except `await_100`. | `ureq-3.5.2/src/config.rs` l. 1065-1110 |
+| L5 | ureq crypto provider: it uses the one set in `TlsConfig`, otherwise the process default, otherwise ring if the `_ring` feature is on, otherwise it **panics** ("No CryptoProvider for Rustls"). Root certificates: `RootCerts::Specific(Arc<Vec<Certificate>>)`, built with `Certificate::from_der`. Upstream has `.expect("all TLS versions")` when it builds the config. | `ureq-3.5.2/src/tls/rustls.rs` l. 137-195; `src/tls/mod.rs` l. 298-365; `src/tls/cert.rs` l. 46 |
+| L6 | ureq has no way to interrupt a blocking read from another thread. `timeout_per_read` bounds each transport read (it restarts on every read); `timeout_recv_body` bounds the **whole** body. | `ureq-3.5.2/src/config.rs` l. 775-795, 914-927 |
+| L7 | `reqwest` 0.13.5 (2026-09-08): `blocking` runs a tokio runtime on its own thread (`src/blocking/client.rs` l. 1424-1427); default TLS is `rustls` with `aws-lc-rs` and `rustls-platform-verifier` (L3). | `cargo info reqwest@0.13.5`, source |
+| L8 | Anthropic Messages API: `POST https://api.anthropic.com/v1/messages`, headers `x-api-key` and `anthropic-version: 2026-10-21` (the value in the official examples on 2026-12-02). With `"stream": true`, the answer is named SSE events: `message_start`, `content_block_start`, `ping`, `content_block_delta` (`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"…"}}`), `content_block_stop`, `message_delta`, `message_stop`. Errors can arrive in the stream: `event: error` / `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`. | https://platform.claude.com/docs/en/build-with-claude/streaming |
+| L9 | Anthropic HTTP errors: 400 `invalid_request_error` (also returned when an org/workspace spend limit is reached), 401 `authentication_error`, 402 `billing_error`, 403 `permission_error`, 404 `not_found_error`, 409, 413 `request_too_large`, 429 `rate_limit_error`, 500 `api_error`, 504 `timeout_error`, 529 `overloaded_error`. The body is JSON `{"type":"error","error":{"type","message"},"request_id"}`. | https://platform.claude.com/docs/en/api/errors |
+| L10 | Anthropic models on 2026-12-02: `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` ("fastest"); dateless IDs are pinned snapshots. | https://platform.claude.com/docs/en/about-claude/models/overview |
+| L11 | OpenAI Chat Completions: `POST https://api.openai.com/v1/chat/completions`, `Authorization: Bearer …`. Streaming chunks: `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"…"},"finish_reason":null}]}`, then a chunk with `"finish_reason":"stop"`, then `data: [DONE]`. The page does **not** deprecate Chat Completions. It recommends Responses "to take advantage of the latest OpenAI platform features". | https://developers.openai.com/api/reference/resources/chat |
+| L12 | Mistral: `POST /v1/chat/completions`, fields `model`, `messages` (`role`, `content`), `stream`. With `stream: true`, data-only SSE ending with `data: [DONE]`, chunks with `choices[].delta.content`. Auth header and host: not shown on the page read (**not verified**). | https://docs.mistral.ai/api/endpoint/chat |
+| L13 | Ollama `POST /api/chat`: fields `model`, `messages`, `stream` (streams by default). It sends a series of JSON objects with `message.content` and `"done": false`, then a final object with `"done": true`. All examples use `http://localhost:11434`. The doc states neither the default port nor the error format (**not verified**). | https://github.com/ollama/ollama/blob/main/docs/api.md |
+
+**Not verified on this date**, so left to story #233 "LLM wire facts" (first story of the epic): the
+error statuses and bodies of OpenAI, Mistral and Ollama, and whether they echo part of the key;
+how mid-stream errors look on OpenAI and Mistral; the Mistral host and auth header; Ollama's
+default port in its source code; the default model of OpenAI, Mistral and Ollama. Decision §6
+holds whatever those facts turn out to be.
+
+## Decision
+
+### 1. HTTP stack: `ureq` 3 (blocking) + `rustls` 0.23 (ring) + `rustls-native-certs`
+
+Workspace dependencies: `ureq = { version = "3.5.2", default-features = false, features =
+["rustls-no-provider"] }`, `rustls = { version = "0.23.46", default-features = false, features =
+["ring", "std", "tls12"] }`, `rustls-native-certs = "0.8.5"`. **Recheck with `check-versions` on
+the day of implementation.**
+
+Reasons: no async runtime in the process (L1). The call already runs on a worker thread (§5), so
+async would only add a runtime thread and a large tree (L7). The tree is pure Rust apart from
+ring's own C/assembly; there is no `openssl` (banned in `deny.toml`) and no licence change (L3).
+CA roots come from the system store, as WebKit does for pages, so a user with a corporate CA gets
+the same trust for pages and AI.
+
+Rejected: `reqwest` (L7: tokio, aws-lc-rs, platform verifier → `deny.toml` change);
+`ureq` with `rustls` or `platform-verifier` (L3: CDLA licence, protected `deny.toml`); bundled
+roots (same licence, and a different trust from the pages).
+
+### 2. One adapter crate, one module per wire protocol
+
+New crate `crates/vigie-adapter-llm`, which depends on `vigie-app` only (and `vigie-domain` for
+`OllamaEndpoint`). Modules:
+
+- `http`: the **only** place that builds a ureq `Agent` (§3), maps HTTP status codes and
+  transport failures to `LlmError`, and reads a body as bounded lines (§4);
+- `anthropic`: Messages API, SSE (L8);
+- `chat_completions`: OpenAI **and** Mistral. Same request and SSE shape (L11, L12); host, model
+  and error-body details are per-provider constants;
+- `ollama`: `/api/chat`, NDJSON (L13), loopback only (§7).
+
+The crate exposes one type, `HttpLlm`, which implements `LlmProvider` and dispatches on the
+request's `ProviderKind`. Reason: the rules that guard privacy and secrets (HTTPS only, verified
+TLS, no proxy, no redirects, no raw error bodies) live in one module that one review can check.
+Four crates would mean four copies or one more shared crate. Adding a provider stays "add a
+module and a match arm", with no port change (rank 6).
+
+OpenAI: **Chat Completions**, not Responses. It is documented and not deprecated (L11). It
+shares its format with Mistral, so one parser serves both. The features Responses adds (tools,
+state on the server) are out of scope. Revisit if OpenAI announces a deprecation.
+
+### 3. HTTP policy (the `http` module)
+
+- `https_only(true)` for Anthropic, OpenAI and Mistral. Only Ollama has a separate agent with
+  `https_only(false)`, and its endpoint is a loopback `OllamaEndpoint` (§7).
+- `proxy(None)`: ureq would otherwise read proxy variables from the environment (L4) and send the
+  conversation to a host other than the provider. The epic puts proxy configuration out of scope.
+- `max_redirects(0)`: never follow a redirect to another host. A 3xx is `Rejected`.
+- `http_status_as_error(false)`: we map the status ourselves (§6) without reading ureq's error.
+- TLS: crypto provider set explicitly (`rustls::crypto::ring::default_provider()`) through
+  `TlsConfig::unversioned_rustls_crypto_provider`, so the panicking path of L5 is unreachable.
+  Roots: `rustls_native_certs::load_native_certs()` → `RootCerts::Specific`. If no root loads,
+  the result is `Unreachable`, and verification is never disabled.
+- Timeouts: `timeout_connect(10 s)`, `timeout_recv_response(60 s)`, `timeout_per_read(60 s)`
+  (idle stream). No `timeout_recv_body`: a long answer is legitimate.
+- No pool: one agent per send, dropped at the end, so no connection outlives a send (decision 3:
+  no warm-up connection).
+- `user_agent`: a fixed `vigie/<version>`. No other header beyond what the protocol needs.
+
+### 4. Bounded stream reading
+
+One line reader over the body, shared by SSE and NDJSON: lines ≤ `MAX_LINE_BYTES = 256 KiB`,
+the whole answer ≤ `MAX_ANSWER_BYTES = 8 MiB`, and invalid UTF-8 → `MalformedAnswer`, with no
+panic, no indexing and no unbounded allocation. After **each** transport read the adapter checks
+the `CancelToken`. If it is set, the adapter drops the response, which closes the connection
+(no pool, §3), and returns `Ok(StreamEnd::Cancelled)`.
+
+### 5. Threads: one AI worker thread per send, never the UI thread
+
+The shell runs each send on a new thread `vigie-ai`. The thread builds its own `KeyringStore`,
+because the `vigie-keys` worker (ADR-0009 §5) must not wait behind a stream. It runs the
+`send_to_model` use case and posts each `AnswerChunk` and the end to the event loop through the
+`EventLoopProxy` (`ShellEvent::Ai`). At most one send is active. A new send first cancels the
+previous one.
+
+Cancellation, given L6: the shell sets the `CancelToken` **and ends the stream on the caller's
+side at once** (it posts `Cancelled` itself and ignores later events of that send, tagged with a
+`SendId`). The worker closes the connection on its next read, at most `timeout_per_read`
+later. This is how the epic's "< 200 ms on the caller's side" can hold even against a silent
+server. The connection-close time is measured separately (story "measurements").
+
+Rejected: the `vigie-keys` thread (a stream would block key commands); a long-lived AI thread
+(blocked by a silent read, so a new send would wait up to 60 s); async (§1).
+
+### 6. Port and errors (`vigie-app`, std only)
+
+```rust
+pub trait LlmProvider {
+    /// Blocking. Calls `on_chunk` for each piece of text, in order. Never on the UI thread.
+    fn stream(
+        &self,
+        request: &LlmRequest<'_>,
+        cancel: &CancelToken,
+        on_chunk: &mut dyn FnMut(AnswerChunk),
+    ) -> Result<StreamEnd, LlmError>;
+}
+
+pub struct LlmRequest<'a> {
+    pub provider: ProviderKind,
+    pub model: &'a ModelName,
+    pub key: Option<&'a ApiKey>,       // None only for Ollama
+    pub conversation: &'a Conversation,
+}
+
+pub enum StreamEnd { Done, Cancelled }
+
+pub enum LlmError {
+    InvalidKey,        // 401, 403
+    QuotaOrRateLimit,  // 429, 402, and provider-specific quota answers (wire facts story)
+    Unreachable,       // DNS, connect, TLS, no root certificate, timeout before the first byte, Ollama not running
+    ModelUnknown,      // 404 on the model, provider-specific "model not found"
+    Rejected,          // other 4xx, 3xx (request refused as sent)
+    ProviderFailure,   // 5xx, 529, error event inside the stream
+    Interrupted,       // connection lost or idle timeout after the stream started
+    MalformedAnswer,   // bad JSON, non-UTF-8, over the bounds of §4, missing terminator
+}
+```
+
+**Unit variants only.** A provider error body is read only to pick a variant (bounded to
+`MAX_ERROR_BODY = 16 KiB`, then dropped), and is never formatted, logged or kept (PO decision 5,
+rank 3). No variant carries a status code either: the category is enough for the panel, and a
+`tracing` event may record the status as a number.
+
+Types, all in `vigie-app::ai` (std only, `vigie-app` allowlist unchanged):
+
+- `Role { User, Assistant }`, `Message { role, text: MessageText }`.
+- `MessageText`: non-empty after trimming, ≤ `MAX_MESSAGE_BYTES = 256 KiB`.
+- `Conversation`: 1 to `MAX_MESSAGES = 200` messages, the **last one from the user**, total ≤
+  `MAX_CONVERSATION_BYTES = 1 MiB`. `ConversationError { Empty, TooManyMessages, TooLarge,
+  LastNotFromUser }`, `MessageTextError { Empty, TooLong }`.
+- `ModelName`: 1 to 128 bytes of `[A-Za-z0-9._:/-]`. `ModelNameError { Empty, TooLong,
+  InvalidCharacter }`. `ModelName::default_for(ProviderKind)` holds the defaults.
+- `AnswerChunk`: model text as **plain data**. A newtype over `String`, with no `Display` and no
+  method that renders markup. The panel (roadmap item 8) is responsible for rendering it as text.
+- `CancelToken`: `Arc<AtomicBool>` newtype, `cancel()`, `is_cancelled()`.
+- `MessageText`, `Conversation` and `AnswerChunk` have a `Debug` that prints only lengths: a
+  conversation is personal data, so it stays out of logs (rank 1).
+
+Use case `send_to_model(provider, conversation, settings, store, llm, cancel, on_chunk) ->
+Result<StreamEnd, SendError>` with `SendError { KeyMissing, Keychain(SecretStoreError),
+Settings(SettingsError), Provider(LlmError) }`. Order: model and endpoint settings, then the key
+(only if `requires_api_key`), then `stream`. No key and no valid settings means no call to the
+port, so no connection. The key is loaded on each send and not cached (PO decision 6). It is
+dropped when the use case returns.
+
+### 7. Settings and the Ollama endpoint
+
+`config.toml` gains per-provider tables, which are optional (absent means the default):
+
+```toml
+[ai.anthropic]
+model = "claude-haiku-5-5"
+[ai.openai]
+model = "…"
+[ai.mistral]
+model = "…"
+[ai.ollama]
+model = "…"
+endpoint = "http://127.0.0.1:11434"
+```
+
+`Settings` gains `ai_model(ProviderKind) -> Result<Option<ModelName>, SettingsError>` and
+`ollama_endpoint() -> Result<Option<OllamaEndpoint>, SettingsError>`. `SettingsError` gains
+`InvalidModel(ModelNameError)` and `InvalidOllamaEndpoint(OllamaEndpointError)`. An invalid value
+is an error, never replaced by the default (PO decision 4).
+
+`OllamaEndpoint` (in `vigie-domain`, which already has `url`) accepts only `http://` with a
+host that is `127.0.0.0/8`, `[::1]` or `localhost`. `localhost` is turned into `127.0.0.1` when
+parsed, so `/etc/hosts` cannot send it elsewhere. A port is allowed. Path empty or `/`; no user
+info, query or fragment. `OllamaEndpointError { NotUrl, NotHttp, NotLoopback, HasCredentials,
+HasPathOrQuery }`. Default: `http://127.0.0.1:11434`, pending confirmation of the port by the
+wire facts story (L13).
+
+Default models (`ModelName::default_for`): Anthropic `claude-haiku-5-5` (L10: the fastest and
+cheapest current model; the user pays per use, BYOK). OpenAI, Mistral and Ollama: set by the wire
+facts story from the provider docs of that day. Not verified here.
+
+### 8. Zeroising: still not adopted
+
+Same reason as ADR-0009 §7, and stronger here: on top of the keychain copies, the key is copied
+into a ureq header value and into rustls plaintext buffers, which we do not control. Zeroing only
+`ApiKey` would suggest a guarantee that does not hold. The guarantee stays **lifetime**: an
+`ApiKey` exists only for the duration of one send, on the `vigie-ai` thread. `zeroize` is not
+added.
+
+### 9. Tests without a network and the opt-in live test
+
+- Each protocol module is tested against a local fake server: a `std::net::TcpListener` on
+  `127.0.0.1:0` in the crate's tests that replays fixtures recorded from the wire facts story and
+  checks the request (method, path, headers, body, model). No new crate is needed. A
+  `#[cfg(test)]` constructor points `HttpLlm` to `http://127.0.0.1:<port>`. The production
+  constructor takes no URL for remote providers (custom base URLs are out of scope).
+- The HTTPS policy is tested on the production agent configuration (`Config::https_only()`,
+  `proxy()`, `max_redirects()`): that is the code which ships.
+- Live tests: `crates/vigie-adapter-llm/tests/live.rs`, one test per remote provider, run only
+  if `VIGIE_LIVE_<PROVIDER>_KEY` is set; otherwise they return early and pass (skipped). Run by
+  the board only, never in CI.
+
+## Consequences
+
+- New crate `vigie-adapter-llm`. New workspace dependencies `ureq`, `rustls`,
+  `rustls-native-certs` (versions to recheck on implementation day). `vigie-domain` and
+  `vigie-app` allowlists unchanged; `deny.toml` unchanged.
+- `Settings` port gains two methods and two error variants; `FakeSettings` and `TomlSettings` follow.
+- One more thread per active send (`vigie-ai`), and at most one active send.
+- Residual risks: upstream `expect` in ureq's rustls config (L5, would abort under
+  `panic = "abort"`; it only fails if ring lacks a TLS version, which does not happen with the
+  features chosen); unzeroised copies of the key (§8); a cancelled send against a silent server
+  holds a socket for up to `timeout_per_read`; system roots mean a CA installed by the user or an
+  administrator is trusted for AI calls, as it is for pages.
