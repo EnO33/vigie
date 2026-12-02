@@ -14,6 +14,7 @@ vigie-app = { path = "../vigie-app", version = "0.1.0" }
 vigie-adapter-wry = { path = "../vigie-adapter-wry", version = "0.1.0" }
 vigie-adapter-config = { version = "0.1.0", path = "../vigie-adapter-config" }
 vigie-adapter-sqlite = { version = "0.1.0", path = "../vigie-adapter-sqlite" }
+vigie-adapter-keyring = { version = "0.1.0", path = "../vigie-adapter-keyring" }
 
 [lints]
 workspace = true

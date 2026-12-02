@@ -65,6 +65,8 @@ fn page(path: &str) -> &'static str {
         "/ipc" => concat!(
             "<script>window.ipc?.postMessage('{\"cmd\":\"new_tab\"}');",
             "window.webkit?.messageHandlers?.ipc?.postMessage('{\"cmd\":\"new_tab\"}');",
+            "window.ipc?.postMessage('{\"cmd\":\"key_set\",\"provider\":\"openai\",\"key\":\"sk-vigie-witness-page\"}');",
+            "window.webkit?.messageHandlers?.ipc?.postMessage('{\"cmd\":\"key_set\",\"provider\":\"openai\",\"key\":\"sk-vigie-witness-page\"}');",
             "document.title = \"done\"</script>"
         ),
         "/nav" => concat!(

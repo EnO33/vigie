@@ -3118,6 +3118,7 @@ dependencies = [
  "tao",
  "thiserror 2.0.21",
  "vigie-adapter-config",
+ "vigie-adapter-keyring",
  "vigie-adapter-sqlite",
  "vigie-adapter-wry",
  "vigie-app",

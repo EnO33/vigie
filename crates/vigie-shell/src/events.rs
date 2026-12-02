@@ -4,9 +4,10 @@ use vigie_adapter_wry::UiMessageError;
 use vigie_app::address_bar::AddressBar;
 use vigie_app::browse::{BrowseError, Browser, HistoryStatus};
 use vigie_app::history_view::HistoryView;
+use vigie_app::keys_view::KeysView;
 use vigie_app::ports::{HistoryError, PageEngine, PageEvent};
 use vigie_app::tab_bar::TabRow;
-use vigie_app::ui_command::UiCommand;
+use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 /// Ce qui réveille la boucle : le moteur de pages ou l'interface.
 #[derive(Debug)]
@@ -15,6 +16,30 @@ pub(crate) enum ShellEvent {
     Page(PageEvent),
     /// Message de la barre, déjà décodé (ou rejeté).
     Ui(Result<UiCommand, UiMessageError>),
+    /// Answer of the keychain worker.
+    Keys(KeysView),
+}
+
+/// What the UI thread does with an "AI keys" event.
+#[derive(Debug)]
+pub(crate) enum KeysAction {
+    /// Hand the command to the keychain worker.
+    Send(KeyCommand),
+    /// Hide the view.
+    Hide,
+    /// Show the worker's answer.
+    Show(KeysView),
+}
+
+/// Splits the "AI keys" events off; anything else comes back for [`apply`]. `Close` never
+/// reaches the worker: the UI thread hides the view itself.
+pub(crate) fn keys_action(event: ShellEvent) -> Result<KeysAction, ShellEvent> {
+    match event {
+        ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Close))) => Ok(KeysAction::Hide),
+        ShellEvent::Ui(Ok(UiCommand::Keys(command))) => Ok(KeysAction::Send(command)),
+        ShellEvent::Keys(view) => Ok(KeysAction::Show(view)),
+        other @ (ShellEvent::Page(_) | ShellEvent::Ui(_)) => Err(other),
+    }
 }
 
 /// Échec du traitement d'un événement ; la boucle le journalise et continue.
@@ -43,6 +68,8 @@ pub(crate) fn apply(
         // Saisie refusée : une notice dans la barre, pas une erreur (ADR-0007 §4).
         ShellEvent::Ui(Err(UiMessageError::InputTooLong)) => browser.input_too_long(),
         ShellEvent::Ui(command) => browser.handle(engine, command?)?,
+        // Routed by `keys_action` before `apply`; nothing for the browser.
+        ShellEvent::Keys(_) => {}
     }
     Ok(())
 }
@@ -348,6 +375,46 @@ mod tests {
         let event = ShellEvent::Ui(Ok(UiCommand::Go(input)));
         apply(&mut browser, &mut engine, event).unwrap();
         assert_eq!(engine.0, ["https://example.org/x"]);
+    }
+
+    #[test]
+    fn keys_events_are_routed_and_close_stays_on_the_ui_thread() {
+        use vigie_app::ai::ProviderKind;
+        let routed = |c| keys_action(ShellEvent::Ui(Ok(UiCommand::Keys(c))));
+        assert!(matches!(routed(KeyCommand::Close), Ok(KeysAction::Hide)));
+        assert!(matches!(
+            routed(KeyCommand::Open),
+            Ok(KeysAction::Send(KeyCommand::Open))
+        ));
+        assert!(matches!(
+            routed(KeyCommand::Remove(ProviderKind::OpenAi)),
+            Ok(KeysAction::Send(KeyCommand::Remove(_)))
+        ));
+        assert!(keys_action(ShellEvent::Ui(Ok(UiCommand::NewTab))).is_err());
+        assert!(keys_action(ShellEvent::Ui(Err(UiMessageError::Malformed))).is_err());
+    }
+
+    #[test]
+    fn rejected_key_messages_and_events_never_show_the_key() {
+        let witness = "sk-vigie-witness";
+        let long = format!("sk-{}", "x".repeat(5000));
+        let raws = [
+            format!(r#"{{"cmd":"key_set","provider":"openai","key":"{witness}"}}"#),
+            format!(r#"{{"cmd":"key_set","provider":"openai","key":"{long}"}}"#),
+            format!(r#"{{"cmd":"key_set","provider":"{witness}","key":"{witness}"}}"#),
+            format!(r#"{{"cmd":"key_set","key":"{witness}""#),
+        ];
+        for raw in raws {
+            let decoded = decode(&raw);
+            let shown = match &decoded {
+                Err(error) => format!("{error} {error:?}"),
+                Ok(_) => format!("{:?}", ShellEvent::Ui(decoded)),
+            };
+            assert!(
+                !shown.contains(witness) && !shown.contains("xxxx"),
+                "{shown}"
+            );
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod args;
 mod clock;
 mod events;
 mod history;
+mod keys;
 mod ready;
 
 use std::io::{self, Write};
@@ -16,14 +17,16 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_config::TomlSettings;
+use vigie_adapter_keyring::KeyringStore;
 use vigie_adapter_wry::{ChromeError, EnvironmentError, WryChrome, WryPageEngine, X11Environment};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::layout::layout;
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
 
 use crate::args::{ArgsError, parse_args};
-use crate::events::{ShellEvent, Shown, apply};
+use crate::events::{KeysAction, ShellEvent, Shown, apply, keys_action};
 use crate::history::compose_history;
+use crate::keys::{KeysWorker, KeysWorkerError, spawn_keys_worker};
 use crate::ready::{ReadyMarker, emit};
 
 /// Erreur racine : une variante par code de sortie.
@@ -43,6 +46,8 @@ enum ShellError {
     Chrome(#[from] ChromeError),
     #[error("mise en page : {0}")]
     Layout(#[from] PageAreaError),
+    #[error(transparent)]
+    Keys(#[from] KeysWorkerError),
 }
 
 impl ShellError {
@@ -54,13 +59,14 @@ impl ShellError {
             | Self::Browse(_)
             | Self::Engine(_)
             | Self::Chrome(_)
-            | Self::Layout(_) => ExitCode::FAILURE,
+            | Self::Layout(_)
+            | Self::Keys(_) => ExitCode::FAILURE,
         }
     }
 }
 
 /// Écrit un message sur stderr ; un échec d'écriture n'a nulle part où être signalé.
-fn report(message: &dyn std::fmt::Display) {
+pub(crate) fn report(message: &dyn std::fmt::Display) {
     writeln!(io::stderr(), "vigie-shell : {message}").ok();
 }
 
@@ -100,6 +106,7 @@ struct Shell {
     chrome: WryChrome<Rc<Window>>,
     browser: Browser,
     marker: ReadyMarker,
+    keys: KeysWorker,
 }
 
 fn start() -> Result<Shell, ShellError> {
@@ -129,6 +136,8 @@ fn start() -> Result<Shell, ShellError> {
     let size = window.inner_size();
     let areas = layout(size.width, size.height)?;
     let (page_proxy, ui_proxy) = (event_loop.create_proxy(), event_loop.create_proxy());
+    // The keychain is not queried here: the first `keys_open` does, on the worker.
+    let keys = spawn_keys_worker(KeyringStore::new(), event_loop.create_proxy())?;
     let mut engine = WryPageEngine::new(
         env.clone(),
         Rc::clone(&window),
@@ -163,6 +172,7 @@ fn start() -> Result<Shell, ShellError> {
         chrome,
         browser,
         marker,
+        keys,
     })
 }
 
@@ -174,6 +184,7 @@ fn main() -> ExitCode {
         chrome,
         mut browser,
         mut marker,
+        keys,
     } = match start() {
         Ok(shell) => shell,
         Err(error) => {
@@ -190,9 +201,35 @@ fn main() -> ExitCode {
     shown
         .refresh_history(&browser, |_| Ok::<(), ChromeError>(()), |_| {})
         .ok();
+    let mut keys_open = false;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         if let Event::UserEvent(event) = event {
+            let event = match keys_action(event) {
+                Ok(action) => {
+                    let view = match action {
+                        KeysAction::Send(command) => {
+                            keys_open = true;
+                            if let Err(error) = keys.send(command) {
+                                report(&error);
+                            }
+                            return;
+                        }
+                        KeysAction::Hide => {
+                            keys_open = false;
+                            None
+                        }
+                        // A late answer must not reopen a view the user closed.
+                        KeysAction::Show(_) if !keys_open => return,
+                        KeysAction::Show(view) => Some(view),
+                    };
+                    if let Err(error) = chrome.render_keys(view.as_ref()) {
+                        report(&error);
+                    }
+                    return;
+                }
+                Err(event) => event,
+            };
             if let ShellEvent::Page(page) = &event
                 && marker.on_event(&page.kind)
             {
