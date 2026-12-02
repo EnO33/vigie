@@ -1,45 +1,51 @@
-//! Codec du protocole interface ↔ cœur (ADR-0006 §2, §3).
+//! Codec of the interface ↔ core protocol (ADR-0006 §2, §3).
 //!
-//! Tout message venant de l'interface est hostile tant qu'il n'est pas décodé.
+//! Every message coming from the interface is hostile until it is decoded.
 
 use serde::{Deserialize, Serialize};
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
+use vigie_app::ai::{ApiKey, ApiKeyError, ProviderKind};
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::HistoryView;
+use vigie_app::keys_view::{KeyNotice, KeyState, KeychainState, KeysView};
 use vigie_app::ports::HistoryError;
+use vigie_app::ports::SecretStoreError;
 use vigie_app::tab_bar::TabRow;
-use vigie_app::ui_command::UiCommand;
+use vigie_app::ui_command::{ApiKeyInput, KeyCommand, UiCommand};
 use vigie_domain::{
     AddressInput, AddressInputError, HistoryEntryId, HistoryQuery, HistoryQueryError, TabId,
 };
 
-/// Taille maximale, en octets, d'un message de l'interface : une saisie de
-/// [`AddressInput::MAX_LEN`] octets, tous échappés en `\u00XX`, tient dans la borne.
+/// Maximum size, in bytes, of an interface message: an input of [`AddressInput::MAX_LEN`]
+/// bytes, all escaped as `\u00XX`, fits within the bound.
 pub const MAX_MESSAGE_LEN: usize = 65_536;
 
-/// Échec de décodage ou d'encodage ; ne contient jamais le message brut.
+/// Decoding or encoding failure; never contains the raw message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UiMessageError {
-    /// Message plus long que [`MAX_MESSAGE_LEN`].
-    #[error("message de {len} octets, maximum {MAX_MESSAGE_LEN}")]
+    /// Message longer than [`MAX_MESSAGE_LEN`].
+    #[error("message of {len} bytes, maximum {MAX_MESSAGE_LEN}")]
     TooLong {
-        /// Longueur reçue, en octets.
+        /// Received length, in bytes.
         len: usize,
     },
-    /// Message qui n'est pas du JSON de la forme attendue.
-    #[error("message mal formé")]
+    /// Message that is not JSON of the expected shape.
+    #[error("malformed message")]
     Malformed,
-    /// Commande inconnue.
-    #[error("commande inconnue")]
+    /// Unknown command.
+    #[error("unknown command")]
     Unknown,
-    /// Saisie de la barre d'URL plus longue que [`AddressInput::MAX_LEN`].
-    #[error("saisie trop longue")]
+    /// Address bar input longer than [`AddressInput::MAX_LEN`].
+    #[error("input too long")]
     InputTooLong,
     /// History query longer than [`HistoryQuery::MAX_LEN`].
     #[error("query too long")]
     QueryTooLong,
-    /// Échec de sérialisation du rendu.
-    #[error("échec d'encodage du rendu")]
+    /// API key longer than [`ApiKey::MAX_LEN`] once trimmed.
+    #[error("key too long")]
+    KeyTooLong,
+    /// Render serialisation failure.
+    #[error("render encoding failed")]
     Encode,
 }
 
@@ -70,8 +76,48 @@ enum WireCommand {
     },
     HistoryClear {},
     HistoryClose {},
+    KeysOpen {},
+    KeysClose {},
+    KeySet {
+        provider: WireProvider,
+        key: String,
+    },
+    KeyRemove {
+        provider: WireProvider,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum WireProvider {
+    Anthropic,
+    Openai,
+    Mistral,
+    Ollama,
+}
+
+impl From<WireProvider> for ProviderKind {
+    fn from(provider: WireProvider) -> Self {
+        match provider {
+            WireProvider::Anthropic => Self::Anthropic,
+            WireProvider::Openai => Self::OpenAi,
+            WireProvider::Mistral => Self::Mistral,
+            WireProvider::Ollama => Self::Ollama,
+        }
+    }
+}
+
+impl From<ProviderKind> for WireProvider {
+    fn from(provider: ProviderKind) -> Self {
+        match provider {
+            ProviderKind::Anthropic => Self::Anthropic,
+            ProviderKind::OpenAi => Self::Openai,
+            ProviderKind::Mistral => Self::Mistral,
+            ProviderKind::Ollama => Self::Ollama,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -112,15 +158,16 @@ struct WireRow<'a> {
     lost: bool,
 }
 
-/// Décode un message de l'interface.
+/// Decodes an interface message.
 ///
 /// # Errors
 ///
-/// [`UiMessageError::TooLong`] avant toute analyse si `raw` dépasse [`MAX_MESSAGE_LEN`] ;
-/// [`UiMessageError::InputTooLong`] pour une saisie `go` au-delà de [`AddressInput::MAX_LEN`] ;
+/// [`UiMessageError::TooLong`] before any parsing if `raw` exceeds [`MAX_MESSAGE_LEN`];
+/// [`UiMessageError::InputTooLong`] for a `go` input beyond [`AddressInput::MAX_LEN`];
+/// [`UiMessageError::KeyTooLong`] for a `key_set` key beyond [`ApiKey::MAX_LEN`] once trimmed;
 /// [`UiMessageError::QueryTooLong`] for a `history_search` query beyond [`HistoryQuery::MAX_LEN`];
-/// [`UiMessageError::Unknown`] pour une commande inconnue ;
-/// [`UiMessageError::Malformed`] pour tout le reste.
+/// [`UiMessageError::Unknown`] for an unknown command;
+/// [`UiMessageError::Malformed`] for everything else.
 pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     if raw.len() > MAX_MESSAGE_LEN {
         return Err(UiMessageError::TooLong { len: raw.len() });
@@ -147,15 +194,29 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         }
         WireCommand::HistoryClear {} => Ok(UiCommand::HistoryClear),
         WireCommand::HistoryClose {} => Ok(UiCommand::HistoryClose),
+        WireCommand::KeysOpen {} => Ok(UiCommand::Keys(KeyCommand::Open)),
+        WireCommand::KeysClose {} => Ok(UiCommand::Keys(KeyCommand::Close)),
+        WireCommand::KeySet { provider, key } => {
+            if key.trim().len() > ApiKey::MAX_LEN {
+                return Err(UiMessageError::KeyTooLong);
+            }
+            Ok(UiCommand::Keys(KeyCommand::Set(
+                provider.into(),
+                ApiKeyInput::new(key),
+            )))
+        }
+        WireCommand::KeyRemove { provider } => {
+            Ok(UiCommand::Keys(KeyCommand::Remove(provider.into())))
+        }
         WireCommand::Unknown => Err(UiMessageError::Unknown),
     }
 }
 
-/// Produit l'appel JavaScript `vigie.render(<json>);` ; le JSON vient de `serde_json`.
+/// Produces the JavaScript call `vigie.render(<json>);`; the JSON comes from `serde_json`.
 ///
 /// # Errors
 ///
-/// [`UiMessageError::Encode`] si la sérialisation échoue.
+/// [`UiMessageError::Encode`] if serialisation fails.
 pub fn encode_render(rows: &[TabRow], bar: &AddressBar) -> Result<String, UiMessageError> {
     let wire = WireRender {
         tabs: rows
@@ -273,6 +334,136 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
     let json = serde_json::to_string(&wire).map_err(|_| UiMessageError::Encode)?;
     let json = escape_line_separators(&json);
     Ok(format!("vigie.renderHistory({json});"))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireKeychain {
+    Available,
+    Unavailable,
+    AccessDenied,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireKeyState {
+    Configured,
+    NotConfigured,
+    NoKeyNeeded,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireNoticeKind {
+    Saved,
+    Removed,
+    Rejected,
+    KeyNotRequired,
+    Store,
+}
+
+/// Fixed error tokens; the key and the error text never reach the wire.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireKeyError {
+    Empty,
+    TooLong,
+    ContainsWhitespace,
+    InvalidCharacter,
+    Unavailable,
+    AccessDenied,
+    Malformed,
+    Failed,
+}
+
+impl From<ApiKeyError> for WireKeyError {
+    fn from(error: ApiKeyError) -> Self {
+        match error {
+            ApiKeyError::Empty => Self::Empty,
+            ApiKeyError::TooLong { .. } => Self::TooLong,
+            ApiKeyError::ContainsWhitespace => Self::ContainsWhitespace,
+            ApiKeyError::InvalidCharacter => Self::InvalidCharacter,
+        }
+    }
+}
+
+impl From<SecretStoreError> for WireKeyError {
+    fn from(error: SecretStoreError) -> Self {
+        match error {
+            SecretStoreError::Unavailable => Self::Unavailable,
+            SecretStoreError::AccessDenied => Self::AccessDenied,
+            SecretStoreError::Malformed => Self::Malformed,
+            SecretStoreError::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireKeyNotice {
+    kind: WireNoticeKind,
+    provider: Option<WireProvider>,
+    error: Option<WireKeyError>,
+}
+
+impl From<KeyNotice> for WireKeyNotice {
+    fn from(notice: KeyNotice) -> Self {
+        let (kind, provider, error) = match notice {
+            KeyNotice::Saved(p) => (WireNoticeKind::Saved, Some(p.into()), None),
+            KeyNotice::Removed(p) => (WireNoticeKind::Removed, Some(p.into()), None),
+            KeyNotice::Rejected(p, e) => (WireNoticeKind::Rejected, Some(p.into()), Some(e.into())),
+            KeyNotice::KeyNotRequired(p) => (WireNoticeKind::KeyNotRequired, Some(p.into()), None),
+            KeyNotice::Store(e) => (WireNoticeKind::Store, None, Some(e.into())),
+        };
+        Self {
+            kind,
+            provider,
+            error,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WireKeyRow {
+    provider: WireProvider,
+    state: WireKeyState,
+}
+
+#[derive(Serialize)]
+struct WireKeys {
+    keychain: WireKeychain,
+    rows: Vec<WireKeyRow>,
+    notice: Option<WireKeyNotice>,
+}
+
+/// Produces the JavaScript call `vigie.renderKeys(<json>);`; `None` hides the view
+/// (`vigie.renderKeys(null);`). The wire structs have no field a key could go in.
+///
+/// # Errors
+///
+/// [`UiMessageError::Encode`] if serialisation fails.
+pub fn encode_keys(view: Option<&KeysView>) -> Result<String, UiMessageError> {
+    let wire = view.map(|view| WireKeys {
+        keychain: match view.keychain {
+            KeychainState::Available => WireKeychain::Available,
+            KeychainState::Unavailable => WireKeychain::Unavailable,
+            KeychainState::AccessDenied => WireKeychain::AccessDenied,
+        },
+        rows: view
+            .rows
+            .iter()
+            .map(|row| WireKeyRow {
+                provider: row.provider.into(),
+                state: match row.state {
+                    KeyState::Configured => WireKeyState::Configured,
+                    KeyState::NotConfigured => WireKeyState::NotConfigured,
+                    KeyState::NoKeyNeeded => WireKeyState::NoKeyNeeded,
+                },
+            })
+            .collect(),
+        notice: view.notice.map(WireKeyNotice::from),
+    });
+    let json = serde_json::to_string(&wire).map_err(|_| UiMessageError::Encode)?;
+    Ok(format!("vigie.renderKeys({json});"))
 }
 
 #[cfg(test)]
@@ -856,6 +1047,253 @@ mod tests {
             key in "(id|query|input|x)",
         ) {
             drop(decode(&format!(r#"{{"cmd":{cmd:?},"{key}":{value}}}"#)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod keys_tests {
+    use super::*;
+    use vigie_app::keys_view::KeyRow;
+
+    const WITNESS: &str = "sk-WITNESS-0123";
+
+    fn set(provider: &str, key: &str) -> String {
+        format!(r#"{{"cmd":"key_set","provider":"{provider}","key":"{key}"}}"#)
+    }
+
+    #[test]
+    fn valid_key_messages_decode() {
+        let cases = [
+            (r#"{"cmd":"keys_open"}"#, KeyCommand::Open),
+            (r#"{"cmd":"keys_close"}"#, KeyCommand::Close),
+            (
+                r#"{"cmd":"key_set","provider":"openai","key":"sk"}"#,
+                KeyCommand::Set(ProviderKind::OpenAi, ApiKeyInput::new("sk".into())),
+            ),
+            (
+                r#"{"cmd":"key_remove","provider":"anthropic"}"#,
+                KeyCommand::Remove(ProviderKind::Anthropic),
+            ),
+            (
+                r#"{"cmd":"key_remove","provider":"mistral"}"#,
+                KeyCommand::Remove(ProviderKind::Mistral),
+            ),
+            (
+                r#"{"cmd":"key_remove","provider":"ollama"}"#,
+                KeyCommand::Remove(ProviderKind::Ollama),
+            ),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(decode(raw), Ok(UiCommand::Keys(expected)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn bad_key_messages_are_rejected() {
+        let cases = [
+            (
+                r#"{"cmd":"key_set","provider":"openai","key":"sk","extra":1}"#,
+                UiMessageError::Malformed,
+            ),
+            (
+                r#"{"cmd":"key_set","provider":"OPENAI","key":"sk"}"#,
+                UiMessageError::Malformed,
+            ),
+            (
+                r#"{"cmd":"key_set","provider":"openai"}"#,
+                UiMessageError::Malformed,
+            ),
+            (
+                r#"{"cmd":"key_set","provider":"openai","key":5}"#,
+                UiMessageError::Malformed,
+            ),
+            (r#"{"cmd":"keys_open","x":1}"#, UiMessageError::Malformed),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(decode(raw), Err(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn key_length_is_checked_after_trimming() {
+        let long = "a".repeat(ApiKey::MAX_LEN + 1);
+        let ok = "a".repeat(ApiKey::MAX_LEN);
+        let pad = " ".repeat(5_000);
+        assert_eq!(
+            decode(&set("openai", &long)),
+            Err(UiMessageError::KeyTooLong)
+        );
+        assert_eq!(
+            decode(&set("openai", &format!("{pad}{long}{pad}"))),
+            Err(UiMessageError::KeyTooLong)
+        );
+        assert!(decode(&set("openai", &format!("{pad}{ok}{pad}"))).is_ok());
+    }
+
+    #[test]
+    fn key_remove_and_close_reject_malformed_input() {
+        for raw in [
+            r#"{"cmd":"key_remove","provider":"nope"}"#,
+            r#"{"cmd":"key_remove"}"#,
+            r#"{"cmd":"key_remove","provider":"openai","x":1}"#,
+            r#"{"cmd":"keys_close","x":1}"#,
+        ] {
+            assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
+        }
+    }
+
+    #[test]
+    fn decode_errors_never_echo_the_key() {
+        let long = format!("{WITNESS}{}", "a".repeat(ApiKey::MAX_LEN));
+        let raws = [
+            set("openai", &long),
+            set("nope", WITNESS),
+            format!(r#"{{"cmd":"key_set","provider":"openai","key":"{WITNESS}","x":1}}"#),
+            format!(r#"{{"cmd":"key_set","provider":"openai","key":"{WITNESS}""#),
+        ];
+        for raw in raws {
+            let err = decode(&raw).unwrap_err();
+            assert!(!format!("{err}").contains(WITNESS));
+            assert!(!format!("{err:?}").contains(WITNESS));
+        }
+    }
+
+    fn view(keychain: KeychainState, notice: Option<KeyNotice>) -> KeysView {
+        KeysView {
+            keychain,
+            rows: vec![
+                KeyRow {
+                    provider: ProviderKind::OpenAi,
+                    state: KeyState::Configured,
+                },
+                KeyRow {
+                    provider: ProviderKind::Mistral,
+                    state: KeyState::NotConfigured,
+                },
+                KeyRow {
+                    provider: ProviderKind::Ollama,
+                    state: KeyState::NoKeyNeeded,
+                },
+            ],
+            notice,
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct Row {
+        provider: String,
+        state: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Notice {
+        kind: String,
+        provider: Option<String>,
+        error: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Keys {
+        keychain: String,
+        rows: Vec<Row>,
+        notice: Option<Notice>,
+    }
+
+    fn parse(js: &str) -> Keys {
+        let json = js
+            .strip_prefix("vigie.renderKeys(")
+            .and_then(|s| s.strip_suffix(");"))
+            .unwrap();
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn none_hides_the_view() {
+        assert_eq!(encode_keys(None).unwrap(), "vigie.renderKeys(null);");
+    }
+
+    #[test]
+    fn keychain_states_and_rows_encode() {
+        let cases = [
+            (KeychainState::Available, "available"),
+            (KeychainState::Unavailable, "unavailable"),
+            (KeychainState::AccessDenied, "access_denied"),
+        ];
+        for (state, token) in cases {
+            let v = parse(&encode_keys(Some(&view(state, None))).unwrap());
+            assert_eq!(v.keychain, token);
+            assert!(v.notice.is_none());
+            let rows: Vec<_> = v
+                .rows
+                .iter()
+                .map(|r| (r.provider.as_str(), r.state.as_str()))
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    ("openai", "configured"),
+                    ("mistral", "not_configured"),
+                    ("ollama", "no_key_needed")
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn notices_encode_to_fixed_tokens() {
+        let p = ProviderKind::Anthropic;
+        let mut cases = vec![
+            (KeyNotice::Saved(p), "saved", Some("anthropic"), None),
+            (KeyNotice::Removed(p), "removed", Some("anthropic"), None),
+            (
+                KeyNotice::KeyNotRequired(p),
+                "key_not_required",
+                Some("anthropic"),
+                None,
+            ),
+        ];
+        for (e, t) in [
+            (ApiKeyError::Empty, "empty"),
+            (ApiKeyError::TooLong { max: 1 }, "too_long"),
+            (ApiKeyError::ContainsWhitespace, "contains_whitespace"),
+            (ApiKeyError::InvalidCharacter, "invalid_character"),
+        ] {
+            cases.push((
+                KeyNotice::Rejected(p, e),
+                "rejected",
+                Some("anthropic"),
+                Some(t),
+            ));
+        }
+        for (e, t) in [
+            (SecretStoreError::Unavailable, "unavailable"),
+            (SecretStoreError::AccessDenied, "access_denied"),
+            (SecretStoreError::Malformed, "malformed"),
+            (SecretStoreError::Failed, "failed"),
+        ] {
+            cases.push((KeyNotice::Store(e), "store", None, Some(t)));
+        }
+        for (state, token) in [
+            (KeychainState::Available, "available"),
+            (KeychainState::Unavailable, "unavailable"),
+            (KeychainState::AccessDenied, "access_denied"),
+        ] {
+            for (notice, kind, provider, error) in &cases {
+                let v = parse(&encode_keys(Some(&view(state, Some(*notice)))).unwrap());
+                assert_eq!(v.keychain, token);
+                let n = v.notice.unwrap();
+                assert_eq!(n.kind, *kind);
+                assert_eq!(n.provider.as_deref(), *provider);
+                assert_eq!(n.error.as_deref(), *error);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn key_set_prefix_never_panics(tail in "\\PC{0,200}") {
+            drop(decode(&format!(r#"{{"cmd":"key_set",{tail}"#)));
         }
     }
 }
