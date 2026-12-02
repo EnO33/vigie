@@ -154,7 +154,7 @@ fn ok(r: Result<(), PageEngineError>) -> Result<(), String> {
 fn host_of(env: &X11Environment, window: &Window) -> Result<ViewHost, String> {
     let window_box = window
         .default_vbox()
-        .ok_or("fenêtre sans boîte par défaut")?;
+        .ok_or("window without a default box")?;
     Ok(ViewHost::new(env.clone(), window_box))
 }
 
@@ -614,7 +614,7 @@ fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
         .open(url(fx.port, "/")?)
         .map_err(|e| e.to_string())?;
     ok(fx.engine.create_view(t))?;
-    let wv = webviews().into_iter().next().ok_or("vue introuvable")?;
+    let wv = webviews().into_iter().next().ok_or("view not found")?;
     check(wv.settings().is_some(), "pas de réglages")?;
     // WebKitGTK 2.54.3 : DNS prefetching et hyperlink auditing sont dépréciés, leurs getters ne
     // prouvent rien. Effet réel non vérifié, critère 3 de #49 à amender.
@@ -687,13 +687,31 @@ fn strip_after_fx() -> Result<TabStrip, String> {
     Ok(strip)
 }
 
+/// Resizes the tao window and waits until the toplevel has the new size.
+fn resize_window(fx: &Fx, width: u32, height: u32) -> Result<(), String> {
+    fx.window
+        .set_inner_size(tao::dpi::PhysicalSize::new(width, height));
+    let size = || {
+        let a = gtk::prelude::WidgetExt::allocation(fx.window.gtk_window());
+        (a.width(), a.height())
+    };
+    let want = (
+        i32::try_from(width).map_err(|e| e.to_string())?,
+        i32::try_from(height).map_err(|e| e.to_string())?,
+    );
+    check(
+        pump(TIMEOUT, || size() == want),
+        &format!("window did not resize to {want:?}: {:?}", size()),
+    )
+}
+
 fn new_view(fx: &mut Fx, tab: TabId) -> Result<webkit2gtk::WebView, String> {
     let known = webviews();
     ok(fx.engine.create_view(tab))?;
     webviews()
         .into_iter()
         .find(|w| !known.contains(w))
-        .ok_or_else(|| "vue introuvable".to_owned())
+        .ok_or_else(|| "view not found".to_owned())
 }
 
 /// Views live in the tao window and keep their bounds across a window resize and `set_page_area`.
@@ -703,25 +721,27 @@ fn hosted_in_one_fixed(fx: &mut Fx) -> Result<(), String> {
         strip.open_blank().map_err(|e| e.to_string())?,
         strip.open_blank().map_err(|e| e.to_string())?,
     );
-    let area = PageArea::new(300, 0, 500, 400).map_err(|e| e.to_string())?;
-    ok(fx.engine.set_page_area(area))?;
+    // The view is created at one area, then moved to another: wry's own placement at creation
+    // cannot hide the lost bounds of `set_page_area` (ADR-0011 F3).
+    let created_at = PageArea::new(0, 0, 200, 200).map_err(|e| e.to_string())?;
+    ok(fx.engine.set_page_area(created_at))?;
     let wa = new_view(fx, a)?;
     check(
         in_tao_window(&wa, &fx.window),
-        "vue de page hors de la fenêtre tao",
+        "page view outside the tao window",
     )?;
+    let area = PageArea::new(300, 0, 500, 400).map_err(|e| e.to_string())?;
+    ok(fx.engine.set_page_area(area))?;
     ok(fx.engine.show_view(a))?;
     check(
         pump(TIMEOUT, || allocation(&wa) == (300, 0, 500, 400)),
-        &format!("zone initiale : {:?}", allocation(&wa)),
+        &format!("initial area: {:?}", allocation(&wa)),
     )?;
     // Relayout of the `Fixed` without a new `set_page_area` (wry 0.57.3 bug, ADR-0011 F3).
-    fx.window
-        .set_inner_size(tao::dpi::PhysicalSize::new(900, 700));
-    pump(Duration::from_secs(1), || false);
+    resize_window(fx, 900, 700)?;
     check(
         allocation(&wa) == (300, 0, 500, 400),
-        &format!("zone perdue au redimensionnement : {:?}", allocation(&wa)),
+        &format!("area lost on resize: {:?}", allocation(&wa)),
     )?;
     // A hidden view and a visible one both end up at the new area.
     let wb = new_view(fx, b)?;
@@ -732,11 +752,7 @@ fn hosted_in_one_fixed(fx: &mut Fx) -> Result<(), String> {
         pump(TIMEOUT, || {
             allocation(&wa) == (300, 0, 450, 350) && allocation(&wb) == (300, 0, 450, 350)
         }),
-        &format!(
-            "nouvelle zone : {:?} {:?}",
-            allocation(&wa),
-            allocation(&wb)
-        ),
+        &format!("new area: {:?} {:?}", allocation(&wa), allocation(&wb)),
     )?;
     ok(fx.engine.close_view(a))?;
     ok(fx.engine.close_view(b))?;
@@ -750,24 +766,24 @@ fn many_views(fx: &mut Fx) -> Result<(), String> {
     for _ in 0..10 {
         tabs.push(strip.open_blank().map_err(|e| e.to_string())?);
     }
-    let area = PageArea::new(300, 0, 400, 300).map_err(|e| e.to_string())?;
-    ok(fx.engine.set_page_area(area))?;
+    let created_at = PageArea::new(0, 0, 200, 200).map_err(|e| e.to_string())?;
+    ok(fx.engine.set_page_area(created_at))?;
     let mut last = None;
     for t in &tabs {
         last = Some(new_view(fx, *t)?);
     }
-    let survivor = last.ok_or("aucune vue")?;
+    let area = PageArea::new(300, 0, 400, 300).map_err(|e| e.to_string())?;
+    ok(fx.engine.set_page_area(area))?;
+    let survivor = last.ok_or("no view")?;
     for t in tabs.iter().take(9) {
         ok(fx.engine.close_view(*t))?;
     }
-    let survivor_tab = tabs.last().copied().ok_or("aucun onglet")?;
+    let survivor_tab = tabs.last().copied().ok_or("no tab")?;
     ok(fx.engine.show_view(survivor_tab))?;
-    fx.window
-        .set_inner_size(tao::dpi::PhysicalSize::new(800, 600));
-    pump(Duration::from_secs(1), || false);
+    resize_window(fx, 800, 600)?;
     check(
         allocation(&survivor) == (300, 0, 400, 300),
-        &format!("survivante : {:?}", allocation(&survivor)),
+        &format!("survivor: {:?}", allocation(&survivor)),
     )?;
     ok(fx.engine.close_view(survivor_tab))
 }
@@ -791,9 +807,9 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
         !gtk::prelude::WidgetExt::is_visible(&wv),
         "vue visible avant show_view",
     )?;
-    // Plus de fenêtre X par vue (ADR-0011) : le widget lui-même doit être démappé.
+    // No X window per view (ADR-0011): the widget itself must be unmapped.
     let mapped = |w: &webkit2gtk::WebView| gtk::prelude::WidgetExt::is_mapped(w);
-    check(!mapped(&wv), "vue mappée avant show_view")?;
+    check(!mapped(&wv), "view mapped before show_view")?;
     ok(engine.hide_view(t3))?;
     check(
         !gtk::prelude::WidgetExt::is_visible(&wv),
@@ -802,7 +818,7 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
     ok(engine.show_view(t3))?;
     check(
         pump(TIMEOUT, || mapped(&wv)),
-        "vue non mappée après show_view",
+        "view not mapped after show_view",
     )?;
     check(
         gtk::prelude::WidgetExt::is_visible(&wv),
@@ -1005,10 +1021,10 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     let chrome_view = webviews()
         .into_iter()
         .next()
-        .ok_or("vue d'interface absente")?;
+        .ok_or("interface view missing")?;
     check(
         in_tao_window(&chrome_view, &ui.window),
-        "vue d'interface hors de la fenêtre tao",
+        "interface view outside the tao window",
     )?;
     // Aucune pause : `render` juste après `new` doit s'afficher (le shell fait de même).
     hostile_labels(&mut ui)?;

@@ -16,7 +16,7 @@ impl ViewHost {
     pub fn new(_env: X11Environment, window_box: &gtk::Box) -> Self {
         let fixed = gtk::Fixed::new();
         window_box.pack_start(&fixed, true, true, 0);
-        fixed.show_all();
+        fixed.show();
         Self(fixed)
     }
 

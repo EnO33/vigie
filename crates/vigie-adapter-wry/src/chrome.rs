@@ -101,7 +101,7 @@ impl Loading {
 
 /// Vue d'interface wry, dans le `ViewHost` fourni par le shell.
 pub struct WryChrome {
-    // La vue se droppe avant son hôte.
+    // The view drops before its host.
     view: Rc<OnceCell<WebView>>,
     loading: Rc<Loading>,
     host: ViewHost,

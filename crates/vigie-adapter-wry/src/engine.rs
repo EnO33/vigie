@@ -24,7 +24,7 @@ const DEFAULT_SIZE: PhysicalSize<u32> = PhysicalSize::new(1024, 768);
 
 /// Moteur de pages basé sur wry, parent fourni par le shell.
 pub struct WryPageEngine {
-    // Les champs se droppent dans l'ordre : les vues avant leur hôte.
+    // Fields drop in order: views before their host.
     views: BTreeMap<TabId, View>,
     host: ViewHost,
     sink: Sink,
@@ -147,11 +147,11 @@ impl WryPageEngine {
             .with_bounds(bounds(self.area))
             .build_gtk(self.host.fixed())
             .map_err(|e| engine_error(&e))?;
-        // Sous la taille naturelle de GTK, `with_bounds` seul laisse une allocation fausse (#97).
+        // `with_bounds` alone leaves a wrong allocation below the natural GTK size (#97).
         self.host
             .place(&view, bounds(self.area))
             .map_err(|e| engine_error(&e))?;
-        // Masquer après coup : `with_visible(false)` laissait un rectangle noir (#97).
+        // Hide afterwards: `with_visible(false)` left a black rectangle (#97).
         view.set_visible(false).map_err(|e| engine_error(&e))?;
         let webview = view.webview();
         // Réglages posés avant tout `load_url` ; sans eux, la vue est jetée.
