@@ -14,14 +14,21 @@ mkdir -p "$TMP/bin"
 cat >"$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh: "gh issue list … --label A --label B --jq EXPR" on $GH_FIXTURE.
-labels=(); expr='.'
+labels=(); expr='.'; path=""; cmd="$1"
 while [ $# -gt 0 ]; do
   case "$1" in
     --label) labels+=("$2"); shift 2 ;;
     --jq) expr="$2"; shift 2 ;;
+    repos/*) path="$1"; shift ;;
     *) shift ;;
   esac
 done
+# "gh api repos/o/r/issues/N": the issue (or PR) N of the fixture, 404 (exit 1) if absent.
+if [ "$cmd" = api ]; then
+  one="$(jq --argjson n "${path##*/}" '[.[] | select(.number == $n)][0]' "$GH_FIXTURE")"
+  [ "$one" != null ] || exit 1
+  jq -r "$expr" <<<"$one"; exit
+fi
 data="$(cat "$GH_FIXTURE")"
 for l in "${labels[@]}"; do
   data="$(jq --arg l "$l" '[.[] | select([.labels[].name] | index($l))]' <<<"$data")"
@@ -108,6 +115,36 @@ mark_backlog_triaged
 expect_eq "already triaged today: not due" "no" "$(due)"
 echo "2000-01-01" >"$STATE_DIR/last-triage"
 expect_eq "triaged on another day: due again" "due" "$(due)"
+
+
+# Worktree sweep: an agent worktree goes once its issue or PR is closed; an unknown number (API
+# error) is kept; a name without a number goes after WT_IDLE_HOURS without change.
+export WT_DIR="$TMP/wt"
+mkdir -p "$WT_DIR"/{40,41,rev42,43,scratch,fresh}/target
+touch -d '3 days ago' "$WT_DIR/scratch"
+st() { jq -n --argjson n "$1" --arg s "$2" '{number: $n, state: $s, labels: []}'; }
+{ st 40 closed; st 41 open; st 42 closed; } | jq -s . >"$GH_FIXTURE"
+sweep_worktrees >/dev/null 2>&1
+expect_eq "sweep: closed 40 and rev42, idle scratch removed; open 41, unknown 43, fresh kept" \
+  "41 43 fresh" "$(ls "$WT_DIR" | sort | paste -sd' ' -)"
+
+# Disk guard: pause above MAX_DISK_USED_GB, one notification per transition, resume below.
+notified="$TMP/notified"; : >"$notified"
+notify() { echo "$1" >>"$notified"; }
+fake_used=10
+disk_used_gb() { echo "$fake_used"; }
+paused() { if disk_gate; then echo paused; else echo running; fi; }
+MAX_DISK_USED_GB=100
+expect_eq "disk: 10 GB used, limit 100: running" "running" "$(paused)"
+fake_used=150
+expect_eq "disk: 150 GB used: paused" "paused" "$(paused)"
+expect_eq "disk: still full: still paused" "paused" "$(paused)"
+expect_eq "disk: a single pause notification" "1" "$(grep -c 'paused' "$notified")"
+fake_used=40
+expect_eq "disk: back to 40 GB: running" "running" "$(paused)"
+expect_eq "disk: one resume notification" "1" "$(grep -c 'resumed' "$notified")"
+fake_used="?"
+expect_eq "disk: unreadable usage: running (no pause on a measurement error)" "running" "$(paused)"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "✓ orchestrator.sh: all tests pass"
