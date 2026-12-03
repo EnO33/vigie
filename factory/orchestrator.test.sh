@@ -96,7 +96,7 @@ expect_eq "then nothing more on the same day" "" "$(triage_tick)"
 echo "bbb 2000-01-01" >"$STATE_DIR/steward-pr22"
 expect_eq "next day, same head: re-check" "22" "$(triage_tick)"
 
-# Backlog triage by the product-owner: once per UTC day, only if there is untriaged work
+# Backlog triage by the product-owner: at most every TRIAGE_HOURS, only if there is untriaged work
 # (story/chore/bug in status:backlog or without any status:*), never an epic, a report or a board issue.
 due() { if backlog_triage_due; then echo due; else echo no; fi; }
 {
@@ -112,9 +112,13 @@ expect_eq "backlog chore: due" "due" "$(due)"
 { issue 35 type:bug prio:p1; } | jq -s . >"$GH_FIXTURE"
 expect_eq "bug without any status: due" "due" "$(due)"
 mark_backlog_triaged
-expect_eq "already triaged today: not due" "no" "$(due)"
+expect_eq "just triaged: not due" "no" "$(due)"
+echo "$(( $(date -u +%s) - TRIAGE_HOURS * 3600 + 600 ))" >"$STATE_DIR/last-triage"
+expect_eq "triaged less than TRIAGE_HOURS ago: not due" "no" "$(due)"
+echo "$(( $(date -u +%s) - TRIAGE_HOURS * 3600 - 60 ))" >"$STATE_DIR/last-triage"
+expect_eq "triaged more than TRIAGE_HOURS ago: due again (same day)" "due" "$(due)"
 echo "2000-01-01" >"$STATE_DIR/last-triage"
-expect_eq "triaged on another day: due again" "due" "$(due)"
+expect_eq "old date stamp (previous format): due" "due" "$(due)"
 
 
 # Worktree sweep: an agent worktree goes once its issue or PR is closed; an unknown number (API

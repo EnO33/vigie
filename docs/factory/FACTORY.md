@@ -43,8 +43,8 @@ A **pull** system: finish before starting. On each tick, the first rule that app
 6. Epic in `status:ready` without sub-issues → `architect`.
 7. Issue in `status:blocked` → `architect` arbitrates.
 8. Untriaged story, chore or bug (`status:backlog` or no `status:*`, outside `board` and
-   `area:factory`), at most once per UTC day → `product-owner` triages the backlog: closes what is
-   done, obsolete or duplicated, makes at most 3 useful issues `status:ready`.
+   `area:factory`), at most every 2 h (`TRIAGE_HOURS`) → `product-owner` triages the backlog:
+   closes what is done, obsolete or duplicated, fills the ready queue up to 3 useful issues.
 9. Nothing ready → `product-owner` plans the next epic.
 
 Once a week: `tech-watch`, then the `product-owner` report (a `type:report` issue).
