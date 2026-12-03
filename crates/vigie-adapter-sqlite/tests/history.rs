@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rusqlite::Connection;
-use vigie_adapter_sqlite::{SqliteHistory, data_path};
+use vigie_adapter_sqlite::{BroadPermissions, SqliteHistory, data_path};
 use vigie_app::ports::{History, HistoryError};
 use vigie_domain::{HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, WebUrl};
 
@@ -595,4 +595,48 @@ fn visit_fragment_never_reaches_the_disk_and_old_row_is_removable() {
         tmp.db().parent().unwrap(),
         "SECRETWITNESS"
     ));
+}
+
+fn modes(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn broad_permissions_are_reported_and_left_untouched() {
+    let cases = [
+        (0o600, 0o700, None),
+        (0o644, 0o700, Some(BroadPermissions::File)),
+        (0o600, 0o755, Some(BroadPermissions::Directory)),
+        (0o640, 0o750, Some(BroadPermissions::Both)),
+    ];
+    for (file_mode, dir_mode, expected) in cases {
+        let tmp = Tmp::new();
+        drop(SqliteHistory::open(&tmp.db()).unwrap());
+        let dir = tmp.db().parent().unwrap().to_path_buf();
+        fs::set_permissions(tmp.db(), Permissions::from_mode(file_mode)).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(dir_mode)).unwrap();
+        assert_eq!(BroadPermissions::check(&tmp.db()), expected);
+        drop(SqliteHistory::open(&tmp.db()).unwrap());
+        assert_eq!(modes(&tmp.db()), file_mode);
+        assert_eq!(modes(&dir), dir_mode);
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[test]
+fn new_history_has_no_broad_permissions() {
+    let tmp = Tmp::new();
+    drop(SqliteHistory::open(&tmp.db()).unwrap());
+    assert_eq!(BroadPermissions::check(&tmp.db()), None);
+}
+
+#[test]
+fn broad_permissions_message_has_no_path() {
+    for p in [
+        BroadPermissions::File,
+        BroadPermissions::Directory,
+        BroadPermissions::Both,
+    ] {
+        assert!(!p.to_string().contains('/'));
+    }
 }
