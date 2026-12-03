@@ -109,6 +109,24 @@ xvfb-run -a target/debug/examples/probe w1slow
   WebKit skips `pushState` entries without a user gesture during a host Back: the scenario creates its history entries
   through `load()`.
 
+- **Measured by #137** (X11 scenario `push_state_while_loading` through `WryPageEngine`, page `/spa` = `<img src=/slow>`
+  answered after 2 s + `history.pushState('/route2')` at 300 ms; one run, ms since the host `load()`):
+
+```
+  309ms pushState shown: [LoadStarted, UrlChanged(/spa), TitleChanged, UrlChanged(/route2)]      (no LoadFinished yet)
+ 1200ms host load same origin at 1,2 s:  no UrlChanged(/slow)
+ 2008ms host load same origin committed: ..., UrlChanged(/slow), LoadFinished
+ 1200ms host load other origin at 1,2 s: no UrlChanged(localhost/slow)
+ 2009ms host load other origin committed: ..., UrlChanged(localhost/slow), LoadFinished
+   10ms host Back during sub-resource load: [LoadFinished, UrlChanged, LoadStarted, UrlChanged]
+```
+
+  A same-origin `pushState` shows ~300 ms after the load starts, 1.7 s before `LoadFinished`. A host `load()` (same or
+  other origin) shows only at `Committed`. **Residual limit**: a host same-document Back/Forward during a sub-resource
+  load stays hidden (`HostNavigation` marks the document unvalidated) until `is-loading` turns false. In the logged run
+  a `LoadFinished` of the previous load preceded the Back, so the limit was **not observed** in the loading state
+  (not verified). A page-initiated link click or form submit during a sub-resource load was not measured.
+
 ## W2. Keyboard focus between the interface view and the page view
 
 Two X11 child views of the same tao window: interface at (0, 0, 300×600), page at (300, 0, 700×600), each with an

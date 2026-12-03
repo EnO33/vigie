@@ -77,6 +77,12 @@ impl WebUrl {
         Self(url)
     }
 
+    /// True when both addresses share scheme, host and port (`Url::origin` equality).
+    #[must_use]
+    pub fn same_origin(&self, other: &Self) -> bool {
+        self.0.origin() == other.0.origin()
+    }
+
     /// Hôte seul : sans schéma, identifiants, port, chemin, requête ni fragment.
     ///
     /// Pour `http`/`https`, `url` garantit un hôte non vide ; le repli sur `""`
@@ -146,6 +152,25 @@ mod tests {
         ] {
             assert_eq!(WebUrl::parse(input).unwrap().host(), host, "{input}");
         }
+    }
+
+    #[test]
+    fn same_origin_compares_scheme_host_and_port() {
+        let base = WebUrl::parse("https://a.test/x").unwrap();
+        for (other, expected) in [
+            ("https://a.test/y?q#f", true),
+            ("https://A.test:443/", true),
+            ("http://a.test/x", false),
+            ("https://a.test:8443/x", false),
+            ("https://b.test/x", false),
+            ("https://u:p@a.test/x", true),
+        ] {
+            let o = WebUrl::parse(other).unwrap();
+            assert_eq!(base.same_origin(&o), expected, "{other}");
+        }
+        let puny = WebUrl::parse("https://xn--bcher-kva.example/").unwrap();
+        let uni = WebUrl::parse("https://bücher.example/").unwrap();
+        assert!(puny.same_origin(&uni));
     }
 
     #[test]
