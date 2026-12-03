@@ -8,9 +8,13 @@ use ureq::Agent;
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 use vigie_app::ports::LlmError;
 
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SEND_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const SEND_BODY_TIMEOUT: Duration = Duration::from_secs(60);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bound on an error body kept for classification.
 pub const MAX_ERROR_BODY_BYTES: u64 = 16_384;
 
@@ -31,9 +35,13 @@ fn builder(
         .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
+        .timeout_resolve(Some(RESOLVE_TIMEOUT))
         .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_send_request(Some(SEND_REQUEST_TIMEOUT))
+        .timeout_send_body(Some(SEND_BODY_TIMEOUT))
         .timeout_recv_response(Some(RESPONSE_TIMEOUT))
         .timeout_per_read(Some(READ_TIMEOUT))
+        .timeout_per_write(Some(WRITE_TIMEOUT))
         .user_agent(format!("vigie/{}", env!("CARGO_PKG_VERSION")))
         .max_idle_connections(0)
         .max_idle_connections_per_host(0)
@@ -45,11 +53,15 @@ fn builder(
 ///
 /// [`LlmError::Unreachable`] if the platform has no root certificate.
 pub fn remote_agent() -> Result<Agent, LlmError> {
-    let roots = rustls_native_certs::load_native_certs().certs;
-    if roots.is_empty() {
+    // Loaded on each call: caching the roots is rejected (ADR-0010 amendment, #311).
+    remote_agent_from(&rustls_native_certs::load_native_certs().certs)
+}
+
+fn remote_agent_from(certs: &[rustls::pki_types::CertificateDer<'_>]) -> Result<Agent, LlmError> {
+    if certs.is_empty() {
         return Err(LlmError::Unreachable);
     }
-    let roots = roots
+    let roots = certs
         .iter()
         .map(|der| Certificate::from_der(der.as_ref()).to_owned())
         .collect();
@@ -80,15 +92,11 @@ pub fn map_status(status: u16) -> Option<LlmError> {
     }
 }
 
-/// Maps a transport failure: before the first body byte the provider was not reached,
-/// after it the stream broke. The error itself is dropped unread.
+/// Maps a failed `call()`: no response headers arrived, so the provider was not reached.
+/// Body read errors are `Interrupted`, mapped by the line reader. The error is dropped unread.
 #[must_use]
-pub fn map_transport(_err: &ureq::Error, started: bool) -> LlmError {
-    if started {
-        LlmError::Interrupted
-    } else {
-        LlmError::Unreachable
-    }
+pub fn map_transport(_err: &ureq::Error) -> LlmError {
+    LlmError::Unreachable
 }
 
 /// Reads at most `max` bytes of an error body, for the caller to classify then drop.
@@ -115,7 +123,15 @@ mod tests {
         assert_eq!(cfg.max_redirects(), 0);
         assert!(!cfg.http_status_as_error());
         assert_eq!(cfg.timeout_per_read(), Some(READ_TIMEOUT));
+        assert_eq!(cfg.timeout_per_write(), Some(WRITE_TIMEOUT));
+        let t = cfg.timeouts();
+        assert_eq!(t.resolve, Some(RESOLVE_TIMEOUT));
+        assert_eq!(t.connect, Some(CONNECT_TIMEOUT));
+        assert_eq!(t.send_request, Some(SEND_REQUEST_TIMEOUT));
+        assert_eq!(t.send_body, Some(SEND_BODY_TIMEOUT));
+        assert_eq!(t.recv_response, Some(RESPONSE_TIMEOUT));
         assert_eq!(cfg.max_idle_connections(), 0);
+        assert_eq!(cfg.max_idle_connections_per_host(), 0);
     }
 
     #[test]
@@ -190,8 +206,18 @@ mod tests {
     #[test]
     fn transport_mapping() {
         let err = ureq::Error::Timeout(ureq::Timeout::Global);
-        assert_eq!(map_transport(&err, false), LlmError::Unreachable);
-        assert_eq!(map_transport(&err, true), LlmError::Interrupted);
+        assert_eq!(map_transport(&err), LlmError::Unreachable);
+    }
+
+    #[test]
+    fn empty_roots_are_unreachable() {
+        assert_eq!(remote_agent_from(&[]).err(), Some(LlmError::Unreachable));
+    }
+
+    #[test]
+    fn one_cert_builds_an_agent() {
+        let cert = rustls::pki_types::CertificateDer::from(vec![0_u8]);
+        assert!(remote_agent_from(&[cert]).is_ok());
     }
 
     #[test]
@@ -204,7 +230,7 @@ mod tests {
             .get(format!("http://127.0.0.1:{port}/"))
             .call()
             .unwrap_err();
-        assert_eq!(map_transport(&err, false), LlmError::Unreachable);
+        assert_eq!(map_transport(&err), LlmError::Unreachable);
     }
 
     #[test]

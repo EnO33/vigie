@@ -36,10 +36,13 @@ impl Script {
         }
     }
 
-    pub(crate) fn chunks(mut self, chunks: Vec<(Duration, Vec<u8>)>, mode: Mode) -> Self {
-        self.chunks = chunks;
-        self.mode = mode;
-        self
+    /// Several delayed chunks, ended according to `mode`.
+    pub(crate) fn chunked(status: u16, chunks: Vec<(Duration, Vec<u8>)>, mode: Mode) -> Self {
+        Self {
+            status,
+            chunks,
+            mode,
+        }
     }
 }
 
@@ -156,6 +159,10 @@ fn respond(stream: &mut TcpStream, script: &Script) -> std::io::Result<()> {
     loop {
         for (delay, data) in &script.chunks {
             thread::sleep(*delay);
+            // An empty chunk would be the terminator `0\r\n\r\n`: skip it.
+            if data.is_empty() {
+                continue;
+            }
             stream.write_all(format!("{:x}\r\n", data.len()).as_bytes())?;
             stream.write_all(data)?;
             stream.write_all(b"\r\n")?;
@@ -203,7 +210,7 @@ mod tests {
 
     #[test]
     fn endless_answer_is_cancelled_and_connection_closed() {
-        let server = serve(Script::new(200, b"").chunks(lines(1), Mode::Endless));
+        let server = serve(Script::chunked(200, lines(1), Mode::Endless));
         let resp = loopback_agent().get(server.url("/")).call().unwrap();
         let mut r = LineReader::new(resp.into_body().into_reader());
         let cancel = CancelToken::default();
@@ -219,8 +226,35 @@ mod tests {
     }
 
     #[test]
+    fn empty_chunk_does_not_cut_the_body() {
+        let chunks = vec![
+            (Duration::ZERO, b"a\n".to_vec()),
+            (Duration::ZERO, Vec::new()),
+            (Duration::ZERO, b"b\n".to_vec()),
+        ];
+        let server = serve(Script::chunked(200, chunks, Mode::Complete));
+        let resp = loopback_agent().get(server.url("/")).call().unwrap();
+        let mut r = LineReader::new(resp.into_body().into_reader());
+        let cancel = CancelToken::default();
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Text("a"));
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Text("b"));
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Eof);
+    }
+
+    #[test]
+    fn body_cut_before_any_byte_is_interrupted() {
+        let server = serve(Script::chunked(200, Vec::new(), Mode::CutOff));
+        let resp = loopback_agent().get(server.url("/")).call().unwrap();
+        let mut r = LineReader::new(resp.into_body().into_reader());
+        assert_eq!(
+            r.next_line(&CancelToken::default()),
+            Err(LlmError::Interrupted)
+        );
+    }
+
+    #[test]
     fn cut_body_is_interrupted() {
-        let server = serve(Script::new(200, b"").chunks(lines(1), Mode::CutOff));
+        let server = serve(Script::chunked(200, lines(1), Mode::CutOff));
         let resp = loopback_agent().get(server.url("/")).call().unwrap();
         let mut r = LineReader::new(resp.into_body().into_reader());
         let cancel = CancelToken::default();
