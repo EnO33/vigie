@@ -408,6 +408,8 @@ mod tests {
             ("1.2.3.4:0", Want::Err(m)),
             ("nas:0", Want::Err(m)),
             ("10:00", Search),
+            (":80", Search),
+            ("user@example.com:80", Search),
             ("8:00", Search),
             ("12:00", Search),
             ("10:30", Search),
