@@ -55,7 +55,7 @@ first load (F4) and to measure startup without a URL.
 At construction, the adapter receives a sink `Rc<dyn Fn(PageEvent)>` (one clone per callback:
 wry/GTK callbacks are `Fn`/`FnMut + 'static` without `Send`, `wry-0.57.3/src/lib.rs` l. 1309-1450, `with_download_started_handler` l. 1364 is `FnMut`). The callbacks
 translate each signal into `PageEvent { tab: TabId, kind: PageEventKind }`:
-`LoadStarted`, `LoadFinished`, `TitleChanged(PageTitle)`, `UrlChanged(WebUrl)`, `RendererLost`,
+`LoadStarted`, `LoadFinished`, `TitleChanged(PageTitle)`, `UrlChanged(WebUrl)`, `UrlCleared`, `RendererLost`,
 `NewWindowRequested(Option<WebUrl>)`, `ViewClosed`. An event whose `TabId` is unknown (view already closed) is ignored. There is no `LoadFailed` in this epic: a TLS error looks like a `LoadFinished`. The shell wires this sink to tao's `EventLoopProxy::send_event`
 (`Result<(), EventLoopClosed>`, `tao-0.37.3/src/event_loop.rs` l. 382: a failure means the
 loop is closed; the event is dropped and logged, without a panic), and it is the event loop that calls the use case. This way no use case
@@ -81,12 +81,14 @@ would display the address of a blocked or failed target while the old content st
 (address spoofing). `connect_uri_notify` is only allowed after a commit, for the same page
 (`pushState`): its behaviour is **not verified**.
 
-### 4. A page URL that is not a `WebUrl` is not an event
+### 4. A page URL that is not a `WebUrl` clears the tab address
 
 `UrlChanged` only carries a `WebUrl` (`http`/`https`). The adapter's navigation handler
 (`with_navigation_handler`, which also sees subframes, `webkitgtk/mod.rs` l. 563-566, so
 `about:srcdoc`, `data:` and `blob:` are refused there too: to be decided in the story) refuses any other
-scheme, except `about:blank`, which produces no `UrlChanged`.
+scheme, except `about:blank`, which produces no `UrlChanged`: its main-frame commit produces
+`UrlCleared` and the tab becomes blank again (no address, no title, no history write; #292). A `uri`
+notification with a non-web URI still emits nothing: only the commit counts.
 A page's title is hostile data: cleaning (control characters removed, length
 bounded) lives **only** in the domain's `PageTitle` newtype; the adapter only calls
 `PageTitle::parse`.

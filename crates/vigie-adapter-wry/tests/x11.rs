@@ -251,6 +251,15 @@ fn initial_and_load(fx: &mut Fx) -> Result<(), String> {
         matches!((started, changed, finished), (Some(first), Some(second), Some(last)) if first < second && second < last),
         "ordre LoadStarted < UrlChanged < LoadFinished",
     )?;
+    // #292 §3: measured order of the title against the address on a blank view's first load.
+    log_events("first load: title versus url", events);
+    let titled = kinds
+        .iter()
+        .position(|k| k == &PageEventKind::TitleChanged(title.clone()));
+    check(
+        matches!((changed, titled), (Some(url_at), Some(title_at)) if url_at < title_at),
+        "UrlChanged expected before TitleChanged on a blank view's first load",
+    )?;
     check(
         events.borrow().iter().all(|ev| ev.tab == t),
         "onglet des événements",
@@ -372,6 +381,7 @@ fn url_changed(events: &Events) -> Vec<String> {
             | PageEventKind::LoadFinished
             | PageEventKind::TitleChanged(_)
             | PageEventKind::TitleCleared
+            | PageEventKind::UrlCleared
             | PageEventKind::RendererLost
             | PageEventKind::NewWindowRequested(_)
             | PageEventKind::ViewClosed => None,
@@ -509,7 +519,7 @@ fn url_changes_slow(fx: &mut Fx, start: Instant) -> Result<(), String> {
         "doublon après Committed",
     )?;
     log("slow committed", events);
-    // about:blank ne produit rien.
+    // about:blank commits with no web address: `UrlCleared`, never `UrlChanged` (#292).
     events.borrow_mut().clear();
     ok(engine.load(t, &url(*port, "/blank")?))?;
     // 2e LoadFinished : la page a bien navigué vers about:blank.
@@ -522,6 +532,10 @@ fn url_changes_slow(fx: &mut Fx, start: Instant) -> Result<(), String> {
     check(
         url_changed(events) == [at("/blank")],
         "UrlChanged pour about:blank",
+    )?;
+    check(
+        count(events, &PageEventKind::UrlCleared) == 1,
+        "UrlCleared expected once for about:blank",
     )
 }
 
