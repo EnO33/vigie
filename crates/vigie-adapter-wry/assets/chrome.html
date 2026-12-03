@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-a2+OKPcOBpdW922rVxNv1juRrbiwOhcfLGhsO2/QNmI='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-5+B82GGJ6rirRiWHPVNhUadrbsJHczSsCYWG6OSZvTo='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -43,7 +43,7 @@
 </head>
 <body>
 <form id="bar" autocomplete="off">
-<input id="address" type="text" maxlength="8192" autocomplete="off" spellcheck="false" aria-label="Adresse ou recherche">
+<input id="address" type="text" maxlength="8193" autocomplete="off" spellcheck="false" aria-label="Adresse ou recherche">
 </form>
 <p id="notice" role="status"></p>
 <ul id="tabs"></ul>
@@ -89,29 +89,33 @@ const NOTICES = {
 let lastAddress = "";
 let truncated = false;
 let sent = false;
+let activeId = null;
 document.getElementById("bar").addEventListener("submit", (event) => {
   event.preventDefault();
   if (truncated && input.value === lastAddress) return;
   sent = true;
-  window.ipc.postMessage(JSON.stringify({ cmd: "go", text: input.value }));
+  window.ipc.postMessage(JSON.stringify({ cmd: "go", text: input.value.toWellFormed() }));
 });
 window.vigie = {
   render(state) {
     const address = state.address ?? "";
+    const active = state.tabs.find((row) => row.active)?.id ?? null;
+    const tabChanged = active !== activeId;
+    activeId = active;
     const dirty = document.activeElement === input && input.value !== lastAddress;
     // Brouillon gardé : frappe en cours, ou envoi refusé par une notice (à corriger).
-    if (sent ? state.notice == null : !dirty) input.value = address;
+    if (tabChanged || (sent ? state.notice == null : !dirty)) input.value = address;
     lastAddress = address;
     truncated = state.truncated === true;
     sent = false;
     const notice = typeof state.notice === "string" && Object.hasOwn(NOTICES, state.notice) ? NOTICES[state.notice] : "";
-    noticeLine.textContent = notice;
+    if (noticeLine.textContent !== notice) noticeLine.textContent = notice;
     const list = document.getElementById("tabs");
     list.replaceChildren();
     for (const row of state.tabs) {
       const item = document.createElement("li");
       item.className = row.active ? "active" : "";
-      const tab = button(row.label, () => { input.blur(); send("activate", row.id); }, "tab");
+      const tab = button(row.label, () => send("activate", row.id), "tab");
       if (row.active) tab.setAttribute("aria-current", "true");
       item.appendChild(tab);
       if (row.lost) {

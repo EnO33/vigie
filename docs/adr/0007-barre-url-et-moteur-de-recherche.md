@@ -196,7 +196,7 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
 - The notice is cleared on the next successful input, and when the active tab changes.
 - Projection `Browser::address_bar() -> AddressBar { text: Option<AddressText>, truncated: bool,
   notice: Option<AddressNotice> }`. `text` is the active tab's `WebUrl::as_str()` (U4: ASCII, punycode,
-  encoded bidi), truncated to `AddressInput::MAX_LEN` bytes with `…`; `AddressBar` then carries `truncated: bool`. A truncated address that is then edited still exceeds the limit (8,192 + `…`, i.e. 8,195 bytes): it gives `InputTooLong`. The reason is rank 4: a page can push
+  encoded bidi), truncated to `AddressInput::MAX_LEN` bytes with `…`; `AddressBar` then carries `truncated: bool`. An unchanged truncated address is never sent (§6). An edited one is sent as typed, even if it is a prefix of the real address: the host is in the shown prefix, and the edit is the user's choice. The reason is rank 4: a page can push
   a URL of several MiB through `pushState`, and it would be sent back to the interface on every render.
 
 ### 5. Interface ↔ core protocol (amends ADR-0006 §2)
@@ -209,8 +209,13 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   reading `cmd` before knowing the limit, hence parsing before bounding.
 - Beyond `AddressInput::MAX_LEN` bytes of decoded text (same measurement as `AddressInput`, §1): a new variant
   `UiMessageError::InputTooLong`. The shell translates it into `AddressNotice::InputTooLong`: the
-  user sees a message, and the input is not silently lost. `maxlength="8192"` counts characters:
-  5,000 `é` (10,000 bytes) pass the HTML and are refused by the core with this notice.
+  user sees a message, and the input is not silently lost. `maxlength="8193"` (`MAX_LEN` + 1, UTF-16 code units) lets an over-long ASCII paste through
+  (cut to 8,193 bytes, more than `MAX_LEN`) so that the core answers `InputTooLong` instead of the
+  field silently cutting it. It is not removed: a huge paste would exceed `MAX_MESSAGE_LEN` and be
+  logged with no notice. Any value the field holds encodes to at most about 49.2 KB of JSON. 4,097 `é`
+  (8,194 bytes) pass the HTML and are refused by the core with this notice. The `go` message sends
+  `value.toWellFormed()`: a cut inside a surrogate pair would otherwise give a lone `\ud83d`, refused by
+  `serde_json` as `Malformed` (no notice). Verified in `tests/x11.rs` on the shipped WebKitGTK.
 - An unknown field gives `Malformed`, not `Unknown`: the ADR is aligned with the code and with
   serde (#109, point 1).
 - The render becomes `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null})`.
@@ -221,17 +226,19 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
 
 - The draft never leaves the interface view before Enter (rank 1). The core knows nothing of it.
 - On each render, the field takes the `address` value, **unless** it has focus and its content
-  differs from the last rendered address ("dirty" draft). Switching tabs implies a click elsewhere,
-  hence the loss of focus: the new tab's address is then displayed. **Not verified**: that a click
-  on a button of `chrome.html` takes focus away from the `<input>` (to add to #119).
+  differs from the last rendered address ("dirty" draft). When the active tab id of the render
+  differs from the previous render's, the field takes `address` whatever the focus ("New tab",
+  "Close" on the active tab, any future path). No protocol change: the render already carries
+  `tabs[].id` and `tabs[].active`. `#notice` is written only when its text changes, so the
+  `role=status` live region does not re-announce an identical notice.
 - If `truncated` is true and the draft is not "dirty", Enter sends nothing: the field contains an
   address cut by `…`, which would not be the page's address.
 - After Enter, the draft becomes "clean" again, and the next render shows the real address,
   **unless** a refusal notice is set (`NoSearchEngine`, `InputTooLong`, `Malformed`…): the draft is
   then kept, so that the user corrects it instead of retyping it.
 - The field is an `<input>` placed **outside** the list rebuilt by `replaceChildren()` (#111).
-  It is filled through `.value` (text, never HTML) and carries `maxlength="8192"` as extra defence
-  (in characters; the byte limit stays in the core).
+  It is filled through `.value` (text, never HTML) and carries `maxlength="8193"` as extra defence
+  (in UTF-16 code units; the byte limit stays in the core).
 - The interface view gets `set_enable_dns_prefetching(false)`, like page views (#111): the
   "0 requests while typing" does not rely on a WebKit default.
 

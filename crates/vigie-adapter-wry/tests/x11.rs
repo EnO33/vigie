@@ -964,7 +964,9 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     address_rendering(&ui)?;
     address_after_send(&ui)?;
     address_notices(&ui)?;
-    tab_click_blurs(&ui)?;
+    address_limits(&ui)?;
+    tab_change_resets_draft(&ui)?;
+    notice_not_rewritten(&ui)?;
     set_area_resizes(&ui)?;
     page_cannot_reach_bridge(env, &mut ui, port)
 }
@@ -1105,7 +1107,11 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
         address_value(ui)? == "\"https://a.test/\"",
         "adresse affichée sans focus",
     )?;
-    // Rendu des onglets pendant la frappe : focus et valeur intacts.
+    // Rendu des onglets pendant la frappe (même onglet actif) : focus et valeur intacts.
+    render_state(
+        ui,
+        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","truncated":false,"notice":null}"#,
+    )?;
     draft(ui, "abc")?;
     render_state(
         ui,
@@ -1193,26 +1199,135 @@ fn address_notices(ui: &Ui) -> Result<(), String> {
     Ok(())
 }
 
-/// Le clic sur un onglet retire le focus du champ : l'adresse du nouvel onglet s'affiche.
-fn tab_click_blurs(ui: &Ui) -> Result<(), String> {
+/// Sets the field to `value` (focused, as after a paste) and presses Enter.
+fn paste_and_enter(ui: &Ui, value: &str) -> Result<(), String> {
     render_state(
         ui,
-        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","truncated":false,"notice":null}"#,
+        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
     )?;
-    draft(ui, "brouillon")?;
-    let id = chrome_js(
+    chrome_js(
         &ui.chrome,
-        "document.querySelector('button.tab').click(); document.activeElement.id",
+        &format!(
+            "{{ const i = document.getElementById('address'); i.focus(); i.value = {value}; }} 1"
+        ),
     )?;
-    check(id != "\"address\"", "le champ garde le focus après le clic")?;
+    focus_field(ui)?;
     ui.received.borrow_mut().clear();
-    render_state(
-        ui,
-        r#"{"tabs":[],"address":"https://b.test/","truncated":false,"notice":null}"#,
+    press_enter()
+}
+
+/// Draft limits (#145): `maxlength` is `MAX_LEN + 1`, a lone surrogate never reaches the core.
+fn address_limits(ui: &Ui) -> Result<(), String> {
+    check(
+        chrome_js(&ui.chrome, "document.getElementById('address').maxLength")? == "8193",
+        "maxlength 8193",
     )?;
     check(
-        address_value(ui)? == "\"https://b.test/\"",
-        "adresse du nouvel onglet",
+        chrome_js(&ui.chrome, "typeof ''.toWellFormed")? == "\"function\"",
+        "toWellFormed available",
+    )?;
+    // Typing past the limit: the field stops at 8,193 characters, the core refuses, draft kept.
+    render_state(
+        ui,
+        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
+    )?;
+    focus_field(ui)?;
+    chrome_js(
+        &ui.chrome,
+        "document.getElementById('address').value = 'a'.repeat(8192); 1",
+    )?;
+    xtest(&["type", "bc"])?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('address').value.length",
+        )? == "8193",
+        "field cut to 8193",
+    )?;
+    ui.received.borrow_mut().clear();
+    press_enter()?;
+    check(
+        matches!(
+            ui.received.borrow().first(),
+            Some(Err(UiMessageError::InputTooLong))
+        ),
+        "8193 characters give InputTooLong",
+    )?;
+    // A scripted 10,000-character value (no maxlength) is still refused, never dropped.
+    paste_and_enter(ui, "'a'.repeat(10000)")?;
+    check(
+        matches!(
+            ui.received.borrow().first(),
+            Some(Err(UiMessageError::InputTooLong))
+        ),
+        "long value gives InputTooLong",
+    )?;
+    // 8,192 ASCII + emoji: the value may end on a lone surrogate; still InputTooLong.
+    paste_and_enter(ui, "'a'.repeat(8192) + '\\ud83d'")?;
+    check(
+        matches!(
+            ui.received.borrow().first(),
+            Some(Err(UiMessageError::InputTooLong))
+        ),
+        "emoji paste gives InputTooLong, not Malformed",
+    )?;
+    // Exactly 8,192 ASCII characters: accepted.
+    paste_and_enter(ui, "'a'.repeat(8192)")?;
+    check(
+        matches!(ui.received.borrow().first(), Some(Ok(UiCommand::Go(_)))),
+        "8192 accepted",
+    )?;
+    // 8,193 refused; 4,097 `é` (8,194 bytes) refused by the core.
+    for value in ["'a'.repeat(8193)", "'\\u00e9'.repeat(4097)"] {
+        paste_and_enter(ui, value)?;
+        check(
+            matches!(
+                ui.received.borrow().first(),
+                Some(Err(UiMessageError::InputTooLong))
+            ),
+            value,
+        )?;
+    }
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
+/// A change of active tab replaces a dirty draft, whatever the focus.
+fn tab_change_resets_draft(ui: &Ui) -> Result<(), String> {
+    let at = |id: u32, address: &str| {
+        format!(
+            r#"{{"tabs":[{{"id":{id},"label":"t","active":true,"lost":false}}],"address":{address},"truncated":false,"notice":null}}"#
+        )
+    };
+    render_state(ui, &at(1, "\"https://a.test/\""))?;
+    draft(ui, "brouillon")?;
+    render_state(ui, &at(2, "null"))?;
+    check(
+        address_value(ui)? == "\"\"",
+        "blank new tab empties the draft",
+    )?;
+    draft(ui, "again")?;
+    render_state(ui, &at(2, "null"))?;
+    check(
+        address_value(ui)? == "\"again\"",
+        "same tab keeps the draft",
+    )
+}
+
+/// An identical notice does not touch the live region.
+fn notice_not_rewritten(ui: &Ui) -> Result<(), String> {
+    let state = r#"{"tabs":[],"address":null,"truncated":false,"notice":"empty"}"#;
+    render_state(ui, state)?;
+    chrome_js(
+        &ui.chrome,
+        "window.mutations = 0; new MutationObserver((r) => { window.mutations += r.length; }).observe(document.getElementById('notice'), { childList: true, characterData: true, subtree: true }); 1",
+    )?;
+    render_state(ui, state)?;
+    pump(Duration::from_millis(100), || false);
+    check(
+        chrome_js(&ui.chrome, "window.mutations")? == "0",
+        "notice rewritten",
     )
 }
 
