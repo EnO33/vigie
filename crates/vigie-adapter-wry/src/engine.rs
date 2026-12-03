@@ -36,6 +36,10 @@ pub struct WryPageEngine<W: HasWindowHandle> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UrlSignal {
     Committed,
+    /// `LoadEvent::Started`.
+    Started,
+    /// Host `load()` / `history()`, signalled before the wry call.
+    HostNavigation,
     /// Notification `uri` ; `loading` est `is_loading()` lu dans le rappel.
     UriNotify {
         loading: bool,
@@ -49,13 +53,28 @@ enum UrlSignal {
 #[derive(Debug, Default)]
 struct UrlTracker {
     last: Option<WebUrl>,
+    /// The current document is committed and no navigation has started since (#137).
+    validated: bool,
 }
 
 impl UrlTracker {
     /// `uri` vaut `None` si l'URI n'est pas une `WebUrl` : rien n'est émis, `last` est conservée.
     fn observe(&mut self, signal: UrlSignal, uri: Option<WebUrl>) -> Option<WebUrl> {
-        if signal == (UrlSignal::UriNotify { loading: true }) {
-            return None;
+        match signal {
+            UrlSignal::Started | UrlSignal::HostNavigation => {
+                self.validated = false;
+                return None;
+            }
+            UrlSignal::Committed | UrlSignal::LoadingStopped => self.validated = true,
+            UrlSignal::UriNotify { loading: true } => {
+                // Busy: only a same-origin change of a validated document (a page `pushState`) shows.
+                let same_origin =
+                    matches!((&self.last, &uri), (Some(l), Some(u)) if l.same_origin(u));
+                if !(self.validated && same_origin) {
+                    return None;
+                }
+            }
+            UrlSignal::UriNotify { loading: false } => {}
         }
         let uri = uri?;
         // A main-frame commit repeats the current address (reload, same-address navigation):
@@ -75,6 +94,7 @@ struct View {
     /// Faux dès que la vue est détruite (par exemple `window.close()` côté wry) : ses handlers
     /// ont alors disparu et un `disconnect` déclencherait un GLib-CRITICAL.
     alive: Rc<Cell<bool>>,
+    tracker: Rc<RefCell<UrlTracker>>,
 }
 
 impl Drop for View {
@@ -175,8 +195,12 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
             };
         let load_sink = Rc::clone(&self.sink);
         let load_tracker = Rc::clone(&tracker);
+        let view_tracker = Rc::clone(&tracker);
         webview.connect_load_changed(move |wv, e| {
             // Le suivi précède l'événement de chargement : `UrlChanged` avant `LoadFinished`.
+            if e == LoadEvent::Started {
+                load_tracker.borrow_mut().observe(UrlSignal::Started, None);
+            }
             if e == LoadEvent::Committed {
                 emit(&load_sink, &load_tracker, UrlSignal::Committed, wv);
             }
@@ -222,7 +246,20 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
             webview: view,
             terminated: Some(terminated),
             alive,
+            tracker: view_tracker,
         })
+    }
+
+    /// Marks the view's document unvalidated; must precede the wry call (the `uri` notification fires during it).
+    fn host_navigation(&self, tab: TabId) -> Result<&WebView, PageEngineError> {
+        let v = self
+            .views
+            .get(&tab)
+            .ok_or(PageEngineError::UnknownView(tab))?;
+        v.tracker
+            .borrow_mut()
+            .observe(UrlSignal::HostNavigation, None);
+        Ok(&v.webview)
     }
 
     fn view(&self, tab: TabId) -> Result<&WebView, PageEngineError> {
@@ -244,13 +281,13 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
     }
 
     fn load(&mut self, tab: TabId, url: &WebUrl) -> Result<(), PageEngineError> {
-        self.view(tab)?
+        self.host_navigation(tab)?
             .load_url(url.as_str())
             .map_err(|e| engine_error(&e))
     }
 
     fn history(&mut self, tab: TabId, step: HistoryStep) -> Result<(), PageEngineError> {
-        let view = self.view(tab)?;
+        let view = self.host_navigation(tab)?;
         match step {
             HistoryStep::Back => view.go_back(),
             HistoryStep::Forward => view.go_forward(),
@@ -311,6 +348,43 @@ mod tests {
         t
     }
 
+    #[test]
+    fn push_state_while_busy_after_commit_is_emitted() {
+        let mut t = tracker_at("http://a.test/spa");
+        assert_eq!(
+            t.observe(BUSY, u("http://a.test/route2")),
+            u("http://a.test/route2")
+        );
+    }
+
+    #[test]
+    fn busy_notification_after_started_or_host_navigation_is_ignored() {
+        for sig in [UrlSignal::Started, UrlSignal::HostNavigation] {
+            let mut t = tracker_at("http://a.test/spa");
+            assert_eq!(t.observe(sig, None), None);
+            assert_eq!(t.observe(BUSY, u("http://a.test/x")), None);
+            assert_eq!(
+                t.observe(UrlSignal::Committed, u("http://a.test/x")),
+                u("http://a.test/x")
+            );
+        }
+    }
+
+    #[test]
+    fn busy_cross_origin_notification_while_validated_is_ignored() {
+        let mut t = tracker_at("http://a.test/spa");
+        assert_eq!(t.observe(BUSY, u("http://b.test/")), None);
+        assert_eq!(t.observe(BUSY, u("https://a.test/")), None);
+    }
+
+    #[test]
+    fn loading_stopped_validates_again() {
+        let mut t = tracker_at("http://a.test/spa");
+        t.observe(UrlSignal::HostNavigation, None);
+        t.observe(UrlSignal::LoadingStopped, u("http://a.test/spa"));
+        assert_eq!(t.observe(BUSY, u("http://a.test/r")), u("http://a.test/r"));
+    }
+
     const IDLE: UrlSignal = UrlSignal::UriNotify { loading: false };
     const BUSY: UrlSignal = UrlSignal::UriNotify { loading: true };
 
@@ -329,6 +403,7 @@ mod tests {
     #[test]
     fn notification_while_loading_is_ignored_then_committed_emits_once() {
         let mut t = tracker_at("http://a.test/");
+        t.observe(UrlSignal::HostNavigation, None);
         assert_eq!(t.observe(BUSY, u("http://a.test/slow")), None);
         assert_eq!(
             t.observe(UrlSignal::Committed, u("http://a.test/slow")),
@@ -387,6 +462,7 @@ mod tests {
     #[test]
     fn host_same_document_navigation_is_caught_when_loading_stops() {
         let mut t = tracker_at("http://a.test/p");
+        t.observe(UrlSignal::HostNavigation, None);
         assert_eq!(t.observe(BUSY, u("http://a.test/p#f")), None);
         assert_eq!(
             t.observe(UrlSignal::LoadingStopped, u("http://a.test/p#f")),
@@ -397,6 +473,7 @@ mod tests {
     #[test]
     fn aborted_load_is_caught_when_loading_stops() {
         let mut t = tracker_at("http://a.test/");
+        t.observe(UrlSignal::HostNavigation, None);
         assert_eq!(t.observe(BUSY, u("http://a.test/c")), None);
         assert_eq!(
             t.observe(UrlSignal::LoadingStopped, u("http://a.test/c")),
