@@ -1370,6 +1370,19 @@ fn address_after_send(ui: &Ui) -> Result<(), String> {
         "après envoi avec notice, brouillon perdu sans focus",
     )?;
     ui.received.borrow_mut().clear();
+    // (c) the address already shown is submitted (nothing redraws), then the user types:
+    // a later render with no notice (a title change) keeps the new draft.
+    render_state(ui, &state("null"))?;
+    focus_field(ui)?;
+    press_enter()?;
+    ui.received.borrow_mut().clear();
+    xtest(&["type", "xyz"])?;
+    pump(Duration::from_millis(300), || false);
+    render_state(ui, &state("null"))?;
+    check(
+        address_value(ui)?.contains("xyz"),
+        "draft typed after a submit overwritten by a render",
+    )?;
     Ok(())
 }
 

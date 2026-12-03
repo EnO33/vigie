@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-r+QLRKzwa+u3RNFwiAgqr4R7zK30U1uCTHcKdGnmBPc='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-Tmkc1YW/Poe9gogbsyppLx04vnuSUoWHi3YiEON0EUY='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -96,6 +96,8 @@ document.getElementById("bar").addEventListener("submit", (event) => {
   sent = true;
   window.ipc.postMessage(JSON.stringify({ cmd: "go", text: input.value.toWellFormed() }));
 });
+// Typing after a submit starts a new draft: the submit no longer owns the field.
+input.addEventListener("input", () => { sent = false; });
 window.vigie = {
   render(state) {
     const address = state.address ?? "";
