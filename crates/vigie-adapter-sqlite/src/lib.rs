@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -43,6 +43,44 @@ pub fn data_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
                 .map(|h| h.join(".local").join("share"))
         })?;
     Some(base.join("vigie").join("history.sqlite"))
+}
+
+/// Which of the history file and its directory grant permissions to group or others.
+/// `Display` is a fixed sentence: it never contains a path (ADR-0008 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BroadPermissions {
+    /// The history file only.
+    File,
+    /// The parent directory only.
+    Directory,
+    /// Both.
+    Both,
+}
+
+impl BroadPermissions {
+    /// Reads the modes of an existing history file and its directory; changes nothing.
+    /// `None` if both are private, or if a mode cannot be read (best-effort warning).
+    #[must_use]
+    pub fn check(path: &Path) -> Option<Self> {
+        let broad = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.mode() & 0o077 != 0);
+        let dir = path.parent().is_some_and(broad);
+        match (broad(path), dir) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::File),
+            (false, true) => Some(Self::Directory),
+            (false, false) => None,
+        }
+    }
+}
+
+impl fmt::Display for BroadPermissions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::File => "history file is accessible to other users",
+            Self::Directory => "history directory is accessible to other users",
+            Self::Both => "history file and directory are accessible to other users",
+        })
+    }
 }
 
 /// History stored in a SQLite file.
@@ -209,13 +247,16 @@ impl History for SqliteHistory {
         Ok(entries)
     }
 
-    fn remove(&mut self, id: HistoryEntryId) -> Result<(), HistoryError> {
+    fn remove(&mut self, id: HistoryEntryId, url: &HistoryUrl) -> Result<(), HistoryError> {
         let Ok(id) = i64::try_from(id.get()) else {
             return Err(HistoryError::NotFound); // no row can have such an id
         };
         match self
             .conn
-            .execute("DELETE FROM entry WHERE id = ?1", params![id])
+            .execute(
+                "DELETE FROM entry WHERE id = ?1 AND url = ?2",
+                params![id, url.as_str()],
+            )
             .map_err(|e| map_error(&e))?
         {
             0 => Err(HistoryError::NotFound),

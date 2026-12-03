@@ -76,8 +76,27 @@ fn page(path: &str) -> &'static str {
             "setTimeout(() => history.back(), 900)",
             "</script>"
         ),
+        "/spa" => concat!(
+            "<title>s</title><img src=/slow><script>",
+            "setTimeout(() => history.pushState({}, \"\", \"/route2\"), 300)",
+            "</script>"
+        ),
         "/blank" => "<script>setTimeout(() => { location = \"about:blank\" }, 300)</script>",
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
+        "/untitle" => concat!(
+            "<script>document.title = \"A\";",
+            "setTimeout(() => { document.title = \"\" }, 300)</script>"
+        ),
+        "/untitle-hostile" => concat!(
+            "<script>document.title = \"A\";",
+            "setTimeout(() => { document.title = \"\\u0001\\u202e  \" }, 300)</script>"
+        ),
+        "/link" => concat!(
+            "<title>l</title><a id=l href=\"/link\">x</a><script>",
+            "if (!window.name) { window.name = \"1\";",
+            "setTimeout(() => document.getElementById(\"l\").click(), 300) }",
+            "</script>"
+        ),
         _ => "<title>Vigie test</title><p>ok</p>",
     }
 }
@@ -87,23 +106,26 @@ fn serve() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     std::thread::spawn(move || {
+        // One thread per connection: `/slow` must not block the other requests.
         for mut stream in listener.incoming().flatten() {
-            let mut buf = [0_u8; 2048];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).into_owned();
-            let path = req.split_whitespace().nth(1).unwrap_or("/");
-            if req.starts_with("POST /pinged") {
-                PINGED.store(true, Ordering::SeqCst);
-            }
-            if path == "/slow" {
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            let body = page(path);
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(resp.as_bytes()).ok();
+            std::thread::spawn(move || {
+                let mut buf = [0_u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                if req.starts_with("POST /pinged") {
+                    PINGED.store(true, Ordering::SeqCst);
+                }
+                if path == "/slow" {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                let body = page(path);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).ok();
+            });
         }
     });
     Ok(port)
@@ -182,6 +204,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     initial_and_load(&mut fx)?;
     history_and_reload(&mut fx)?;
     url_changes(&mut fx)?;
+    push_state_while_loading(&mut fx)?;
     adversarial(&mut fx)?;
     hardening(&mut fx)?;
     self_closed_view(&mut fx)?;
@@ -285,8 +308,58 @@ fn history_and_reload(fx: &mut Fx) -> Result<(), String> {
     let finished = kinds.iter().position(|k| k == &PageEventKind::LoadFinished);
     check(
         matches!((started, finished), (Some(first), Some(last)) if first < last),
-        "ordre LoadStarted < LoadFinished au reload",
+        "LoadStarted < LoadFinished order on reload",
+    )?;
+    // #184: a reload, a load of the address already shown and a link click to it each commit again.
+    pump(Duration::from_millis(500), || false);
+    log_events("reload", events);
+    check(
+        url_changed(events) == [b.as_str().to_owned()],
+        "reload: UrlChanged expected once",
+    )?;
+    events.borrow_mut().clear();
+    ok(engine.load(t, &b))?;
+    check(
+        pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
+        "same address",
+    )?;
+    pump(Duration::from_millis(500), || false);
+    log_events("same address", events);
+    check(
+        url_changed(events) == [b.as_str().to_owned()],
+        "same address: UrlChanged expected once",
+    )?;
+    events.borrow_mut().clear();
+    let link = url(*port, "/link")?;
+    ok(engine.load(t, &link))?;
+    check(
+        pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
+        "/link",
+    )?;
+    // The page clicks its own link once (`window.name` guards against a loop).
+    check(
+        pump(TIMEOUT, || url_changed(events).len() >= 2),
+        "link click to the current page",
+    )?;
+    pump(Duration::from_millis(500), || false);
+    log_events("link click", events);
+    check(
+        url_changed(events) == [link.as_str().to_owned(), link.as_str().to_owned()],
+        "link click: UrlChanged expected twice",
     )
+}
+
+fn log_events(what: &str, events: &Events) {
+    writeln!(
+        std::io::stderr(),
+        "{what}: {:?}",
+        events
+            .borrow()
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect::<Vec<_>>()
+    )
+    .ok();
 }
 
 fn url_changed(events: &Events) -> Vec<String> {
@@ -298,6 +371,7 @@ fn url_changed(events: &Events) -> Vec<String> {
             PageEventKind::LoadStarted
             | PageEventKind::LoadFinished
             | PageEventKind::TitleChanged(_)
+            | PageEventKind::TitleCleared
             | PageEventKind::RendererLost
             | PageEventKind::NewWindowRequested(_)
             | PageEventKind::ViewClosed => None,
@@ -451,6 +525,91 @@ fn url_changes_slow(fx: &mut Fx, start: Instant) -> Result<(), String> {
     )
 }
 
+/// #137 : a page `pushState` shows while a sub-resource still loads; a host `load()` (same or
+/// other origin) never shows before its `Committed`. Timestamped log on stderr.
+fn push_state_while_loading(fx: &mut Fx) -> Result<(), String> {
+    let Fx {
+        engine,
+        events,
+        port,
+        t,
+    } = fx;
+    let t = *t;
+    let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
+    let other = |p: &str| format!("http://localhost:{port}{p}");
+    let log = |what: &str, start: Instant, evs: &Events| {
+        writeln!(
+            std::io::stderr(),
+            "{:>5}ms {what}: {:?}",
+            start.elapsed().as_millis(),
+            evs.borrow()
+                .iter()
+                .map(|e| e.kind.clone())
+                .collect::<Vec<_>>()
+        )
+        .ok();
+    };
+    // AC1: pushState at 300 ms, sub-resource until 2 s: shown before LoadFinished, within 1 s.
+    events.borrow_mut().clear();
+    let mut start = Instant::now();
+    ok(engine.load(t, &url(*port, "/spa")?))?;
+    check(
+        pump(Duration::from_millis(1300), || {
+            url_changed(events).contains(&at("/route2"))
+        }),
+        "pushState not shown during sub-resource load",
+    )
+    .inspect_err(|_| log("pushState missing", start, events))?;
+    log("pushState shown", start, events);
+    check(
+        !has(events, &PageEventKind::LoadFinished),
+        "pushState shown only after LoadFinished",
+    )?;
+    // AC2: host loads during the sub-resource load; `/slow` answers after 2 s.
+    for (what, target) in [
+        ("same origin", at("/slow")),
+        ("other origin", other("/slow")),
+    ] {
+        events.borrow_mut().clear();
+        ok(engine.load(t, &url(*port, "/spa")?))?;
+        pump(Duration::from_millis(500), || false);
+        let before = url_changed(events);
+        let target_url = WebUrl::parse(&target).map_err(|e| e.to_string())?;
+        ok(engine.load(t, &target_url))?;
+        start = Instant::now();
+        pump(Duration::from_millis(1200), || false);
+        log(&format!("host load {what} at 1,2 s"), start, events);
+        check(
+            !url_changed(events).contains(&target),
+            "UrlChanged before Committed for a host load",
+        )?;
+        check(
+            pump(TIMEOUT, || url_changed(events).contains(&target)),
+            "UrlChanged after Committed for a host load",
+        )?;
+        log(&format!("host load {what} committed"), start, events);
+        check(
+            url_changed(events).len() > before.len(),
+            "no new UrlChanged",
+        )?;
+    }
+    // Residual limit (#137): host same-document Back while the sub-resource still loads. Logged,
+    // not asserted: `HostNavigation` hides the notification until `is-loading` turns false.
+    events.borrow_mut().clear();
+    ok(engine.load(t, &url(*port, "/spa")?))?;
+    pump(Duration::from_millis(500), || false);
+    ok(engine.load(t, &url(*port, "/spa#x")?))?;
+    pump(Duration::from_millis(300), || false);
+    events.borrow_mut().clear();
+    start = Instant::now();
+    ok(engine.history(t, HistoryStep::Back))?;
+    pump(TIMEOUT, || {
+        url_changed(events).len() > 1 && has(events, &PageEventKind::LoadFinished)
+    });
+    log("host Back during sub-resource load", start, events);
+    Ok(())
+}
+
 /// `file:` refusé, titre hostile nettoyé.
 fn adversarial(fx: &mut Fx) -> Result<(), String> {
     let Fx {
@@ -488,7 +647,26 @@ fn adversarial(fx: &mut Fx) -> Result<(), String> {
             has(events, &PageEventKind::TitleChanged(expected.clone()))
         }),
         "titre hostile nettoyé",
-    )
+    )?;
+    // #290: an empty, or fully cleaned-away, title clears the tab title after the first one.
+    for path in ["/untitle", "/untitle-hostile"] {
+        events.borrow_mut().clear();
+        ok(engine.load(t, &url(*port, path)?))?;
+        let a = PageTitle::parse("A").map_err(|err| err.to_string())?;
+        check(
+            pump(TIMEOUT, || {
+                has(events, &PageEventKind::TitleChanged(a.clone()))
+            }),
+            "titre A",
+        )?;
+        // WebKit also notifies an empty title at each load start: only a clear after `A` counts.
+        events.borrow_mut().clear();
+        check(
+            pump(TIMEOUT, || has(events, &PageEventKind::TitleCleared)),
+            &format!("{path}: titre vidé"),
+        )?;
+    }
+    Ok(())
 }
 
 /// Les `WebKitWebView` vivantes : wry les place dans leurs propres fenêtres GTK.
@@ -905,7 +1083,8 @@ fn no_address() -> AddressBar {
 }
 
 fn row(strip: &mut TabStrip, title: &str) -> Result<TabRow, String> {
-    let id = strip.open_blank().map_err(|e| e.to_string())?;
+    let page = WebUrl::parse("https://example.com/").map_err(|e| e.to_string())?;
+    let id = strip.open(page).map_err(|e| e.to_string())?;
     strip
         .set_title(id, PageTitle::parse(title).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -1037,7 +1216,9 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     address_rendering(&ui)?;
     address_after_send(&ui)?;
     address_notices(&ui)?;
-    tab_click_blurs(&ui)?;
+    address_limits(&ui)?;
+    tab_change_resets_draft(&ui)?;
+    notice_not_rewritten(&ui)?;
     set_area_resizes(&ui)?;
     page_cannot_reach_bridge(env, &mut ui, port)
 }
@@ -1178,7 +1359,11 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
         address_value(ui)? == "\"https://a.test/\"",
         "adresse affichée sans focus",
     )?;
-    // Rendu des onglets pendant la frappe : focus et valeur intacts.
+    // Tabs render while typing (same active tab): focus and value untouched.
+    render_state(
+        ui,
+        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","truncated":false,"notice":null}"#,
+    )?;
     draft(ui, "abc")?;
     render_state(
         ui,
@@ -1266,27 +1451,154 @@ fn address_notices(ui: &Ui) -> Result<(), String> {
     Ok(())
 }
 
-/// Le clic sur un onglet retire le focus du champ : l'adresse du nouvel onglet s'affiche.
-fn tab_click_blurs(ui: &Ui) -> Result<(), String> {
+/// Sets the field to `value` (focused, as after a paste) and presses Enter.
+fn paste_and_enter(ui: &Ui, value: &str) -> Result<(), String> {
     render_state(
         ui,
-        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","truncated":false,"notice":null}"#,
+        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
     )?;
-    draft(ui, "brouillon")?;
-    let id = chrome_js(
+    chrome_js(
         &ui.chrome,
-        "document.querySelector('button.tab').click(); document.activeElement.id",
+        &format!(
+            "{{ const i = document.getElementById('address'); i.focus(); i.value = {value}; }} 1"
+        ),
     )?;
-    check(id != "\"address\"", "le champ garde le focus après le clic")?;
+    focus_field(ui)?;
     ui.received.borrow_mut().clear();
-    render_state(
-        ui,
-        r#"{"tabs":[],"address":"https://b.test/","truncated":false,"notice":null}"#,
+    press_enter()
+}
+
+/// Draft limits (#145): `maxlength` is `MAX_LEN + 2`, a lone surrogate never reaches the core.
+fn address_limits(ui: &Ui) -> Result<(), String> {
+    check(
+        chrome_js(&ui.chrome, "document.getElementById('address').maxLength")? == "8194",
+        "maxlength 8194",
     )?;
     check(
-        address_value(ui)? == "\"https://b.test/\"",
-        "adresse du nouvel onglet",
+        chrome_js(&ui.chrome, "typeof ''.toWellFormed")? == "\"function\"",
+        "toWellFormed available",
+    )?;
+    // Typing past the limit: the field stops at 8,194 characters, the core refuses, draft kept.
+    render_state(
+        ui,
+        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
+    )?;
+    focus_field(ui)?;
+    chrome_js(
+        &ui.chrome,
+        "document.getElementById('address').value = 'a'.repeat(8192); 1",
+    )?;
+    xtest(&["type", "bc"])?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('address').value.length",
+        )? == "8194",
+        "field cut to 8194",
+    )?;
+    ui.received.borrow_mut().clear();
+    press_enter()?;
+    check(
+        matches!(
+            ui.received.borrow().first(),
+            Some(Err(UiMessageError::InputTooLong))
+        ),
+        "8194 characters give InputTooLong",
+    )?;
+    // A scripted 10,000-character value (no maxlength) is still refused, never dropped.
+    paste_and_enter(ui, "'a'.repeat(10000)")?;
+    check(
+        matches!(
+            ui.received.borrow().first(),
+            Some(Err(UiMessageError::InputTooLong))
+        ),
+        "long value gives InputTooLong",
+    )?;
+    // 8,192 ASCII + emoji through the editing path (applies `maxlength`): WebKit drops the whole
+    // pair, so the margin of 2 keeps more than `MAX_LEN` bytes and the core refuses with a notice.
+    render_state(
+        ui,
+        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
+    )?;
+    chrome_js(
+        &ui.chrome,
+        "{ const i = document.getElementById('address'); i.value = ''; i.focus(); document.execCommand('insertText', false, 'a'.repeat(8192) + '\\u{1F600}xyz'); } 1",
+    )?;
+    ui.received.borrow_mut().clear();
+    press_enter()?;
+    check(
+        matches!(
+            ui.received.borrow().first(),
+            Some(Err(UiMessageError::InputTooLong))
+        ),
+        "emoji insertText gives InputTooLong",
+    )?;
+    // A scripted lone surrogate (no `maxlength`) is made well-formed, still InputTooLong.
+    paste_and_enter(ui, "'a'.repeat(8192) + '\\ud83d'")?;
+    check(
+        matches!(
+            ui.received.borrow().first(),
+            Some(Err(UiMessageError::InputTooLong))
+        ),
+        "emoji paste gives InputTooLong, not Malformed",
+    )?;
+    // Exactly 8,192 ASCII characters: accepted.
+    paste_and_enter(ui, "'a'.repeat(8192)")?;
+    check(
+        matches!(ui.received.borrow().first(), Some(Ok(UiCommand::Go(_)))),
+        "8192 accepted",
+    )?;
+    // 8,193 refused; 4,097 `é` (8,194 bytes) refused by the core.
+    for value in ["'a'.repeat(8193)", "'\\u00e9'.repeat(4097)"] {
+        paste_and_enter(ui, value)?;
+        check(
+            matches!(
+                ui.received.borrow().first(),
+                Some(Err(UiMessageError::InputTooLong))
+            ),
+            value,
+        )?;
+    }
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
+/// A change of active tab replaces a dirty draft, whatever the focus.
+fn tab_change_resets_draft(ui: &Ui) -> Result<(), String> {
+    let at = |id: u32, address: &str| {
+        format!(
+            r#"{{"tabs":[{{"id":{id},"label":"t","active":true,"lost":false}}],"address":{address},"truncated":false,"notice":null}}"#
+        )
+    };
+    render_state(ui, &at(1, "\"https://a.test/\""))?;
+    draft(ui, "brouillon")?;
+    render_state(ui, &at(2, "null"))?;
+    check(
+        address_value(ui)? == "\"\"",
+        "blank new tab empties the draft",
+    )?;
+    draft(ui, "again")?;
+    render_state(ui, &at(2, "null"))?;
+    check(
+        address_value(ui)? == "\"again\"",
+        "same tab keeps the draft",
     )
+}
+
+/// An identical notice does not touch the live region.
+fn notice_not_rewritten(ui: &Ui) -> Result<(), String> {
+    let state = r#"{"tabs":[],"address":null,"truncated":false,"notice":"empty"}"#;
+    render_state(ui, state)?;
+    chrome_js(
+        &ui.chrome,
+        "window.mutations = 0; window.observer = new MutationObserver((r) => { window.mutations += r.length; }); window.observer.observe(document.getElementById('notice'), { childList: true, characterData: true, subtree: true }); 1",
+    )?;
+    render_state(ui, state)?;
+    pump(Duration::from_millis(100), || false);
+    let mutations = chrome_js(&ui.chrome, "window.mutations")?;
+    chrome_js(&ui.chrome, "window.observer.disconnect(); 1")?;
+    check(mutations == "0", "notice rewritten")
 }
 
 /// `set_area` change la taille réelle de la vue (lue dans la page).

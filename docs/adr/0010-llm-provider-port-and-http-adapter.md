@@ -253,3 +253,28 @@ added.
   features chosen); unzeroised copies of the key (§8); a cancelled send against a silent server
   holds a socket for up to `timeout_per_read`; system roots mean a CA installed by the user or an
   administrator is trusted for AI calls, as it is for pages.
+
+## Amendment (#246)
+
+Decisions from the review of PR #245, settled by the architect on 2026-12-02.
+
+1. **Answer size.** `MAX_ANSWER_BYTES` (§4, 8 MiB) bounds the raw body, framing included, and
+   stays in the adapter. The text of an answer is bounded by `MAX_MESSAGE_BYTES` (256 KiB), so a
+   completed answer can always become a `Message`. `send_to_model` (#237) counts the bytes of the
+   chunks it forwards. The first chunk that would exceed the bound is not forwarded: the use case
+   calls `cancel.cancel()` and returns `SendError::AnswerTooLong`, whatever the stream returns.
+   Silent truncation and a larger message bound are rejected.
+2. **`MessageText` (§6).** `MessageText::from_answer(String)` keeps assistant text byte for byte
+   (no trim). `Empty` if blank, `TooLong { max }` above `MAX_MESSAGE_BYTES`. `parse` stays for user
+   input and still trims.
+3. **`Conversation` (§6).** Roles must be `User, Assistant, User, …`
+   (`ConversationError::NotAlternating`). Check order: `Empty`, `TooManyMessages`, `TooLarge`,
+   `NotAlternating`, `LastNotFromUser`. Provider rules for a leading assistant message are not
+   verified, so the type enforces the strict form for every provider.
+   **Panel recording rule:** after a send, record `Message { Assistant, from_answer(text) }` only
+   if the end is `Done` or `Cancelled` and `from_answer` succeeds. Otherwise (error, empty answer,
+   `AnswerTooLong`), remove the trailing user message from the history and put its text back in
+   the input field.
+4. **No `Send` bound on `LlmProvider`.** `send_to_model` is generic (`L: LlmProvider + ?Sized`),
+   so `Send` is checked on the concrete type where the `vigie-ai` thread is spawned. For a stored
+   `dyn`, write `Box<dyn LlmProvider + Send>` at that point.

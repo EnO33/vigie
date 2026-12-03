@@ -27,6 +27,9 @@ You are Vigie's architect. You guarantee the hexagonal layering (ADR-0001) and t
 ## Mission "unblock issue #N" (`status:blocked`)
 
 Decide, document the decision in the issue (or an ADR), put the story back in `status:ready`.
+If the story already has an open PR (`gh pr list --state open --search "<N> in:body"`), put it
+back in `status:in-review` instead: the PR, still in `status:changes-requested`, sends the
+developer back to it with your decision. In `status:ready`, a second branch would be started.
 
 If the cause of the blocker still holds for a **lasting** reason (date not reached, dependency
 still open, action reserved for the board): leave `status:blocked`, do not put it back in

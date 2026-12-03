@@ -12,7 +12,8 @@ use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageT
 ///   en **texte littéral** (`%`, `_`, `\`, `'`, `"` n'ont aucun sens spécial) ; tri par
 ///   `last_visit` décroissant puis `id` décroissant ; au plus `limit` entrées ;
 ///   une requête vide rend les plus récentes ;
-/// - `remove` d'un id inconnu est [`HistoryError::NotFound`] ;
+/// - `remove` supprime l'entrée seulement si l'id **et** l'adresse correspondent, sinon
+///   [`HistoryError::NotFound`] : le stockage peut réutiliser un id (après suppression ou `clear`) ;
 /// - `clear` sur une base vide est `Ok(())`.
 pub trait History {
     /// Note une visite.
@@ -37,12 +38,13 @@ pub trait History {
     fn search(&self, query: &HistoryQuery, limit: usize)
     -> Result<Vec<HistoryEntry>, HistoryError>;
 
-    /// Supprime une entrée.
+    /// Supprime l'entrée `id` si elle porte l'adresse `url`.
     ///
     /// # Errors
     ///
-    /// [`HistoryError::NotFound`] si l'id est inconnu, [`HistoryError`] si le stockage échoue.
-    fn remove(&mut self, id: HistoryEntryId) -> Result<(), HistoryError>;
+    /// [`HistoryError::NotFound`] si aucune entrée ne porte à la fois cet id et cette adresse,
+    /// [`HistoryError`] si le stockage échoue.
+    fn remove(&mut self, id: HistoryEntryId, url: &HistoryUrl) -> Result<(), HistoryError>;
 
     /// Efface tout l'historique.
     ///

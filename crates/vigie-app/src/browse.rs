@@ -319,11 +319,21 @@ impl Browser {
             PageEventKind::UrlChanged(url) => {
                 self.record(|history, clock| {
                     // Too long to store: skip silently, status unchanged.
-                    HistoryUrl::from_web_url(&url)
+                    HistoryUrl::for_visit(&url)
                         .ok()
                         .map(|url| history.record_visit(&url, clock.now()))
                 });
-                self.tabs.set_url(tab, url).ok();
+                // A repeated commit (reload) keeps the tab as is: `set_url` would wipe the title.
+                if self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .find(|t| t.id() == tab)
+                    .and_then(|t| t.url())
+                    != Some(&url)
+                {
+                    self.tabs.set_url(tab, url).ok();
+                }
             }
             PageEventKind::TitleChanged(title) => {
                 self.tabs.set_title(tab, title.clone()).ok();
@@ -335,9 +345,13 @@ impl Browser {
                     .and_then(|t| t.url())
                     .cloned();
                 self.record(|history, _| {
-                    let url = HistoryUrl::from_web_url(&current?).ok()?;
+                    let url = HistoryUrl::for_visit(&current?).ok()?;
                     Some(history.set_title(&url, &title))
                 });
+            }
+            PageEventKind::TitleCleared => {
+                // The history keeps the last non-empty title: no `History` call.
+                self.tabs.clear_title(tab).ok();
             }
             PageEventKind::RendererLost => {
                 self.renderer_lost.insert(tab);
@@ -433,26 +447,32 @@ impl Browser {
     }
 
     fn remove_history_entry(&mut self, id: HistoryEntryId) -> Result<(), BrowseError> {
-        self.displayed_entry(id)?;
+        let url = self.displayed_entry(id)?.url.clone();
         let Some((history, _)) = &mut self.history else {
             return Err(BrowseError::History(HistoryError::NotFound));
         };
-        if let Err(error) = history.remove(id) {
-            // `NotFound` means the port is fine, only the entry is gone.
-            if error != HistoryError::NotFound {
+        let result = history.remove(id, &url);
+        match result {
+            Err(error) if error != HistoryError::NotFound => {
                 self.history_status = HistoryStatus::Unavailable(error);
+                return Err(error.into());
             }
-            return Err(error.into());
+            // `NotFound`: the port is fine, the row is gone or reused. Refresh the panel.
+            // A refresh failing after a removal that worked only sets the status.
+            _ => {}
         }
         if let Some((query, _)) = self.history_panel.take() {
             self.search_history(&query);
         }
-        Ok(())
+        result.map_err(Into::into)
     }
 
     fn clear_history(&mut self) -> Result<(), BrowseError> {
         let Some((history, _)) = &mut self.history else {
-            return Ok(());
+            return Err(BrowseError::History(match self.history_status {
+                HistoryStatus::Unavailable(error) => error,
+                HistoryStatus::Enabled | HistoryStatus::Disabled => HistoryError::Unavailable,
+            }));
         };
         if let Err(error) = history.clear() {
             self.history_status = HistoryStatus::Unavailable(error);
@@ -734,6 +754,16 @@ mod tests {
     }
 
     #[test]
+    fn untitled_window_title_is_bounded_for_a_long_host() {
+        let (mut browser, mut fake, t) = blank();
+        let u = url(&format!("https://{}/", vec!["a"; 300].join(".")));
+        browser
+            .on_page_event(&mut fake, event(t, PageEventKind::UrlChanged(u)))
+            .unwrap();
+        assert_eq!(browser.window_title().len(), WebUrl::MAX_HOST_BYTES);
+    }
+
+    #[test]
     fn untitled_window_title_hides_credentials() {
         let (mut browser, mut fake, t) = blank();
         let u = url("https://u:p@a.test/long/chemin");
@@ -755,6 +785,7 @@ mod tests {
         for kind in [
             PageEventKind::UrlChanged(url("https://a.test/")),
             PageEventKind::TitleChanged(title("T")),
+            PageEventKind::TitleCleared,
             PageEventKind::RendererLost,
             PageEventKind::ViewClosed,
         ] {
@@ -1026,6 +1057,12 @@ mod tests {
         browser
             .on_page_event(
                 &mut fake,
+                event(a, PageEventKind::UrlChanged(url("https://a.test/"))),
+            )
+            .unwrap();
+        browser
+            .on_page_event(
+                &mut fake,
                 event(a, PageEventKind::TitleChanged(title("Titre"))),
             )
             .unwrap();
@@ -1057,6 +1094,12 @@ mod tests {
         let (mut browser, mut fake, t) = blank();
         let raw = "<img src=x onerror=alert(1)>";
         browser
+            .on_page_event(
+                &mut fake,
+                event(t, PageEventKind::UrlChanged(url("https://a.test/"))),
+            )
+            .unwrap();
+        browser
             .on_page_event(&mut fake, event(t, PageEventKind::TitleChanged(title(raw))))
             .unwrap();
         assert_eq!(labels(&browser), [raw]);
@@ -1083,7 +1126,6 @@ mod tests {
             UiCommand::Go(AddressInput::new("example.com").unwrap()),
             UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
             UiCommand::HistoryClose,
-            UiCommand::HistoryClear,
         ];
         for command in cases {
             fake.calls.clear();
@@ -1234,6 +1276,49 @@ mod tests {
         }
 
         #[test]
+        fn fragment_never_reaches_the_port_and_title_follows() {
+            let (mut b, mut e, t, h, _) = rig();
+            let full = url("https://app.test/cb?x=1#access_token=SECRETWITNESS");
+            send(&mut b, &mut e, t, PageEventKind::UrlChanged(full.clone()));
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("T")));
+            assert_eq!(urls(&h), ["https://app.test/cb?x=1"]);
+            let all = HistoryQuery::new("").unwrap();
+            let found = h.borrow().search(&all, 10).unwrap();
+            assert_eq!(found[0].title, Some(title("T")));
+            // The tab's own address keeps its fragment.
+            assert_eq!(b.tabs().tabs()[0].url(), Some(&full));
+        }
+
+        #[test]
+        fn title_cleared_falls_back_to_host_without_touching_history() {
+            let (mut b, mut e, t, h, _) = rig();
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("T")));
+            let before = h.borrow().calls().len();
+            send(&mut b, &mut e, t, PageEventKind::TitleCleared);
+            assert_eq!(b.window_title(), "a.test");
+            assert_eq!(b.tabs().tabs()[0].title(), None);
+            assert_eq!(h.borrow().calls().len(), before);
+            let all = HistoryQuery::new("").unwrap();
+            let found = h.borrow().search(&all, 10).unwrap();
+            assert_eq!(found[0].title, Some(title("T")));
+        }
+
+        #[test]
+        fn fragment_only_navigation_keeps_one_entry() {
+            let (mut b, mut e, t, h, _) = rig();
+            for u in ["https://a.test/p#one", "https://a.test/p#two"] {
+                send(&mut b, &mut e, t, PageEventKind::UrlChanged(url(u)));
+            }
+            assert_eq!(urls(&h), ["https://a.test/p"]);
+        }
+
+        #[test]
         fn credentials_never_reach_the_port() {
             let (mut b, mut e, t, h, _) = rig();
             send(
@@ -1336,6 +1421,30 @@ mod tests {
             send(&mut b, &mut e, t, PageEventKind::UrlChanged(url(&long)));
             assert!(no_port_call(&h));
             assert_eq!(b.history_status(), HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn same_address_revisit_keeps_tab_title() {
+            let (mut b, mut e, t, h, clock) = rig();
+            let same = || PageEventKind::UrlChanged(url("https://a.test/"));
+            send(&mut b, &mut e, t, same());
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("T")));
+            clock.advance(500);
+            send(&mut b, &mut e, t, same());
+            assert_eq!(b.tabs().tabs()[0].title(), Some(&title("T")));
+            let found = h
+                .borrow()
+                .search(&HistoryQuery::new("").unwrap(), 10)
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].last_visit, VisitTime::from_millis(1_500));
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://b.test/")),
+            );
+            assert_eq!(b.tabs().tabs()[0].title(), None);
         }
 
         #[test]
@@ -1442,6 +1551,15 @@ mod tests {
             b.handle(&mut fake, q("")).unwrap();
             let rows = b.history_view().unwrap().rows;
             assert_eq!(rows[0].label.as_str(), "xn--bcher-kva.example");
+        }
+
+        #[test]
+        fn untitled_entry_label_is_bounded_for_a_long_host() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, &format!("https://{}/", vec!["a"; 300].join(".")), 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let rows = b.history_view().unwrap().rows;
+            assert_eq!(rows[0].label.as_str().len(), WebUrl::MAX_HOST_BYTES);
         }
 
         #[test]
@@ -1626,12 +1744,57 @@ mod tests {
             b.handle(&mut fake, q("")).unwrap();
             let id = id_of(&h, "https://a.test/");
             // Removed behind the panel's back.
-            h.borrow_mut().remove(id).unwrap();
+            h.borrow_mut().remove(id, &hu("https://a.test/")).unwrap();
             assert_eq!(
                 b.handle(&mut fake, UiCommand::HistoryRemove(id)),
                 not_found()
             );
             assert_eq!(b.history_status(), HistoryStatus::Enabled);
+        }
+
+        #[test]
+        fn remove_with_reused_id_spares_the_other_entry_and_refreshes() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://x.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://x.test/");
+            // Behind the panel's back: X goes away and Y takes over the same id.
+            h.borrow_mut().remove(id, &hu("https://x.test/")).unwrap();
+            visit(&h, "https://y.test/", 2);
+            assert_eq!(id_of(&h, "https://y.test/"), id);
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryRemove(id)),
+                not_found()
+            );
+            assert_eq!(urls(&h), ["https://y.test/"]);
+            let rows = b.history_view().unwrap().rows;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].url.as_str(), "https://y.test/");
+        }
+
+        #[test]
+        fn remove_ok_then_refresh_failure_is_ok_with_unavailable_status() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, "https://a.test/", 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let id = id_of(&h, "https://a.test/");
+            h.borrow().fail_after_remove(HistoryError::Busy);
+            assert_eq!(b.handle(&mut fake, UiCommand::HistoryRemove(id)), Ok(()));
+            assert_eq!(
+                b.history_view().unwrap().status,
+                HistoryStatus::Unavailable(HistoryError::Busy)
+            );
+            assert_eq!(urls(&h), Vec::<String>::new());
+        }
+
+        #[test]
+        fn clear_without_port_reports_why() {
+            let mut fake = FakePageEngine::default();
+            let mut b = Browser::new().with_history_unavailable(HistoryError::Corrupt);
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryClear),
+                Err(BrowseError::History(HistoryError::Corrupt))
+            );
         }
 
         #[test]
@@ -1693,7 +1856,10 @@ mod tests {
                 b.handle(&mut fake, UiCommand::HistoryRemove(id)),
                 not_found()
             );
-            assert_eq!(b.handle(&mut fake, UiCommand::HistoryClear), Ok(()));
+            assert_eq!(
+                b.handle(&mut fake, UiCommand::HistoryClear),
+                Err(BrowseError::History(HistoryError::Unavailable))
+            );
             assert_eq!(b.history_status(), HistoryStatus::Disabled);
             assert_eq!(fake.calls, vec![]);
         }

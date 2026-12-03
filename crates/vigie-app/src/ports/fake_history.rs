@@ -20,8 +20,8 @@ pub(crate) enum HistoryCall {
 #[derive(Default)]
 pub(crate) struct FakeHistory {
     entries: Vec<HistoryEntry>,
-    next_id: u64,
     failure: Cell<Option<HistoryError>>,
+    after_remove: Cell<Option<HistoryError>>,
     calls: RefCell<Vec<HistoryCall>>,
 }
 
@@ -33,6 +33,11 @@ impl FakeHistory {
     /// Le prochain appel, quel qu'il soit, échoue avec `error`.
     pub(crate) fn fail_next(&self, error: HistoryError) {
         self.failure.set(Some(error));
+    }
+
+    /// The call after the next `remove` fails with `error`.
+    pub(crate) fn fail_after_remove(&self, error: HistoryError) {
+        self.after_remove.set(Some(error));
     }
 
     pub(crate) fn calls(&self) -> Vec<HistoryCall> {
@@ -51,9 +56,10 @@ impl History for FakeHistory {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.url == *url) {
             entry.last_visit = at;
         } else {
-            self.next_id = self.next_id.saturating_add(1);
+            // Like SQLite's rowid: max + 1, so an id is reused after a removal or a clear.
+            let next = self.entries.iter().map(|e| e.id.get()).max().unwrap_or(0);
             self.entries.push(HistoryEntry {
-                id: HistoryEntryId::from_raw(self.next_id),
+                id: HistoryEntryId::from_raw(next.saturating_add(1)),
                 url: url.clone(),
                 title: None,
                 last_visit: at,
@@ -93,10 +99,11 @@ impl History for FakeHistory {
         Ok(found)
     }
 
-    fn remove(&mut self, id: HistoryEntryId) -> Result<(), HistoryError> {
+    fn remove(&mut self, id: HistoryEntryId, url: &HistoryUrl) -> Result<(), HistoryError> {
         self.enter(HistoryCall::Remove)?;
+        self.failure.set(self.after_remove.take());
         let before = self.entries.len();
-        self.entries.retain(|e| e.id != id);
+        self.entries.retain(|e| !(e.id == id && e.url == *url));
         if self.entries.len() == before {
             return Err(HistoryError::NotFound);
         }
@@ -128,8 +135,8 @@ impl History for Rc<RefCell<FakeHistory>> {
         self.borrow().search(query, limit)
     }
 
-    fn remove(&mut self, id: HistoryEntryId) -> Result<(), HistoryError> {
-        self.borrow_mut().remove(id)
+    fn remove(&mut self, id: HistoryEntryId, url: &HistoryUrl) -> Result<(), HistoryError> {
+        self.borrow_mut().remove(id, url)
     }
 
     fn clear(&mut self) -> Result<(), HistoryError> {
@@ -233,27 +240,62 @@ mod tests {
             .search(&q(""), 3)
             .unwrap()
             .iter()
-            .map(|e| e.url.host().to_owned())
+            .map(|e| e.url.host().unwrap().to_owned())
             .collect();
         assert_eq!(hosts, ["e.example", "d.example", "c.example"]);
 
         let mut tie = FakeHistory::new();
         tie.record_visit(&url("https://a.example/"), at(5)).unwrap();
         tie.record_visit(&url("https://b.example/"), at(5)).unwrap();
-        assert_eq!(tie.search(&q(""), 10).unwrap()[0].url.host(), "b.example");
+        assert_eq!(
+            tie.search(&q(""), 10).unwrap()[0].url.host(),
+            Some("b.example")
+        );
     }
 
     #[test]
     fn remove_unknown_is_not_found_known_disappears() {
         let mut h = FakeHistory::new();
+        let a = url("https://a.example/");
         assert_eq!(
-            h.remove(HistoryEntryId::from_raw(9)),
+            h.remove(HistoryEntryId::from_raw(9), &a),
             Err(HistoryError::NotFound)
         );
-        h.record_visit(&url("https://a.example/"), at(1)).unwrap();
+        h.record_visit(&a, at(1)).unwrap();
         let id = h.search(&q(""), 1).unwrap()[0].id;
-        h.remove(id).unwrap();
+        h.remove(id, &a).unwrap();
         assert_eq!(h.search(&q(""), 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn remove_after_id_reuse_is_not_found_and_spares_the_new_entry() {
+        let (a, b, c) = (
+            url("https://a.example/"),
+            url("https://b.example/"),
+            url("https://c.example/"),
+        );
+        let mut h = FakeHistory::new();
+        h.record_visit(&a, at(1)).unwrap();
+        h.record_visit(&b, at(2)).unwrap();
+        let id_b = h.search(&q("b.example"), 1).unwrap()[0].id;
+        h.remove(id_b, &b).unwrap();
+        h.record_visit(&c, at(3)).unwrap();
+        let id_c = h.search(&q("c.example"), 1).unwrap()[0].id;
+        assert_eq!(id_c, id_b, "the fake reuses ids like SQLite");
+        assert_eq!(h.remove(id_b, &b), Err(HistoryError::NotFound));
+        assert_eq!(h.search(&q("c.example"), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn remove_across_clear_is_not_found_and_spares_the_new_entry() {
+        let (a, b) = (url("https://a.example/"), url("https://b.example/"));
+        let mut h = FakeHistory::new();
+        h.record_visit(&a, at(1)).unwrap();
+        let id_a = h.search(&q(""), 1).unwrap()[0].id;
+        h.clear().unwrap();
+        h.record_visit(&b, at(2)).unwrap();
+        assert_eq!(h.remove(id_a, &a), Err(HistoryError::NotFound));
+        assert_eq!(h.search(&q(""), 10).unwrap().len(), 1);
     }
 
     #[test]

@@ -11,7 +11,9 @@ use crate::{AddressInput, PageTitle, WebUrl};
 /// Adresse destinée à l'historique : [`WebUrl`] sans `user:pass@`, bornée à
 /// [`AddressInput::MAX_LEN`] octets (mesurés après retrait).
 ///
-/// La requête et le fragment sont conservés : seuls les identifiants sont retirés.
+/// La requête est conservée. [`HistoryUrl::from_web_url`] garde aussi le fragment (lecture des
+/// lignes déjà stockées) ; [`HistoryUrl::for_visit`] le retire : une visite enregistrée n'a
+/// pas de fragment (décision PO, #172), car il porte souvent un secret.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct HistoryUrl(WebUrl);
 
@@ -47,6 +49,16 @@ impl HistoryUrl {
         Ok(Self(clean))
     }
 
+    /// Like [`Self::from_web_url`] for a visit being recorded: the fragment is also removed
+    /// (it often carries a token), and the length bound is measured after removal.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::from_web_url`].
+    pub fn for_visit(url: &WebUrl) -> Result<Self, HistoryUrlError> {
+        Self::from_web_url(&url.without_fragment())
+    }
+
     /// Forme textuelle normalisée, sans identifiants.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -61,7 +73,7 @@ impl HistoryUrl {
 
     /// Hôte seul (punycode pour un IDN).
     #[must_use]
-    pub fn host(&self) -> &str {
+    pub fn host(&self) -> Option<&str> {
         self.0.host()
     }
 }
@@ -190,6 +202,15 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn as_web_url_debug_hides_the_address() {
+        let h = hu("https://bank.test/cb?token=SECRETWITNESS#frag");
+        let out = format!("{:?}", h.as_web_url());
+        for witness in ["SECRETWITNESS", "bank.test", "frag"] {
+            assert!(!out.contains(witness), "{witness} in {out}");
+        }
+    }
+
     fn hu(input: &str) -> HistoryUrl {
         HistoryUrl::from_web_url(&WebUrl::parse(input).unwrap()).unwrap()
     }
@@ -221,7 +242,7 @@ mod tests {
     fn idn_host_is_punycode() {
         let url = hu("https://bücher.example/");
         assert!(url.as_str().contains("xn--bcher-kva.example"));
-        assert_eq!(url.host(), "xn--bcher-kva.example");
+        assert_eq!(url.host(), Some("xn--bcher-kva.example"));
         assert_eq!(url.as_web_url().as_str(), url.as_str());
     }
 
@@ -229,6 +250,50 @@ mod tests {
         let base = format!("https://{creds}a.test/");
         let pad = len.saturating_sub(base.len().saturating_sub(creds.len()));
         WebUrl::parse(&format!("{base}{}", "p".repeat(pad))).unwrap()
+    }
+
+    #[test]
+    fn for_visit_drops_fragment_and_credentials_but_keeps_query() {
+        for (raw, want) in [
+            ("https://a.test/p?x=1#tok", "https://a.test/p?x=1"),
+            ("https://a.test/p#", "https://a.test/p"),
+            ("https://u:p@a.test/p?x=1#tok", "https://a.test/p?x=1"),
+        ] {
+            let v = HistoryUrl::for_visit(&WebUrl::parse(raw).unwrap()).unwrap();
+            assert_eq!(v.as_str(), want);
+        }
+    }
+
+    #[test]
+    fn for_visit_bound_is_measured_after_fragment_removal() {
+        let base = url_of_len(8192, "");
+        let with_frag = WebUrl::parse(&format!("{}#frag", base.as_str())).unwrap();
+        assert_eq!(
+            HistoryUrl::for_visit(&with_frag).unwrap().as_str().len(),
+            8192
+        );
+        assert!(HistoryUrl::from_web_url(&with_frag).is_err());
+        assert_eq!(
+            HistoryUrl::for_visit(&url_of_len(8193, "")),
+            Err(HistoryUrlError::TooLong { len: 8193 })
+        );
+    }
+
+    #[test]
+    fn from_web_url_still_keeps_the_fragment() {
+        assert_eq!(
+            hu("https://old.test/#tok").as_str(),
+            "https://old.test/#tok"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn for_visit_never_has_a_fragment(frag in "\\PC{0,40}") {
+            let raw = format!("https://a.test/p?q=1#{frag}");
+            let v = HistoryUrl::for_visit(&WebUrl::parse(&raw).unwrap()).unwrap();
+            prop_assert!(!v.as_str().contains('#'));
+        }
     }
 
     #[test]

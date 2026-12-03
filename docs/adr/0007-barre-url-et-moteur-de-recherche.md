@@ -52,27 +52,35 @@ The `vigie_domain::address` module carries three types:
 Rules applied in order, on the input without its leading and trailing spaces. The first one that
 applies wins:
 
-1. Empty input: `Err(AddressError::Empty)`.
+1. Empty or invisible input: `Err(AddressError::Empty)`. Invisible means that every character of the
+   trimmed input is `char::is_control` or a `Default_Ignorable_Code_Point` (ranges copied from
+   Unicode `DerivedCoreProperties-18.0.0.txt`, as `const` ranges in `address.rs`). Visible text mixed
+   with such characters is unchanged (`a\u{200B}` is a `Search`).
 2. The input starts with `http://` or `https://` (case-insensitive): `WebUrl::parse`. A failure
    gives `Err(AddressError::Malformed)` and is never turned into a search, since the user wrote an
    address. If the **parsed** `Url` has a non-empty `username()` or `password()`:
-   `Err(Malformed)`. The extra `/` and `\` that `url` skips (`https:////banque.test@evil.test`, U7)
+   `Err(Malformed)`; a `Url` with `port() == Some(0)` is also `Err(Malformed)` (rule 2, 3, 4 and 7:
+   an address that cannot be reached is never a search). No host check: a typed `http`/`https` scheme counts as intent (`http:10:30` → `http://0.0.0.10:30/`, `https:0127.0.0.1` → `https://87.0.0.1/`); the bar shows the normalised host. The extra `/` and `\` that `url` skips (`https:////banque.test@evil.test`, U7)
    therefore bypass nothing, and no password is displayed or sent to the interface.
-3. **`host:port` form, tested on the raw text before `Url::parse`.** The input has the form
+3. **`host:port` form, tested on the raw text before `Url::parse`.** It does not apply if the input
+   contains whitespace or a `\` anywhere: `example.com:443?q=a b` and `localhost:3000/ ne marche pas`
+   go on to rules 4 to 7 and give `ForbiddenScheme` (rule 5, the known limitation below), and
+   `[::1]:80 x` gives `Search` (rule 6). Otherwise the input has the form
    `host:port[/…|?…|#…]` if `host` is non-empty, without whitespace or `:`, `@`, `\`, `/`, `?`, `#`
    (or a bracketed IPv6), and if `port` is 1 to 5 decimal digits. It is then an address without a
    scheme, in the sense of rule 7, **with an explicit port**: we prefix `https://`, parse, and the
    host goes through the **same host check as rule 7** (see below), except that the requirement
    for a dot is lifted: `nas:443` and `localhost:8080` (U1) are `Page`. A numeric host that does
    not have four decimal numbers is never `Page`: `10:30`, `3:16` and `1.5:80` (U7) give `Search`,
-   with no risk since a scheme does not start with a digit. If parsing fails: `Err(Malformed)`,
-   never `Search`. `javascript:1`, `tel:112` and `vigie:1` have this form: they give
+   with no risk since a scheme does not start with a digit. The host check comes first, then port 0: `10:00` (`url` reads port 0) is a time, so `Search`,
+   while `nas:0`, `1.2.3.4:0` and `[::1]:0` are `Err(Malformed)`. If parsing fails, or the host passes
+   and the parsed `Url` has port 0: `Err(Malformed)`, never `Search`. `javascript:1`, `tel:112` and `vigie:1` have this form: they give
    `https://javascript:1/`, `https://tel:112/`…, that is, an `https` connection to a host of that
    name, never an executed scheme nor a search.
 4. `Url::parse` succeeds with an `http`/`https` scheme (`http:example.com`, U3): if the **parsed**
    `Url` has a non-empty `username()` or `password()`, `Err(Malformed)`: we do not follow
    `http:banque.test@evil.test`, nor `https:/banque.test@evil.test` (U7), whose real host is
-   `evil.test`. Otherwise `Page`. The check is on the `Url`, not on the text, so the extra `/` and
+   `evil.test`. Otherwise `Page`, with no host check (same intent rule as rule 2). The check is on the `Url`, not on the text, so the extra `/` and
    `\` do not bypass it.
 5. `Url::parse` succeeds with another scheme: `Err(AddressError::ForbiddenScheme)` (decision 4 of
    #116). The variant does **not** carry the scheme: it is part of the input.
@@ -80,14 +88,15 @@ applies wins:
    is not an address: `url` would read it as a `/` and would make `evil.test\banque.test:443` a
    `Page` on `evil.test` (U7).
 7. Address without a scheme: we prefix `https://` (decision 3, never `http://`) and apply
-   `WebUrl::parse`. The result is `Page` if parsing succeeds, if the parsed `Url` has neither
-   `username()` nor `password()` (otherwise `Search`: `user@host.com` and `//banque.test@evil.test`,
-   which gives the host `evil.test` (U7), are the classic weapon, rank 2), and if the **host check**
-   passes. It is a single function `host_acceptable(url, raw host text, explicit port)`, shared
-   with rule 3, on `Url::host()`:
+   `WebUrl::parse`. If the parsed `Url` has a `password()` or port 0: `Err(Malformed)` (a password
+   is never sent to a third party: `//user:secret@evil.test` and `//:secret@evil.test`). Otherwise
+   the result is `Page` if the parsed `Url` has no `username()` (otherwise `Search`: `user@host.com`
+   and `//banque.test@evil.test`, which gives the host `evil.test` (U7), are the classic weapon,
+   rank 2, but no secret leaves the device) and if the **host check** passes. It is a single function `host_acceptable(url, raw host text, explicit port)`, shared
+   with rule 3, on `Url::host()`. The raw host text is the text up to the first `:`, `/`, `?` or `#`, or the bracketed IPv6 including its brackets (a `\` never reaches it, rule 6). Rule 3's explicit port is read from the text, not from `Url::port()`:
    - `Domain("localhost")`;
-   - a `Domain` that contains a dot which is neither the first nor the last character, or, with an
-     explicit port, any `Domain`;
+   - a `Domain` without an empty label (`example..com` fails, as do a leading or trailing dot) that
+     contains a dot, or, with an explicit port, any such `Domain`;
    - an `Ipv6` (typed between brackets);
    - an `Ipv4` **only if** the raw host text has four decimal numbers separated by dots, **with no
      leading zero** (`url` reads `0127.0.0.1` as octal, U7). `Url` indeed completes `3.14` into
@@ -100,10 +109,13 @@ whitespace (decision 4): it is either `host:port` (rule 3) or `ForbiddenScheme` 
 
 The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
 → `Page` on a host of the same name; `nas:443` → `Page`; `10:30`, `3:16`, `1.5:80` → `Search`;
-`evil.test\banque.test:443` → `Search`; `0127.0.0.1` → `Search`; `javascript:alert(1)`, `mailto:a@b.c`,
+`evil.test\banque.test:443` → `Search`; `0127.0.0.1` → `Search`; `http:10:30` → `Page` on `http://0.0.0.10:30/`; `https:0127.0.0.1` → `Page` on `https://87.0.0.1/`; `javascript:alert(1)`, `mailto:a@b.c`,
 `about:blank` → `ForbiddenScheme`; `3.14`, `1.5` → `Search`; `1.2.3.4`, `127.0.0.1:8080` → `Page`;
 `http:banque.test@evil.test`, `https:/banque.test@evil.test`, `http:/\banque.test@evil.test`,
-`https:////banque.test@evil.test`, `https://user:mdp@h.test/` → `Malformed`; `user@host.com`, `//banque.test@evil.test` → `Search`.
+`https:////banque.test@evil.test`, `https://user:mdp@h.test/`, `//user:secret@evil.test`, `//:secret@evil.test`, `example.com:0`,
+`[::1]:0` → `Malformed`; `user@host.com`, `//banque.test@evil.test`, `//user@evil.test`,
+`example..com`, `example..com:443`, `[::1]:80 x` → `Search`; `example.com:443?q=a b` →
+`ForbiddenScheme`; `\u{1}`, `\u{200B}`, `\u{FEFF}\u{202E}` → `Empty`.
 
 Known limitation: `error: cannot borrow` and `c++: templates` give a scheme (`error`, `c++`) and
 not a search: `ForbiddenScheme`, with a notice. That is the price of decision 4. A developer who
@@ -112,9 +124,14 @@ Conversely, `main.rs` and `node.js` give a `Page` (DNS towards a real top-level 
 by decision 1. If this gets in the way, a rule "scheme followed by a space → search" is an
 amendment of #116, not of this ADR.
 
-Credentials are refused everywhere (rules 2, 4 and 7): a `user@host` is the weapon of display
+Credentials are refused everywhere (rules 2, 3, 4 and 7): a `user@host` is the weapon of display
 hijacking (rank 2), and a password has no business being displayed in the bar nor crossing the
-bridge to the interface (rank 3). Limitation: a page URL that changes by itself (`UrlChanged`) is
+bridge to the interface (rank 3). A password in a **parsed** `Url` is always `Malformed`; a
+`user@host` without a password is `Malformed` in rules 2 and 4 and `Search` in rule 7. Limitation:
+input that is not parsed into a `Url` is not inspected: free text that goes to rule 6 (whitespace
+or `\`, e.g. `//u:p@x.test foo`, `//u:p@x.test\a`) and input whose rule 7 parse fails (e.g.
+`//u:p@`) are still searches; we do not try to recognise a password in prose. Closing these leaks
+is tracked in #284. Limitation: a page URL that changes by itself (`UrlChanged`) is
 not filtered by this rule; that is the subject of #130.
 
 ### 2. Search engine: an `https` URL template validated in the domain
@@ -193,10 +210,10 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
     that records a notice without going through `submit_address` (to plan in #123/#128).
   - A refused input is not a `BrowseError`. It is a normal outcome, shown to the user and never
     logged as an error. Only an engine failure gives `BrowseError::Engine`.
-- The notice is cleared on the next successful input, and when the active tab changes.
+- The notice is cleared on the next successful input, and when the active tab changes. It is **not** cleared by `UrlChanged`: it describes the input, not the page, and a page must not be able to erase it (or the draft kept by §6).
 - Projection `Browser::address_bar() -> AddressBar { text: Option<AddressText>, truncated: bool,
   notice: Option<AddressNotice> }`. `text` is the active tab's `WebUrl::as_str()` (U4: ASCII, punycode,
-  encoded bidi), truncated to `AddressInput::MAX_LEN` bytes with `…`; `AddressBar` then carries `truncated: bool`. A truncated address that is then edited still exceeds the limit (8,192 + `…`, i.e. 8,195 bytes): it gives `InputTooLong`. The reason is rank 4: a page can push
+  encoded bidi), truncated to `AddressInput::MAX_LEN` bytes with `…`; `AddressBar` then carries `truncated: bool`. An unchanged truncated address is never sent (§6). An edited one is sent as typed, even if it is a prefix of the real address: the host is in the shown prefix, and the edit is the user's choice. The reason is rank 4: a page can push
   a URL of several MiB through `pushState`, and it would be sent back to the interface on every render.
 
 ### 5. Interface ↔ core protocol (amends ADR-0006 §2)
@@ -209,8 +226,18 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   reading `cmd` before knowing the limit, hence parsing before bounding.
 - Beyond `AddressInput::MAX_LEN` bytes of decoded text (same measurement as `AddressInput`, §1): a new variant
   `UiMessageError::InputTooLong`. The shell translates it into `AddressNotice::InputTooLong`: the
-  user sees a message, and the input is not silently lost. `maxlength="8192"` counts characters:
-  5,000 `é` (10,000 bytes) pass the HTML and are refused by the core with this notice.
+  user sees a message, and the input is not silently lost. `maxlength="8194"` (`MAX_LEN` + 2, UTF-16 code units) lets an over-long paste through so that the core
+  answers `InputTooLong` instead of the field silently cutting it. The margin of 2 is needed because
+  WebKitGTK 2.54.3, on text inserted through the editing path (`execCommand('insertText')`), drops a
+  whole surrogate pair that does not fit instead of splitting it: with `MAX_LEN + 1`, 8,192 ASCII
+  characters followed by an emoji would leave exactly 8,192 bytes, accepted with no notice. With a
+  margin of 2 a cut drops at most one unit, so the field keeps at least `MAX_LEN + 1` bytes. It is not
+  removed: a huge paste would exceed `MAX_MESSAGE_LEN` and be logged with no notice. Any value the
+  field holds encodes to at most about 49.2 KB of JSON. 4,097 `é` (8,194 bytes) pass the HTML and are
+  refused by the core with this notice. The `go` message also sends `value.toWellFormed()`: a script
+  can set a lone surrogate (`maxlength` does not apply to `.value`), which `serde_json` would refuse as
+  `Malformed` with no notice; it becomes U+FFFD instead. Measured in `tests/x11.rs`: the `insertText`
+  case above, and a scripted lone surrogate. A real Ctrl+V paste is not verified.
 - An unknown field gives `Malformed`, not `Unknown`: the ADR is aligned with the code and with
   serde (#109, point 1).
 - The render becomes `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null})`.
@@ -221,25 +248,28 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
 
 - The draft never leaves the interface view before Enter (rank 1). The core knows nothing of it.
 - On each render, the field takes the `address` value, **unless** it has focus and its content
-  differs from the last rendered address ("dirty" draft). Switching tabs implies a click elsewhere,
-  hence the loss of focus: the new tab's address is then displayed. **Not verified**: that a click
-  on a button of `chrome.html` takes focus away from the `<input>` (to add to #119).
+  differs from the last rendered address ("dirty" draft). When the active tab id of the render
+  differs from the previous render's, the field takes `address` whatever the focus ("New tab",
+  "Close" on the active tab, any future path). No protocol change: the render already carries
+  `tabs[].id` and `tabs[].active`. `#notice` is written only when its text changes, so the
+  `role=status` live region does not re-announce an identical notice.
 - If `truncated` is true and the draft is not "dirty", Enter sends nothing: the field contains an
   address cut by `…`, which would not be the page's address.
 - After Enter, the draft becomes "clean" again, and the next render shows the real address,
   **unless** a refusal notice is set (`NoSearchEngine`, `InputTooLong`, `Malformed`…): the draft is
   then kept, so that the user corrects it instead of retyping it.
 - The field is an `<input>` placed **outside** the list rebuilt by `replaceChildren()` (#111).
-  It is filled through `.value` (text, never HTML) and carries `maxlength="8192"` as extra defence
-  (in characters; the byte limit stays in the core).
+  It is filled through `.value` (text, never HTML) and carries `maxlength="8194"` as extra defence
+  (in UTF-16 code units; the byte limit stays in the core).
 - The interface view gets `set_enable_dns_prefetching(false)`, like page views (#111): the
   "0 requests while typing" does not rely on a WebKit default.
 
 ### 7. Address after `pushState`
 
-The `WryPageEngine` adapter also emits `UrlChanged` on the `uri` notification (W1), deduplicated
-with `LoadEvent::Committed`, provided the research story confirms that it fires. A URI that is not
-a `WebUrl` (`about:blank`) still emits nothing: #70 point 2 remains tracked separately.
+The `WryPageEngine` adapter also emits `UrlChanged` on the `uri` notification (W1), provided the
+research story confirms that it fires. That notification is deduplicated for same-document changes;
+every main-frame `LoadEvent::Committed`, however, emits even for the address already shown (reload,
+#184; measured in `tests/x11.rs`). A URI that is not a `WebUrl` (`about:blank`) still emits nothing: #70 point 2 remains tracked separately.
 
 ## Consequences
 

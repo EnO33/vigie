@@ -89,7 +89,16 @@ would display the address of a blocked or failed target while the old content st
 scheme, except `about:blank`, which produces no `UrlChanged`.
 A page's title is hostile data: cleaning (control characters removed, length
 bounded) lives **only** in the domain's `PageTitle` newtype; the adapter only calls
-`PageTitle::new`.
+`PageTitle::parse`.
+
+`PageTitle::parse` removes every `Default_Ignorable_Code_Point` (UCD 18.0.0, a private table in
+the domain, no dependency), plus `U+FFF9..=U+FFFB` and the `Cc` controls: these points hide
+text from the user while a model still reads it (prompt injection, VISION.md principle 2).
+Four points are kept in context only: `U+FE0E`/`U+FE0F` right after a visible character, and
+`U+200C`/`U+200D` between a visible character (or a kept selector) and a following visible
+character, never repeated. Residual risk: `Pay\u{200D}Pal` displays as "PayPal". Stacked
+diacritics are visible, bounded by `MAX_CHARS` and clipped by the UI: not handled. Parsing is a
+single lazy pass that stops at `MAX_CHARS` output characters.
 
 ### 5. Rules for building a page view (adapter `vigie-adapter-wry`)
 

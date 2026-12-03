@@ -10,12 +10,12 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions, Permissions};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rusqlite::Connection;
-use vigie_adapter_sqlite::{SqliteHistory, data_path};
+use vigie_adapter_sqlite::{BroadPermissions, SqliteHistory, data_path};
 use vigie_app::ports::{History, HistoryError};
 use vigie_domain::{HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, WebUrl};
 
@@ -80,11 +80,8 @@ fn open_creates_private_file_and_dir() {
     let tmp = Tmp::new();
     let path = tmp.db();
     drop(SqliteHistory::open(&path).unwrap());
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
-    assert_eq!(
-        fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
-        0o700
-    );
+    assert_eq!(modes(&path), 0o600);
+    assert_eq!(modes(path.parent().unwrap()), 0o700);
     // Reopening a Vigie database works.
     drop(SqliteHistory::open(&path).unwrap());
 }
@@ -422,16 +419,71 @@ fn remove_deletes_one_entry_and_unknown_id_is_not_found() {
     h.record_visit(&url("https://b.test/"), VisitTime::from_millis(2))
         .unwrap();
     let all = h.search(&query(""), 10).unwrap();
-    h.remove(all[0].id).unwrap();
+    h.remove(all[0].id, &all[0].url).unwrap();
     assert_eq!(
         urls(&h.search(&query(""), 10).unwrap()),
         vec!["https://a.test/"]
     );
-    assert_eq!(h.remove(all[0].id).unwrap_err(), HistoryError::NotFound);
     assert_eq!(
-        h.remove(HistoryEntryId::from_raw(u64::MAX)).unwrap_err(),
+        h.remove(all[0].id, &all[0].url).unwrap_err(),
         HistoryError::NotFound
     );
+    assert_eq!(
+        h.remove(HistoryEntryId::from_raw(u64::MAX), &all[0].url)
+            .unwrap_err(),
+        HistoryError::NotFound
+    );
+}
+
+#[test]
+fn remove_after_id_reuse_is_not_found_and_spares_the_new_entry() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let (a, b, c) = (
+        url("https://a.test/"),
+        url("https://b.test/"),
+        url("https://c.test/"),
+    );
+    h.record_visit(&a, VisitTime::from_millis(1)).unwrap();
+    h.record_visit(&b, VisitTime::from_millis(2)).unwrap();
+    let id_b = h.search(&query("b.test"), 1).unwrap()[0].id;
+    h.remove(id_b, &b).unwrap();
+    h.record_visit(&c, VisitTime::from_millis(3)).unwrap();
+    let id_c = h.search(&query("c.test"), 1).unwrap()[0].id;
+    // Records the observed behaviour: rowid without AUTOINCREMENT reuses the freed id.
+    assert_eq!(id_c, id_b);
+    assert_eq!(h.remove(id_b, &b).unwrap_err(), HistoryError::NotFound);
+    assert_eq!(
+        urls(&h.search(&query("c.test"), 10).unwrap()),
+        vec!["https://c.test/"]
+    );
+}
+
+#[test]
+fn remove_across_clear_is_not_found_and_spares_the_new_entry() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let (a, b) = (url("https://a.test/"), url("https://b.test/"));
+    h.record_visit(&a, VisitTime::from_millis(1)).unwrap();
+    let id_a = h.search(&query(""), 1).unwrap()[0].id;
+    h.clear().unwrap();
+    h.record_visit(&b, VisitTime::from_millis(2)).unwrap();
+    assert_eq!(h.remove(id_a, &a).unwrap_err(), HistoryError::NotFound);
+    assert_eq!(
+        urls(&h.search(&query(""), 10).unwrap()),
+        vec!["https://b.test/"]
+    );
+}
+
+#[test]
+fn remove_treats_percent_and_underscore_in_the_address_literally() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let (plain, wild) = (url("https://a.test/abc"), url("https://a.test/a_%"));
+    h.record_visit(&plain, VisitTime::from_millis(1)).unwrap();
+    let id = h.search(&query(""), 1).unwrap()[0].id;
+    assert_eq!(h.remove(id, &wild).unwrap_err(), HistoryError::NotFound);
+    h.remove(id, &plain).unwrap();
 }
 
 #[test]
@@ -462,8 +514,8 @@ fn erased_address_and_title_leave_no_trace_on_disk() {
             if erase_all {
                 h.clear().unwrap();
             } else {
-                let id = h.search(&query(&witness), 1).unwrap()[0].id;
-                h.remove(id).unwrap();
+                let found = h.search(&query(&witness), 1).unwrap();
+                h.remove(found[0].id, &found[0].url).unwrap();
             }
             drop(h);
             // The directory held the witness before erasing only if it was ever written.
@@ -514,4 +566,84 @@ fn search_timing_on_10000_entries() {
         millis[0],
         millis[9]
     );
+}
+
+#[test]
+fn visit_fragment_never_reaches_the_disk_and_old_row_is_removable() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let visit = WebUrl::parse("https://app.test/cb?x=1#access_token=SECRETWITNESS").unwrap();
+    h.record_visit(
+        &HistoryUrl::for_visit(&visit).unwrap(),
+        VisitTime::from_millis(1),
+    )
+    .unwrap();
+    // A row recorded before the fragment rule: read path is unchanged.
+    h.record_visit(&url("https://old.test/#tok"), VisitTime::from_millis(2))
+        .unwrap();
+    let all = h.search(&query(""), 10).unwrap();
+    assert_eq!(
+        urls(&all),
+        ["https://old.test/#tok", "https://app.test/cb?x=1"]
+    );
+    h.remove(all[0].id, &all[0].url).unwrap();
+    drop(h);
+    assert!(!any_file_contains(
+        tmp.db().parent().unwrap(),
+        "SECRETWITNESS"
+    ));
+}
+
+fn modes(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn broad_permissions_are_reported_and_left_untouched() {
+    let cases = [
+        (0o600, 0o700, None),
+        (0o644, 0o700, Some(BroadPermissions::File)),
+        (0o600, 0o755, Some(BroadPermissions::Directory)),
+        (0o640, 0o750, Some(BroadPermissions::Both)),
+    ];
+    for (file_mode, dir_mode, expected) in cases {
+        let tmp = Tmp::new();
+        drop(SqliteHistory::open(&tmp.db()).unwrap());
+        let dir = tmp.db().parent().unwrap().to_path_buf();
+        fs::set_permissions(tmp.db(), Permissions::from_mode(file_mode)).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(dir_mode)).unwrap();
+        assert_eq!(BroadPermissions::check(&tmp.db()), expected);
+        drop(SqliteHistory::open(&tmp.db()).unwrap());
+        assert_eq!(modes(&tmp.db()), file_mode);
+        assert_eq!(modes(&dir), dir_mode);
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[test]
+fn new_history_has_no_broad_permissions() {
+    let tmp = Tmp::new();
+    drop(SqliteHistory::open(&tmp.db()).unwrap());
+    assert_eq!(BroadPermissions::check(&tmp.db()), None);
+}
+
+#[test]
+fn broad_permissions_message_says_what_is_exposed_without_path() {
+    let cases = [
+        (
+            BroadPermissions::File,
+            "history file is accessible to other users",
+        ),
+        (
+            BroadPermissions::Directory,
+            "history directory is accessible to other users",
+        ),
+        (
+            BroadPermissions::Both,
+            "history file and directory are accessible to other users",
+        ),
+    ];
+    for (p, text) in cases {
+        assert_eq!(p.to_string(), text);
+    }
 }

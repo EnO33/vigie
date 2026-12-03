@@ -16,7 +16,7 @@ pub(crate) struct SeenRequest {
 
 /// Streams programmed chunks, then the programmed end.
 pub(crate) struct FakeLlmProvider {
-    chunks: Vec<String>,
+    chunks: Vec<AnswerChunk>,
     end: Result<StreamEnd, LlmError>,
     last: RefCell<Option<SeenRequest>>,
 }
@@ -24,7 +24,7 @@ pub(crate) struct FakeLlmProvider {
 impl FakeLlmProvider {
     pub(crate) fn new(chunks: &[&str], end: Result<StreamEnd, LlmError>) -> Self {
         Self {
-            chunks: chunks.iter().map(|c| (*c).to_owned()).collect(),
+            chunks: chunks.iter().map(|c| AnswerChunk::new(*c)).collect(),
             end,
             last: RefCell::new(None),
         }
@@ -52,7 +52,11 @@ impl LlmProvider for FakeLlmProvider {
             if cancel.is_cancelled() {
                 return Ok(StreamEnd::Cancelled);
             }
-            on_chunk(AnswerChunk::new(chunk.as_str()));
+            on_chunk(chunk.clone());
+        }
+        // The token may have been cancelled during the last chunk, or before a stream with none.
+        if cancel.is_cancelled() {
+            return Ok(StreamEnd::Cancelled);
         }
         self.end
     }
@@ -113,6 +117,20 @@ mod tests {
         });
         assert_eq!(count, 1);
         assert_eq!(end, Ok(StreamEnd::Cancelled));
+    }
+
+    #[test]
+    fn cancelled_during_last_chunk_or_with_no_chunks() {
+        let fake = FakeLlmProvider::new(&["a"], Ok(StreamEnd::Done));
+        let cancel = CancelToken::default();
+        assert_eq!(
+            run(&fake, &cancel, None, |_| cancel.cancel()),
+            Ok(StreamEnd::Cancelled)
+        );
+        let empty = FakeLlmProvider::new(&[], Ok(StreamEnd::Done));
+        let early = CancelToken::default();
+        early.cancel();
+        assert_eq!(run(&empty, &early, None, |_| {}), Ok(StreamEnd::Cancelled));
     }
 
     #[test]
