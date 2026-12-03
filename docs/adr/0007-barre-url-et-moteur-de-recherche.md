@@ -52,10 +52,12 @@ The `vigie_domain::address` module carries three types:
 Rules applied in order, on the input without its leading and trailing spaces. The first one that
 applies wins:
 
-1. Empty or invisible input: `Err(AddressError::Empty)`. Invisible means that every character of the
-   trimmed input is `char::is_control` or a `Default_Ignorable_Code_Point` (ranges copied from
-   Unicode `DerivedCoreProperties-18.0.0.txt`, as `const` ranges in `address.rs`). Visible text mixed
-   with such characters is unchanged (`a\u{200B}` is a `Search`).
+1. Empty or invisible input: `Err(AddressError::Empty)`. It applies when every character of the
+   trimmed input is `char::is_whitespace` or invisible. Invisible is one shared domain helper
+   (`invisible.rs`, also used by `PageTitle`): `char::is_control`, a `Default_Ignorable_Code_Point`
+   (ranges copied from Unicode `DerivedCoreProperties-18.0.0.txt`) or `U+FFF9..=U+FFFB`.
+   `\u{200B} \u{200B}`, `\u{200B}\u{A0}\u{200B}`, `\u{1} \u{1}` and `\u{FFF9}` are `Empty`. Visible text mixed
+   with such characters is unchanged (`a\u{200B} b` is a `Search`).
 2. The input starts with `http://` or `https://` (case-insensitive): `WebUrl::parse`. A failure
    gives `Err(AddressError::Malformed)` and is never turned into a search, since the user wrote an
    address. If the **parsed** `Url` has a non-empty `username()` or `password()`:
@@ -84,13 +86,22 @@ applies wins:
    `\` do not bypass it.
 5. `Url::parse` succeeds with another scheme: `Err(AddressError::ForbiddenScheme)` (decision 4 of
    #116). The variant does **not** carry the scheme: it is part of the input.
-6. The input contains whitespace (`char::is_whitespace`) or a `\`: `Search`. A `\` without a scheme
-   is not an address: `url` would read it as a `/` and would make `evil.test\banque.test:443` a
-   `Page` on `evil.test` (U7).
+6. **Raw credentials first.** Take the *raw authority*: the input with its leading `/` and `\`
+   removed (`url` skips both, U7), up to the first `/`, `\`, `?`, `#` or whitespace (exclusive). If it
+   contains a `:` before its **last** `@`: `Err(Malformed)`. This is text only (no `Url::parse`) and
+   runs on every input that reaches rule 6, including those whose rule 7 parse fails: `//u:p@x.test\a`,
+   `//u:p@x.test foo`, `//u:p@`, `//admin:hunter2@ex<ample.com`, `\\u:p@x.test` and
+   `10:30@office` are `Malformed`; `user@host.com`, `see me 10:30@office` and `rdv@10:30` stay
+   `Search`; `//x.test/u:p@q` and `x.test/a?u=user:pw@h` stay `Page` (the `@` is not in the
+   authority). Otherwise, if the input contains whitespace (`char::is_whitespace`) or a `\`: `Search`.
+   A `\` without a scheme is not an address: `url` would read it as a `/` and would make
+   `evil.test\banque.test:443` a `Page` on `evil.test` (U7).
 7. Address without a scheme: we prefix `https://` (decision 3, never `http://`) and apply
-   `WebUrl::parse`. If the parsed `Url` has a `password()` or port 0: `Err(Malformed)` (a password
-   is never sent to a third party: `//user:secret@evil.test` and `//:secret@evil.test`). Otherwise
-   the result is `Page` if the parsed `Url` has no `username()` (otherwise `Search`: `user@host.com`
+   `WebUrl::parse`. Checks run in this order: a `password()` gives `Err(Malformed)` (a password
+   is never sent to a third party: `//user:secret@evil.test` and `//:secret@evil.test`); a non-empty `username()`
+   gives `Search`; a failed host check gives `Search`; port 0 gives `Err(Malformed)`; otherwise `Page`. The host check
+   comes before port 0, as in rule 3: `lunch@10:00`, `@10:00`, `//10:00` and `10:000000` are `Search`,
+   `1.2.3.4:000000` is `Malformed`. The result is `Page` if the parsed `Url` has no `username()` (otherwise `Search`: `user@host.com`
    and `//banque.test@evil.test`, which gives the host `evil.test` (U7), are the classic weapon,
    rank 2, but no secret leaves the device) and if the **host check** passes. It is a single function `host_acceptable(url, raw host text, explicit port)`, shared
    with rule 3, on `Url::host()`. The raw host text is taken after any leading `/` (which `url` skips, U7), up to the first `:`, `/`, `?` or `#`, or the bracketed IPv6 including its brackets (a `\` never reaches it, rule 6). Rule 3's explicit port is read from the text, not from `Url::port()`:
@@ -115,7 +126,7 @@ The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sm
 `https:////banque.test@evil.test`, `https://user:mdp@h.test/`, `//user:secret@evil.test`, `//:secret@evil.test`, `example.com:0`,
 `[::1]:0` → `Malformed`; `user@host.com`, `//banque.test@evil.test`, `//user@evil.test`,
 `example..com`, `example..com:443`, `[::1]:80 x` → `Search`; `example.com:443?q=a b` →
-`ForbiddenScheme`; `\u{1}`, `\u{200B}`, `\u{FEFF}\u{202E}` → `Empty`.
+`ForbiddenScheme`; `\u{1}`, `\u{200B}`, `\u{FEFF}\u{202E}`, `\u{200B} \u{200B}`, `\u{FFF9}` → `Empty`; `//u:p@x.test\a`, `//u:p@`, `10:30@office` → `Malformed`; `lunch@10:00`, `//10:00`, `10:000000`, `rdv@10:30`, `\u{2800}` → `Search`.
 
 Known limitation: `error: cannot borrow` and `c++: templates` give a scheme (`error`, `c++`) and
 not a search: `ForbiddenScheme`, with a notice. That is the price of decision 4. A developer who
@@ -124,14 +135,15 @@ Conversely, `main.rs` and `node.js` give a `Page` (DNS towards a real top-level 
 by decision 1. If this gets in the way, a rule "scheme followed by a space → search" is an
 amendment of #116, not of this ADR.
 
-Credentials are refused everywhere (rules 2, 3, 4 and 7): a `user@host` is the weapon of display
+Credentials are refused everywhere (rules 2, 3, 4, 6 and 7): a `user@host` is the weapon of display
 hijacking (rank 2), and a password has no business being displayed in the bar nor crossing the
-bridge to the interface (rank 3). A password in a **parsed** `Url` is always `Malformed`; a
-`user@host` without a password is `Malformed` in rules 2 and 4 and `Search` in rule 7. Limitation:
-input that is not parsed into a `Url` is not inspected: free text that goes to rule 6 (whitespace
-or `\`, e.g. `//u:p@x.test foo`, `//u:p@x.test\a`) and input whose rule 7 parse fails (e.g.
-`//u:p@`) are still searches; we do not try to recognise a password in prose. Closing these leaks
-is tracked in #284. Limitation: a page URL that changes by itself (`UrlChanged`) is
+bridge to the interface (rank 3), nor going to a third-party search engine (rank 1). A password in
+a **parsed** `Url`, or in the raw authority (rule 6), is always `Malformed`; a `user@host` without a
+password is `Malformed` in rules 2 and 4 and `Search` in rule 7. Accepted limits: a password that is
+not in the authority position (`my password is u:p@x`) is not recognised, we do not parse prose; and
+`U+2800` (Braille blank) stays a `Search`, since Unicode classifies it as neither whitespace nor
+ignorable and stripping it would damage page titles (an invisible query holds no secret).
+Limitation: a page URL that changes by itself (`UrlChanged`) is
 not filtered by this rule; that is the subject of #130.
 
 ### 2. Search engine: an `https` URL template validated in the domain

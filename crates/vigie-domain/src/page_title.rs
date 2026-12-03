@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::invisible::is_invisible;
+
 /// Page title: no control character, normalised whitespace, at most
 /// [`PageTitle::MAX_CHARS`] characters.
 ///
@@ -28,35 +30,6 @@ pub enum PageTitleError {
     /// Title empty after cleaning.
     #[error("titre vide après nettoyage")]
     Empty,
-}
-
-/// `Default_Ignorable_Code_Point`, `DerivedCoreProperties.txt` of UCD 18.0.0.
-const DEFAULT_IGNORABLE: &[(char, char)] = &[
-    ('\u{00AD}', '\u{00AD}'),
-    ('\u{034F}', '\u{034F}'),
-    ('\u{061C}', '\u{061C}'),
-    ('\u{115F}', '\u{1160}'),
-    ('\u{17B4}', '\u{17B5}'),
-    ('\u{180B}', '\u{180F}'),
-    ('\u{200B}', '\u{200F}'),
-    ('\u{202A}', '\u{202E}'),
-    ('\u{2060}', '\u{206F}'),
-    ('\u{3164}', '\u{3164}'),
-    ('\u{FE00}', '\u{FE0F}'),
-    ('\u{FEFF}', '\u{FEFF}'),
-    ('\u{FFA0}', '\u{FFA0}'),
-    ('\u{FFF0}', '\u{FFF8}'),
-    ('\u{1BCA0}', '\u{1BCA3}'),
-    ('\u{1D173}', '\u{1D17A}'),
-    ('\u{E0000}', '\u{E0FFF}'),
-];
-
-fn is_hidden(c: char) -> bool {
-    c.is_control()
-        || ('\u{FFF9}'..='\u{FFFB}').contains(&c)
-        || DEFAULT_IGNORABLE
-            .iter()
-            .any(|&(lo, hi)| (lo..=hi).contains(&c))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,7 +77,7 @@ impl PageTitle {
                     joiner = Some(c);
                     last = Last::Joiner;
                 }
-            } else if !is_hidden(c) {
+            } else if !is_invisible(c) {
                 let sep = space && n > 0;
                 let cost = 1_usize
                     .saturating_add(usize::from(sep))
@@ -284,7 +257,7 @@ mod tests {
 
     #[test]
     fn table_matches_ucd_18() {
-        let got: Vec<(u32, u32)> = DEFAULT_IGNORABLE
+        let got: Vec<(u32, u32)> = crate::invisible::DEFAULT_IGNORABLE
             .iter()
             .map(|&(a, b)| (u32::from(a), u32::from(b)))
             .collect();
