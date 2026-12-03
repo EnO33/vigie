@@ -1,7 +1,7 @@
 # ADR-0008 — Local history: `History` port, SQLite adapter, real deletion
 
 - Status: proposed (accepted by the board on merge)
-- Date: 2026-12-01; amended 2026-12-02 (#189, decision 10)
+- Date: 2026-12-01; amended 2026-12-02 (#189, decision 10); amended 2026-12-03 (#294, H11b)
 - Epic: #155. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0005 (`PageEngine`
   port), ADR-0006 (interface ↔ core protocol), ADR-0007 (local configuration, message limit).
 
@@ -34,7 +34,7 @@ uid; the timings hold for this environment only).
 | H10 | XDG Base Directory: `$XDG_DATA_HOME`, otherwise `$HOME/.local/share`; a relative path is invalid and ignored; a missing destination directory is created as `0700`. `$XDG_STATE_HOME` lists "history" among its examples, for data that is "not important or portable enough" for `$XDG_DATA_HOME`. | https://specifications.freedesktop.org/basedir/latest/ (read on 2026-12-01) |
 | H11 | `UrlChanged` is only emitted for page views, from `WebView::uri()` (main frame) filtered by `policy::page_url` (hence `http`/`https`), and emitted on every main-frame commit (so it can repeat the current address on reload), deduplicated only for same-document changes (`UrlTracker::observe`). The interface view emits no `PageEvent`. | `crates/vigie-adapter-wry/src/engine.rs` (`UrlTracker::observe`, the `connect_load_changed` / `connect_uri_notify` / `connect_is_loading_notify` handlers in `build_view`); measured raw signal order for reload, same-address load and link click to the current page: `tests/x11.rs`, #184 |
 | H12 | `PageTitle` already removes control, bidi and invisible characters and caps at 512 `char`. | `crates/vigie-domain/src/page_title.rs` l. 5-60 |
-| H11b | Known limits of the same-address visit (#184), by design: a same-address commit of a document without a `<title>` (form POST to itself) keeps the old title in the tab and in the history; a fragment address (`/p#s`) entered again is a same-document change, hence not a visit. | `crates/vigie-app/src/browse.rs`, `UrlTracker::observe` |
+| H11b | Known limits of the same-address visit (#184, #293), by design: WebKitGTK notifies an empty title at each load start, which becomes `TitleCleared` before `UrlChanged` (#293). A reload or a same-address commit therefore clears the **tab** title; the tab shows the host until the page sets a title again, and a document without a `<title>` (form POST to itself) leaves it on the host. The **history** keeps the last non-empty title (`TitleCleared` makes no `History` call). A fragment address (`/p#s`) entered again is a same-document change, hence not a visit. | `crates/vigie-app/src/browse.rs` (`TitleCleared` arm), `crates/vigie-adapter-wry/src/policy.rs` (`title_event`), `crates/vigie-adapter-wry/tests/x11.rs` (empty title at load start), `UrlTracker::observe` |
 
 Not verified: getting `SQLITE_FULL` through `PRAGMA max_page_count` (a lead for testing a full
 disk); blocking between two processes (`DatabaseBusy`); startup cost with SQLite statically

@@ -323,7 +323,7 @@ impl Browser {
                         .ok()
                         .map(|url| history.record_visit(&url, clock.now()))
                 });
-                // A repeated commit (reload) keeps the tab as is: `set_url` would wipe the title.
+                // Same address again (reload): leave the tab as is; any title reset comes from `TitleCleared`.
                 if self
                     .tabs
                     .tabs()
@@ -1424,7 +1424,7 @@ mod tests {
         }
 
         #[test]
-        fn same_address_revisit_keeps_tab_title() {
+        fn same_address_commit_without_clear_keeps_tab_title() {
             let (mut b, mut e, t, h, clock) = rig();
             let same = || PageEventKind::UrlChanged(url("https://a.test/"));
             send(&mut b, &mut e, t, same());
@@ -1445,6 +1445,26 @@ mod tests {
                 PageEventKind::UrlChanged(url("https://b.test/")),
             );
             assert_eq!(b.tabs().tabs()[0].title(), None);
+        }
+
+        #[test]
+        fn reload_sequence_clears_tab_title_keeps_history_title() {
+            let (mut b, mut e, t, h, clock) = rig();
+            let same = || PageEventKind::UrlChanged(url("https://a.test/"));
+            send(&mut b, &mut e, t, same());
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("T")));
+            clock.advance(500);
+            send(&mut b, &mut e, t, PageEventKind::LoadStarted);
+            send(&mut b, &mut e, t, PageEventKind::TitleCleared);
+            send(&mut b, &mut e, t, same());
+            assert_eq!(b.tabs().tabs()[0].title(), None);
+            let found = h
+                .borrow()
+                .search(&HistoryQuery::new("").unwrap(), 10)
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].title.as_ref().map(PageTitle::as_str), Some("T"));
+            assert_eq!(found[0].last_visit, VisitTime::from_millis(1_500));
         }
 
         #[test]
