@@ -105,16 +105,15 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         return accept(WebUrl::parse(text)).map(Destination::Page);
     }
     // 3
-    let blank = |c: char| c.is_whitespace() || c == '\\';
-    if let Some(host) = host_port_host(text).filter(|_| !text.contains(blank)) {
+    if let Some(host) = host_port_host(text) {
         let url = WebUrl::parse(&format!("https://{text}")).map_err(|_| AddressError::Malformed)?;
-        if refused(&url) {
-            return Err(AddressError::Malformed);
-        }
-        return if !has_username(&url) && host_acceptable(&url, host, true) {
-            Ok(Destination::Page(url))
-        } else {
+        // Host check first: `10:00` is a time (`url` reads port 0), not an address.
+        return if !host_acceptable(&url, host, true) {
             Ok(search(text))
+        } else if refused(&url) {
+            Err(AddressError::Malformed)
+        } else {
+            Ok(Destination::Page(url))
         };
     }
     // 4 et 5
@@ -128,7 +127,7 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         }
     }
     // 6
-    if text.contains(blank) {
+    if has_blank(text) {
         return Ok(search(text));
     }
     // 7
@@ -141,11 +140,15 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     }
 }
 
+fn has_blank(text: &str) -> bool {
+    text.contains(|c: char| c.is_whitespace() || c == '\\')
+}
+
 fn search(text: &str) -> Destination {
     Destination::Search(SearchQuery(text.to_owned()))
 }
 
-/// Règles 2 et 4 : une adresse écrite ne devient jamais une recherche ; identifiants et port 0 refusés.
+/// Rules 2 and 4: a written address never becomes a search; credentials and port 0 refused.
 fn accept(parsed: Result<WebUrl, WebUrlError>) -> Result<WebUrl, AddressError> {
     match parsed {
         Ok(url) if !refused(&url) && !has_username(&url) => Ok(url),
@@ -171,7 +174,7 @@ fn refused_scheme(text: &str) -> Option<AddressError> {
     )
 }
 
-/// Mot de passe (jamais envoyé au moteur de recherche) ou port 0 (injoignable) : refus, ADR-0007 §1.
+/// Password (never sent to the search engine) or port 0 (unreachable): refused, ADR-0007 §1.
 fn refused(url: &WebUrl) -> bool {
     let u = url.as_url();
     u.password().is_some() || u.port() == Some(0)
@@ -181,7 +184,7 @@ fn has_username(url: &WebUrl) -> bool {
     !url.as_url().username().is_empty()
 }
 
-/// `Default_Ignorable_Code_Point` de Unicode 18.0.0 (`DerivedCoreProperties-18.0.0.txt`).
+/// `Default_Ignorable_Code_Point` of Unicode 18.0.0 (`DerivedCoreProperties-18.0.0.txt`).
 const IGNORABLE: [(u32, u32); 17] = [
     (0x00AD, 0x00AD),
     (0x034F, 0x034F),
@@ -202,7 +205,7 @@ const IGNORABLE: [(u32, u32); 17] = [
     (0xE0000, 0xE0FFF),
 ];
 
-/// Caractère de contrôle ou ignorable : rien à l'écran.
+/// Control or ignorable character: nothing on screen.
 fn is_invisible(c: char) -> bool {
     let cp = u32::from(c);
     c.is_control() || IGNORABLE.iter().any(|&(lo, hi)| (lo..=hi).contains(&cp))
@@ -213,7 +216,7 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-/// Découpe `hôte` / reste : crochets IPv6 inclus, sinon jusqu'au premier `:`, `/`, `?` ou `#`.
+/// Splits `host` / rest: IPv6 brackets included, otherwise up to the first `:`, `/`, `?` ou `#`.
 fn split_host(text: &str) -> (&str, &str) {
     let end = if text.starts_with('[') {
         text.find(']').map_or(text.len(), |i| i.saturating_add(1))
@@ -223,12 +226,15 @@ fn split_host(text: &str) -> (&str, &str) {
     text.split_at(end)
 }
 
-/// Règle 3 : `hôte:port[/…|?…|#…]`. Renvoie le texte de l'hôte.
+/// Rule 3: `host:port[/…|?…|#…]`, no blank. Returns the host text.
 fn host_port_host(text: &str) -> Option<&str> {
+    if has_blank(text) {
+        return None;
+    }
     let (host, rest) = split_host(text);
     let rest = rest.strip_prefix(':')?;
     if let Some(inner) = host.strip_prefix('[') {
-        // Règle 3 : seuls les IPv6 entre crochets.
+        // Rule 3: only bracketed IPv6.
         inner
             .strip_suffix(']')?
             .parse::<std::net::Ipv6Addr>()
@@ -399,6 +405,12 @@ mod tests {
             ("http:example.com:0", Want::Err(m)),
             ("//example.com:0", Want::Err(m)),
             ("[::1]:0", Want::Err(m)),
+            ("1.2.3.4:0", Want::Err(m)),
+            ("nas:0", Want::Err(m)),
+            ("10:00", Search),
+            ("8:00", Search),
+            ("12:00", Search),
+            ("10:30", Search),
             ("example..com", Search),
             ("a..b.c/x", Search),
             ("example..com:443", Search),

@@ -72,8 +72,9 @@ applies wins:
    host goes through the **same host check as rule 7** (see below), except that the requirement
    for a dot is lifted: `nas:443` and `localhost:8080` (U1) are `Page`. A numeric host that does
    not have four decimal numbers is never `Page`: `10:30`, `3:16` and `1.5:80` (U7) give `Search`,
-   with no risk since a scheme does not start with a digit. If parsing fails, or the parsed `Url` has a password or port 0: `Err(Malformed)`,
-   never `Search`. `javascript:1`, `tel:112` and `vigie:1` have this form: they give
+   with no risk since a scheme does not start with a digit. The host check comes first, then port 0: `10:00` (`url` reads port 0) is a time, so `Search`,
+   while `nas:0`, `1.2.3.4:0` and `[::1]:0` are `Err(Malformed)`. If parsing fails, or the host passes
+   and the parsed `Url` has port 0: `Err(Malformed)`, never `Search`. `javascript:1`, `tel:112` and `vigie:1` have this form: they give
    `https://javascript:1/`, `https://tel:112/`…, that is, an `https` connection to a host of that
    name, never an executed scheme nor a search.
 4. `Url::parse` succeeds with an `http`/`https` scheme (`http:example.com`, U3): if the **parsed**
