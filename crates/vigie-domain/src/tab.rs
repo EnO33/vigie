@@ -27,8 +27,17 @@ impl TabId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tab {
     id: TabId,
-    url: Option<WebUrl>,
-    title: Option<PageTitle>,
+    content: TabContent,
+}
+
+/// A title only exists next to an address, so a blank tab cannot carry one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TabContent {
+    Blank,
+    Page {
+        url: WebUrl,
+        title: Option<PageTitle>,
+    },
 }
 
 impl Tab {
@@ -41,13 +50,19 @@ impl Tab {
     /// Adresse affichée par l'onglet, `None` tant qu'il est vide.
     #[must_use]
     pub const fn url(&self) -> Option<&WebUrl> {
-        self.url.as_ref()
+        match &self.content {
+            TabContent::Blank => None,
+            TabContent::Page { url, .. } => Some(url),
+        }
     }
 
     /// Titre de la page, `None` tant que le moteur n'en a pas signalé.
     #[must_use]
     pub const fn title(&self) -> Option<&PageTitle> {
-        self.title.as_ref()
+        match &self.content {
+            TabContent::Page { title, .. } => title.as_ref(),
+            TabContent::Blank => None,
+        }
     }
 }
 
@@ -60,6 +75,9 @@ pub enum TabStripError {
     /// Tous les identifiants possibles ont été attribués.
     #[error("plus aucun identifiant d'onglet disponible")]
     IdSpaceExhausted,
+    /// The tab has no page yet, so it cannot have a title.
+    #[error("tab {0:?} has no page")]
+    Blank(TabId),
 }
 
 /// Barre d'onglets ordonnée, avec au plus un onglet actif.
@@ -85,7 +103,7 @@ impl TabStrip {
     ///
     /// [`TabStripError::IdSpaceExhausted`] si plus aucun identifiant n'est disponible.
     pub fn open(&mut self, url: WebUrl) -> Result<TabId, TabStripError> {
-        self.push(Some(url))
+        self.push(TabContent::Page { url, title: None })
     }
 
     /// Ouvre un onglet vide (sans URL) en dernière position et l'active.
@@ -94,7 +112,7 @@ impl TabStrip {
     ///
     /// [`TabStripError::IdSpaceExhausted`] si plus aucun identifiant n'est disponible.
     pub fn open_blank(&mut self) -> Result<TabId, TabStripError> {
-        self.push(None)
+        self.push(TabContent::Blank)
     }
 
     /// Enregistre la nouvelle URL d'un onglet et efface son titre.
@@ -104,8 +122,7 @@ impl TabStrip {
     /// [`TabStripError::NotFound`] si l'onglet n'existe pas.
     pub fn set_url(&mut self, id: TabId, url: WebUrl) -> Result<(), TabStripError> {
         let tab = self.tab_mut(id)?;
-        tab.url = Some(url);
-        tab.title = None;
+        tab.content = TabContent::Page { url, title: None };
         Ok(())
     }
 
@@ -113,10 +130,16 @@ impl TabStrip {
     ///
     /// # Errors
     ///
-    /// [`TabStripError::NotFound`] si l'onglet n'existe pas.
-    pub fn set_title(&mut self, id: TabId, title: PageTitle) -> Result<(), TabStripError> {
-        self.tab_mut(id)?.title = Some(title);
-        Ok(())
+    /// [`TabStripError::NotFound`] si l'onglet n'existe pas,
+    /// [`TabStripError::Blank`] s'il n'a pas encore de page.
+    pub fn set_title(&mut self, id: TabId, new: PageTitle) -> Result<(), TabStripError> {
+        match &mut self.tab_mut(id)?.content {
+            TabContent::Page { title, .. } => {
+                *title = Some(new);
+                Ok(())
+            }
+            TabContent::Blank => Err(TabStripError::Blank(id)),
+        }
     }
 
     /// Ferme un onglet. S'il était actif, son voisin de droite devient actif,
@@ -162,17 +185,13 @@ impl TabStrip {
         &self.tabs
     }
 
-    fn push(&mut self, url: Option<WebUrl>) -> Result<TabId, TabStripError> {
+    fn push(&mut self, content: TabContent) -> Result<TabId, TabStripError> {
         let id = TabId(self.next_id);
         self.next_id = self
             .next_id
             .checked_add(1)
             .ok_or(TabStripError::IdSpaceExhausted)?;
-        self.tabs.push(Tab {
-            id,
-            url,
-            title: None,
-        });
+        self.tabs.push(Tab { id, content });
         self.active = Some(id);
         Ok(id)
     }
@@ -345,6 +364,51 @@ mod tests {
         assert_eq!(
             strip.set_title(ids[0], title("T")),
             Err(TabStripError::NotFound(ids[0]))
+        );
+    }
+
+    #[test]
+    fn set_title_on_blank_tab_is_refused() {
+        let mut strip = TabStrip::new();
+        let id = strip.open_blank().unwrap();
+        assert_eq!(
+            strip.set_title(id, title("T")),
+            Err(TabStripError::Blank(id))
+        );
+        assert_eq!(strip.tabs()[0].url(), None);
+        assert_eq!(strip.tabs()[0].title(), None);
+    }
+
+    #[test]
+    fn title_is_accepted_once_blank_tab_has_a_url() {
+        let mut strip = TabStrip::new();
+        let id = strip.open_blank().unwrap();
+        strip.set_url(id, url("a")).unwrap();
+        strip.set_title(id, title("T")).unwrap();
+        assert_eq!(strip.tabs()[0].url(), Some(&url("a")));
+        assert_eq!(strip.tabs()[0].title(), Some(&title("T")));
+    }
+
+    #[test]
+    fn editing_one_tab_leaves_the_other_untouched() {
+        let (mut strip, ids) = strip_with(&["a", "b"]);
+        strip.set_title(ids[0], title("A")).unwrap();
+        strip.set_url(ids[1], url("c")).unwrap();
+        strip.set_title(ids[1], title("C")).unwrap();
+        assert_eq!(strip.tabs()[0].url(), Some(&url("a")));
+        assert_eq!(strip.tabs()[0].title(), Some(&title("A")));
+        assert_eq!(strip.tabs()[1].url(), Some(&url("c")));
+        assert_eq!(strip.tabs()[1].title(), Some(&title("C")));
+    }
+
+    #[test]
+    fn unknown_id_is_not_found_before_blank() {
+        let mut strip = TabStrip::new();
+        strip.open_blank().unwrap();
+        let id = TabId::from_raw(99);
+        assert_eq!(
+            strip.set_title(id, title("T")),
+            Err(TabStripError::NotFound(id))
         );
     }
 

@@ -722,7 +722,9 @@ mod tests {
 
     fn row(label: &str, active: bool, lost: bool) -> TabRow {
         let mut strip = TabStrip::new();
-        let tab_id = strip.open_blank().unwrap();
+        let tab_id = strip
+            .open(WebUrl::parse("https://example.com/").unwrap())
+            .unwrap();
         strip
             .set_title(tab_id, PageTitle::parse(label).unwrap())
             .unwrap();
