@@ -91,7 +91,7 @@ impl UrlTracker {
     }
 }
 
-/// Tracker signal of a WebKit load event, if it has one.
+/// Tracker signal of a `WebKit` load event, if it has one.
 fn load_signal(e: LoadEvent) -> Option<UrlSignal> {
     // `LoadEvent` is `#[non_exhaustive]` and `wildcard_enum_match_arm` is denied.
     if e == LoadEvent::Started {
