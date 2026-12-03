@@ -52,20 +52,27 @@ The `vigie_domain::address` module carries three types:
 Rules applied in order, on the input without its leading and trailing spaces. The first one that
 applies wins:
 
-1. Empty input: `Err(AddressError::Empty)`.
+1. Empty or invisible input: `Err(AddressError::Empty)`. Invisible means that every character of the
+   trimmed input is `char::is_control` or a `Default_Ignorable_Code_Point` (ranges copied from
+   Unicode `DerivedCoreProperties-18.0.0.txt`, as `const` ranges in `address.rs`). Visible text mixed
+   with such characters is unchanged (`a\u{200B}` is a `Search`).
 2. The input starts with `http://` or `https://` (case-insensitive): `WebUrl::parse`. A failure
    gives `Err(AddressError::Malformed)` and is never turned into a search, since the user wrote an
    address. If the **parsed** `Url` has a non-empty `username()` or `password()`:
-   `Err(Malformed)`. The extra `/` and `\` that `url` skips (`https:////banque.test@evil.test`, U7)
+   `Err(Malformed)`; a `Url` with `port() == Some(0)` is also `Err(Malformed)` (rule 2, 3, 4 and 7:
+   an address that cannot be reached is never a search). The extra `/` and `\` that `url` skips (`https:////banque.test@evil.test`, U7)
    therefore bypass nothing, and no password is displayed or sent to the interface.
-3. **`host:port` form, tested on the raw text before `Url::parse`.** The input has the form
+3. **`host:port` form, tested on the raw text before `Url::parse`.** It does not apply if the input
+   contains whitespace or a `\` anywhere: `example.com:443?q=a b` and `localhost:3000/ ne marche pas`
+   go on to rules 4 to 7 and give `ForbiddenScheme` (rule 5, the known limitation below), and
+   `[::1]:80 x` gives `Search` (rule 6). Otherwise the input has the form
    `host:port[/…|?…|#…]` if `host` is non-empty, without whitespace or `:`, `@`, `\`, `/`, `?`, `#`
    (or a bracketed IPv6), and if `port` is 1 to 5 decimal digits. It is then an address without a
    scheme, in the sense of rule 7, **with an explicit port**: we prefix `https://`, parse, and the
    host goes through the **same host check as rule 7** (see below), except that the requirement
    for a dot is lifted: `nas:443` and `localhost:8080` (U1) are `Page`. A numeric host that does
    not have four decimal numbers is never `Page`: `10:30`, `3:16` and `1.5:80` (U7) give `Search`,
-   with no risk since a scheme does not start with a digit. If parsing fails: `Err(Malformed)`,
+   with no risk since a scheme does not start with a digit. If parsing fails, or the parsed `Url` has a password or port 0: `Err(Malformed)`,
    never `Search`. `javascript:1`, `tel:112` and `vigie:1` have this form: they give
    `https://javascript:1/`, `https://tel:112/`…, that is, an `https` connection to a host of that
    name, never an executed scheme nor a search.
@@ -80,14 +87,15 @@ applies wins:
    is not an address: `url` would read it as a `/` and would make `evil.test\banque.test:443` a
    `Page` on `evil.test` (U7).
 7. Address without a scheme: we prefix `https://` (decision 3, never `http://`) and apply
-   `WebUrl::parse`. The result is `Page` if parsing succeeds, if the parsed `Url` has neither
-   `username()` nor `password()` (otherwise `Search`: `user@host.com` and `//banque.test@evil.test`,
-   which gives the host `evil.test` (U7), are the classic weapon, rank 2), and if the **host check**
-   passes. It is a single function `host_acceptable(url, raw host text, explicit port)`, shared
+   `WebUrl::parse`. If the parsed `Url` has a `password()` or port 0: `Err(Malformed)` (a password
+   is never sent to a third party: `//user:secret@evil.test` and `//:secret@evil.test`). Otherwise
+   the result is `Page` if the parsed `Url` has no `username()` (otherwise `Search`: `user@host.com`
+   and `//banque.test@evil.test`, which gives the host `evil.test` (U7), are the classic weapon,
+   rank 2, but no secret leaves the device) and if the **host check** passes. It is a single function `host_acceptable(url, raw host text, explicit port)`, shared
    with rule 3, on `Url::host()`:
    - `Domain("localhost")`;
-   - a `Domain` that contains a dot which is neither the first nor the last character, or, with an
-     explicit port, any `Domain`;
+   - a `Domain` without an empty label (`example..com` fails, as do a leading or trailing dot) that
+     contains a dot, or, with an explicit port, any such `Domain`;
    - an `Ipv6` (typed between brackets);
    - an `Ipv4` **only if** the raw host text has four decimal numbers separated by dots, **with no
      leading zero** (`url` reads `0127.0.0.1` as octal, U7). `Url` indeed completes `3.14` into
@@ -103,7 +111,10 @@ The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sm
 `evil.test\banque.test:443` → `Search`; `0127.0.0.1` → `Search`; `javascript:alert(1)`, `mailto:a@b.c`,
 `about:blank` → `ForbiddenScheme`; `3.14`, `1.5` → `Search`; `1.2.3.4`, `127.0.0.1:8080` → `Page`;
 `http:banque.test@evil.test`, `https:/banque.test@evil.test`, `http:/\banque.test@evil.test`,
-`https:////banque.test@evil.test`, `https://user:mdp@h.test/` → `Malformed`; `user@host.com`, `//banque.test@evil.test` → `Search`.
+`https:////banque.test@evil.test`, `https://user:mdp@h.test/`, `//user:secret@evil.test`, `//:secret@evil.test`, `example.com:0`,
+`[::1]:0` → `Malformed`; `user@host.com`, `//banque.test@evil.test`, `//user@evil.test`,
+`example..com`, `example..com:443`, `[::1]:80 x` → `Search`; `example.com:443?q=a b` →
+`ForbiddenScheme`; `\u{1}`, `\u{200B}`, `\u{FEFF}\u{202E}` → `Empty`.
 
 Known limitation: `error: cannot borrow` and `c++: templates` give a scheme (`error`, `c++`) and
 not a search: `ForbiddenScheme`, with a notice. That is the price of decision 4. A developer who
@@ -112,9 +123,12 @@ Conversely, `main.rs` and `node.js` give a `Page` (DNS towards a real top-level 
 by decision 1. If this gets in the way, a rule "scheme followed by a space → search" is an
 amendment of #116, not of this ADR.
 
-Credentials are refused everywhere (rules 2, 4 and 7): a `user@host` is the weapon of display
+Credentials are refused everywhere (rules 2, 3, 4 and 7): a `user@host` is the weapon of display
 hijacking (rank 2), and a password has no business being displayed in the bar nor crossing the
-bridge to the interface (rank 3). Limitation: a page URL that changes by itself (`UrlChanged`) is
+bridge to the interface (rank 3). A password is always `Malformed`; a `user@host` without a password
+is `Malformed` in rules 2 and 4 and `Search` in rules 3 and 7. Limitation: free text that contains
+whitespace (rule 6) is not inspected, so `//u:p@x.test foo` is still a search; we do not try to
+recognise a password in prose. Limitation: a page URL that changes by itself (`UrlChanged`) is
 not filtered by this rule; that is the subject of #130.
 
 ### 2. Search engine: an `https` URL template validated in the domain

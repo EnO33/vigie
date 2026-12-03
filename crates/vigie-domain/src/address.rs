@@ -97,17 +97,21 @@ impl fmt::Debug for SearchQuery {
 pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     let text = input.0.as_str();
     // 1
-    if text.is_empty() {
+    if text.chars().all(is_invisible) {
         return Err(AddressError::Empty);
     }
     // 2
     if starts_with_ignore_case(text, "http://") || starts_with_ignore_case(text, "https://") {
-        return page(WebUrl::parse(text)).map(Destination::Page);
+        return accept(WebUrl::parse(text)).map(Destination::Page);
     }
     // 3
-    if let Some(host) = host_port_host(text) {
+    let blank = |c: char| c.is_whitespace() || c == '\\';
+    if let Some(host) = host_port_host(text).filter(|_| !text.contains(blank)) {
         let url = WebUrl::parse(&format!("https://{text}")).map_err(|_| AddressError::Malformed)?;
-        return if no_credentials(&url) && host_acceptable(&url, host, true) {
+        if refused(&url) {
+            return Err(AddressError::Malformed);
+        }
+        return if !has_username(&url) && host_acceptable(&url, host, true) {
             Ok(Destination::Page(url))
         } else {
             Ok(search(text))
@@ -115,8 +119,7 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     }
     // 4 et 5
     match WebUrl::parse(text) {
-        Ok(url) if no_credentials(&url) => return Ok(Destination::Page(url)),
-        Ok(_) => return Err(AddressError::Malformed),
+        Ok(url) => return accept(Ok(url)).map(Destination::Page),
         Err(WebUrlError::ForbiddenScheme { .. }) => return Err(AddressError::ForbiddenScheme),
         Err(WebUrlError::Malformed(_)) => {
             if let Some(refusal) = refused_scheme(text) {
@@ -125,12 +128,13 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         }
     }
     // 6
-    if text.contains(|c: char| c.is_whitespace() || c == '\\') {
+    if text.contains(blank) {
         return Ok(search(text));
     }
     // 7
     match WebUrl::parse(&format!("https://{text}")) {
-        Ok(url) if no_credentials(&url) && host_acceptable(&url, raw_host(text), false) => {
+        Ok(url) if refused(&url) => Err(AddressError::Malformed),
+        Ok(url) if !has_username(&url) && host_acceptable(&url, split_host(text).0, false) => {
             Ok(Destination::Page(url))
         }
         Ok(_) | Err(_) => Ok(search(text)),
@@ -141,10 +145,10 @@ fn search(text: &str) -> Destination {
     Destination::Search(SearchQuery(text.to_owned()))
 }
 
-/// Règle 2 : une adresse écrite en `http(s)` ne devient jamais une recherche.
-fn page(parsed: Result<WebUrl, WebUrlError>) -> Result<WebUrl, AddressError> {
+/// Règles 2 et 4 : une adresse écrite ne devient jamais une recherche ; identifiants et port 0 refusés.
+fn accept(parsed: Result<WebUrl, WebUrlError>) -> Result<WebUrl, AddressError> {
     match parsed {
-        Ok(url) if no_credentials(&url) => Ok(url),
+        Ok(url) if !refused(&url) && !has_username(&url) => Ok(url),
         Ok(_) | Err(_) => Err(AddressError::Malformed),
     }
 }
@@ -167,10 +171,41 @@ fn refused_scheme(text: &str) -> Option<AddressError> {
     )
 }
 
-// Défensif : l'hôte de la règle 3 exclut `@`, mais le contrôle reste peu coûteux.
-fn no_credentials(url: &WebUrl) -> bool {
+/// Mot de passe (jamais envoyé au moteur de recherche) ou port 0 (injoignable) : refus, ADR-0007 §1.
+fn refused(url: &WebUrl) -> bool {
     let u = url.as_url();
-    u.username().is_empty() && u.password().is_none_or(str::is_empty)
+    u.password().is_some() || u.port() == Some(0)
+}
+
+fn has_username(url: &WebUrl) -> bool {
+    !url.as_url().username().is_empty()
+}
+
+/// `Default_Ignorable_Code_Point` de Unicode 18.0.0 (`DerivedCoreProperties-18.0.0.txt`).
+const IGNORABLE: [(u32, u32); 17] = [
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+];
+
+/// Caractère de contrôle ou ignorable : rien à l'écran.
+fn is_invisible(c: char) -> bool {
+    let cp = u32::from(c);
+    c.is_control() || IGNORABLE.iter().any(|&(lo, hi)| (lo..=hi).contains(&cp))
 }
 
 fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
@@ -178,29 +213,27 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-/// Texte de l'hôte d'une saisie sans schéma : avant `/`, `?`, `#`, puis avant le port.
-fn raw_host(text: &str) -> &str {
-    let authority = text.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.starts_with('[') {
-        return authority.split_inclusive(']').next().unwrap_or_default();
-    }
-    authority.split(':').next().unwrap_or_default()
+/// Découpe `hôte` / reste : crochets IPv6 inclus, sinon jusqu'au premier `:`, `/`, `?` ou `#`.
+fn split_host(text: &str) -> (&str, &str) {
+    let end = if text.starts_with('[') {
+        text.find(']').map_or(text.len(), |i| i.saturating_add(1))
+    } else {
+        text.find([':', '/', '?', '#']).unwrap_or(text.len())
+    };
+    text.split_at(end)
 }
 
 /// Règle 3 : `hôte:port[/…|?…|#…]`. Renvoie le texte de l'hôte.
 fn host_port_host(text: &str) -> Option<&str> {
-    let (host, rest) = if text.starts_with('[') {
-        let end = text.find(']')?;
-        let (host, rest) = text.split_at(end.checked_add(1)?);
+    let (host, rest) = split_host(text);
+    let rest = rest.strip_prefix(':')?;
+    if let Some(inner) = host.strip_prefix('[') {
         // Règle 3 : seuls les IPv6 entre crochets.
-        let inner = host.strip_prefix('[')?.strip_suffix(']')?;
-        inner.parse::<std::net::Ipv6Addr>().ok()?;
-        (host, rest.strip_prefix(':')?)
-    } else {
-        text.split_once(':')?
-    };
-    let forbidden = |c: char| c.is_whitespace() || ":@\\/?#".contains(c);
-    if host.is_empty() || (!host.starts_with('[') && host.contains(forbidden)) {
+        inner
+            .strip_suffix(']')?
+            .parse::<std::net::Ipv6Addr>()
+            .ok()?;
+    } else if host.is_empty() || host.contains('@') {
         return None;
     }
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
@@ -215,15 +248,13 @@ fn host_acceptable(url: &WebUrl, raw: &str, explicit_port: bool) -> bool {
     match url.as_url().host() {
         Some(Host::Domain(d)) => {
             d == "localhost"
-                || explicit_port
-                || (d.contains('.') && !d.starts_with('.') && !d.ends_with('.'))
+                || (d.split('.').all(|l| !l.is_empty()) && (explicit_port || d.contains('.')))
         }
         Some(Host::Ipv6(_)) => true,
         // `url` complète `3.14` en `3.0.0.14` et lit `0127` en octal : seul le décimal à 4 nombres passe.
         Some(Host::Ipv4(_)) => {
-            let parts: Vec<&str> = raw.split('.').collect();
-            parts.len() == 4
-                && parts.iter().all(|p| {
+            raw.split('.').count() == 4
+                && raw.split('.').all(|p| {
                     !p.is_empty()
                         && p.bytes().all(|b| b.is_ascii_digit())
                         && (p.len() == 1 || !p.starts_with('0'))
@@ -335,6 +366,10 @@ mod tests {
             ("ftp://[::1", Want::Err(f)),
             ("http:exa mple.com", Search),
         ];
+        check(table);
+    }
+
+    fn check(table: Vec<(&str, Want)>) {
         for (text, want) in table {
             let got = run(text);
             match (&want, &got) {
@@ -346,6 +381,34 @@ mod tests {
                 _ => panic!("{text:?}: attendu {want:?}, obtenu {got:?}"),
             }
         }
+    }
+
+    #[test]
+    fn edge_case_table() {
+        let f = AddressError::ForbiddenScheme;
+        let m = AddressError::Malformed;
+        let table: Vec<(&str, Want)> = vec![
+            ("//user:secret@evil.test", Want::Err(m)),
+            ("//:secret@evil.test", Want::Err(m)),
+            ("//user@evil.test", Search),
+            ("example.com:443?q=a b", Want::Err(f)),
+            ("localhost:3000/ ne marche pas", Want::Err(f)),
+            ("[::1]:80 x", Search),
+            ("example.com:0", Want::Err(m)),
+            ("https://example.com:0", Want::Err(m)),
+            ("http:example.com:0", Want::Err(m)),
+            ("//example.com:0", Want::Err(m)),
+            ("[::1]:0", Want::Err(m)),
+            ("example..com", Search),
+            ("a..b.c/x", Search),
+            ("example..com:443", Search),
+            ("\u{1}", Want::Err(AddressError::Empty)),
+            ("\u{200B}", Want::Err(AddressError::Empty)),
+            ("\u{FEFF}\u{202E}", Want::Err(AddressError::Empty)),
+            (" \u{E0041} ", Want::Err(AddressError::Empty)),
+            ("a\u{200B}", Search),
+        ];
+        check(table);
     }
 
     #[test]
@@ -380,11 +443,18 @@ mod tests {
 
     proptest! {
         #[test]
-        fn classify_never_panics_and_keeps_invariants(text in "[\\PC\\t\\n\\r\\u{7}\\u{202E}]{0,2048}") {
+        fn classify_never_panics_and_keeps_invariants(
+            text in prop_oneof![
+                "[\\PC\\t\\n\\r\\u{7}\\u{202E}]{0,2048}",
+                "[a-z0-9.:/@\\[\\]%?#\\\\ ]{0,64}",
+            ]
+        ) {
             let input = AddressInput::new(&text).unwrap();
             match classify(&input) {
                 Ok(Destination::Page(u)) => {
                     prop_assert!(matches!(u.as_url().scheme(), "http" | "https"));
+                    prop_assert!(u.as_url().password().is_none());
+                    prop_assert!(u.as_url().port() != Some(0));
                 }
                 Ok(Destination::Search(q)) => {
                     prop_assert!(!q.as_str().is_empty());
