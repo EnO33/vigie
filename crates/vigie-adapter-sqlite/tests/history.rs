@@ -10,7 +10,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions, Permissions};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -80,11 +80,8 @@ fn open_creates_private_file_and_dir() {
     let tmp = Tmp::new();
     let path = tmp.db();
     drop(SqliteHistory::open(&path).unwrap());
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
-    assert_eq!(
-        fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
-        0o700
-    );
+    assert_eq!(modes(&path), 0o600);
+    assert_eq!(modes(path.parent().unwrap()), 0o700);
     // Reopening a Vigie database works.
     drop(SqliteHistory::open(&path).unwrap());
 }
@@ -631,12 +628,22 @@ fn new_history_has_no_broad_permissions() {
 }
 
 #[test]
-fn broad_permissions_message_has_no_path() {
-    for p in [
-        BroadPermissions::File,
-        BroadPermissions::Directory,
-        BroadPermissions::Both,
-    ] {
-        assert!(!p.to_string().contains('/'));
+fn broad_permissions_message_says_what_is_exposed_without_path() {
+    let cases = [
+        (
+            BroadPermissions::File,
+            "history file is accessible to other users",
+        ),
+        (
+            BroadPermissions::Directory,
+            "history directory is accessible to other users",
+        ),
+        (
+            BroadPermissions::Both,
+            "history file and directory are accessible to other users",
+        ),
+    ];
+    for (p, text) in cases {
+        assert_eq!(p.to_string(), text);
     }
 }

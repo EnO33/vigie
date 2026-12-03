@@ -97,6 +97,22 @@ mod tests {
         TomlSettings::at(path)
     }
 
+    fn mode(p: &PathBuf) -> u32 {
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn disabled_ignores_an_existing_broad_file() {
+        let (cfg, data) = (Dir::new(), Dir::new());
+        let file = data.0.join("vigie").join("history.sqlite");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        let (status, lines) = run(&settings(&cfg, "[history]\nenabled = false\n"), &data);
+        assert_eq!(status, HistoryStatus::Disabled);
+        assert_eq!(lines.len(), 0);
+    }
+
     #[test]
     fn disabled_creates_nothing() {
         let (cfg, data) = (Dir::new(), Dir::new());
@@ -112,9 +128,8 @@ mod tests {
         let (status, lines) = run(&TomlSettings::at(data.0.join("none.toml")), &data);
         assert_eq!(status, HistoryStatus::Enabled);
         assert_eq!(lines.len(), 0);
-        let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(data.0.join("vigie")), 0o700);
-        assert_eq!(mode(data.0.join("vigie").join("history.sqlite")), 0o600);
+        assert_eq!(mode(&data.0.join("vigie")), 0o700);
+        assert_eq!(mode(&data.0.join("vigie").join("history.sqlite")), 0o600);
     }
 
     #[test]
@@ -144,9 +159,11 @@ mod tests {
         let (status, lines) = run(&none, &data);
         assert_eq!(status, HistoryStatus::Enabled);
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("history file"));
+        assert_eq!(
+            lines[0],
+            format!("history warning: {}", BroadPermissions::File)
+        );
         assert!(!lines[0].contains(data.0.to_str().unwrap()));
-        let mode = |p: &PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&file), mode(&dir)), (0o644, 0o700));
     }
 
