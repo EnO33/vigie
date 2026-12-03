@@ -1,5 +1,7 @@
 //! Moteur de recherche choisi par l'utilisateur : modèle d'URL `https` validé.
 
+use std::fmt;
+
 use url::form_urlencoded::byte_serialize;
 
 use crate::address::SearchQuery;
@@ -9,12 +11,18 @@ const PLACEHOLDER: &str = "{query}";
 
 /// Modèle d'URL `https` dont la requête contient `{query}` une seule fois.
 ///
-/// Ne se construit que via [`SearchEngine::parse`]. Le modèle n'est pas un secret : `Debug` l'affiche.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Ne se construit que via [`SearchEngine::parse`]. Le modèle peut contenir une clé d'API : `Debug` n'en montre rien.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SearchEngine {
     base: WebUrl,
     before: String,
     after: String,
+}
+
+impl fmt::Debug for SearchEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SearchEngine(<template>)")
+    }
 }
 
 /// Raisons pour lesquelles un modèle n'est pas un [`SearchEngine`].
@@ -170,8 +178,13 @@ mod tests {
     }
 
     #[test]
-    fn debug_shows_template() {
-        assert!(format!("{:?}", engine("https://example.org/?q={query}")).contains("example.org"));
+    fn debug_hides_template() {
+        let e = engine("https://search.test/?key=SECRETWITNESS&q={query}");
+        for out in [format!("{e:?}"), format!("{e:#?}")] {
+            assert!(!out.contains("SECRETWITNESS") && !out.contains("search.test"));
+        }
+        let url = e.url_for(&query("x"));
+        assert_eq!(url.as_str(), "https://search.test/?key=SECRETWITNESS&q=x");
     }
 
     #[test]

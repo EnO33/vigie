@@ -190,6 +190,15 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn as_web_url_debug_hides_the_address() {
+        let h = hu("https://bank.test/cb?token=SECRETWITNESS#frag");
+        let out = format!("{:?}", h.as_web_url());
+        for witness in ["SECRETWITNESS", "bank.test", "frag"] {
+            assert!(!out.contains(witness), "{witness} in {out}");
+        }
+    }
+
     fn hu(input: &str) -> HistoryUrl {
         HistoryUrl::from_web_url(&WebUrl::parse(input).unwrap()).unwrap()
     }
