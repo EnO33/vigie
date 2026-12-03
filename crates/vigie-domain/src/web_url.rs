@@ -144,6 +144,7 @@ mod tests {
     #[test]
     fn debug_hides_the_address() {
         let url = WebUrl::parse("https://user:pw@bank.test/cb?token=SECRETWITNESS#frag").unwrap();
+        assert_eq!(format!("{url:?}"), "WebUrl(<53 bytes>)");
         for out in [format!("{url:?}"), format!("{url:#?}")] {
             for witness in ["SECRETWITNESS", "bank.test", "user", "pw", "frag"] {
                 assert!(!out.contains(witness), "{witness} in {out}");

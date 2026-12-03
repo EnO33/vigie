@@ -11,7 +11,7 @@ const PLACEHOLDER: &str = "{query}";
 
 /// Modèle d'URL `https` dont la requête contient `{query}` une seule fois.
 ///
-/// Ne se construit que via [`SearchEngine::parse`]. Le modèle peut contenir une clé d'API : `Debug` n'en montre rien.
+/// Ne se construit que via [`SearchEngine::parse`]. The template may carry an API key: `Debug` shows none of it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SearchEngine {
     base: WebUrl,
@@ -180,6 +180,7 @@ mod tests {
     #[test]
     fn debug_hides_template() {
         let e = engine("https://search.test/?key=SECRETWITNESS&q={query}");
+        assert_eq!(format!("{e:?}"), "SearchEngine(<template>)");
         for out in [format!("{e:?}"), format!("{e:#?}")] {
             assert!(!out.contains("SECRETWITNESS") && !out.contains("search.test"));
         }
