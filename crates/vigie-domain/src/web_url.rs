@@ -8,7 +8,7 @@ use url::Url;
 ///
 /// Ne se construit que via [`WebUrl::parse`] : une valeur existante est toujours valide.
 /// Pour ces schémas, la crate `url` garantit la présence d'un hôte non vide.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct WebUrl(Url);
 
 /// Raisons pour lesquelles une saisie n'est pas une [`WebUrl`].
@@ -80,6 +80,13 @@ impl WebUrl {
     }
 }
 
+/// Length only: a URL may carry a token, and `Debug` ends up in logs.
+impl fmt::Debug for WebUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "WebUrl(<{} bytes>)", self.as_str().len())
+    }
+}
+
 impl fmt::Display for WebUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -131,6 +138,30 @@ mod tests {
             ("http://[::1]:8080/", "[::1]"),
         ] {
             assert_eq!(WebUrl::parse(input).unwrap().host(), host, "{input}");
+        }
+    }
+
+    #[test]
+    fn debug_hides_the_address() {
+        let url = WebUrl::parse("https://user:pw@bank.test/cb?token=SECRETWITNESS#frag").unwrap();
+        assert_eq!(format!("{url:?}"), "WebUrl(<53 bytes>)");
+        for out in [format!("{url:?}"), format!("{url:#?}")] {
+            for witness in ["SECRETWITNESS", "bank.test", "user", "pw", "frag"] {
+                assert!(!out.contains(witness), "{witness} in {out}");
+            }
+        }
+        assert_eq!(
+            url.to_string(),
+            "https://user:pw@bank.test/cb?token=SECRETWITNESS#frag"
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn debug_never_contains_the_query_value(value in "[A-Za-z0-9]{12,24}") {
+            let url = WebUrl::parse(&format!("https://h.test/p?k={value}")).unwrap();
+            let out = format!("{url:?}");
+            proptest::prop_assert!(!out.contains(&value));
         }
     }
 

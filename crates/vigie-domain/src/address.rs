@@ -240,6 +240,15 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn destination_debug_hides_the_page_url() {
+        let url = WebUrl::parse("https://user:pw@bank.test/cb?token=SECRETWITNESS#frag").unwrap();
+        let out = format!("{:?}", Destination::Page(url));
+        for witness in ["SECRETWITNESS", "bank.test", "user", "pw", "frag"] {
+            assert!(!out.contains(witness), "{witness} in {out}");
+        }
+    }
+
     #[derive(Debug)]
     enum Want {
         Page(&'static str),

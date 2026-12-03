@@ -200,6 +200,18 @@ mod tests {
         WebUrl::parse(&format!("https://example.com/{path}")).unwrap()
     }
 
+    #[test]
+    fn debug_hides_the_tab_url() {
+        let mut strip = TabStrip::new();
+        let secret =
+            WebUrl::parse("https://user:pw@bank.test/cb?token=SECRETWITNESS#frag").unwrap();
+        strip.open(secret).unwrap();
+        let out = format!("{:?}", strip.tabs());
+        for witness in ["SECRETWITNESS", "bank.test", "user", "pw", "frag"] {
+            assert!(!out.contains(witness), "{witness} in {out}");
+        }
+    }
+
     fn strip_with(paths: &[&str]) -> (TabStrip, Vec<TabId>) {
         let mut strip = TabStrip::new();
         let ids = paths.iter().map(|p| strip.open(url(p)).unwrap()).collect();
