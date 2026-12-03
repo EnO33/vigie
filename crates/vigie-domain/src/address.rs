@@ -120,7 +120,8 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     }
     // 4 et 5
     match WebUrl::parse(text) {
-        Ok(url) => return page(Ok(url)),
+        Ok(url) if acceptable(&url) => return Ok(Destination::Page(url)),
+        Ok(_) => return Err(AddressError::Malformed),
         Err(WebUrlError::ForbiddenScheme { .. }) => return Err(AddressError::ForbiddenScheme),
         Err(WebUrlError::Malformed(_)) => {
             if let Some(refusal) = refused_scheme(text) {
@@ -139,6 +140,7 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     let Ok(url) = WebUrl::parse(&format!("https://{text}")) else {
         return Ok(search(text));
     };
+    // Defence in depth: rule 6 already refuses a raw password.
     if has_password(&url) {
         Err(AddressError::Malformed)
     } else if has_username(&url)
@@ -153,7 +155,20 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
 }
 
 /// Rule 6: a `:` before the last `@` of the raw authority is a password, never searched.
+///
+/// The authority is read as written and again after an optional `scheme:` (`http:/u:p@h x`).
 fn has_raw_credentials(text: &str) -> bool {
+    let after_scheme = text
+        .split_once(':')
+        .filter(|(scheme, _)| is_scheme(scheme))
+        .map(|(_, rest)| rest);
+    [Some(text), after_scheme]
+        .into_iter()
+        .flatten()
+        .any(authority_has_password)
+}
+
+fn authority_has_password(text: &str) -> bool {
     let rest = text.trim_start_matches(['/', '\\']);
     let end = rest
         .find(|c: char| matches!(c, '/' | '\\' | '?' | '#') || c.is_whitespace())
@@ -162,6 +177,12 @@ fn has_raw_credentials(text: &str) -> bool {
     authority
         .rsplit_once('@')
         .is_some_and(|(userinfo, _)| userinfo.contains(':'))
+}
+
+fn is_scheme(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
 }
 
 fn has_blank(text: &str) -> bool {
@@ -187,10 +208,7 @@ fn acceptable(url: &WebUrl) -> bool {
 /// `scheme:…` input without whitespace: it never goes to the search engine (ADR-0007 §1, decision 4).
 fn refused_scheme(text: &str) -> Option<AddressError> {
     let (scheme, _) = text.split_once(':')?;
-    let mut chars = scheme.chars();
-    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
-    if !valid || text.contains(char::is_whitespace) {
+    if !is_scheme(scheme) || text.contains(char::is_whitespace) {
         return None;
     }
     Some(
@@ -452,6 +470,10 @@ mod tests {
             ("10:30@office", Want::Err(m)),
             ("see me 10:30@office", Search),
             ("rdv@10:30", Search),
+            ("http:/admin:hunter2@bank.test foo", Want::Err(m)),
+            ("ftp://u:p@x.test foo", Want::Err(m)),
+            ("https:\\u:p@x foo", Want::Err(m)),
+            ("error: cannot borrow", Want::Err(f)),
             ("//x.test/u:p@q", Page("https://x.test/u:p@q")),
             ("x.test/a?u=user:pw@h", Page("https://x.test/a?u=user:pw@h")),
             ("lunch@10:00", Search),
@@ -500,6 +522,15 @@ mod tests {
     }
 
     proptest! {
+        // Independent of `has_raw_credentials`: a password before a blank is never searched.
+        #[test]
+        fn raw_password_is_never_searched(
+            text in "([a-z]{1,5}:)?[/\\\\]{0,3}[a-z]{1,3}:[a-z]{1,3}@[a-z]{1,3}[ \\t][a-z]{1,3}"
+        ) {
+            let input = AddressInput::new(&text).unwrap();
+            prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{}", text.len());
+        }
+
         #[test]
         fn classify_never_panics_and_keeps_invariants(
             text in prop_oneof![
@@ -516,7 +547,6 @@ mod tests {
                     prop_assert!(u.as_url().port() != Some(0));
                 }
                 Ok(Destination::Search(q)) => {
-                    prop_assert!(!has_raw_credentials(q.as_str()));
                     prop_assert!(!q.as_str().is_empty());
                     prop_assert!(Url::parse(q.as_str()).is_err());
                     prop_assert_eq!(refused_scheme(q.as_str()), None);

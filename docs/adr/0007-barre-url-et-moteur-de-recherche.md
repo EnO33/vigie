@@ -87,10 +87,13 @@ applies wins:
 5. `Url::parse` succeeds with another scheme: `Err(AddressError::ForbiddenScheme)` (decision 4 of
    #116). The variant does **not** carry the scheme: it is part of the input.
 6. **Raw credentials first.** Take the *raw authority*: the input with its leading `/` and `\`
-   removed (`url` skips both, U7), up to the first `/`, `\`, `?`, `#` or whitespace (exclusive). If it
+   removed (`url` skips both, U7), up to the first `/`, `\`, `?`, `#` or whitespace (exclusive). The
+   authority is read twice: as written, and after an optional leading `scheme:` (ASCII letter, then
+   letters, digits, `+`, `-`, `.`), so that a scheme does not hide it (`http:/u:p@x foo`). If either
    contains a `:` before its **last** `@`: `Err(Malformed)`. This is text only (no `Url::parse`) and
    runs on every input that reaches rule 6, including those whose rule 7 parse fails: `//u:p@x.test\a`,
-   `//u:p@x.test foo`, `//u:p@`, `//admin:hunter2@ex<ample.com`, `\\u:p@x.test` and
+   `//u:p@x.test foo`, `http:/admin:hunter2@bank.test foo`, `ftp://u:p@x.test foo`, `https:\u:p@x foo`,
+   `//u:p@`, `//admin:hunter2@ex<ample.com`, `\\u:p@x.test` and
    `10:30@office` are `Malformed`; `user@host.com`, `see me 10:30@office` and `rdv@10:30` stay
    `Search`; `//x.test/u:p@q` and `x.test/a?u=user:pw@h` stay `Page` (the `@` is not in the
    authority). Otherwise, if the input contains whitespace (`char::is_whitespace`) or a `\`: `Search`.
@@ -101,9 +104,7 @@ applies wins:
    is never sent to a third party: `//user:secret@evil.test` and `//:secret@evil.test`); a non-empty `username()`
    gives `Search`; a failed host check gives `Search`; port 0 gives `Err(Malformed)`; otherwise `Page`. The host check
    comes before port 0, as in rule 3: `lunch@10:00`, `@10:00`, `//10:00` and `10:000000` are `Search`,
-   `1.2.3.4:000000` is `Malformed`. The result is `Page` if the parsed `Url` has no `username()` (otherwise `Search`: `user@host.com`
-   and `//banque.test@evil.test`, which gives the host `evil.test` (U7), are the classic weapon,
-   rank 2, but no secret leaves the device) and if the **host check** passes. It is a single function `host_acceptable(url, raw host text, explicit port)`, shared
+   `1.2.3.4:000000` is `Malformed`. A `username()` gives `Search` (`user@host.com` and `//banque.test@evil.test`, which gives the host `evil.test` (U7), are the classic weapon, rank 2, but no secret leaves the device). The host check is a single function `host_acceptable(url, raw host text, explicit port)`, shared
    with rule 3, on `Url::host()`. The raw host text is taken after any leading `/` (which `url` skips, U7), up to the first `:`, `/`, `?` or `#`, or the bracketed IPv6 including its brackets (a `\` never reaches it, rule 6). Rule 3's explicit port is read from the text, not from `Url::port()`:
    - `Domain("localhost")`;
    - a `Domain` without an empty label (`example..com` fails, as do a leading or trailing dot) that
@@ -140,7 +141,9 @@ hijacking (rank 2), and a password has no business being displayed in the bar no
 bridge to the interface (rank 3), nor going to a third-party search engine (rank 1). A password in
 a **parsed** `Url`, or in the raw authority (rule 6), is always `Malformed`; a `user@host` without a
 password is `Malformed` in rules 2 and 4 and `Search` in rule 7. Accepted limits: a password that is
-not in the authority position (`my password is u:p@x`) is not recognised, we do not parse prose; and
+not in the authority position (`my password is u:p@x`) is not recognised, we do not parse prose; a
+passphrase that contains whitespace (`//admin:correct horse@bank.test`, `//u:\tp@x.test`) ends the
+authority at the blank and stays a `Search`; and
 `U+2800` (Braille blank) stays a `Search`, since Unicode classifies it as neither whitespace nor
 ignorable and stripping it would damage page titles (an invisible query holds no secret).
 Limitation: a page URL that changes by itself (`UrlChanged`) is

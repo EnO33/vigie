@@ -234,35 +234,7 @@ mod tests {
         assert_eq!(ok(&raw), Some("a".repeat(PageTitle::MAX_CHARS - 1)));
     }
 
-    // Written independently of the production table.
-    const REFERENCE: &[(u32, u32)] = &[
-        (0xAD, 0xAD),
-        (0x34F, 0x34F),
-        (0x61C, 0x61C),
-        (0x115F, 0x1160),
-        (0x17B4, 0x17B5),
-        (0x180B, 0x180F),
-        (0x200B, 0x200F),
-        (0x202A, 0x202E),
-        (0x2060, 0x206F),
-        (0x3164, 0x3164),
-        (0xFE00, 0xFE0F),
-        (0xFEFF, 0xFEFF),
-        (0xFFA0, 0xFFA0),
-        (0xFFF0, 0xFFF8),
-        (0x1BCA0, 0x1BCA3),
-        (0x1D173, 0x1D17A),
-        (0xE0000, 0xE0FFF),
-    ];
-
-    #[test]
-    fn table_matches_ucd_18() {
-        let got: Vec<(u32, u32)> = crate::invisible::DEFAULT_IGNORABLE
-            .iter()
-            .map(|&(a, b)| (u32::from(a), u32::from(b)))
-            .collect();
-        assert_eq!(got, REFERENCE);
-    }
+    use crate::invisible::tests::REFERENCE;
 
     fn alphabet() -> Vec<char> {
         let mut v: Vec<char> = "aZ0é 😀🏳".chars().collect();
