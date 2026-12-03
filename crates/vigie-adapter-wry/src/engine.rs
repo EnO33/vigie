@@ -91,6 +91,18 @@ impl UrlTracker {
     }
 }
 
+/// Tracker signal of a WebKit load event, if it has one.
+fn load_signal(e: LoadEvent) -> Option<UrlSignal> {
+    // `LoadEvent` is `#[non_exhaustive]` and `wildcard_enum_match_arm` is denied.
+    if e == LoadEvent::Started {
+        Some(UrlSignal::Started)
+    } else if e == LoadEvent::Committed {
+        Some(UrlSignal::Committed)
+    } else {
+        None
+    }
+}
+
 /// Une vue et son signal `web-process-terminated`, déconnecté avant la destruction de la vue.
 struct View {
     webview: WebView,
@@ -202,11 +214,14 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
         let view_tracker = Rc::clone(&tracker);
         webview.connect_load_changed(move |wv, e| {
             // Le suivi précède l'événement de chargement : `UrlChanged` avant `LoadFinished`.
-            if e == LoadEvent::Started {
-                load_tracker.borrow_mut().observe(UrlSignal::Started, None);
-            }
-            if e == LoadEvent::Committed {
-                emit(&load_sink, &load_tracker, UrlSignal::Committed, wv);
+            match load_signal(e) {
+                Some(UrlSignal::Committed) => {
+                    emit(&load_sink, &load_tracker, UrlSignal::Committed, wv);
+                }
+                Some(signal) => {
+                    load_tracker.borrow_mut().observe(signal, None);
+                }
+                None => {}
             }
             if let Some(kind) = policy::load_event(e) {
                 load_sink(PageEvent { tab, kind });
@@ -491,6 +506,17 @@ mod tests {
         assert_eq!(t.observe(IDLE, None), None);
         assert_eq!(t.observe(IDLE, u("http://a.test/")), None);
         assert_eq!(t.observe(UrlSignal::Committed, None), None);
+    }
+
+    #[test]
+    fn load_events_map_to_tracker_signals() {
+        assert_eq!(load_signal(LoadEvent::Started), Some(UrlSignal::Started));
+        assert_eq!(
+            load_signal(LoadEvent::Committed),
+            Some(UrlSignal::Committed)
+        );
+        assert_eq!(load_signal(LoadEvent::Redirected), None);
+        assert_eq!(load_signal(LoadEvent::Finished), None);
     }
 
     #[test]
