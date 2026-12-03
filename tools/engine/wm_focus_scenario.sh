@@ -36,7 +36,7 @@ start_shell() { # PAGE (file name under $site)
   poll probe title || { fail "no Vigie window with a probe title"; return 1; }
   # A window manager that failed to start must not give a false green.
   poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
-  read -r ox oy < <(probe origin)
+  origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
   sleep 1  # interface view drawn
   BAR_X=$((ox + 150)) BAR_Y=$((oy + 24))
   INPUT_X=$((ox + 420)) INPUT_Y=$((oy + 35))
@@ -51,24 +51,25 @@ expect_input() { # VALUE: the page <input> holds exactly VALUE
   settle; page_title | grep -q "^in=$1|" || fail "page input should hold '$1', title is '$(page_title)'"
 }
 # digests REGION: distinct pixel digests of the region over ~1 s (the caret blinks, so one sample is not enough).
-digests() { local i; for i in $(seq 8); do probe hash "$@"; sleep 0.12; done | sort -u; }
+# A failing probe or an empty set is an error: two empty sets must never compare equal.
+digests() { local i out; out=$(for i in $(seq 8); do probe hash "$@" || exit 1; sleep 0.12; done | sort -u) && [ -n "$out" ] || return 1; echo "$out"; }
 BAR_REGION() { echo "$((ox + 10)) $((oy + 8)) 280 32"; }
 KEY_REGION() { echo "$((ox + 4)) $((oy + 149)) 292 36"; }
-# typed REGION CLICK_X CLICK_Y: click the field, type a dummy; the field must look different (digest sets disjoint).
+# Types a dummy into the already clicked field; the field must look different (digest sets disjoint from BEFORE).
 # Typing lands in the middle of the bar's current URL (the click sets the caret): any change proves arrival.
-expect_typing_lands() { # NAME REGION... -- field already clicked, digests taken before
+expect_typing_lands() { # BEFORE REGION...
   local before=$1 after; shift
   xin type zzz
-  after=$(digests "$@")
+  after=$(digests "$@") || { fail "pixel probe failed"; return 1; }
   [ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ] || fail "the field did not change after typing: the keys did not reach it"
 }
-open_keys() { click "$((ox + 125))" "$((oy + 140))" 1; }  # "Clés IA"; fields sit below the keychain notice (no keychain under Xvfb)
+open_keys() { click "$((ox + 125))" "$((oy + 140))" 1; }  # "Clés IA"
 
 run_case() { case_name=$1; shift; if start_shell "$1"; then "${@:2}"; fi; stop_shell; }
 
 bar_types() { # click the bar, type: the bar changes, the page input stays empty
   local region before; region=$(BAR_REGION)
-  click "$BAR_X" "$BAR_Y"; before=$(digests $region)
+  click "$BAR_X" "$BAR_Y"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
 }
 c_bar_types()       { bar_types; expect_input ""; }
@@ -77,18 +78,34 @@ c_input_then_type() { click "$INPUT_X" "$INPUT_Y"; xin type abc; expect_input ab
 c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05; bar_types; expect_input ""; }
 c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05; click "$INPUT_X" "$INPUT_Y" 0.05; xin type abc; expect_input abc; }
 c_outside_field()   { local region before after; region=$(BAR_REGION)
-  click "$BLANK_X" "$BLANK_Y"; before=$(digests $region); xin type qqq; after=$(digests $region)
+  click "$BLANK_X" "$BLANK_Y"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
+  xin type qqq; after=$(digests $region) || { fail "pixel probe failed"; return 1; }
   [ "$before" = "$after" ] || fail "the URL bar changed after typing outside any field"
   expect_input ""; }
 keys_types() { local region before; region=$(KEY_REGION)
-  open_keys; click "$((ox + 150))" "$((oy + 167))"; before=$(digests $region)
+  open_keys; click "$((ox + 150))" "$((oy + 167))"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
 }
 c_keys()            { keys_types; expect_input ""; }
 
+# Kill what is still running and remove the temp dirs, also when a command aborts the script.
+cleanup() {
+  kill "${shell_pid:-}" "${wm:-}" "${srv:-}" 2>/dev/null || true
+  wait 2>/dev/null || true
+  rm -rf "${tmp:-}" "${site:-}"
+}
+# keychain_unlocked: re-reads the property on each call (a frozen string would make poll useless).
+keychain_unlocked() {
+  [ "$(busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked)" = "b false" ]
+}
+
 run() {
-  local tmp site port srv i rc=0 case_name=setup shell_pid ox oy BAR_X BAR_Y INPUT_X INPUT_Y BLANK_X BLANK_Y
+  local rc=0 case_name=setup
   tmp=$(mktemp -d) site=$(mktemp -d)
+  trap cleanup EXIT
+  # Never touch the real profile: keyring, history.sqlite and config.toml live under these.
+  mkdir -p "$tmp"/{home,data,config,run}; chmod 700 "$tmp/run"
+  export HOME="$tmp/home" XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/run"
   printf '%s' "$PROBE_PAGE" >"$site/probe.html"
   printf '%s' "$THEFT_PAGE" >"$site/theft.html"
   port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -96,10 +113,10 @@ run() {
   srv=$!
   # The AI-keys fields are disabled without a keychain service: a private one, unlocked with a throwaway password.
   printf 'throwaway-password' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-  poll test "$(busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked)" = "b false" \
+  poll keychain_unlocked \
     || { echo "keychain service did not unlock" >&2; rc=1; }
   openbox >"$tmp/openbox.log" 2>&1 &
-  local wm=$!
+  wm=$!
   poll probe wm || { echo "openbox did not take over the display" >&2; cat "$tmp/openbox.log" >&2; rc=1; }
   if [ "$rc" -eq 0 ]; then
     run_case bar-click-then-type    probe.html c_bar_types
@@ -111,9 +128,6 @@ run() {
     run_case focus-theft-bar        theft.html c_bar_types
     run_case focus-theft-ai-keys    theft.html c_keys
   fi
-  kill "$wm" "$srv" 2>/dev/null || true
-  wait "$wm" "$srv" 2>/dev/null || true
-  rm -rf "$tmp" "$site"
   return "$rc"
 }
 
