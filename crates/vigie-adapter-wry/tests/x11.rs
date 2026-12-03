@@ -1272,14 +1272,7 @@ fn run_chrome_wm(env: &X11Environment) -> Result<(), String> {
         strip: TabStrip::new(),
     };
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
-    let start = Instant::now();
-    while !gtk::prelude::GtkWindowExt::is_active(ui.window.gtk_window()) {
-        check(
-            start.elapsed() < TIMEOUT,
-            "Vigie window never became active",
-        )?;
-        pump(Duration::from_millis(50), || false);
-    }
+    wait_active(&ui, true, "Vigie window never became active")?;
     abandoned_draft(&ui)?;
     deactivated_window_keeps_draft(&ui)
 }
@@ -1320,7 +1313,7 @@ fn press_enter() -> Result<(), String> {
     Ok(())
 }
 
-/// Clic `XTest` dans le champ (en haut de la colonne, fenêtre en (0, 0) sous Xvfb sans gestionnaire).
+/// Clic `XTest` dans le champ (en haut de la colonne, relatif à l'origine de la fenêtre).
 fn focus_field(ui: &Ui) -> Result<(), String> {
     click_in_window(ui, 100, 24)?;
     wait_js(
@@ -2295,15 +2288,17 @@ fn deactivated_window_keeps_draft(ui: &Ui) -> Result<(), String> {
     let other = gtk::Window::new(gtk::WindowType::Toplevel);
     gtk::prelude::WidgetExt::show_all(&other);
     gtk::prelude::GtkWindowExt::present(&other);
-    wait_active(ui, false, "window not deactivated")?;
-    wait_focus(ui, false)?;
-    render()?;
-    pump(Duration::from_millis(500), || false);
-    let kept = address_value(ui)?.contains("keep");
-    // Reactivate Vigie before judging, so a failure does not leave a stuck window.
+    let kept = (|| {
+        wait_active(ui, false, "window not deactivated")?;
+        wait_focus(ui, false)?;
+        render()?;
+        pump(Duration::from_millis(500), || false);
+        Ok::<_, String>(address_value(ui)?.contains("keep"))
+    })();
+    // Always close the helper window, even when a step above failed.
     gtk::prelude::GtkWindowExt::close(&other);
     wait_active(ui, true, "window not reactivated")?;
-    check(kept, "draft lost while the window was deactivated")?;
+    check(kept?, "draft lost while the window was deactivated")?;
     wait_js(
         ui,
         "document.activeElement.id",
@@ -2337,9 +2332,12 @@ fn abandoned_draft(ui: &Ui) -> Result<(), String> {
     // 2. Click in the page view: the interface document loses focus.
     click_in_window(ui, 600, 300)?;
     wait_focus(ui, false)?;
-    render_state(ui, &state("https://c.test/", false))?;
+    // Real render path: `WryChrome::render` must read `is_focus() == false` itself.
+    ui.chrome
+        .render(&[], &no_address())
+        .map_err(|e| e.to_string())?;
     check(
-        address_value(ui)? == "\"https://c.test/\"",
+        !address_value(ui)?.contains("abc"),
         "abandoned draft replaced",
     )?;
     // 3. Click back in the bar: typing is a draft again.

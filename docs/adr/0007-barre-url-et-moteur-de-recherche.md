@@ -249,9 +249,11 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
 
 - The draft never leaves the interface view before Enter (rank 1). The core knows nothing of it.
 - "Focus in a page view" is told apart from "window inactive" (alt-tab): `gtk_widget_is_focus` stays
-  `true` on the interface view while the whole window is deactivated, and becomes `false` once a page
+  `true` on the interface view while the whole window is deactivated (measured under openbox only), and becomes `false` once a page
   view takes focus. `document.hasFocus()` is `false` in both cases, so it is not used. A render queued
   before the page has loaded carries the value read when it was encoded; harmless, no draft exists yet.
+  `focused` is read when the render is encoded and `dirty` is judged when its script runs: a click in
+  that tiny gap sees a stale value.
 - On each render, the field takes the `address` value, **unless** the interface view is the focus
   widget of its toplevel (`focused` in the render, `gtk_widget_is_focus`), the `<input>` is its active element and its content differs from
   the last rendered address ("dirty" draft). When the active tab id of the render
@@ -296,9 +298,9 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   the interface document keeps its `activeElement` when a click goes into a page view, so the rule
   also requires `focused`, the render field read from `gtk_widget_is_focus`. Not
   `document.hasFocus()`, which is also `false` when the whole window is deactivated and would drop the
-  draft on alt-tab. Verified by `abandoned_draft` (a click in the page view, then a render, replaces
+  draft on alt-tab. Verified by `abandoned_draft` (a click in the page view, then a render through `WryChrome::render`, replaces
   the draft: #279) and `deactivated_window_keeps_draft` (another toplevel takes the focus, a render
   keeps the draft, and the field keeps focus on reactivation: #301), both under openbox.
 - With no engine configured, the first search shows an explanation and not a result. This is
   accepted (decision 2).
-- Not verified: W1, and the XDG rule on relative paths, read by the configuration story.
+- Not verified: W1, the XDG rule on relative paths (read by the configuration story), and window managers other than openbox.
