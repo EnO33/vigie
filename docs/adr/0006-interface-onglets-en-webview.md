@@ -1,6 +1,7 @@
 # ADR-0006 — Interface view (tab bar) and the interface ↔ core protocol
 
 - Status: proposed (accepted by the board on merge)
+- Amended by: ADR-0007
 - Date: 2026-11-30
 - Epic: #84. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0004 (chrome in a
   webview, option A), ADR-0005 (`PageEngine` port).
@@ -67,7 +68,7 @@ fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError>;
 - The wire format is **JSON**, decoded and encoded in `vigie-adapter-wry` by serde (G11) on
   structures private to the adapter (`#[serde(tag = "cmd", deny_unknown_fields)]`), never on the
   `app` types. The decoder is a pure function `decode(&str) -> Result<UiCommand, UiMessageError>`:
-  a message longer than 256 bytes is rejected **before** parsing (`TooLong`), invalid JSON
+  a message longer than 256 bytes is rejected **before** parsing (`TooLong`) (amended by ADR-0007 §5: 65,536 bytes; an unknown field gives `Malformed`), invalid JSON
   (`Malformed`), unknown command or field (`Unknown`). A `TabId` missing from the bar is a use-case
   error (`BrowseError::Tabs(NotFound)`), not a decoder error. Errors are logged without the message
   content.
