@@ -305,7 +305,8 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<HistoryEntry>> {
 }
 
 fn build_entry(id: i64, url: &str, title: Option<&str>, last_visit: i64) -> Option<HistoryEntry> {
-    let title = title.map(PageTitle::parse).transpose().ok()?;
+    // A title that no longer parses must not hide the visit: keep the row, drop the title.
+    let title = title.and_then(|t| PageTitle::parse(t).ok());
     Some(HistoryEntry {
         id: HistoryEntryId::from_raw(u64::try_from(id).ok()?),
         url: HistoryUrl::from_web_url(&WebUrl::parse(url).ok()?).ok()?,
