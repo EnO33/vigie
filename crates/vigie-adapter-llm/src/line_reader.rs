@@ -124,6 +124,21 @@ mod tests {
     }
 
     #[test]
+    fn eof_is_not_read_past() {
+        // Panics on a read after EOF, so a reader that loops on EOF fails fast, not by timeout.
+        struct OnceThenPanic(bool);
+        impl Read for OnceThenPanic {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                assert!(!self.0, "read after EOF");
+                self.0 = true;
+                Ok(0)
+            }
+        }
+        let mut r = LineReader::new(OnceThenPanic(false));
+        assert_eq!(r.next_line(&CancelToken::default()).unwrap(), Line::Eof);
+    }
+
+    #[test]
     fn last_line_without_newline() {
         assert_eq!(collect(b"a\nb").unwrap(), ["a", "b"]);
     }
