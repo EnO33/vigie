@@ -125,16 +125,18 @@ mod tests {
 
     #[test]
     fn eof_is_not_read_past() {
-        // Panics on a read after EOF, so a reader that loops on EOF fails fast, not by timeout.
-        struct OnceThenPanic(bool);
-        impl Read for OnceThenPanic {
+        // Errors on a read after EOF, so a reader that loops on EOF fails fast, not by timeout.
+        struct OnceThenFail(bool);
+        impl Read for OnceThenFail {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                assert!(!self.0, "read after EOF");
+                if self.0 {
+                    return Err(std::io::ErrorKind::Other.into());
+                }
                 self.0 = true;
                 Ok(0)
             }
         }
-        let mut r = LineReader::new(OnceThenPanic(false));
+        let mut r = LineReader::new(OnceThenFail(false));
         assert_eq!(r.next_line(&CancelToken::default()).unwrap(), Line::Eof);
     }
 
