@@ -225,6 +225,19 @@ mod tests {
     }
 
     #[test]
+    fn url_changed_keeps_malformed_notice_on_loaded_tab() {
+        let (mut browser, mut fake, tab) = with_tab(None);
+        browser
+            .submit_address(&mut fake, &input("example.com"))
+            .unwrap();
+        browser
+            .submit_address(&mut fake, &input("https://"))
+            .unwrap();
+        url_changed(&mut browser, &mut fake, tab, "https://example.com/next");
+        assert_eq!(browser.address_bar().notice, Some(AddressNotice::Malformed));
+    }
+
+    #[test]
     fn closing_inactive_tab_keeps_notice() {
         let (mut browser, mut fake, first) = with_tab(None);
         browser.open_blank(&mut fake).unwrap();

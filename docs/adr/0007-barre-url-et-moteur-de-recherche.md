@@ -60,7 +60,7 @@ applies wins:
    gives `Err(AddressError::Malformed)` and is never turned into a search, since the user wrote an
    address. If the **parsed** `Url` has a non-empty `username()` or `password()`:
    `Err(Malformed)`; a `Url` with `port() == Some(0)` is also `Err(Malformed)` (rule 2, 3, 4 and 7:
-   an address that cannot be reached is never a search). No host check: a typed `http`/`https` scheme counts as intent (`http:10:30` → `http://0.0.0.10:30/`, `https:0127.0.0.1` → `https://87.0.0.1/`); the bar shows the normalised host. The extra `/` and `\` that `url` skips (`https:////banque.test@evil.test`, U7)
+   an address that cannot be reached is never a search). No host check: a typed `http`/`https` scheme counts as intent (`https://10:30` → `https://0.0.0.10:30/`); the bar shows the normalised host. `http:10:30` and `https:0127.0.0.1` fall under rule 4 and get no host check either. The extra `/` and `\` that `url` skips (`https:////banque.test@evil.test`, U7)
    therefore bypass nothing, and no password is displayed or sent to the interface.
 3. **`host:port` form, tested on the raw text before `Url::parse`.** It does not apply if the input
    contains whitespace or a `\` anywhere: `example.com:443?q=a b` and `localhost:3000/ ne marche pas`
@@ -93,7 +93,7 @@ applies wins:
    the result is `Page` if the parsed `Url` has no `username()` (otherwise `Search`: `user@host.com`
    and `//banque.test@evil.test`, which gives the host `evil.test` (U7), are the classic weapon,
    rank 2, but no secret leaves the device) and if the **host check** passes. It is a single function `host_acceptable(url, raw host text, explicit port)`, shared
-   with rule 3, on `Url::host()`. The raw host text is the text up to the first `:`, `/`, `?` or `#`, or the bracketed IPv6 including its brackets (a `\` never reaches it, rule 6). Rule 3's explicit port is read from the text, not from `Url::port()`:
+   with rule 3, on `Url::host()`. The raw host text is taken after any leading `/` (which `url` skips, U7), up to the first `:`, `/`, `?` or `#`, or the bracketed IPv6 including its brackets (a `\` never reaches it, rule 6). Rule 3's explicit port is read from the text, not from `Url::port()`:
    - `Domain("localhost")`;
    - a `Domain` without an empty label (`example..com` fails, as do a leading or trailing dot) that
      contains a dot, or, with an explicit port, any such `Domain`;
@@ -109,7 +109,7 @@ whitespace (decision 4): it is either `host:port` (rule 3) or `ForbiddenScheme` 
 
 The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
 → `Page` on a host of the same name; `nas:443` → `Page`; `10:30`, `3:16`, `1.5:80` → `Search`;
-`evil.test\banque.test:443` → `Search`; `0127.0.0.1` → `Search`; `http:10:30` → `Page` on `http://0.0.0.10:30/`; `https:0127.0.0.1` → `Page` on `https://87.0.0.1/`; `javascript:alert(1)`, `mailto:a@b.c`,
+`evil.test\banque.test:443` → `Search`; `0127.0.0.1` → `Search`; `//1.2.3.4` → `Page`; `//0127.0.0.1` → `Search`; `https://10:30` → `Page` on `https://0.0.0.10:30/`; `http:10:30` → `Page` on `http://0.0.0.10:30/`; `https:0127.0.0.1` → `Page` on `https://87.0.0.1/`; `javascript:alert(1)`, `mailto:a@b.c`,
 `about:blank` → `ForbiddenScheme`; `3.14`, `1.5` → `Search`; `1.2.3.4`, `127.0.0.1:8080` → `Page`;
 `http:banque.test@evil.test`, `https:/banque.test@evil.test`, `http:/\banque.test@evil.test`,
 `https:////banque.test@evil.test`, `https://user:mdp@h.test/`, `//user:secret@evil.test`, `//:secret@evil.test`, `example.com:0`,
@@ -210,7 +210,7 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
     that records a notice without going through `submit_address` (to plan in #123/#128).
   - A refused input is not a `BrowseError`. It is a normal outcome, shown to the user and never
     logged as an error. Only an engine failure gives `BrowseError::Engine`.
-- The notice is cleared on the next successful input, and when the active tab changes. It is **not** cleared by `UrlChanged`: it describes the input, not the page, and a page must not be able to erase it (or the draft kept by §6).
+- The notice is cleared on the next successful input, and when the active tab changes. It is **not** cleared by `UrlChanged`: it describes the input, not the page, and a URL change by the page (`pushState`, redirect) must not erase it (or the draft kept by §6). Closing the active tab, including through `window.close()` (`ViewClosed` → `remove()`), changes the active tab and therefore clears it.
 - Projection `Browser::address_bar() -> AddressBar { text: Option<AddressText>, truncated: bool,
   notice: Option<AddressNotice> }`. `text` is the active tab's `WebUrl::as_str()` (U4: ASCII, punycode,
   encoded bidi), truncated to `AddressInput::MAX_LEN` bytes with `…`; `AddressBar` then carries `truncated: bool`. An unchanged truncated address is never sent (§6). An edited one is sent as typed, even if it is a prefix of the real address: the host is in the shown prefix, and the edit is the user's choice. The reason is rank 4: a page can push

@@ -133,7 +133,10 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     // 7
     match WebUrl::parse(&format!("https://{text}")) {
         Ok(url) if refused(&url) => Err(AddressError::Malformed),
-        Ok(url) if !has_username(&url) && host_acceptable(&url, split_host(text).0, false) => {
+        Ok(url)
+            if !has_username(&url)
+                && host_acceptable(&url, split_host(text.trim_start_matches('/')).0, false) =>
+        {
             Ok(Destination::Page(url))
         }
         Ok(_) | Err(_) => Ok(search(text)),
@@ -308,6 +311,12 @@ mod tests {
             ("http:example.com", Page("http://example.com/")),
             ("http:10:30", Page("http://0.0.0.10:30/")),
             ("https:0127.0.0.1", Page("https://87.0.0.1/")),
+            ("https://10:30", Page("https://0.0.0.10:30/")),
+            ("//1.2.3.4", Page("https://1.2.3.4/")),
+            ("////1.2.3.4", Page("https://1.2.3.4/")),
+            ("//1.2.3.4:8080", Page("https://1.2.3.4:8080/")),
+            ("//0127.0.0.1", Search),
+            ("//3.14", Search),
             ("example.com", Page("https://example.com/")),
             ("example.com/chemin", Page("https://example.com/chemin")),
             ("example.com?q=1", Page("https://example.com/?q=1")),
