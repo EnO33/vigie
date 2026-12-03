@@ -56,7 +56,7 @@ impl AddressInput {
     /// Maximum input size, in bytes, measured before trimming.
     pub const MAX_LEN: usize = 8192;
 
-    /// Bounds the input then trims its edge whitespace.
+    /// Bounds the input then trims its edge whitespace and invisible characters.
     ///
     /// # Errors
     ///
@@ -66,8 +66,13 @@ impl AddressInput {
         if len > Self::MAX_LEN {
             return Err(AddressInputError::TooLong { len });
         }
-        Ok(Self(text.trim().to_owned()))
+        Ok(Self(text.trim_matches(edge).to_owned()))
     }
+}
+
+/// Edge character dropped from the input: whitespace or invisible (a pasted BOM hides a credential URL).
+fn edge(c: char) -> bool {
+    c.is_whitespace() || is_invisible(c)
 }
 
 impl SearchQuery {
@@ -98,7 +103,7 @@ impl fmt::Debug for SearchQuery {
 pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     let text = input.0.as_str();
     // 1
-    if text.chars().all(|c| c.is_whitespace() || is_invisible(c)) {
+    if text.chars().all(edge) {
         return Err(AddressError::Empty);
     }
     let blank = has_blank(text);
@@ -140,7 +145,7 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     let Ok(url) = WebUrl::parse(&format!("https://{text}")) else {
         return Ok(search(text));
     };
-    // Defence in depth: rule 6 already refuses a raw password.
+    // Rule 6 already refuses a raw password; this also covers a password read only after parsing.
     if has_password(&url) {
         Err(AddressError::Malformed)
     } else if has_username(&url)
@@ -421,7 +426,7 @@ mod tests {
             match (&want, &got) {
                 (Page(url), Ok(Destination::Page(p))) => assert_eq!(p.as_str(), *url, "{text}"),
                 (Search, Ok(Destination::Search(q))) => {
-                    assert_eq!(q.as_str(), text.trim(), "{text}");
+                    assert_eq!(q.as_str(), text.trim_matches(edge), "{text}");
                 }
                 (Want::Err(e), Err(g)) => assert_eq!(e, g, "{text}"),
                 _ => panic!("{text:?}: attendu {want:?}, obtenu {got:?}"),
@@ -461,6 +466,10 @@ mod tests {
             ("\u{FEFF}\u{202E}", Want::Err(AddressError::Empty)),
             (" \u{E0041} ", Want::Err(AddressError::Empty)),
             ("a\u{200B}", Search),
+            ("\u{200B}https://admin:hunter2@bank.test", Want::Err(m)),
+            ("\u{FEFF}https://admin:hunter2@bank.test foo", Want::Err(m)),
+            ("\u{FEFF}//admin:hunter2@bank.test", Want::Err(m)),
+            ("\u{1}//admin:hunter2@bank.test foo", Want::Err(m)),
             ("//u:p@x.test\\a", Want::Err(m)),
             ("//u:p@x.test foo", Want::Err(m)),
             ("//u:p@", Want::Err(m)),
@@ -526,7 +535,7 @@ mod tests {
         // Independent of `has_raw_credentials`: a password before a blank is never searched.
         #[test]
         fn raw_password_is_never_searched(
-            text in "([a-z]{1,5}:)?[/\\\\]{0,3}[a-z]{1,3}:[a-z]{1,3}@[a-z]{1,3}[ \\t][a-z]{1,3}"
+            text in "[\\u{FEFF}\\u{200B}\\u{1}]?([a-z]{1,5}:)?[/\\\\]{0,3}[a-z]{1,3}:[a-z]{1,3}@[a-z]{1,3}[ \\t][a-z]{1,3}"
         ) {
             let input = AddressInput::new(&text).unwrap();
             prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{}", text.len());

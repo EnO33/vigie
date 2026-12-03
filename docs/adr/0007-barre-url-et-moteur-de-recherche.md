@@ -49,11 +49,11 @@ The `vigie_domain::address` module carries three types:
 - `classify(&AddressInput) -> Result<Destination, AddressError>`, with
   `Destination { Page(WebUrl), Search(SearchQuery) }`.
 
-Rules applied in order, on the input without its leading and trailing spaces. The first one that
+Rules applied in order, on the input without its leading and trailing whitespace and invisible characters (`AddressInput::new` trims both, so a pasted BOM or zero-width space cannot hide a credential URL from rules 2 to 7). The first one that
 applies wins:
 
 1. Empty or invisible input: `Err(AddressError::Empty)`. It applies when every character of the
-   trimmed input is `char::is_whitespace` or invisible. Invisible is one shared domain helper
+   trimmed input is `char::is_whitespace` or invisible (after the edge trim above, it is then empty). Invisible is one shared domain helper
    (`invisible.rs`, also used by `PageTitle`): `char::is_control`, a `Default_Ignorable_Code_Point`
    (ranges copied from Unicode `DerivedCoreProperties-18.0.0.txt`) or `U+FFF9..=U+FFFB`.
    `\u{200B} \u{200B}`, `\u{200B}\u{A0}\u{200B}`, `\u{1} \u{1}` and `\u{FFF9}` are `Empty`. Visible text mixed
