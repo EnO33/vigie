@@ -25,6 +25,8 @@ Story  : status:backlog ─PO (triage)─▶ status:ready ─Dev─▶ status:in
          status:in-review ─Reviewer + Security─▶ review:approved + security:approved ─green gates─▶ merge (closed)
                           └──────────────▶ status:changes-requested ─Dev─▶ status:in-review
          status:blocked : unresolved dependency, the architect arbitrates
+                          (also a review question only the architect can settle: the story
+                          goes blocked, its PR stays changes-requested, then back to in-review)
 ```
 
 Other labels: `type:epic|story|bug|chore`, `prio:p0|p1|p2`, `area:domain|app|adapter|shell|factory`.
