@@ -100,18 +100,22 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    /// Errors on a read after EOF, so a reader that loops on EOF fails fast, not by timeout.
-    struct EofOnce<'a>(&'a [u8], bool);
+    /// Errors on a third EOF read, so a reader that loops on EOF fails fast, not by timeout.
+    struct EofOnce<'a>(&'a [u8], u8);
     impl<'a> EofOnce<'a> {
         fn new(body: &'a [u8]) -> Self {
-            Self(body, false)
+            Self(body, 0)
         }
     }
     impl Read for EofOnce<'_> {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             let n = self.0.read(buf)?;
-            if n == 0 && std::mem::replace(&mut self.1, true) {
-                return Err(std::io::ErrorKind::Other.into());
+            if n == 0 {
+                self.1 += 1;
+                // One read for the last line, one for the final `Eof`; a third means a loop.
+                if self.1 > 2 {
+                    return Err(std::io::ErrorKind::Other.into());
+                }
             }
             Ok(n)
         }
