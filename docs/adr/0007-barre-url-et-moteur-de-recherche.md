@@ -126,10 +126,12 @@ amendment of #116, not of this ADR.
 
 Credentials are refused everywhere (rules 2, 3, 4 and 7): a `user@host` is the weapon of display
 hijacking (rank 2), and a password has no business being displayed in the bar nor crossing the
-bridge to the interface (rank 3). A password is always `Malformed`; a `user@host` without a password
-is `Malformed` in rules 2 and 4 and `Search` in rules 3 and 7. Limitation: free text that contains
-whitespace (rule 6) is not inspected, so `//u:p@x.test foo` is still a search; we do not try to
-recognise a password in prose. Limitation: a page URL that changes by itself (`UrlChanged`) is
+bridge to the interface (rank 3). A password in a **parsed** `Url` is always `Malformed`; a
+`user@host` without a password is `Malformed` in rules 2 and 4 and `Search` in rule 7. Limitation:
+input that is not parsed into a `Url` is not inspected: free text that goes to rule 6 (whitespace
+or `\`, e.g. `//u:p@x.test foo`, `//u:p@x.test\a`) and input whose rule 7 parse fails (e.g.
+`//u:p@`) are still searches; we do not try to recognise a password in prose. Closing these leaks
+is tracked in #284. Limitation: a page URL that changes by itself (`UrlChanged`) is
 not filtered by this rule; that is the subject of #130.
 
 ### 2. Search engine: an `https` URL template validated in the domain

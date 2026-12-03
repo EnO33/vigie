@@ -216,7 +216,7 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-/// Splits `host` / rest: IPv6 brackets included, otherwise up to the first `:`, `/`, `?` ou `#`.
+/// Splits `host` / rest: IPv6 brackets included, otherwise up to the first `:`, `/`, `?` or `#`.
 fn split_host(text: &str) -> (&str, &str) {
     let end = if text.starts_with('[') {
         text.find(']').map_or(text.len(), |i| i.saturating_add(1))
