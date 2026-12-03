@@ -319,7 +319,7 @@ impl Browser {
             PageEventKind::UrlChanged(url) => {
                 self.record(|history, clock| {
                     // Too long to store: skip silently, status unchanged.
-                    HistoryUrl::from_web_url(&url)
+                    HistoryUrl::for_visit(&url)
                         .ok()
                         .map(|url| history.record_visit(&url, clock.now()))
                 });
@@ -345,7 +345,7 @@ impl Browser {
                     .and_then(|t| t.url())
                     .cloned();
                 self.record(|history, _| {
-                    let url = HistoryUrl::from_web_url(&current?).ok()?;
+                    let url = HistoryUrl::for_visit(&current?).ok()?;
                     Some(history.set_title(&url, &title))
                 });
             }
@@ -1246,6 +1246,29 @@ mod tests {
                 b.history_status(),
                 HistoryStatus::Unavailable(HistoryError::Corrupt)
             );
+        }
+
+        #[test]
+        fn fragment_never_reaches_the_port_and_title_follows() {
+            let (mut b, mut e, t, h, _) = rig();
+            let full = url("https://app.test/cb?x=1#access_token=SECRETWITNESS");
+            send(&mut b, &mut e, t, PageEventKind::UrlChanged(full.clone()));
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("T")));
+            assert_eq!(urls(&h), ["https://app.test/cb?x=1"]);
+            let all = HistoryQuery::new("").unwrap();
+            let found = h.borrow().search(&all, 10).unwrap();
+            assert_eq!(found[0].title, Some(title("T")));
+            // The tab's own address keeps its fragment.
+            assert_eq!(b.tabs().tabs()[0].url(), Some(&full));
+        }
+
+        #[test]
+        fn fragment_only_navigation_keeps_one_entry() {
+            let (mut b, mut e, t, h, _) = rig();
+            for u in ["https://a.test/p#one", "https://a.test/p#two"] {
+                send(&mut b, &mut e, t, PageEventKind::UrlChanged(url(u)));
+            }
+            assert_eq!(urls(&h), ["https://a.test/p"]);
         }
 
         #[test]
