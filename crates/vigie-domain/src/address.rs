@@ -306,6 +306,8 @@ mod tests {
             ("https://example.com", Page("https://example.com/")),
             ("HTTP://Example.com/a", Page("http://example.com/a")),
             ("http:example.com", Page("http://example.com/")),
+            ("http:10:30", Page("http://0.0.0.10:30/")),
+            ("https:0127.0.0.1", Page("https://87.0.0.1/")),
             ("example.com", Page("https://example.com/")),
             ("example.com/chemin", Page("https://example.com/chemin")),
             ("example.com?q=1", Page("https://example.com/?q=1")),

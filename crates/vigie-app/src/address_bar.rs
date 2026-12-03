@@ -217,6 +217,14 @@ mod tests {
     }
 
     #[test]
+    fn url_changed_keeps_notice() {
+        let (mut browser, mut fake, tab) = with_tab(None);
+        browser.submit_address(&mut fake, &input("")).unwrap();
+        url_changed(&mut browser, &mut fake, tab, "https://example.com/");
+        assert_eq!(browser.address_bar().notice, Some(AddressNotice::Empty));
+    }
+
+    #[test]
     fn closing_inactive_tab_keeps_notice() {
         let (mut browser, mut fake, first) = with_tab(None);
         browser.open_blank(&mut fake).unwrap();
