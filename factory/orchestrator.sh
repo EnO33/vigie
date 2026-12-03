@@ -285,15 +285,23 @@ untriaged_count() {
           | length"
 }
 
-# The product-owner triages the backlog at most once per UTC day, and only if there is something to triage.
+# The product-owner triages the backlog when nothing is ready (see tick), at most every
+# TRIAGE_HOURS, and only if there is something to triage. Once a day was too rare: the 3 issues it
+# made ready were done by early afternoon and the factory idled until the next day (2026-12-03).
+TRIAGE_HOURS="${TRIAGE_HOURS:-2}"
+
 backlog_triage_due() {
-  local count
-  [ "$(cat "$STATE_DIR/last-triage" 2>/dev/null)" != "$(date -u +%F)" ] || return 1
+  local count last
+  last="$(cat "$STATE_DIR/last-triage" 2>/dev/null)" || last=""
+  # A non-numeric stamp (the former YYYY-MM-DD format) counts as "long ago".
+  if [[ "$last" =~ ^[0-9]+$ ]] && [ $(( $(date -u +%s) - last )) -lt $(( TRIAGE_HOURS * 3600 )) ]; then
+    return 1
+  fi
   count="$(untriaged_count 2>/dev/null)" || return 1
   count="${count%$'\r'}"
   [[ "$count" =~ ^[0-9]+$ ]] && [ "$count" -gt 0 ]
 }
-mark_backlog_triaged() { date -u +%F >"$STATE_DIR/last-triage"; }
+mark_backlog_triaged() { date -u +%s >"$STATE_DIR/last-triage"; }
 
 blocked_issues() {
   gh issue list --repo "$REPO" --state open --label status:blocked --json number --jq '.[].number'

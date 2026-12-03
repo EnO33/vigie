@@ -104,7 +104,7 @@ architect, developer, reviewer, security auditor, dependency steward, tech watch
 backlog is their only shared memory, and every change must pass objective gates before merging:
 format, strict lints, tests, architecture rules, supply chain (`cargo deny`), coverage ≥ 80 %,
 mutation testing on the diff, protected-file integrity. When nothing is ready to code, the
-product owner triages the backlog (at most once a day): it closes what is done or obsolete, and
+product owner triages the backlog (at most every 2 hours): it closes what is done or obsolete, and
 makes the most useful issues ready for the developer. A human (the "board") owns the vision,
 the rules and the final say. See [docs/factory/FACTORY.md](docs/factory/FACTORY.md).
 
