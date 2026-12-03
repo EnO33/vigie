@@ -40,5 +40,5 @@ pub struct TabRow {
 pub(crate) fn page_label(tab: &Tab) -> Option<&str> {
     tab.title()
         .map(PageTitle::as_str)
-        .or_else(|| tab.url().map(WebUrl::host))
+        .or_else(|| tab.url().and_then(WebUrl::host))
 }

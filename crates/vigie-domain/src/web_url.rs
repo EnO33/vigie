@@ -83,13 +83,18 @@ impl WebUrl {
         self.0.origin() == other.0.origin()
     }
 
+    /// Longest host [`WebUrl::host`] returns (RFC 1035 limit for a resolvable name).
+    pub const MAX_HOST_BYTES: usize = 253;
+
     /// Hôte seul : sans schéma, identifiants, port, chemin, requête ni fragment.
     ///
-    /// Pour `http`/`https`, `url` garantit un hôte non vide ; le repli sur `""`
-    /// n'est donc jamais atteint. Un hôte IDN est rendu en punycode.
+    /// Un hôte IDN est rendu en punycode. `url` ne borne pas la longueur de l'hôte :
+    /// il est coupé à [`WebUrl::MAX_HOST_BYTES`] (sans marque), seul un hôte qui ne
+    /// peut pas se résoudre est donc coupé. `None` n'arrive pas pour `http`/`https`.
     #[must_use]
-    pub fn host(&self) -> &str {
-        self.0.host_str().unwrap_or_default()
+    pub fn host(&self) -> Option<&str> {
+        let host = self.0.host_str()?;
+        host.get(..host.floor_char_boundary(Self::MAX_HOST_BYTES))
     }
 }
 
@@ -150,7 +155,34 @@ mod tests {
             ("https://Bücher.example/", "xn--bcher-kva.example"),
             ("http://[::1]:8080/", "[::1]"),
         ] {
-            assert_eq!(WebUrl::parse(input).unwrap().host(), host, "{input}");
+            assert_eq!(WebUrl::parse(input).unwrap().host(), Some(host), "{input}");
+        }
+    }
+
+    #[test]
+    fn host_is_cut_at_the_dns_limit() {
+        let long = vec!["a"; 300].join(".");
+        let url = WebUrl::parse(&format!("https://{long}/")).unwrap();
+        let host = url.host().unwrap();
+        assert_eq!(host.len(), WebUrl::MAX_HOST_BYTES);
+        assert!(long.starts_with(host));
+    }
+
+    #[test]
+    fn host_of_exactly_the_limit_is_whole() {
+        let label = "a".repeat(63);
+        let full = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        assert_eq!(full.len(), WebUrl::MAX_HOST_BYTES);
+        let url = WebUrl::parse(&format!("https://{full}/")).unwrap();
+        assert_eq!(url.host(), Some(full.as_str()));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn host_never_exceeds_the_limit(labels in 1usize..400, len in 1usize..64) {
+            let host = vec!["a".repeat(len); labels].join(".");
+            let url = WebUrl::parse(&format!("https://{host}/")).unwrap();
+            proptest::prop_assert!(url.host().map_or(0, str::len) <= WebUrl::MAX_HOST_BYTES);
         }
     }
 

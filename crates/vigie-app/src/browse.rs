@@ -750,6 +750,16 @@ mod tests {
     }
 
     #[test]
+    fn untitled_window_title_is_bounded_for_a_long_host() {
+        let (mut browser, mut fake, t) = blank();
+        let u = url(&format!("https://{}/", vec!["a"; 300].join(".")));
+        browser
+            .on_page_event(&mut fake, event(t, PageEventKind::UrlChanged(u)))
+            .unwrap();
+        assert_eq!(browser.window_title().len(), WebUrl::MAX_HOST_BYTES);
+    }
+
+    #[test]
     fn untitled_window_title_hides_credentials() {
         let (mut browser, mut fake, t) = blank();
         let u = url("https://u:p@a.test/long/chemin");
@@ -1504,6 +1514,15 @@ mod tests {
             b.handle(&mut fake, q("")).unwrap();
             let rows = b.history_view().unwrap().rows;
             assert_eq!(rows[0].label.as_str(), "xn--bcher-kva.example");
+        }
+
+        #[test]
+        fn untitled_entry_label_is_bounded_for_a_long_host() {
+            let (mut b, mut fake, _, h, _) = rig();
+            visit(&h, &format!("https://{}/", vec!["a"; 300].join(".")), 1);
+            b.handle(&mut fake, q("")).unwrap();
+            let rows = b.history_view().unwrap().rows;
+            assert_eq!(rows[0].label.as_str().len(), WebUrl::MAX_HOST_BYTES);
         }
 
         #[test]

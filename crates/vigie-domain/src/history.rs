@@ -73,7 +73,7 @@ impl HistoryUrl {
 
     /// Hôte seul (punycode pour un IDN).
     #[must_use]
-    pub fn host(&self) -> &str {
+    pub fn host(&self) -> Option<&str> {
         self.0.host()
     }
 }
@@ -242,7 +242,7 @@ mod tests {
     fn idn_host_is_punycode() {
         let url = hu("https://bücher.example/");
         assert!(url.as_str().contains("xn--bcher-kva.example"));
-        assert_eq!(url.host(), "xn--bcher-kva.example");
+        assert_eq!(url.host(), Some("xn--bcher-kva.example"));
         assert_eq!(url.as_web_url().as_str(), url.as_str());
     }
 
