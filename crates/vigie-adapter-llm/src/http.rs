@@ -14,8 +14,18 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bound on an error body kept for classification.
 pub const MAX_ERROR_BODY_BYTES: u64 = 16_384;
 
-fn builder(https_only: bool) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+fn builder(
+    https_only: bool,
+    roots: Vec<Certificate<'static>>,
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    // Explicit provider and roots on every agent: ureq panics on a missing one.
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .root_certs(RootCerts::Specific(Arc::new(roots)))
+        .build();
     Agent::config_builder()
+        .tls_config(tls)
         .https_only(https_only)
         // Never trust HTTP(S)_PROXY / ALL_PROXY: the key would travel through it.
         .proxy(None)
@@ -47,18 +57,14 @@ pub fn remote_agent() -> Result<Agent, LlmError> {
 }
 
 fn remote_agent_with(roots: Vec<Certificate<'static>>) -> Agent {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .root_certs(RootCerts::Specific(Arc::new(roots)))
-        .build();
-    Agent::new_with_config(builder(true).tls_config(tls).build())
+    Agent::new_with_config(builder(true, roots).build())
 }
 
 /// Agent for a local server (Ollama): plain HTTP allowed, same other limits.
+/// It trusts no root certificate, so an `https://` URL fails instead of panicking.
 #[must_use]
 pub fn loopback_agent() -> Agent {
-    Agent::new_with_config(builder(false).build())
+    Agent::new_with_config(builder(false, Vec::new()).build())
 }
 
 /// Maps an HTTP status; `None` for 2xx.
@@ -133,7 +139,7 @@ mod tests {
         }
         // `set_var` is unsafe: run this test again in a child with the proxy variables set.
         let exe = std::env::current_exe().unwrap();
-        let status = std::process::Command::new(exe)
+        let out = std::process::Command::new(exe)
             .args([
                 "--exact",
                 "http::tests::proxy_env_is_ignored",
@@ -142,9 +148,21 @@ mod tests {
             .env(MARK, "1")
             .env("HTTPS_PROXY", "http://127.0.0.1:9")
             .env("ALL_PROXY", "http://127.0.0.1:9")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(out.status.success());
+        // A filter matching nothing also exits 0: require the child really ran the test.
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child did not run the test"
+        );
+    }
+
+    #[test]
+    fn loopback_agent_rejects_https_without_panic() {
+        let server = serve(Script::new(200, b""));
+        let url = server.url("/").replacen("http://", "https://", 1);
+        assert!(loopback_agent().get(url).call().is_err());
     }
 
     #[test]

@@ -151,6 +151,33 @@ mod tests {
     }
 
     #[test]
+    fn answer_of_exactly_the_bound_is_accepted() {
+        let line = [vec![b'a'; 1023], vec![b'\n']].concat();
+        let body = line.repeat(MAX_ANSWER_BYTES / 1024);
+        assert_eq!(body.len(), MAX_ANSWER_BYTES);
+        assert_eq!(collect(&body).unwrap().len(), MAX_ANSWER_BYTES / 1024);
+    }
+
+    #[test]
+    fn cancel_during_read_loop() {
+        // Cancels on its second read, before any `\n` has arrived.
+        struct CancelOnSecondRead(CancelToken, u8);
+        impl Read for CancelOnSecondRead {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 += 1;
+                if self.1 == 2 {
+                    self.0.cancel();
+                }
+                buf.fill(b'a');
+                Ok(buf.len().min(10))
+            }
+        }
+        let cancel = CancelToken::default();
+        let mut r = LineReader::new(CancelOnSecondRead(cancel.clone(), 0));
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Cancelled);
+    }
+
+    #[test]
     fn invalid_utf8() {
         assert_eq!(collect(&[0xff, 0xfe]), Err(LlmError::MalformedAnswer));
         assert_eq!(
