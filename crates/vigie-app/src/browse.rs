@@ -323,29 +323,17 @@ impl Browser {
                         .ok()
                         .map(|url| history.record_visit(&url, clock.now()))
                 });
-                // Same address again (reload): leave the tab as is; any title reset comes from `TitleCleared`.
-                if self
-                    .tabs
-                    .tabs()
-                    .iter()
-                    .find(|t| t.id() == tab)
-                    .and_then(|t| t.url())
-                    != Some(&url)
-                {
-                    self.tabs.set_url(tab, url).ok();
-                }
+                // A same-address commit (reload) keeps the title: `set_url` handles it.
+                self.tabs.set_url(tab, url).ok();
+            }
+            PageEventKind::UrlCleared => {
+                // No address any more: the tab is blank, nothing to record in the history.
+                self.tabs.clear_url(tab).ok();
             }
             PageEventKind::TitleChanged(title) => {
-                self.tabs.set_title(tab, title.clone()).ok();
-                let current = self
-                    .tabs
-                    .tabs()
-                    .iter()
-                    .find(|t| t.id() == tab)
-                    .and_then(|t| t.url())
-                    .cloned();
+                let attached = self.tabs.set_title(tab, title.clone()).ok().cloned();
                 self.record(|history, _| {
-                    let url = HistoryUrl::for_visit(&current?).ok()?;
+                    let url = HistoryUrl::for_visit(&attached?).ok()?;
                     Some(history.set_title(&url, &title))
                 });
             }
@@ -1287,6 +1275,41 @@ mod tests {
             assert_eq!(found[0].title, Some(title("T")));
             // The tab's own address keeps its fragment.
             assert_eq!(b.tabs().tabs()[0].url(), Some(&full));
+        }
+
+        #[test]
+        fn title_on_a_blank_tab_changes_nothing_and_skips_history() {
+            let (mut b, mut e, t, h, _) = rig();
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("X")));
+            assert_eq!(b.window_title(), "Vigie");
+            assert_eq!(b.tab_bar()[0].label.as_str(), "Nouvel onglet");
+            assert!(no_port_call(&h));
+        }
+
+        #[test]
+        fn url_cleared_blanks_the_tab_and_a_late_title_never_reaches_history() {
+            let (mut b, mut e, t, h, _) = rig();
+            let first = url("https://a.test/");
+            send(&mut b, &mut e, t, PageEventKind::UrlChanged(first));
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("T")));
+            let before = h.borrow().calls().len();
+            send(&mut b, &mut e, t, PageEventKind::UrlCleared);
+            assert_eq!(b.tabs().tabs()[0].url(), None);
+            assert_eq!(b.window_title(), "Vigie");
+            assert_eq!(
+                h.borrow().calls().len(),
+                before,
+                "UrlCleared: no History call"
+            );
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("Y")));
+            assert_eq!(
+                h.borrow().calls().len(),
+                before,
+                "late title: no History call"
+            );
+            let all = HistoryQuery::new("").unwrap();
+            let found = h.borrow().search(&all, 10).unwrap();
+            assert_eq!(found[0].title, Some(title("T")));
         }
 
         #[test]

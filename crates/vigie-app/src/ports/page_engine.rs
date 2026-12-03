@@ -167,6 +167,9 @@ pub enum PageEventKind {
     /// The page address changed. Emitted on every main-frame load commit, so it can repeat the
     /// current address (reload); deduplicated for same-document changes.
     UrlChanged(WebUrl),
+    /// The main frame committed a document whose address is not a web URL (`about:blank`): the
+    /// tab has no address any more.
+    UrlCleared,
     /// Le processus de rendu a été perdu.
     RendererLost,
     /// La page demande une nouvelle fenêtre (adresse éventuelle).

@@ -115,28 +115,44 @@ impl TabStrip {
         self.push(TabContent::Blank)
     }
 
-    /// Enregistre la nouvelle URL d'un onglet et efface son titre.
+    /// Records a tab's new URL. The title is kept when the URL is unchanged (reload) and
+    /// cleared otherwise.
     ///
     /// # Errors
     ///
-    /// [`TabStripError::NotFound`] si l'onglet n'existe pas.
-    pub fn set_url(&mut self, id: TabId, url: WebUrl) -> Result<(), TabStripError> {
+    /// [`TabStripError::NotFound`] if the tab does not exist.
+    pub fn set_url(&mut self, id: TabId, new: WebUrl) -> Result<(), TabStripError> {
         let tab = self.tab_mut(id)?;
-        tab.content = TabContent::Page { url, title: None };
+        if tab.url() != Some(&new) {
+            tab.content = TabContent::Page {
+                url: new,
+                title: None,
+            };
+        }
         Ok(())
     }
 
-    /// Enregistre le titre d'un onglet.
+    /// Makes a tab blank again (no address, no title); no effect on a blank tab.
     ///
     /// # Errors
     ///
-    /// [`TabStripError::NotFound`] si l'onglet n'existe pas,
-    /// [`TabStripError::Blank`] s'il n'a pas encore de page.
-    pub fn set_title(&mut self, id: TabId, new: PageTitle) -> Result<(), TabStripError> {
+    /// [`TabStripError::NotFound`] if the tab does not exist.
+    pub fn clear_url(&mut self, id: TabId) -> Result<(), TabStripError> {
+        self.tab_mut(id)?.content = TabContent::Blank;
+        Ok(())
+    }
+
+    /// Records a tab's title and returns the URL it is attached to.
+    ///
+    /// # Errors
+    ///
+    /// [`TabStripError::NotFound`] if the tab does not exist,
+    /// [`TabStripError::Blank`] if it has no page yet.
+    pub fn set_title(&mut self, id: TabId, new: PageTitle) -> Result<&WebUrl, TabStripError> {
         match &mut self.tab_mut(id)?.content {
-            TabContent::Page { title, .. } => {
+            TabContent::Page { url, title } => {
                 *title = Some(new);
-                Ok(())
+                Ok(url)
             }
             TabContent::Blank => Err(TabStripError::Blank(id)),
         }
@@ -355,6 +371,41 @@ mod tests {
         strip.set_title(ids[0], title("T")).unwrap();
         strip.set_url(ids[0], url("b")).unwrap();
         assert_eq!(strip.tabs()[0].title(), None);
+    }
+
+    #[test]
+    fn set_url_keeps_title_when_unchanged() {
+        let (mut strip, ids) = strip_with(&["a"]);
+        strip.set_title(ids[0], title("T")).unwrap();
+        strip.set_url(ids[0], url("a")).unwrap();
+        assert_eq!(strip.tabs()[0].title(), Some(&title("T")));
+    }
+
+    #[test]
+    fn clear_url_makes_the_tab_blank() {
+        let (mut strip, ids) = strip_with(&["a"]);
+        strip.set_title(ids[0], title("T")).unwrap();
+        strip.clear_url(ids[0]).unwrap();
+        assert_eq!(strip.tabs()[0].url(), None);
+        assert_eq!(strip.tabs()[0].title(), None);
+        assert_eq!(strip.clear_url(ids[0]), Ok(()));
+        assert_eq!(strip.tabs()[0].url(), None);
+    }
+
+    #[test]
+    fn clear_url_on_unknown_tab_is_not_found() {
+        let (mut strip, ids) = strip_with(&["a"]);
+        strip.close(ids[0]).unwrap();
+        assert_eq!(
+            strip.clear_url(ids[0]),
+            Err(TabStripError::NotFound(ids[0]))
+        );
+    }
+
+    #[test]
+    fn set_title_returns_the_url_it_is_attached_to() {
+        let (mut strip, ids) = strip_with(&["a"]);
+        assert_eq!(strip.set_title(ids[0], title("T")), Ok(&url("a")));
     }
 
     #[test]
