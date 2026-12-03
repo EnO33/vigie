@@ -1,0 +1,19 @@
+[package]
+name = "vigie-adapter-llm"
+description = "LLM adapter: shared HTTP policy, status mapping and bounded line reader for AI providers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustls.workspace = true
+rustls-native-certs.workspace = true
+ureq.workspace = true
+vigie-app = { path = "../vigie-app", version = "0.1.0" }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

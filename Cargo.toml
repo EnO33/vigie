@@ -28,6 +28,9 @@ signal-hook = "0.4.6"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 keyring-core = "1.1.0"
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
 
 # ---------------------------------------------------------------------------
 # Politique de qualité : PROTÉGÉE (board uniquement). Équivalent de `strict: true`.

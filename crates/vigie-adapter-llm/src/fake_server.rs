@@ -1,0 +1,230 @@
+//! Scripted one-connection HTTP server on `127.0.0.1:0` for tests.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::Duration;
+
+/// How the body ends.
+#[derive(Clone, Copy)]
+pub(crate) enum Mode {
+    /// Send every chunk, then end the body properly.
+    Complete,
+    /// Repeat the chunks forever.
+    Endless,
+    /// Send every chunk, then close the socket without ending the body.
+    CutOff,
+}
+
+/// What the server answers.
+pub(crate) struct Script {
+    status: u16,
+    chunks: Vec<(Duration, Vec<u8>)>,
+    mode: Mode,
+}
+
+impl Script {
+    /// One chunk, sent at once, body ended properly.
+    pub(crate) fn new(status: u16, body: &[u8]) -> Self {
+        Self {
+            status,
+            chunks: vec![(Duration::ZERO, body.to_vec())],
+            mode: Mode::Complete,
+        }
+    }
+
+    pub(crate) fn chunks(mut self, chunks: Vec<(Duration, Vec<u8>)>, mode: Mode) -> Self {
+        self.chunks = chunks;
+        self.mode = mode;
+        self
+    }
+}
+
+/// The request the server captured.
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+}
+
+impl Request {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// A running fake server.
+pub(crate) struct Server {
+    port: u16,
+    request: Receiver<Request>,
+    /// Set once a write to the client failed: the client closed the connection.
+    pub(crate) client_closed: Arc<AtomicBool>,
+}
+
+impl Server {
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    pub(crate) fn request(&self) -> Request {
+        self.request.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    pub(crate) fn wait_client_closed(&self) -> bool {
+        for _ in 0..500 {
+            if self.client_closed.load(Ordering::SeqCst) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+}
+
+pub(crate) fn serve(script: Script) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, request) = channel();
+    let client_closed = Arc::new(AtomicBool::new(false));
+    let closed = Arc::clone(&client_closed);
+    thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let Some(req) = read_request(&stream) else {
+            return;
+        };
+        tx.send(req).ok();
+        if respond(&mut stream, &script).is_err() {
+            closed.store(true, Ordering::SeqCst);
+        }
+    });
+    Server {
+        port,
+        request,
+        client_closed,
+    }
+}
+
+fn read_request(stream: &TcpStream) -> Option<Request> {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let path = parts.next()?.to_owned();
+    let mut headers = Vec::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line).ok()?;
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            break;
+        }
+        let (k, v) = trimmed.split_once(':')?;
+        headers.push((k.trim().to_owned(), v.trim().to_owned()));
+    }
+    let len = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).ok()?;
+    Some(Request {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+fn respond(stream: &mut TcpStream, script: &Script) -> std::io::Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 {} X\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n",
+        script.status
+    );
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    loop {
+        for (delay, data) in &script.chunks {
+            thread::sleep(*delay);
+            stream.write_all(format!("{:x}\r\n", data.len()).as_bytes())?;
+            stream.write_all(data)?;
+            stream.write_all(b"\r\n")?;
+            stream.flush()?;
+        }
+        match script.mode {
+            Mode::Endless => thread::sleep(Duration::from_millis(5)),
+            Mode::Complete => return stream.write_all(b"0\r\n\r\n"),
+            Mode::CutOff => return Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::loopback_agent;
+    use crate::line_reader::{Line, LineReader};
+    use std::time::Instant;
+    use vigie_app::ai::CancelToken;
+    use vigie_app::ports::LlmError;
+
+    fn lines(n: usize) -> Vec<(Duration, Vec<u8>)> {
+        (0..n)
+            .map(|i| (Duration::ZERO, format!("line {i}\n").into_bytes()))
+            .collect()
+    }
+
+    #[test]
+    fn captures_request_and_serves_lines() {
+        let server = serve(Script::new(200, b"a\nb\n"));
+        let resp = loopback_agent()
+            .post(server.url("/p"))
+            .send(b"hello".as_slice())
+            .unwrap();
+        let mut r = LineReader::new(resp.into_body().into_reader());
+        let cancel = CancelToken::default();
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Text("a"));
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Text("b"));
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Eof);
+        let req = server.request();
+        assert_eq!((req.method.as_str(), req.path.as_str()), ("POST", "/p"));
+        assert_eq!(req.body, b"hello");
+    }
+
+    #[test]
+    fn endless_answer_is_cancelled_and_connection_closed() {
+        let server = serve(Script::new(200, b"").chunks(lines(1), Mode::Endless));
+        let resp = loopback_agent().get(server.url("/")).call().unwrap();
+        let mut r = LineReader::new(resp.into_body().into_reader());
+        let cancel = CancelToken::default();
+        for _ in 0..3 {
+            assert!(matches!(r.next_line(&cancel).unwrap(), Line::Text(_)));
+        }
+        cancel.cancel();
+        let started = Instant::now();
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Cancelled);
+        assert!(started.elapsed() < Duration::from_millis(200));
+        drop(r);
+        assert!(server.wait_client_closed());
+    }
+
+    #[test]
+    fn cut_body_is_interrupted() {
+        let server = serve(Script::new(200, b"").chunks(lines(1), Mode::CutOff));
+        let resp = loopback_agent().get(server.url("/")).call().unwrap();
+        let mut r = LineReader::new(resp.into_body().into_reader());
+        let cancel = CancelToken::default();
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Text("line 0"));
+        assert_eq!(r.next_line(&cancel), Err(LlmError::Interrupted));
+    }
+}

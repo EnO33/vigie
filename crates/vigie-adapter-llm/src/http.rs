@@ -1,0 +1,214 @@
+//! HTTP policy shared by every provider (ADR-0010 §3).
+
+use std::io::Read;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ureq::Agent;
+use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
+use vigie_app::ports::LlmError;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bound on an error body kept for classification.
+pub const MAX_ERROR_BODY_BYTES: u64 = 16_384;
+
+fn builder(https_only: bool) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    Agent::config_builder()
+        .https_only(https_only)
+        // Never trust HTTP(S)_PROXY / ALL_PROXY: the key would travel through it.
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+        .timeout_per_read(Some(READ_TIMEOUT))
+        .user_agent(format!("vigie/{}", env!("CARGO_PKG_VERSION")))
+        .max_idle_connections(0)
+        .max_idle_connections_per_host(0)
+}
+
+/// Agent for remote providers: HTTPS only, ring crypto, native root certificates.
+///
+/// # Errors
+///
+/// [`LlmError::Unreachable`] if the platform has no root certificate.
+pub fn remote_agent() -> Result<Agent, LlmError> {
+    let roots = rustls_native_certs::load_native_certs().certs;
+    if roots.is_empty() {
+        return Err(LlmError::Unreachable);
+    }
+    let roots = roots
+        .iter()
+        .map(|der| Certificate::from_der(der.as_ref()).to_owned())
+        .collect();
+    Ok(remote_agent_with(roots))
+}
+
+fn remote_agent_with(roots: Vec<Certificate<'static>>) -> Agent {
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .root_certs(RootCerts::Specific(Arc::new(roots)))
+        .build();
+    Agent::new_with_config(builder(true).tls_config(tls).build())
+}
+
+/// Agent for a local server (Ollama): plain HTTP allowed, same other limits.
+#[must_use]
+pub fn loopback_agent() -> Agent {
+    Agent::new_with_config(builder(false).build())
+}
+
+/// Maps an HTTP status; `None` for 2xx.
+#[must_use]
+pub fn map_status(status: u16) -> Option<LlmError> {
+    match status {
+        200..=299 => None,
+        401 | 403 => Some(LlmError::InvalidKey),
+        402 | 429 => Some(LlmError::QuotaOrRateLimit),
+        404 => Some(LlmError::ModelUnknown),
+        500..=599 => Some(LlmError::ProviderFailure),
+        _ => Some(LlmError::Rejected),
+    }
+}
+
+/// Maps a transport failure: before the first body byte the provider was not reached,
+/// after it the stream broke. The error itself is dropped unread.
+#[must_use]
+pub fn map_transport(_err: &ureq::Error, started: bool) -> LlmError {
+    if started {
+        LlmError::Interrupted
+    } else {
+        LlmError::Unreachable
+    }
+}
+
+/// Reads at most `max` bytes of an error body, for the caller to classify then drop.
+pub fn read_error_body(reader: impl Read, max: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    // A read error just ends the body: the status already told the story.
+    reader.take(max).read_to_end(&mut out).ok();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake_server::{Script, serve};
+
+    fn dummy_roots() -> Vec<Certificate<'static>> {
+        vec![Certificate::from_der(&[0_u8]).to_owned()]
+    }
+
+    fn assert_policy(agent: &Agent, https_only: bool) {
+        let cfg = agent.config();
+        assert_eq!(cfg.https_only(), https_only);
+        assert!(cfg.proxy().is_none());
+        assert_eq!(cfg.max_redirects(), 0);
+        assert!(!cfg.http_status_as_error());
+        assert_eq!(cfg.timeout_per_read(), Some(READ_TIMEOUT));
+        assert_eq!(cfg.max_idle_connections(), 0);
+    }
+
+    #[test]
+    fn remote_agent_policy() {
+        assert_policy(&remote_agent_with(dummy_roots()), true);
+    }
+
+    #[test]
+    fn loopback_agent_policy() {
+        assert_policy(&loopback_agent(), false);
+    }
+
+    #[test]
+    fn proxy_env_is_ignored() {
+        const MARK: &str = "VIGIE_PROXY_CHILD";
+        if std::env::var_os(MARK).is_some() {
+            assert!(std::env::var_os("HTTPS_PROXY").is_some());
+            assert_policy(&remote_agent_with(dummy_roots()), true);
+            assert_policy(&loopback_agent(), false);
+            return;
+        }
+        // `set_var` is unsafe: run this test again in a child with the proxy variables set.
+        let exe = std::env::current_exe().unwrap();
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "http::tests::proxy_env_is_ignored",
+                "--nocapture",
+            ])
+            .env(MARK, "1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("ALL_PROXY", "http://127.0.0.1:9")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn status_table() {
+        let table = [
+            (200, None),
+            (301, Some(LlmError::Rejected)),
+            (400, Some(LlmError::Rejected)),
+            (401, Some(LlmError::InvalidKey)),
+            (402, Some(LlmError::QuotaOrRateLimit)),
+            (403, Some(LlmError::InvalidKey)),
+            (404, Some(LlmError::ModelUnknown)),
+            (409, Some(LlmError::Rejected)),
+            (413, Some(LlmError::Rejected)),
+            (429, Some(LlmError::QuotaOrRateLimit)),
+            (500, Some(LlmError::ProviderFailure)),
+            (503, Some(LlmError::ProviderFailure)),
+            (529, Some(LlmError::ProviderFailure)),
+        ];
+        for (status, expected) in table {
+            assert_eq!(map_status(status), expected, "status {status}");
+        }
+    }
+
+    #[test]
+    fn transport_mapping() {
+        let err = ureq::Error::Timeout(ureq::Timeout::Global);
+        assert_eq!(map_transport(&err, false), LlmError::Unreachable);
+        assert_eq!(map_transport(&err, true), LlmError::Interrupted);
+    }
+
+    #[test]
+    fn nothing_listening_is_unreachable() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let err = loopback_agent()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .call()
+            .unwrap_err();
+        assert_eq!(map_transport(&err, false), LlmError::Unreachable);
+    }
+
+    #[test]
+    fn error_body_is_bounded() {
+        assert_eq!(read_error_body(&b"abcdef"[..], 3), b"abc");
+        assert_eq!(read_error_body(&b"ab"[..], 3), b"ab");
+    }
+
+    #[test]
+    fn agent_sends_fixed_user_agent_and_status_is_not_an_error() {
+        let server = serve(Script::new(429, b"slow down"));
+        let mut resp = loopback_agent().get(server.url("/x")).call().unwrap();
+        assert_eq!(
+            map_status(resp.status().as_u16()),
+            Some(LlmError::QuotaOrRateLimit)
+        );
+        let body = read_error_body(resp.body_mut().as_reader(), MAX_ERROR_BODY_BYTES);
+        assert_eq!(body, b"slow down");
+        let req = server.request();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path, "/x");
+        let ua = req.header("user-agent").unwrap();
+        assert_eq!(ua, format!("vigie/{}", env!("CARGO_PKG_VERSION")));
+    }
+}
