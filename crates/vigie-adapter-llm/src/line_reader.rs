@@ -64,13 +64,14 @@ impl<R: Read> LineReader<R> {
                 return Err(LlmError::MalformedAnswer);
             }
             let mut chunk = [0_u8; READ_CHUNK];
-            let n = self
-                .reader
-                .read(&mut chunk)
-                .map_err(|_| LlmError::Interrupted)?;
+            let read = self.reader.read(&mut chunk);
+            // Cancel first: a read that fails because of the cancel is not an error.
             if cancel.is_cancelled() {
                 return Ok(Line::Cancelled);
             }
+            // Any body read error is `Interrupted`, even before the first byte
+            // (the response headers already arrived).
+            let n = read.map_err(|_| LlmError::Interrupted)?;
             if n == 0 {
                 if self.pending.is_empty() {
                     return Ok(Line::Eof);
@@ -89,6 +90,8 @@ impl<R: Read> LineReader<R> {
             return Err(LlmError::MalformedAnswer);
         }
         let bytes = self.pending.get(..len).unwrap_or_default();
+        // CRLF framing: drop one `\r` before the `\n`. A lone `\r` is not supported.
+        let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
         str::from_utf8(bytes)
             .map(Line::Text)
             .map_err(|_| LlmError::MalformedAnswer)
@@ -226,6 +229,25 @@ mod tests {
             r.next_line(&CancelToken::default()),
             Err(LlmError::Interrupted)
         );
+    }
+
+    #[test]
+    fn crlf_is_stripped() {
+        assert_eq!(collect(b"a\r\nb\r\n\r\n").unwrap(), ["a", "b", ""]);
+    }
+
+    #[test]
+    fn read_error_after_cancel_is_cancelled() {
+        struct CancelThenFail(CancelToken);
+        impl Read for CancelThenFail {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                self.0.cancel();
+                Err(std::io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        let cancel = CancelToken::default();
+        let mut r = LineReader::new(CancelThenFail(cancel.clone()));
+        assert_eq!(r.next_line(&cancel).unwrap(), Line::Cancelled);
     }
 
     #[test]
