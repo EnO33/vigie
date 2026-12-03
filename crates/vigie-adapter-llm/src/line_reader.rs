@@ -111,7 +111,7 @@ mod tests {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             let n = self.0.read(buf)?;
             if n == 0 {
-                self.1 += 1;
+                self.1 = self.1.saturating_add(1);
                 // One read for the last line, one for the final `Eof`; a third means a loop.
                 if self.1 > 2 {
                     return Err(std::io::ErrorKind::Other.into());
@@ -191,7 +191,7 @@ mod tests {
         struct CancelOnSecondRead(CancelToken, u8);
         impl Read for CancelOnSecondRead {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                self.1 += 1;
+                self.1 = self.1.saturating_add(1);
                 if self.1 == 2 {
                     self.0.cancel();
                 }
