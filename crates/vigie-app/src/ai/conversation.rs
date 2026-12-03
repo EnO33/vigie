@@ -204,9 +204,45 @@ pub enum ModelNameError {
     /// A character outside `[A-Za-z0-9._:/-]`.
     #[error("model name contains an invalid character")]
     InvalidCharacter,
+    /// An Ollama model served by ollama.com (`:cloud` / `-cloud` suffix): the conversation
+    /// would leave the machine, which "Ollama" promises it never does.
+    #[error("cloud models are not allowed for the local Ollama provider")]
+    CloudModel,
 }
 
 impl ModelName {
+    /// Default model of a provider (`docs/knowledge/llm/wire-facts.md`, ADR-0010).
+    #[must_use]
+    pub fn default_for(provider: super::ProviderKind) -> Self {
+        use super::ProviderKind::{Anthropic, Mistral, Ollama, OpenAi};
+        Self(
+            match provider {
+                Anthropic => "claude-haiku-5-5",
+                OpenAi => "gpt-6-luna",
+                Mistral => "mistral-small-2603",
+                Ollama => "gemma3:4b",
+            }
+            .to_owned(),
+        )
+    }
+
+    /// Parses a model name for a provider: [`ModelName::parse`], plus, for Ollama,
+    /// the rejection of cloud models.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelNameError`]; [`ModelNameError::CloudModel`] for an Ollama name ending
+    /// in `:cloud` or `-cloud`.
+    pub fn parse_for(provider: super::ProviderKind, raw: &str) -> Result<Self, ModelNameError> {
+        let name = Self::parse(raw)?;
+        if provider == super::ProviderKind::Ollama
+            && (raw.ends_with(":cloud") || raw.ends_with("-cloud"))
+        {
+            return Err(ModelNameError::CloudModel);
+        }
+        Ok(name)
+    }
+
     /// Parses a model name (no trimming).
     ///
     /// # Errors
@@ -438,6 +474,37 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn defaults_parse_for_every_provider() {
+        use super::super::ProviderKind::{Anthropic, Mistral, Ollama, OpenAi};
+        for p in [Anthropic, OpenAi, Mistral, Ollama] {
+            let d = ModelName::default_for(p);
+            assert_eq!(ModelName::parse_for(p, d.as_str()), Ok(d));
+        }
+        assert_eq!(
+            ModelName::default_for(Anthropic).as_str(),
+            "claude-haiku-5-5"
+        );
+    }
+
+    #[test]
+    fn ollama_rejects_cloud_models_only() {
+        use super::super::ProviderKind::{Ollama, OpenAi};
+        for bad in ["gpt-oss:20b:cloud", "gpt-oss:120b-cloud", "x:cloud"] {
+            assert_eq!(
+                ModelName::parse_for(Ollama, bad),
+                Err(ModelNameError::CloudModel),
+                "{bad}"
+            );
+            assert!(ModelName::parse_for(OpenAi, bad).is_ok());
+        }
+        assert!(ModelName::parse_for(Ollama, "cloudy:3b").is_ok());
+        assert_eq!(
+            ModelName::parse_for(Ollama, "a b"),
+            Err(ModelNameError::InvalidCharacter)
+        );
     }
 
     proptest::proptest! {

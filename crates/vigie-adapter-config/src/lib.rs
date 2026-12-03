@@ -7,8 +7,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use vigie_app::ai::{ModelName, ProviderKind};
 use vigie_app::ports::{Settings, SettingsError};
-use vigie_domain::SearchEngine;
+use vigie_domain::{OllamaEndpoint, SearchEngine};
 
 /// Taille maximale du fichier : 64 Kio.
 const MAX_BYTES: u64 = 64 * 1024;
@@ -86,6 +87,29 @@ impl TomlSettings {
 struct Document {
     search: Option<Search>,
     history: Option<History>,
+    ai: Option<Ai>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ai {
+    anthropic: Option<Provider>,
+    openai: Option<Provider>,
+    mistral: Option<Provider>,
+    ollama: Option<OllamaTable>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Provider {
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OllamaTable {
+    model: Option<String>,
+    endpoint: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -135,12 +159,39 @@ impl Settings for TomlSettings {
         };
         Ok(Some(SearchEngine::parse(&template)?))
     }
+
+    fn ai_model(&self, provider: ProviderKind) -> Result<Option<ModelName>, SettingsError> {
+        let Some(ai) = self.document()?.and_then(|d| d.ai) else {
+            return Ok(None);
+        };
+        let raw = match provider {
+            ProviderKind::Anthropic => ai.anthropic.and_then(|p| p.model),
+            ProviderKind::OpenAi => ai.openai.and_then(|p| p.model),
+            ProviderKind::Mistral => ai.mistral.and_then(|p| p.model),
+            ProviderKind::Ollama => ai.ollama.and_then(|p| p.model),
+        };
+        raw.map(|m| ModelName::parse_for(provider, &m))
+            .transpose()
+            .map_err(SettingsError::from)
+    }
+
+    fn ollama_endpoint(&self) -> Result<Option<OllamaEndpoint>, SettingsError> {
+        let raw = self
+            .document()?
+            .and_then(|d| d.ai)
+            .and_then(|a| a.ollama)
+            .and_then(|o| o.endpoint);
+        raw.map(|e| OllamaEndpoint::parse(&e))
+            .transpose()
+            .map_err(SettingsError::from)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vigie_domain::SearchEngineError;
+    use vigie_app::ai::ModelNameError;
+    use vigie_domain::{OllamaEndpointError, SearchEngineError};
 
     fn os(s: &str) -> &OsStr {
         OsStr::new(s)
@@ -355,5 +406,134 @@ mod tests {
             .search_engine()
             .unwrap_err();
         assert!(!format!("{err} {err:?}").contains("SECRET-TOKEN"));
+    }
+
+    fn model(s: &TomlSettings, p: ProviderKind) -> Result<Option<String>, SettingsError> {
+        s.ai_model(p).map(|m| m.map(|m| m.as_str().to_owned()))
+    }
+
+    const ALL: [ProviderKind; 4] = [
+        ProviderKind::Anthropic,
+        ProviderKind::OpenAi,
+        ProviderKind::Mistral,
+        ProviderKind::Ollama,
+    ];
+
+    #[test]
+    fn ai_model_absent_is_none() {
+        let d = Dir::new("aimissing");
+        for s in [
+            TomlSettings::at(d.0.join("nope")),
+            TomlSettings { path: None },
+            d.file(b""),
+            d.file(b"[ai]\n"),
+            d.file(b"[ai.openai]\n[ai.ollama]\nendpoint = \"http://127.0.0.1\""),
+        ] {
+            for p in ALL {
+                assert_eq!(model(&s, p), Ok(None));
+            }
+        }
+    }
+
+    #[test]
+    fn ai_model_is_per_provider() {
+        let d = Dir::new("aiprov");
+        let s = d.file(b"[ai.openai]\nmodel = \"gpt-x\"\n[ai.ollama]\nmodel = \"llama3.2:3b\"");
+        assert_eq!(model(&s, ProviderKind::OpenAi), Ok(Some("gpt-x".into())));
+        assert_eq!(
+            model(&s, ProviderKind::Ollama),
+            Ok(Some("llama3.2:3b".into()))
+        );
+        assert_eq!(model(&s, ProviderKind::Mistral), Ok(None));
+        assert_eq!(model(&s, ProviderKind::Anthropic), Ok(None));
+    }
+
+    #[test]
+    fn ai_model_errors() {
+        let d = Dir::new("aibad");
+        let s = d.file(b"[ai.openai]\nmodel = \"bad model\"");
+        assert_eq!(
+            s.ai_model(ProviderKind::OpenAi),
+            Err(SettingsError::InvalidModel(
+                ModelNameError::InvalidCharacter
+            ))
+        );
+        assert_eq!(model(&s, ProviderKind::Mistral), Ok(None));
+        let empty = d.file(b"[ai.mistral]\nmodel = \"\"");
+        assert_eq!(
+            empty.ai_model(ProviderKind::Mistral),
+            Err(SettingsError::InvalidModel(ModelNameError::Empty))
+        );
+        for content in [
+            &b"[ai.openai]\nmodel = 3"[..],
+            b"[ai.openai]\nbase_url = \"https://e.org\"",
+            b"[ai.groq]\nmodel = \"x\"",
+            b"[ai]\nmodel = \"x\"",
+        ] {
+            let bad = d.file(content);
+            for p in ALL {
+                assert_eq!(bad.ai_model(p), Err(SettingsError::Malformed));
+            }
+            assert_eq!(bad.ollama_endpoint(), Err(SettingsError::Malformed));
+        }
+    }
+
+    #[test]
+    fn ollama_cloud_model_rejected_only_for_ollama() {
+        let d = Dir::new("aicloud");
+        for name in ["gpt-oss:20b:cloud", "gpt-oss:120b-cloud"] {
+            let s = d.file(
+                format!("[ai.ollama]\nmodel = \"{name}\"\n[ai.openai]\nmodel = \"{name}\"")
+                    .as_bytes(),
+            );
+            assert_eq!(
+                s.ai_model(ProviderKind::Ollama),
+                Err(SettingsError::InvalidModel(ModelNameError::CloudModel))
+            );
+            assert_eq!(model(&s, ProviderKind::OpenAi), Ok(Some(name.into())));
+        }
+    }
+
+    #[test]
+    fn ollama_endpoint_rules() {
+        let d = Dir::new("aiep");
+        assert_eq!(d.file(b"").ollama_endpoint(), Ok(None));
+        assert_eq!(
+            d.file(b"[ai.ollama]\nmodel = \"m\"").ollama_endpoint(),
+            Ok(None)
+        );
+        let ok = d.file(b"[ai.ollama]\nendpoint = \"http://localhost:11434\"");
+        assert_eq!(
+            ok.ollama_endpoint().unwrap().unwrap().as_str(),
+            "http://127.0.0.1:11434/"
+        );
+        let remote = d.file(b"[ai.ollama]\nendpoint = \"http://192.168.1.10:11434\"");
+        assert_eq!(
+            remote.ollama_endpoint(),
+            Err(SettingsError::InvalidOllamaEndpoint(
+                OllamaEndpointError::NotLoopback
+            ))
+        );
+    }
+
+    #[test]
+    fn invalid_endpoint_does_not_leak() {
+        let d = Dir::new("aileak");
+        let s = d.file(b"[ai.ollama]\nendpoint = \"http://sk-vigie-witness-x@127.0.0.1\"");
+        let err = s.ollama_endpoint().unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("sk-vigie-witness-x"));
+    }
+
+    #[test]
+    fn bad_ai_table_never_switches_history_back_on() {
+        let d = Dir::new("aihist");
+        // Structural error in [ai]: history is an error, not the default `true`.
+        let s = d.file(b"[history]\nenabled = false\n[ai.openai]\nbase_url = \"x\"");
+        assert_eq!(s.history_enabled(), Err(SettingsError::Malformed));
+        assert_eq!(s.search_engine(), Err(SettingsError::Malformed));
+        // Semantic error in [ai]: other settings are unaffected and keep their values.
+        let semantic = d.file(b"[history]\nenabled = false\n[ai.openai]\nmodel = \"bad model\"");
+        assert_eq!(semantic.history_enabled(), Ok(false));
+        assert_eq!(semantic.search_engine(), Ok(None));
     }
 }
