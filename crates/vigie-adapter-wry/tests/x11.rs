@@ -2172,7 +2172,56 @@ fn page_cannot_reach_bridge(env: &X11Environment, ui: &mut Ui, port: u16) -> Res
         }),
         "page /ipc exécutée",
     )?;
-    no_message(ui, "la page a atteint le pont de l'interface")
+    no_message(ui, "la page a atteint le pont de l'interface")?;
+    abandoned_draft(ui)
+}
+
+fn wait_focus(ui: &Ui, focused: bool) -> Result<(), String> {
+    let start = Instant::now();
+    while chrome_js(&ui.chrome, "document.hasFocus()")? != focused.to_string() {
+        check(
+            start.elapsed() < TIMEOUT,
+            "interface focus state not reached",
+        )?;
+        pump(Duration::from_millis(50), || false);
+    }
+    Ok(())
+}
+
+/// ADR-0007 §6: a draft is kept only while the interface view has keyboard focus.
+fn abandoned_draft(ui: &Ui) -> Result<(), String> {
+    let state = |address: &str| {
+        format!(r#"{{"tabs":[],"address":"{address}","truncated":false,"notice":null}}"#)
+    };
+    render_state(ui, &state("https://a.test/"))?;
+    focus_field(ui)?;
+    xtest(&["type", "abc"])?;
+    pump(Duration::from_millis(300), || false);
+    // 1. Focus still in the bar: a navigation of the page keeps the draft.
+    render_state(ui, &state("https://b.test/"))?;
+    check(
+        address_value(ui)?.contains("abc"),
+        "draft kept while focused",
+    )?;
+    // 2. Click in the page view: the interface document loses focus.
+    xtest(&["click", "600", "300"])?;
+    wait_focus(ui, false)?;
+    render_state(ui, &state("https://c.test/"))?;
+    check(
+        address_value(ui)? == "\"https://c.test/\"",
+        "abandoned draft replaced",
+    )?;
+    // 3. Click back in the bar: typing is a draft again.
+    focus_field(ui)?;
+    wait_focus(ui, true)?;
+    xtest(&["type", "xyz"])?;
+    pump(Duration::from_millis(300), || false);
+    render_state(ui, &state("https://d.test/"))?;
+    let v = address_value(ui)?;
+    check(
+        v != "\"https://c.test/\"" && v != "\"https://d.test/\"",
+        "new draft kept",
+    )
 }
 
 fn main() -> ExitCode {
