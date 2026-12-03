@@ -247,8 +247,9 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
 ### 6. Input being typed versus `UrlChanged`: the interface keeps the draft, the core is authoritative for the address
 
 - The draft never leaves the interface view before Enter (rank 1). The core knows nothing of it.
-- On each render, the field takes the `address` value, **unless** it has focus and its content
-  differs from the last rendered address ("dirty" draft). When the active tab id of the render
+- On each render, the field takes the `address` value, **unless** the interface view has keyboard
+  focus (`document.hasFocus()`), the `<input>` is its active element and its content differs from
+  the last rendered address ("dirty" draft). When the active tab id of the render
   differs from the previous render's, the field takes `address` whatever the focus ("New tab",
   "Close" on the active tab, any future path). No protocol change: the render already carries
   `tabs[].id` and `tabs[].active`. `#notice` is written only when its text changes, so the
@@ -284,8 +285,11 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
 - Follow-up (#130): `WebUrl` derives `Debug` (`web_url.rs:11`), so `Destination::Page`
   prints the whole URL, token included. The masked `Debug` of `AddressInput` protects nothing as
   long as `WebUrl` is not masked too, or `Destination` is not.
-- The "dirty" draft (§6) depends on the focus of the `<input>`. If W2 is confirmed (no `blur` when
-  the click goes into a page view), the bar stays stuck on the draft: to revisit after #119.
+- The "dirty" draft (§6) depends on the focus of the interface view, not only of the `<input>`:
+  the interface document keeps its `activeElement` when a click goes into a page view, so the rule
+  also requires `document.hasFocus()`. Verified by the X11 scenario `abandoned_draft`
+  (`tests/x11.rs`): after a click in the page view `document.hasFocus()` is `false` and the next
+  render replaces the draft (#279).
 - With no engine configured, the first search shows an explanation and not a result. This is
   accepted (decision 2).
 - Not verified: W1, W2, and the XDG rule on relative paths, read by the configuration story.

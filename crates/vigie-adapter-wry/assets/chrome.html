@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-5+B82GGJ6rirRiWHPVNhUadrbsJHczSsCYWG6OSZvTo='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-r+QLRKzwa+u3RNFwiAgqr4R7zK30U1uCTHcKdGnmBPc='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -102,7 +102,7 @@ window.vigie = {
     const active = state.tabs.find((row) => row.active)?.id ?? null;
     const tabChanged = active !== activeId;
     activeId = active;
-    const dirty = document.activeElement === input && input.value !== lastAddress;
+    const dirty = document.hasFocus() && document.activeElement === input && input.value !== lastAddress;
     // Brouillon gardé : frappe en cours, ou envoi refusé par une notice (à corriger).
     if (tabChanged || (sent ? state.notice == null : !dirty)) input.value = address;
     lastAddress = address;
