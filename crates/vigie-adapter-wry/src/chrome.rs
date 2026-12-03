@@ -16,12 +16,15 @@ use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
 use webkit2gtk::{SettingsExt, WebViewExt};
-use wry::raw_window_handle::HasWindowHandle;
-use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewExtUnix};
+use wry::{
+    NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtUnix,
+    WebViewExtUnix,
+};
 
 use crate::engine::{ViewConfig, bounds};
 use crate::environment::X11Environment;
 use crate::ui_protocol::{UiMessageError, decode, encode_history, encode_keys, encode_render};
+use crate::view_host::ViewHost;
 
 type Sink = Rc<dyn Fn(Result<UiCommand, UiMessageError>)>;
 
@@ -96,15 +99,14 @@ impl Loading {
     }
 }
 
-/// Vue d'interface wry, enfant de la fenêtre fournie par le shell.
-pub struct WryChrome<W: HasWindowHandle> {
-    // La vue se droppe avant sa fenêtre parente.
+/// wry interface view, hosted in the shell's `ViewHost`.
+pub struct WryChrome {
     view: Rc<OnceCell<WebView>>,
     loading: Rc<Loading>,
-    _window: W,
+    host: ViewHost,
 }
 
-impl<W: HasWindowHandle> WryChrome<W> {
+impl WryChrome {
     /// Construit la vue dans `area`. Le jeton [`X11Environment`] (copie de celui du moteur)
     /// prouve que GTK est initialisé sur X11.
     ///
@@ -113,7 +115,7 @@ impl<W: HasWindowHandle> WryChrome<W> {
     /// [`ChromeError::Build`] si wry échoue.
     pub fn new(
         _env: X11Environment,
-        window: W,
+        host: ViewHost,
         area: PageArea,
         sink: Sink,
     ) -> Result<Self, ChromeError> {
@@ -142,12 +144,9 @@ impl<W: HasWindowHandle> WryChrome<W> {
             })
             .with_ipc_handler(move |request| sink(decode(request.body())))
             .with_bounds(bounds(Some(area)))
-            .build_as_child(&window)
+            .build_gtk(host.layout())
             .map_err(|e| build_error(&e))?;
-        // `with_bounds` seul laisse une allocation fausse sous la taille naturelle de GTK (#97).
-        webview
-            .set_bounds(bounds(Some(area)))
-            .map_err(|e| build_error(&e))?;
+        host.place(&webview, bounds(Some(area)));
         // Même réglage que les vues de page (`engine.rs`) : aucune résolution DNS anticipée.
         let settings = webview.webview().settings().ok_or(ChromeError::Build {
             reason: "réglages de la vue indisponibles".to_owned(),
@@ -157,7 +156,7 @@ impl<W: HasWindowHandle> WryChrome<W> {
         Ok(Self {
             view,
             loading,
-            _window: window,
+            host,
         })
     }
 
@@ -235,9 +234,8 @@ impl<W: HasWindowHandle> WryChrome<W> {
     ///
     /// [`ChromeError::Build`] si wry échoue.
     pub fn set_area(&self, area: PageArea) -> Result<(), ChromeError> {
-        self.view()?
-            .set_bounds(bounds(Some(area)))
-            .map_err(|e| build_error(&e))
+        self.host.place(self.view()?, bounds(Some(area)));
+        Ok(())
     }
 }
 

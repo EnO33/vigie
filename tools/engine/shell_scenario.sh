@@ -7,15 +7,13 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 here=$(pwd)/tools/engine
 
-# has_layout W H : sous la fenêtre de titre « Vigie page locale », la barre occupe 300 px à gauche
-# et la vue de page le reste (largeur W - 300), sur toute la hauteur H.
+# has_layout W H: in the window titled "Vigie page locale", the bar takes 300 px on the left and the
+# page view the rest (width W - 300), over the full height H. Views are no longer X windows
+# (ADR-0011): the layout is read from pixels (`ui_drive.py layout`).
 has_layout() {
   local i
   for i in $(seq 50); do
-    python3 -I "$here/window_tree.py" | awk -v w="$1" -v h="$2" '
-      $1 == 2 && $2 == 0 && $4 == 300 && $5 == h { bar = 1 }
-      $1 == 2 && $2 == 300 && $4 == w - 300 && $5 == h { page = 1 }
-      END { exit !(bar && page) }' && return 0
+    python3 -I "$here/ui_drive.py" layout "$1" "$2" && return 0
     sleep 0.1
   done
   return 1
@@ -45,7 +43,7 @@ run() {
       if python3 -I "$here/find_window_title.py" "Vigie page locale"; then rc=0; break; fi
       sleep 0.1
     done
-    # Barre et page affichées, puis redimensionnements (bornes relevées dans l'arbre X11).
+    # Bar and page shown, then resizes (layout read from pixels).
     if [ "$rc" -eq 0 ]; then
       rc=1
       size=$(python3 -I "$here/window_tree.py" | awk '$1 == 1 { print $4, $5 }')
@@ -56,10 +54,12 @@ run() {
           python3 -I "$here/resize_window.py" "Vigie page locale" $size || rc=1
           has_layout $size || rc=1
         done
-        # Fenêtre trop étroite : journalisée, vues inchangées, processus vivant.
+        # Window too narrow: logged, process alive (views are checked again after widening).
         python3 -I "$here/resize_window.py" "Vigie page locale" 200 600 || rc=1
         for i in $(seq 50); do grep -q "fenêtre trop étroite" "$err" && break; sleep 0.1; done
         grep -q "fenêtre trop étroite" "$err" || rc=1
+        # The window itself is 200 px wide now, so pixels cannot show the views: widen it again.
+        python3 -I "$here/resize_window.py" "Vigie page locale" 800 600 || rc=1
         has_layout 800 600 || rc=1
         kill -0 "$shell_pid" || rc=1
       fi

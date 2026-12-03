@@ -16,10 +16,13 @@ use tao::dpi::PhysicalSize;
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
+use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_config::TomlSettings;
 use vigie_adapter_keyring::KeyringStore;
-use vigie_adapter_wry::{ChromeError, EnvironmentError, WryChrome, WryPageEngine, X11Environment};
+use vigie_adapter_wry::{
+    ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
+};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::layout::layout;
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
@@ -40,6 +43,8 @@ enum ShellError {
     Environment(#[from] EnvironmentError),
     #[error("création de la fenêtre : {0}")]
     Window(#[from] OsError),
+    #[error("the window has no default box to host the views")]
+    NoWindowBox,
     #[error(transparent)]
     Browse(#[from] BrowseError),
     #[error(transparent)]
@@ -60,6 +65,7 @@ impl ShellError {
             Self::Args(_) => ExitCode::from(2),
             Self::Environment(_) => ExitCode::from(3),
             Self::Window(_)
+            | Self::NoWindowBox
             | Self::Browse(_)
             | Self::Engine(_)
             | Self::Chrome(_)
@@ -107,8 +113,8 @@ fn fit(
 struct Shell {
     event_loop: EventLoop<ShellEvent>,
     window: Rc<Window>,
-    engine: WryPageEngine<Rc<Window>>,
-    chrome: WryChrome<Rc<Window>>,
+    engine: WryPageEngine,
+    chrome: WryChrome,
     browser: Browser,
     marker: ReadyMarker,
     keys: KeysWorker,
@@ -143,6 +149,10 @@ fn start() -> Result<Shell, ShellError> {
             .with_title(browser.window_title())
             .build(&event_loop)?,
     );
+    let host = ViewHost::new(
+        env.clone(),
+        window.default_vbox().ok_or(ShellError::NoWindowBox)?,
+    );
     let size = window.inner_size();
     let areas = layout(size.width, size.height)?;
     let (page_proxy, ui_proxy) = (event_loop.create_proxy(), event_loop.create_proxy());
@@ -150,7 +160,7 @@ fn start() -> Result<Shell, ShellError> {
     let keys = spawn_keys_worker(KeyringStore::new(), event_loop.create_proxy())?;
     let mut engine = WryPageEngine::new(
         env.clone(),
-        Rc::clone(&window),
+        host.clone(),
         Rc::new(move |event| {
             forward(|e| page_proxy.send_event(e), ShellEvent::Page(event));
         }),
@@ -163,7 +173,7 @@ fn start() -> Result<Shell, ShellError> {
     };
     let chrome = WryChrome::new(
         env,
-        Rc::clone(&window),
+        host,
         areas.chrome,
         Rc::new(move |command| {
             forward(|e| ui_proxy.send_event(e), ShellEvent::Ui(command));
