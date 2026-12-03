@@ -55,10 +55,10 @@ pub enum SettingsError {
     #[error("moteur de recherche invalide : {0}")]
     InvalidSearchEngine(#[from] SearchEngineError),
     /// The AI model name is rejected.
-    #[error("modèle d'IA invalide : {0}")]
+    #[error("invalid AI model : {0}")]
     InvalidModel(#[from] ModelNameError),
     /// The Ollama endpoint is rejected.
-    #[error("adresse Ollama invalide : {0}")]
+    #[error("invalid Ollama endpoint : {0}")]
     InvalidOllamaEndpoint(#[from] OllamaEndpointError),
 }
 

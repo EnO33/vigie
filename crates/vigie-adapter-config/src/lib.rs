@@ -422,15 +422,24 @@ mod tests {
     #[test]
     fn ai_model_absent_is_none() {
         let d = Dir::new("aimissing");
+        // `Dir::file` reuses one path and reads are lazy: assert right after each write.
+        let contents: [&[u8]; 3] = [
+            b"",
+            b"[ai]\n",
+            b"[ai.openai]\n[ai.ollama]\nendpoint = \"http://127.0.0.1\"",
+        ];
         for s in [
             TomlSettings::at(d.0.join("nope")),
             TomlSettings { path: None },
-            d.file(b""),
-            d.file(b"[ai]\n"),
-            d.file(b"[ai.openai]\n[ai.ollama]\nendpoint = \"http://127.0.0.1\""),
         ] {
             for p in ALL {
                 assert_eq!(model(&s, p), Ok(None));
+            }
+        }
+        for content in contents {
+            let s = d.file(content);
+            for p in ALL {
+                assert_eq!(model(&s, p), Ok(None), "{content:?}");
             }
         }
     }
