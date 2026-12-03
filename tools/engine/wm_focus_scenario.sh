@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Keyboard-focus regression scenario for #247: vigie-shell under Xvfb WITH a window manager (openbox).
+# Without a window manager focus follows the pointer, so the other keyboard checks cannot see #247.
+# Black box: XTest clicks and keys, then
+#   - the page <input> reports its value and document.hasFocus() in the window title (probe page);
+#   - the URL bar and the AI-keys fields are checked by pixel digests of the field (a typed value is
+#     never read back; there is no IPC to ask for it).
+# Typed text is dummy, non-secret. An absent or non-working openbox is a failure, never a skip.
+set -euo pipefail
+if ! command -v openbox >/dev/null 2>&1; then
+  echo "wm_focus_scenario: openbox not found on PATH (it is part of the factory image, docker/agent.Dockerfile)" >&2
+  exit 1
+fi
+self=$(readlink -f "$0")
+cd "$(dirname "$0")/../.."
+here=$(pwd)/tools/engine
+probe() { python3 -I "$here/wm_probe.py" "$@"; }
+xin() { python3 -I "$here/xtest_input.py" "$@"; }
+
+PROBE_PAGE='<body style="margin:0"><input style="position:absolute;left:20px;top:20px;width:200px;height:30px">
+<script>const i=document.querySelector("input");
+function r(){document.title="in="+i.value+"|f="+document.hasFocus()}
+i.oninput=r;setInterval(r,100);r()</script>'
+# Same page, plus a page script that keeps taking the focus back (security audit of #267).
+THEFT_PAGE="${PROBE_PAGE%</script>}"';setInterval(()=>{window.focus();document.querySelector("input").focus()},50)</script>'
+
+fail() { echo "FAIL [$case_name]: $*" >&2; rc=1; }
+
+# poll CMD...: the command succeeds within 5 s.
+poll() { local i; for i in $(seq "${POLL_TRIES:-50}"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
+
+start_shell() { # PAGE (file name under $site)
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$1" >"$tmp/out" 2>"$tmp/err" &
+  shell_pid=$!
+  poll grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
+  poll probe title || { fail "no Vigie window with a probe title"; return 1; }
+  # A window manager that failed to start must not give a false green.
+  # A cold first run needed more than 5 s here (not root-caused), so this one waits up to 20 s.
+  POLL_TRIES=200 poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
+  origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
+  sleep 1  # interface view drawn
+  BAR_X=$((ox + 150)) BAR_Y=$((oy + 24))
+  INPUT_X=$((ox + 420)) INPUT_Y=$((oy + 35))
+  BLANK_X=$((ox + 600)) BLANK_Y=$((oy + 300))
+}
+stop_shell() { kill "$shell_pid" 2>/dev/null || true; wait "$shell_pid" 2>/dev/null || true; }
+
+click() { xin click "$1" "$2"; sleep "${3:-0.4}"; }
+settle() { sleep 0.7; }  # the probe page republishes its title every 100 ms
+page_title() { probe title; }
+expect_input() { # VALUE: the page <input> holds exactly VALUE
+  settle; page_title | grep -q "^in=$1|" || fail "page input should hold '$1', title is '$(page_title)'"
+}
+# digests REGION: distinct pixel digests of the region over ~1 s (the caret blinks, so one sample is not enough).
+# A failing probe or an empty set is an error: two empty sets must never compare equal.
+digests() { local i out; out=$(for i in $(seq 8); do probe hash "$@" || exit 1; sleep 0.12; done | sort -u) && [ -n "$out" ] || return 1; echo "$out"; }
+BAR_REGION() { echo "$((ox + 10)) $((oy + 8)) 280 32"; }
+KEY_REGION() { echo "$((ox + 4)) $((oy + 149)) 292 36"; }
+# Types a dummy into the already clicked field; the field must look different (digest sets disjoint from BEFORE).
+# Typing lands in the middle of the bar's current URL (the click sets the caret): any change proves arrival.
+expect_typing_lands() { # BEFORE REGION...
+  local before=$1 after; shift
+  xin type zzz
+  after=$(digests "$@") || { fail "pixel probe failed"; return 1; }
+  [ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ] || fail "the field did not change after typing: the keys did not reach it"
+}
+open_keys() { click "$((ox + 125))" "$((oy + 140))" 1; }  # "Clés IA"
+
+run_case() { case_name=$1; shift; if start_shell "$1"; then "${@:2}"; fi; stop_shell; }
+
+bar_types() { # click the bar, type: the bar changes, the page input stays empty
+  local region before; region=$(BAR_REGION)
+  click "$BAR_X" "$BAR_Y"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
+  expect_typing_lands "$before" $region
+}
+c_bar_types()       { bar_types; expect_input ""; }
+c_input_then_type() { click "$INPUT_X" "$INPUT_Y"; xin type abc; expect_input abc
+  settle; page_title | grep -q "|f=true$" || fail "document.hasFocus() is not true: '$(page_title)'"; }
+c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05; bar_types; expect_input ""; }
+c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05; click "$INPUT_X" "$INPUT_Y" 0.05; xin type abc; expect_input abc; }
+c_outside_field()   { local region before after; region=$(BAR_REGION)
+  click "$BLANK_X" "$BLANK_Y"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
+  xin type qqq; after=$(digests $region) || { fail "pixel probe failed"; return 1; }
+  [ "$before" = "$after" ] || fail "the URL bar changed after typing outside any field"
+  expect_input ""; }
+keys_types() { local region before; region=$(KEY_REGION)
+  open_keys; click "$((ox + 150))" "$((oy + 167))"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
+  expect_typing_lands "$before" $region
+}
+c_keys()            { keys_types; expect_input ""; }
+
+# Kill what is still running and remove the temp dirs, also when a command aborts the script.
+cleanup() {
+  kill "${shell_pid:-}" "${wm:-}" "${srv:-}" 2>/dev/null || true
+  wait 2>/dev/null || true
+  rm -rf "${tmp:-}" "${site:-}"
+}
+# keychain_unlocked: re-reads the property on each call (a frozen string would make poll useless).
+keychain_unlocked() {
+  [ "$(busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked)" = "b false" ]
+}
+
+run() {
+  local rc=0 case_name=setup
+  tmp=$(mktemp -d) site=$(mktemp -d)
+  trap cleanup EXIT
+  # Never touch the real profile: keyring, history.sqlite and config.toml live under these.
+  mkdir -p "$tmp"/{home,data,config,run}; chmod 700 "$tmp/run"
+  export HOME="$tmp/home" XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/run"
+  printf '%s' "$PROBE_PAGE" >"$site/probe.html"
+  printf '%s' "$THEFT_PAGE" >"$site/theft.html"
+  port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$site" >/dev/null 2>"$tmp/http.log" &
+  srv=$!
+  # The AI-keys fields are disabled without a keychain service: a private one, unlocked with a throwaway password.
+  printf 'throwaway-password' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+  poll keychain_unlocked \
+    || { echo "keychain service did not unlock" >&2; rc=1; }
+  openbox >"$tmp/openbox.log" 2>&1 &
+  wm=$!
+  poll probe wm || { echo "openbox did not take over the display" >&2; cat "$tmp/openbox.log" >&2; rc=1; }
+  if [ "$rc" -eq 0 ]; then
+    run_case bar-click-then-type    probe.html c_bar_types
+    run_case page-input-focus       probe.html c_input_then_type
+    run_case page-then-bar          probe.html c_page_then_bar
+    run_case bar-then-page          probe.html c_bar_then_page
+    run_case click-outside-field    probe.html c_outside_field
+    run_case ai-keys-field          probe.html c_keys
+    run_case focus-theft-bar        theft.html c_bar_types
+    run_case focus-theft-ai-keys    theft.html c_keys
+  fi
+  return "$rc"
+}
+
+if [ "${1:-}" = --inner ]; then
+  run
+else
+  cargo build -p vigie-shell --locked
+  xvfb-run -a dbus-run-session -- "$self" --inner
+fi

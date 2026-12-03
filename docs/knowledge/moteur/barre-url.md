@@ -156,8 +156,15 @@ Answers:
   then typing in the URL bar) is **not** measured.
 - Trap: `document.hasFocus()` is `false` everywhere, even in the view receiving the keystrokes, and `activeElement` of
   the view left behind stays on `i`. Do **not** use it to know which view has the focus: there is no window manager
-  under Xvfb, hence no "active" window. Not verified under a real window manager, nor focus without a click (Tab), nor
-  the window losing focus.
+  under Xvfb, hence no "active" window. Under openbox `document.hasFocus()` is `true` in the page view that has the
+  focus. Not verified: focus without a click (Tab), the window losing focus.
+- Under a window manager (`tools/engine/wm_focus_scenario.sh`, #259, openbox 3.6.1 only; Mutter, KWin, i3 and WSLg
+  are **not verified**): with the single shared `gtk::Layout` (#258) keys follow the last click, bar to page and page
+  to bar, including two quick clicks in a row, and an AI-keys field receives its keys. Typing after a click outside
+  any field changes nothing. A page script that calls `window.focus()` and `input.focus()` every 50 ms does not take
+  the focus from the bar or from an AI-keys field. Before #258 (`33b07a6`) the same scenario fails: keys sent after
+  a click in the bar, in an AI-keys field or in the page `<input>` do not arrive. Limits: the bar and the keys fields
+  are read as pixel digests (no IPC), so the scenario proves that a field changed, not what it holds.
 
 ## W3. Typing without network
 
