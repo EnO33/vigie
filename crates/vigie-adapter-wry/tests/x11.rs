@@ -83,6 +83,14 @@ fn page(path: &str) -> &'static str {
         ),
         "/blank" => "<script>setTimeout(() => { location = \"about:blank\" }, 300)</script>",
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
+        "/untitle" => concat!(
+            "<script>document.title = \"A\";",
+            "setTimeout(() => { document.title = \"\" }, 300)</script>"
+        ),
+        "/untitle-hostile" => concat!(
+            "<script>document.title = \"A\";",
+            "setTimeout(() => { document.title = \"\\u0001\\u202e  \" }, 300)</script>"
+        ),
         "/link" => concat!(
             "<title>l</title><a id=l href=\"/link\">x</a><script>",
             "if (!window.name) { window.name = \"1\";",
@@ -349,6 +357,7 @@ fn url_changed(events: &Events) -> Vec<String> {
             PageEventKind::LoadStarted
             | PageEventKind::LoadFinished
             | PageEventKind::TitleChanged(_)
+            | PageEventKind::TitleCleared
             | PageEventKind::RendererLost
             | PageEventKind::NewWindowRequested(_)
             | PageEventKind::ViewClosed => None,
@@ -621,7 +630,26 @@ fn adversarial(fx: &mut Fx) -> Result<(), String> {
             has(events, &PageEventKind::TitleChanged(expected.clone()))
         }),
         "titre hostile nettoyé",
-    )
+    )?;
+    // #290: an empty, or fully cleaned-away, title clears the tab title after the first one.
+    for path in ["/untitle", "/untitle-hostile"] {
+        events.borrow_mut().clear();
+        ok(engine.load(t, &url(*port, path)?))?;
+        let a = PageTitle::parse("A").map_err(|err| err.to_string())?;
+        check(
+            pump(TIMEOUT, || {
+                has(events, &PageEventKind::TitleChanged(a.clone()))
+            }),
+            "titre A",
+        )?;
+        // WebKit also notifies an empty title at each load start: only a clear after `A` counts.
+        events.borrow_mut().clear();
+        check(
+            pump(TIMEOUT, || has(events, &PageEventKind::TitleCleared)),
+            &format!("{path}: titre vidé"),
+        )?;
+    }
+    Ok(())
 }
 
 /// Les `WebKitWebView` vivantes : wry les place dans leurs propres fenêtres GTK.

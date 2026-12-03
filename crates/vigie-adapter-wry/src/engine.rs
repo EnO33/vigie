@@ -243,12 +243,10 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
         });
         let title_sink = Rc::clone(&self.sink);
         webview.connect_title_notify(move |wv| {
-            if let Some(title) = wv.title().and_then(|t| policy::page_title(&t)) {
-                title_sink(PageEvent {
-                    tab,
-                    kind: PageEventKind::TitleChanged(title),
-                });
-            }
+            title_sink(PageEvent {
+                tab,
+                kind: policy::title_event(wv.title().as_deref()),
+            });
         });
         // La raison (`WebProcessTerminationReason`) n'est pas remontée : tout se traite par un reload.
         let lost_sink = Rc::clone(&self.sink);

@@ -162,6 +162,8 @@ pub enum PageEventKind {
     LoadFinished,
     /// Le titre de la page a changé.
     TitleChanged(PageTitle),
+    /// The page title became empty (or empty once cleaned): fall back to the host.
+    TitleCleared,
     /// The page address changed. Emitted on every main-frame load commit, so it can repeat the
     /// current address (reload); deduplicated for same-document changes.
     UrlChanged(WebUrl),

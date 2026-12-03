@@ -20,6 +20,14 @@ pub(crate) fn page_title(raw: &str) -> Option<PageTitle> {
     PageTitle::parse(raw).ok()
 }
 
+/// A raw title becomes `TitleChanged`, or `TitleCleared` when nothing is left once cleaned.
+pub(crate) fn title_event(raw: Option<&str>) -> PageEventKind {
+    match raw.and_then(page_title) {
+        Some(title) => PageEventKind::TitleChanged(title),
+        None => PageEventKind::TitleCleared,
+    }
+}
+
 /// `Redirected` et `Committed` ne produisent rien : l'URL vient de `webview.uri()`.
 pub(crate) fn load_event(e: LoadEvent) -> Option<PageEventKind> {
     if e == LoadEvent::Started {
@@ -43,6 +51,20 @@ pub(crate) fn new_window(url: &str) -> (NewWindowResponse, PageEventKind) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_event_table() {
+        assert_eq!(title_event(None), PageEventKind::TitleCleared);
+        assert_eq!(title_event(Some("")), PageEventKind::TitleCleared);
+        assert_eq!(
+            title_event(Some("\u{0}\u{202e}  ")),
+            PageEventKind::TitleCleared
+        );
+        assert_eq!(
+            title_event(Some("a")),
+            PageEventKind::TitleChanged(PageTitle::parse("a").unwrap())
+        );
+    }
 
     #[test]
     fn navigation_table() {

@@ -142,6 +142,18 @@ impl TabStrip {
         }
     }
 
+    /// Efface le titre d'un onglet ; sans effet sur un onglet vierge.
+    ///
+    /// # Errors
+    ///
+    /// [`TabStripError::NotFound`] si l'onglet n'existe pas.
+    pub fn clear_title(&mut self, id: TabId) -> Result<(), TabStripError> {
+        if let TabContent::Page { title, .. } = &mut self.tab_mut(id)?.content {
+            *title = None;
+        }
+        Ok(())
+    }
+
     /// Ferme un onglet. S'il était actif, son voisin de droite devient actif,
     /// à défaut celui de gauche.
     ///
@@ -343,6 +355,34 @@ mod tests {
         strip.set_title(ids[0], title("T")).unwrap();
         strip.set_url(ids[0], url("b")).unwrap();
         assert_eq!(strip.tabs()[0].title(), None);
+    }
+
+    #[test]
+    fn clear_title_keeps_url() {
+        let (mut strip, ids) = strip_with(&["a"]);
+        strip.set_title(ids[0], title("T")).unwrap();
+        strip.clear_title(ids[0]).unwrap();
+        assert_eq!(strip.tabs()[0].title(), None);
+        assert_eq!(strip.tabs()[0].url(), Some(&url("a")));
+    }
+
+    #[test]
+    fn clear_title_on_blank_tab_is_harmless() {
+        let mut strip = TabStrip::new();
+        let id = strip.open_blank().unwrap();
+        assert_eq!(strip.clear_title(id), Ok(()));
+        assert_eq!(strip.tabs()[0].url(), None);
+        assert_eq!(strip.tabs()[0].title(), None);
+    }
+
+    #[test]
+    fn clear_title_on_closed_tab_is_not_found() {
+        let (mut strip, ids) = strip_with(&["a"]);
+        strip.close(ids[0]).unwrap();
+        assert_eq!(
+            strip.clear_title(ids[0]),
+            Err(TabStripError::NotFound(ids[0]))
+        );
     }
 
     #[test]
