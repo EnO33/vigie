@@ -1,76 +1,82 @@
-//! Classification pure de la saisie de la barre d'URL (ADR-0007 §1).
+//! Pure classification of the URL bar input (ADR-0007 §1).
 //!
-//! Une saisie est une adresse, une recherche ou un refus. Aucune I/O, aucun réseau.
-//! Les erreurs et les `Debug` ne contiennent jamais la saisie : elle peut porter un jeton.
+//! An input is an address, a search or a refusal. No I/O, no network.
+//! Errors and `Debug` output never contain the input: it may carry a token.
 
 use std::fmt;
 
 use url::Host;
 
+use crate::invisible::is_invisible;
 use crate::web_url::{WebUrl, WebUrlError};
 
-/// Saisie brute de la barre d'URL, bornée, espaces de bord retirés.
+/// Raw URL bar input, bounded, edge whitespace removed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AddressInput(String);
 
-/// Saisie refusée avant toute classification.
+/// Input refused before any classification.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AddressInputError {
-    /// Saisie plus longue que [`AddressInput::MAX_LEN`] octets.
+    /// Input longer than [`AddressInput::MAX_LEN`] bytes.
     #[error("saisie trop longue : {len} octets")]
     TooLong {
-        /// Taille reçue, en octets.
+        /// Received size, in bytes.
         len: usize,
     },
 }
 
-/// Raisons pour lesquelles une saisie n'est ni une adresse ni une recherche.
+/// Reasons why an input is neither an address nor a search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AddressError {
-    /// Saisie vide ou faite d'espaces.
+    /// Empty, whitespace-only or invisible-only input.
     #[error("saisie vide")]
     Empty,
-    /// Schéma autre que `http`/`https` (`javascript:`, `file:`, `about:`…).
+    /// Scheme other than `http`/`https` (`javascript:`, `file:`, `about:`…).
     #[error("schéma non autorisé")]
     ForbiddenScheme,
-    /// Adresse écrite mais invalide, ou portant des identifiants.
+    /// Written address that is invalid or carries credentials.
     #[error("adresse invalide")]
     Malformed,
 }
 
-/// Requête de recherche non vide, produite uniquement par [`classify`].
+/// Non-empty search query, only produced by [`classify`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct SearchQuery(String);
 
-/// Résultat de la classification.
+/// Classification result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Destination {
-    /// Page à charger.
+    /// Page to load.
     Page(WebUrl),
-    /// Texte à envoyer au moteur de recherche.
+    /// Text to send to the search engine.
     Search(SearchQuery),
 }
 
 impl AddressInput {
-    /// Taille maximale de la saisie, en octets, mesurée avant retrait des espaces.
+    /// Maximum input size, in bytes, measured before trimming.
     pub const MAX_LEN: usize = 8192;
 
-    /// Borne la saisie puis retire ses espaces de bord.
+    /// Bounds the input then trims its edge whitespace and invisible characters.
     ///
     /// # Errors
     ///
-    /// [`AddressInputError::TooLong`] au-delà de [`Self::MAX_LEN`] octets.
+    /// [`AddressInputError::TooLong`] beyond [`Self::MAX_LEN`] bytes.
     pub fn new(text: &str) -> Result<Self, AddressInputError> {
         let len = text.len();
         if len > Self::MAX_LEN {
             return Err(AddressInputError::TooLong { len });
         }
-        Ok(Self(text.trim().to_owned()))
+        Ok(Self(text.trim_matches(edge).to_owned()))
     }
 }
 
+/// Edge character dropped from the input: whitespace or invisible (a pasted BOM hides a credential URL).
+fn edge(c: char) -> bool {
+    c.is_whitespace() || is_invisible(c)
+}
+
 impl SearchQuery {
-    /// Texte de la requête.
+    /// Query text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -89,23 +95,24 @@ impl fmt::Debug for SearchQuery {
     }
 }
 
-/// Classe la saisie selon les règles 1 à 7 de l'ADR-0007 §1, dans l'ordre.
+/// Classifies the input by rules 1 to 7 of ADR-0007 §1, in order.
 ///
 /// # Errors
 ///
-/// [`AddressError::Empty`], [`AddressError::ForbiddenScheme`] ou [`AddressError::Malformed`].
+/// [`AddressError::Empty`], [`AddressError::ForbiddenScheme`], or [`AddressError::Malformed`].
 pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     let text = input.0.as_str();
     // 1
-    if text.chars().all(is_invisible) {
+    if text.chars().all(edge) {
         return Err(AddressError::Empty);
     }
+    let blank = has_blank(text);
     // 2
     if starts_with_ignore_case(text, "http://") || starts_with_ignore_case(text, "https://") {
-        return accept(WebUrl::parse(text)).map(Destination::Page);
+        return page(WebUrl::parse(text));
     }
     // 3
-    if let Some(host) = host_port_host(text) {
+    if let Some(host) = host_port_host(text, blank) {
         let url = WebUrl::parse(&format!("https://{text}")).map_err(|_| AddressError::Malformed)?;
         // Host check first: `10:00` is a time (`url` reads port 0), not an address.
         return if !host_acceptable(&url, host, true) {
@@ -118,7 +125,8 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     }
     // 4 et 5
     match WebUrl::parse(text) {
-        Ok(url) => return accept(Ok(url)).map(Destination::Page),
+        Ok(url) if acceptable(&url) => return Ok(Destination::Page(url)),
+        Ok(_) => return Err(AddressError::Malformed),
         Err(WebUrlError::ForbiddenScheme { .. }) => return Err(AddressError::ForbiddenScheme),
         Err(WebUrlError::Malformed(_)) => {
             if let Some(refusal) = refused_scheme(text) {
@@ -127,20 +135,59 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         }
     }
     // 6
-    if has_blank(text) {
+    if has_raw_credentials(text) {
+        return Err(AddressError::Malformed);
+    }
+    if blank {
         return Ok(search(text));
     }
     // 7
-    match WebUrl::parse(&format!("https://{text}")) {
-        Ok(url) if refused(&url) => Err(AddressError::Malformed),
-        Ok(url)
-            if !has_username(&url)
-                && host_acceptable(&url, split_host(text.trim_start_matches('/')).0, false) =>
-        {
-            Ok(Destination::Page(url))
-        }
-        Ok(_) | Err(_) => Ok(search(text)),
+    let Ok(url) = WebUrl::parse(&format!("https://{text}")) else {
+        return Ok(search(text));
+    };
+    // Rule 6 already refuses a raw password; this also covers a password read only after parsing.
+    if has_password(&url) {
+        Err(AddressError::Malformed)
+    } else if has_username(&url)
+        || !host_acceptable(&url, split_host(text.trim_start_matches('/')).0, false)
+    {
+        Ok(search(text))
+    } else if port_zero(&url) {
+        Err(AddressError::Malformed)
+    } else {
+        Ok(Destination::Page(url))
     }
+}
+
+/// Rule 6: a `:` before the last `@` of the raw authority is a password, never searched.
+///
+/// The authority is read as written and again after an optional `scheme:` (`http:/u:p@h x`).
+fn has_raw_credentials(text: &str) -> bool {
+    let after_scheme = text
+        .split_once(':')
+        .filter(|(scheme, _)| is_scheme(scheme))
+        .map(|(_, rest)| rest);
+    [Some(text), after_scheme]
+        .into_iter()
+        .flatten()
+        .any(authority_has_password)
+}
+
+fn authority_has_password(text: &str) -> bool {
+    let rest = text.trim_start_matches(['/', '\\']);
+    let end = rest
+        .find(|c: char| matches!(c, '/' | '\\' | '?' | '#') || c.is_whitespace())
+        .unwrap_or(rest.len());
+    let authority = rest.get(..end).unwrap_or_default();
+    authority
+        .rsplit_once('@')
+        .is_some_and(|(userinfo, _)| userinfo.contains(':'))
+}
+
+fn is_scheme(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
 }
 
 fn has_blank(text: &str) -> bool {
@@ -152,20 +199,21 @@ fn search(text: &str) -> Destination {
 }
 
 /// Rules 2 and 4: a written address never becomes a search; credentials and port 0 refused.
-fn accept(parsed: Result<WebUrl, WebUrlError>) -> Result<WebUrl, AddressError> {
+fn page(parsed: Result<WebUrl, WebUrlError>) -> Result<Destination, AddressError> {
     match parsed {
-        Ok(url) if !refused(&url) && !has_username(&url) => Ok(url),
+        Ok(url) if acceptable(&url) => Ok(Destination::Page(url)),
         Ok(_) | Err(_) => Err(AddressError::Malformed),
     }
 }
 
-/// Saisie `schéma:…` sans blanc : elle ne part jamais au moteur de recherche (ADR-0007 §1, décision 4).
+fn acceptable(url: &WebUrl) -> bool {
+    !refused(url) && !has_username(url)
+}
+
+/// `scheme:…` input without whitespace: it never goes to the search engine (ADR-0007 §1, decision 4).
 fn refused_scheme(text: &str) -> Option<AddressError> {
     let (scheme, _) = text.split_once(':')?;
-    let mut chars = scheme.chars();
-    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
-    if !valid || text.contains(char::is_whitespace) {
+    if !is_scheme(scheme) || text.contains(char::is_whitespace) {
         return None;
     }
     Some(
@@ -179,39 +227,19 @@ fn refused_scheme(text: &str) -> Option<AddressError> {
 
 /// Password (never sent to the search engine) or port 0 (unreachable): refused, ADR-0007 §1.
 fn refused(url: &WebUrl) -> bool {
-    let u = url.as_url();
-    u.password().is_some() || u.port() == Some(0)
+    has_password(url) || port_zero(url)
+}
+
+fn has_password(url: &WebUrl) -> bool {
+    url.as_url().password().is_some()
+}
+
+fn port_zero(url: &WebUrl) -> bool {
+    url.as_url().port() == Some(0)
 }
 
 fn has_username(url: &WebUrl) -> bool {
     !url.as_url().username().is_empty()
-}
-
-/// `Default_Ignorable_Code_Point` of Unicode 18.0.0 (`DerivedCoreProperties-18.0.0.txt`).
-const IGNORABLE: [(u32, u32); 17] = [
-    (0x00AD, 0x00AD),
-    (0x034F, 0x034F),
-    (0x061C, 0x061C),
-    (0x115F, 0x1160),
-    (0x17B4, 0x17B5),
-    (0x180B, 0x180F),
-    (0x200B, 0x200F),
-    (0x202A, 0x202E),
-    (0x2060, 0x206F),
-    (0x3164, 0x3164),
-    (0xFE00, 0xFE0F),
-    (0xFEFF, 0xFEFF),
-    (0xFFA0, 0xFFA0),
-    (0xFFF0, 0xFFF8),
-    (0x1BCA0, 0x1BCA3),
-    (0x1D173, 0x1D17A),
-    (0xE0000, 0xE0FFF),
-];
-
-/// Control or ignorable character: nothing on screen.
-fn is_invisible(c: char) -> bool {
-    let cp = u32::from(c);
-    c.is_control() || IGNORABLE.iter().any(|&(lo, hi)| (lo..=hi).contains(&cp))
 }
 
 fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
@@ -230,8 +258,8 @@ fn split_host(text: &str) -> (&str, &str) {
 }
 
 /// Rule 3: `host:port[/…|?…|#…]`, no blank. Returns the host text.
-fn host_port_host(text: &str) -> Option<&str> {
-    if has_blank(text) {
+fn host_port_host(text: &str, blank: bool) -> Option<&str> {
+    if blank {
         return None;
     }
     let (host, rest) = split_host(text);
@@ -252,7 +280,7 @@ fn host_port_host(text: &str) -> Option<&str> {
     (port_ok && tail_ok).then_some(host)
 }
 
-/// Vérification d'hôte commune aux règles 3 et 7.
+/// Host check shared by rules 3 and 7.
 fn host_acceptable(url: &WebUrl, raw: &str, explicit_port: bool) -> bool {
     match url.as_url().host() {
         Some(Host::Domain(d)) => {
@@ -260,14 +288,19 @@ fn host_acceptable(url: &WebUrl, raw: &str, explicit_port: bool) -> bool {
                 || (d.split('.').all(|l| !l.is_empty()) && (explicit_port || d.contains('.')))
         }
         Some(Host::Ipv6(_)) => true,
-        // `url` complète `3.14` en `3.0.0.14` et lit `0127` en octal : seul le décimal à 4 nombres passe.
+        // `url` completes `3.14` to `3.0.0.14` and reads `0127` as octal: only four decimal numbers pass.
         Some(Host::Ipv4(_)) => {
-            raw.split('.').count() == 4
-                && raw.split('.').all(|p| {
-                    !p.is_empty()
-                        && p.bytes().all(|b| b.is_ascii_digit())
-                        && (p.len() == 1 || !p.starts_with('0'))
-                })
+            let mut parts = 0_usize;
+            for p in raw.split('.') {
+                let decimal = !p.is_empty()
+                    && p.bytes().all(|b| b.is_ascii_digit())
+                    && (p.len() == 1 || !p.starts_with('0'));
+                if !decimal {
+                    return false;
+                }
+                parts = parts.saturating_add(1);
+            }
+            parts == 4
         }
         None => false,
     }
@@ -393,7 +426,7 @@ mod tests {
             match (&want, &got) {
                 (Page(url), Ok(Destination::Page(p))) => assert_eq!(p.as_str(), *url, "{text}"),
                 (Search, Ok(Destination::Search(q))) => {
-                    assert_eq!(q.as_str(), text.trim(), "{text}");
+                    assert_eq!(q.as_str(), text.trim_matches(edge), "{text}");
                 }
                 (Want::Err(e), Err(g)) => assert_eq!(e, g, "{text}"),
                 _ => panic!("{text:?}: attendu {want:?}, obtenu {got:?}"),
@@ -433,6 +466,37 @@ mod tests {
             ("\u{FEFF}\u{202E}", Want::Err(AddressError::Empty)),
             (" \u{E0041} ", Want::Err(AddressError::Empty)),
             ("a\u{200B}", Search),
+            ("\u{200B}https://admin:hunter2@bank.test", Want::Err(m)),
+            ("\u{FEFF}https://admin:hunter2@bank.test foo", Want::Err(m)),
+            ("\u{FEFF}//admin:hunter2@bank.test", Want::Err(m)),
+            ("\u{1}//admin:hunter2@bank.test foo", Want::Err(m)),
+            ("//u:p@x.test\\a", Want::Err(m)),
+            ("//u:p@x.test foo", Want::Err(m)),
+            ("//u:p@", Want::Err(m)),
+            ("//admin:hunter2@ex<ample.com", Want::Err(m)),
+            ("\\\\u:p@x.test", Want::Err(m)),
+            ("//:secret@x.test a", Want::Err(m)),
+            ("https://:secret@x.test", Want::Err(m)),
+            ("10:30@office", Want::Err(m)),
+            ("see me 10:30@office", Search),
+            ("rdv@10:30", Search),
+            ("http:/admin:hunter2@bank.test foo", Want::Err(m)),
+            ("ftp://u:p@x.test foo", Want::Err(m)),
+            ("https:\\u:p@x foo", Want::Err(m)),
+            ("error: cannot borrow", Want::Err(f)),
+            ("//x.test/u:p@q", Page("https://x.test/u:p@q")),
+            ("x.test/a?u=user:pw@h", Page("https://x.test/a?u=user:pw@h")),
+            ("lunch@10:00", Search),
+            ("@10:00", Search),
+            ("//10:00", Search),
+            ("10:000000", Search),
+            ("1.2.3.4:000000", Want::Err(m)),
+            ("\u{200B} \u{200B}", Want::Err(AddressError::Empty)),
+            ("\u{200B}\u{A0}\u{200B}", Want::Err(AddressError::Empty)),
+            ("\u{1} \u{1}", Want::Err(AddressError::Empty)),
+            ("\u{FFF9}", Want::Err(AddressError::Empty)),
+            ("\u{2800}", Search),
+            ("a\u{200B} b", Search),
         ];
         check(table);
     }
@@ -468,6 +532,15 @@ mod tests {
     }
 
     proptest! {
+        // Independent of `has_raw_credentials`: a password before a blank is never searched.
+        #[test]
+        fn raw_password_is_never_searched(
+            text in "[\\u{FEFF}\\u{200B}\\u{1}]?([a-z]{1,5}:)?[/\\\\]{0,3}[a-z]{1,3}:[a-z]{1,3}@[a-z]{1,3}[ \\t][a-z]{1,3}"
+        ) {
+            let input = AddressInput::new(&text).unwrap();
+            prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{}", text.len());
+        }
+
         #[test]
         fn classify_never_panics_and_keeps_invariants(
             text in prop_oneof![
@@ -480,6 +553,7 @@ mod tests {
                 Ok(Destination::Page(u)) => {
                     prop_assert!(matches!(u.as_url().scheme(), "http" | "https"));
                     prop_assert!(u.as_url().password().is_none());
+                    prop_assert!(u.as_url().username().is_empty());
                     prop_assert!(u.as_url().port() != Some(0));
                 }
                 Ok(Destination::Search(q)) => {

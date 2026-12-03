@@ -5,6 +5,7 @@
 
 pub mod address;
 pub mod history;
+mod invisible;
 pub mod ollama_endpoint;
 pub mod page_title;
 pub mod search_engine;
