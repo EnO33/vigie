@@ -430,6 +430,38 @@ All lines are in `R/wry-0.57.3/src/lib.rs`:
   to a request without a URI (the absence of a decision is read, l. 589); effect of `Allow` on Windows; CEF multiple views.
 - `tao` not read.
 
+## 2026-12-03 — weekly watch
+
+Toolchain
+- `rustc 1.100.1 (2026-11-25)` / `cargo 1.100.1` = current stable: `channel-rust-stable.toml`
+  (`[pkg.rustc]` version `1.100.1 (20ddd0171 2026-11-25)`). Corrects the 2026-11-26 note: 1.100.1 is now published.
+- 1.100.1 (`RELEASES.md`): only a fix for an `Iterator` (const) inference regression. No new edition,
+  no 1.101 yet (not verified: expected ~2026-12-24 from the 6-week cycle, an assumption).
+- `rust-toolchain.toml` floats on `stable`; Docker `rust:1-trixie` last updated 2026-12-03 (Docker Hub API).
+  Node: `node:26-trixie-slim`; latest LTS per `nodejs.org/dist/index.json` is v26.14.0 (2026-11-30).
+
+Direct dependencies (crates.io API `versions`, `Cargo.lock`)
+- At latest, none yanked: thiserror 2.0.21, serde 1.0.229, serde_json 1.0.154, url 2.5.9, toml 1.2.3,
+  rusqlite 0.43.0, keyring-core 1.1.0, signal-hook 0.4.6, zbus-secret-service-keyring-store 1.0.1.
+  `Cargo.toml` still says `toml = "1.2.2"` (lock has 1.2.3): consistent.
+- Linux UI stack, pinned with `=` (0.x minor gap): wry 0.57.4 -> 0.58.2 (2026-11-26, eligible; 0.58.1 is yanked),
+  tao 0.37.3 -> 0.38.0 (2026-11-24), gtk/gdkx11 0.18.2 -> 0.19.0 (2026-09-08), webkit2gtk 2.0.2 -> 3.0.0 (2026-11-19;
+  3.1.0 is 2026-12-02, too recent). wry CHANGELOG 0.58.0: "Breaking change: On Linux, updated `gtk` and `gdkx11`
+  to 0.19, `webkit2gtk` ... to 3 ... `tao` and any other GTK crates you use must be updated to the matching versions";
+  MSRV 1.92. 0.58.0 also changes `gtk::Fixed` bounds/reparent behaviour; 0.58.2 fixes on Linux X11 "dropping a webview
+  created with `WebViewBuilder::build` destroying the window". Must move as one set. Not verified: that tao 0.38.0
+  depends on gtk 0.19 (dependency query failed), nor the effect on our code.
+- cargo_metadata 0.23.1: last release 2025-11-12, ~12.7 months, above the 12-month threshold. Still the latest, not
+  yanked, no deprecation notice observed (not verified on the repository). Dev tooling only (xtask).
+
+Plugins (`factory/plugins.lock`, GitHub releases API)
+- ponytail v5.3.3, ECC v2.2.3, mattpocock/skills v1.3.2: still the latest release.
+- hallmark (`04977e1`) and security-audit (`c1c8a8c`): HEAD of `main` identical to the pin.
+- impeccable: pin `skill-v4.10.0`. Releases `skill-v4.11.0` (2026-11-24), `skill-v4.11.1` (2026-11-26, eligible) ->
+  commit `2fc5e1459efbbf06d92c7306517c286bf12490cf`; v4.12.0/v4.12.1/v4.13.0/v4.13.1 are < 7 days, held.
+- caveman: pin v4.1.0. `v4.2.0` (2026-11-22, eligible) -> commit `70f4f34e834893ea9af9f4fc6022266bd56d18b1`
+  (annotated tag dereferenced). `v5.0.0` (2026-11-29) and `v5.1.0` (2026-11-30) are < 7 days and a major bump, held.
+
 ## 2026-11-26 — weekly watch
 
 Toolchain
