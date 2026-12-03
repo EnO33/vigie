@@ -10,12 +10,12 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions, Permissions};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rusqlite::Connection;
-use vigie_adapter_sqlite::{SqliteHistory, data_path};
+use vigie_adapter_sqlite::{BroadPermissions, SqliteHistory, data_path};
 use vigie_app::ports::{History, HistoryError};
 use vigie_domain::{HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, WebUrl};
 
@@ -80,11 +80,8 @@ fn open_creates_private_file_and_dir() {
     let tmp = Tmp::new();
     let path = tmp.db();
     drop(SqliteHistory::open(&path).unwrap());
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
-    assert_eq!(
-        fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
-        0o700
-    );
+    assert_eq!(modes(&path), 0o600);
+    assert_eq!(modes(path.parent().unwrap()), 0o700);
     // Reopening a Vigie database works.
     drop(SqliteHistory::open(&path).unwrap());
 }
@@ -595,4 +592,58 @@ fn visit_fragment_never_reaches_the_disk_and_old_row_is_removable() {
         tmp.db().parent().unwrap(),
         "SECRETWITNESS"
     ));
+}
+
+fn modes(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn broad_permissions_are_reported_and_left_untouched() {
+    let cases = [
+        (0o600, 0o700, None),
+        (0o644, 0o700, Some(BroadPermissions::File)),
+        (0o600, 0o755, Some(BroadPermissions::Directory)),
+        (0o640, 0o750, Some(BroadPermissions::Both)),
+    ];
+    for (file_mode, dir_mode, expected) in cases {
+        let tmp = Tmp::new();
+        drop(SqliteHistory::open(&tmp.db()).unwrap());
+        let dir = tmp.db().parent().unwrap().to_path_buf();
+        fs::set_permissions(tmp.db(), Permissions::from_mode(file_mode)).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(dir_mode)).unwrap();
+        assert_eq!(BroadPermissions::check(&tmp.db()), expected);
+        drop(SqliteHistory::open(&tmp.db()).unwrap());
+        assert_eq!(modes(&tmp.db()), file_mode);
+        assert_eq!(modes(&dir), dir_mode);
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[test]
+fn new_history_has_no_broad_permissions() {
+    let tmp = Tmp::new();
+    drop(SqliteHistory::open(&tmp.db()).unwrap());
+    assert_eq!(BroadPermissions::check(&tmp.db()), None);
+}
+
+#[test]
+fn broad_permissions_message_says_what_is_exposed_without_path() {
+    let cases = [
+        (
+            BroadPermissions::File,
+            "history file is accessible to other users",
+        ),
+        (
+            BroadPermissions::Directory,
+            "history directory is accessible to other users",
+        ),
+        (
+            BroadPermissions::Both,
+            "history file and directory are accessible to other users",
+        ),
+    ];
+    for (p, text) in cases {
+        assert_eq!(p.to_string(), text);
+    }
 }

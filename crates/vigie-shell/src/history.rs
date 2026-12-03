@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fmt::Display;
 
-use vigie_adapter_sqlite::{SqliteHistory, data_path};
+use vigie_adapter_sqlite::{BroadPermissions, SqliteHistory, data_path};
 use vigie_app::browse::Browser;
 use vigie_app::ports::{HistoryError, Settings};
 
@@ -29,7 +29,13 @@ pub(crate) fn compose_history(
     }
     let opened = data_path(xdg, home)
         .ok_or(HistoryError::Unavailable)
-        .and_then(|path| SqliteHistory::open(&path));
+        .and_then(|path| {
+            let history = SqliteHistory::open(&path)?;
+            if let Some(broad) = BroadPermissions::check(&path) {
+                log(&format!("history warning: {broad}"));
+            }
+            Ok(history)
+        });
     match opened {
         Ok(history) => browser.with_history(Box::new(history), Box::new(SystemClock)),
         Err(error) => {
@@ -91,6 +97,22 @@ mod tests {
         TomlSettings::at(path)
     }
 
+    fn mode(p: &PathBuf) -> u32 {
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn disabled_ignores_an_existing_broad_file() {
+        let (cfg, data) = (Dir::new(), Dir::new());
+        let file = data.0.join("vigie").join("history.sqlite");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        let (status, lines) = run(&settings(&cfg, "[history]\nenabled = false\n"), &data);
+        assert_eq!(status, HistoryStatus::Disabled);
+        assert_eq!(lines.len(), 0);
+    }
+
     #[test]
     fn disabled_creates_nothing() {
         let (cfg, data) = (Dir::new(), Dir::new());
@@ -106,9 +128,8 @@ mod tests {
         let (status, lines) = run(&TomlSettings::at(data.0.join("none.toml")), &data);
         assert_eq!(status, HistoryStatus::Enabled);
         assert_eq!(lines.len(), 0);
-        let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(data.0.join("vigie")), 0o700);
-        assert_eq!(mode(data.0.join("vigie").join("history.sqlite")), 0o600);
+        assert_eq!(mode(&data.0.join("vigie")), 0o700);
+        assert_eq!(mode(&data.0.join("vigie").join("history.sqlite")), 0o600);
     }
 
     #[test]
@@ -125,6 +146,25 @@ mod tests {
         let line = lines.join("\n");
         assert!(line.contains("historique indisponible"));
         assert!(!line.contains(data.0.to_str().unwrap()) && !line.contains("secret"));
+    }
+
+    #[test]
+    fn broad_permissions_log_one_line_without_path_and_change_nothing() {
+        let data = Dir::new();
+        let dir = data.0.join("vigie");
+        let file = dir.join("history.sqlite");
+        let none = TomlSettings::at(data.0.join("none.toml"));
+        run(&none, &data);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        let (status, lines) = run(&none, &data);
+        assert_eq!(status, HistoryStatus::Enabled);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0],
+            format!("history warning: {}", BroadPermissions::File)
+        );
+        assert!(!lines[0].contains(data.0.to_str().unwrap()));
+        assert_eq!((mode(&file), mode(&dir)), (0o644, 0o700));
     }
 
     #[test]
