@@ -209,13 +209,18 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   reading `cmd` before knowing the limit, hence parsing before bounding.
 - Beyond `AddressInput::MAX_LEN` bytes of decoded text (same measurement as `AddressInput`, §1): a new variant
   `UiMessageError::InputTooLong`. The shell translates it into `AddressNotice::InputTooLong`: the
-  user sees a message, and the input is not silently lost. `maxlength="8193"` (`MAX_LEN` + 1, UTF-16 code units) lets an over-long ASCII paste through
-  (cut to 8,193 bytes, more than `MAX_LEN`) so that the core answers `InputTooLong` instead of the
-  field silently cutting it. It is not removed: a huge paste would exceed `MAX_MESSAGE_LEN` and be
-  logged with no notice. Any value the field holds encodes to at most about 49.2 KB of JSON. 4,097 `é`
-  (8,194 bytes) pass the HTML and are refused by the core with this notice. The `go` message sends
-  `value.toWellFormed()`: a cut inside a surrogate pair would otherwise give a lone `\ud83d`, refused by
-  `serde_json` as `Malformed` (no notice). Verified in `tests/x11.rs` on the shipped WebKitGTK.
+  user sees a message, and the input is not silently lost. `maxlength="8194"` (`MAX_LEN` + 2, UTF-16 code units) lets an over-long paste through so that the core
+  answers `InputTooLong` instead of the field silently cutting it. The margin of 2 is needed because
+  WebKitGTK 2.54.3, on text inserted through the editing path (`execCommand('insertText')`), drops a
+  whole surrogate pair that does not fit instead of splitting it: with `MAX_LEN + 1`, 8,192 ASCII
+  characters followed by an emoji would leave exactly 8,192 bytes, accepted with no notice. With a
+  margin of 2 a cut drops at most one unit, so the field keeps at least `MAX_LEN + 1` bytes. It is not
+  removed: a huge paste would exceed `MAX_MESSAGE_LEN` and be logged with no notice. Any value the
+  field holds encodes to at most about 49.2 KB of JSON. 4,097 `é` (8,194 bytes) pass the HTML and are
+  refused by the core with this notice. The `go` message also sends `value.toWellFormed()`: a script
+  can set a lone surrogate (`maxlength` does not apply to `.value`), which `serde_json` would refuse as
+  `Malformed` with no notice; it becomes U+FFFD instead. Measured in `tests/x11.rs`: the `insertText`
+  case above, and a scripted lone surrogate. A real Ctrl+V paste is not verified.
 - An unknown field gives `Malformed`, not `Unknown`: the ADR is aligned with the code and with
   serde (#109, point 1).
 - The render becomes `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null})`.
@@ -237,7 +242,7 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   **unless** a refusal notice is set (`NoSearchEngine`, `InputTooLong`, `Malformed`…): the draft is
   then kept, so that the user corrects it instead of retyping it.
 - The field is an `<input>` placed **outside** the list rebuilt by `replaceChildren()` (#111).
-  It is filled through `.value` (text, never HTML) and carries `maxlength="8193"` as extra defence
+  It is filled through `.value` (text, never HTML) and carries `maxlength="8194"` as extra defence
   (in UTF-16 code units; the byte limit stays in the core).
 - The interface view gets `set_enable_dns_prefetching(false)`, like page views (#111): the
   "0 requests while typing" does not rely on a WebKit default.

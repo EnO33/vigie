@@ -1107,7 +1107,7 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
         address_value(ui)? == "\"https://a.test/\"",
         "adresse affichée sans focus",
     )?;
-    // Rendu des onglets pendant la frappe (même onglet actif) : focus et valeur intacts.
+    // Tabs render while typing (same active tab): focus and value untouched.
     render_state(
         ui,
         r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","truncated":false,"notice":null}"#,
@@ -1216,17 +1216,17 @@ fn paste_and_enter(ui: &Ui, value: &str) -> Result<(), String> {
     press_enter()
 }
 
-/// Draft limits (#145): `maxlength` is `MAX_LEN + 1`, a lone surrogate never reaches the core.
+/// Draft limits (#145): `maxlength` is `MAX_LEN + 2`, a lone surrogate never reaches the core.
 fn address_limits(ui: &Ui) -> Result<(), String> {
     check(
-        chrome_js(&ui.chrome, "document.getElementById('address').maxLength")? == "8193",
-        "maxlength 8193",
+        chrome_js(&ui.chrome, "document.getElementById('address').maxLength")? == "8194",
+        "maxlength 8194",
     )?;
     check(
         chrome_js(&ui.chrome, "typeof ''.toWellFormed")? == "\"function\"",
         "toWellFormed available",
     )?;
-    // Typing past the limit: the field stops at 8,193 characters, the core refuses, draft kept.
+    // Typing past the limit: the field stops at 8,194 characters, the core refuses, draft kept.
     render_state(
         ui,
         r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
@@ -1242,8 +1242,8 @@ fn address_limits(ui: &Ui) -> Result<(), String> {
         chrome_js(
             &ui.chrome,
             "document.getElementById('address').value.length",
-        )? == "8193",
-        "field cut to 8193",
+        )? == "8194",
+        "field cut to 8194",
     )?;
     ui.received.borrow_mut().clear();
     press_enter()?;
@@ -1252,7 +1252,7 @@ fn address_limits(ui: &Ui) -> Result<(), String> {
             ui.received.borrow().first(),
             Some(Err(UiMessageError::InputTooLong))
         ),
-        "8193 characters give InputTooLong",
+        "8194 characters give InputTooLong",
     )?;
     // A scripted 10,000-character value (no maxlength) is still refused, never dropped.
     paste_and_enter(ui, "'a'.repeat(10000)")?;
@@ -1263,7 +1263,26 @@ fn address_limits(ui: &Ui) -> Result<(), String> {
         ),
         "long value gives InputTooLong",
     )?;
-    // 8,192 ASCII + emoji: the value may end on a lone surrogate; still InputTooLong.
+    // 8,192 ASCII + emoji through the editing path (applies `maxlength`): WebKit drops the whole
+    // pair, so the margin of 2 keeps more than `MAX_LEN` bytes and the core refuses with a notice.
+    render_state(
+        ui,
+        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
+    )?;
+    chrome_js(
+        &ui.chrome,
+        "{ const i = document.getElementById('address'); i.value = ''; i.focus(); document.execCommand('insertText', false, 'a'.repeat(8192) + '\\u{1F600}xyz'); } 1",
+    )?;
+    ui.received.borrow_mut().clear();
+    press_enter()?;
+    check(
+        matches!(
+            ui.received.borrow().first(),
+            Some(Err(UiMessageError::InputTooLong))
+        ),
+        "emoji insertText gives InputTooLong",
+    )?;
+    // A scripted lone surrogate (no `maxlength`) is made well-formed, still InputTooLong.
     paste_and_enter(ui, "'a'.repeat(8192) + '\\ud83d'")?;
     check(
         matches!(
@@ -1321,14 +1340,13 @@ fn notice_not_rewritten(ui: &Ui) -> Result<(), String> {
     render_state(ui, state)?;
     chrome_js(
         &ui.chrome,
-        "window.mutations = 0; new MutationObserver((r) => { window.mutations += r.length; }).observe(document.getElementById('notice'), { childList: true, characterData: true, subtree: true }); 1",
+        "window.mutations = 0; window.observer = new MutationObserver((r) => { window.mutations += r.length; }); window.observer.observe(document.getElementById('notice'), { childList: true, characterData: true, subtree: true }); 1",
     )?;
     render_state(ui, state)?;
     pump(Duration::from_millis(100), || false);
-    check(
-        chrome_js(&ui.chrome, "window.mutations")? == "0",
-        "notice rewritten",
-    )
+    let mutations = chrome_js(&ui.chrome, "window.mutations")?;
+    chrome_js(&ui.chrome, "window.observer.disconnect(); 1")?;
+    check(mutations == "0", "notice rewritten")
 }
 
 /// `set_area` change la taille réelle de la vue (lue dans la page).
