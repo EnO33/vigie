@@ -937,7 +937,8 @@ fn no_address() -> AddressBar {
 }
 
 fn row(strip: &mut TabStrip, title: &str) -> Result<TabRow, String> {
-    let id = strip.open_blank().map_err(|e| e.to_string())?;
+    let page = WebUrl::parse("https://example.com/").map_err(|e| e.to_string())?;
+    let id = strip.open(page).map_err(|e| e.to_string())?;
     strip
         .set_title(id, PageTitle::parse(title).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;

@@ -1052,6 +1052,12 @@ mod tests {
         browser
             .on_page_event(
                 &mut fake,
+                event(a, PageEventKind::UrlChanged(url("https://a.test/"))),
+            )
+            .unwrap();
+        browser
+            .on_page_event(
+                &mut fake,
                 event(a, PageEventKind::TitleChanged(title("Titre"))),
             )
             .unwrap();
@@ -1082,6 +1088,12 @@ mod tests {
     fn tab_bar_label_is_raw_page_title() {
         let (mut browser, mut fake, t) = blank();
         let raw = "<img src=x onerror=alert(1)>";
+        browser
+            .on_page_event(
+                &mut fake,
+                event(t, PageEventKind::UrlChanged(url("https://a.test/"))),
+            )
+            .unwrap();
         browser
             .on_page_event(&mut fake, event(t, PageEventKind::TitleChanged(title(raw))))
             .unwrap();
