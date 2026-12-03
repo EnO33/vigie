@@ -1,12 +1,16 @@
 //! Fake en mémoire de [`Settings`] : rend la valeur programmée.
 
-use vigie_domain::SearchEngine;
+use vigie_domain::{OllamaEndpoint, SearchEngine};
+
+use crate::ai::{ModelName, ProviderKind};
 
 use super::{Settings, SettingsError};
 
 pub(crate) struct FakeSettings {
     engine: Result<Option<SearchEngine>, SettingsError>,
     history: Result<bool, SettingsError>,
+    models: Vec<(ProviderKind, Result<Option<ModelName>, SettingsError>)>,
+    endpoint: Result<Option<OllamaEndpoint>, SettingsError>,
 }
 
 impl FakeSettings {
@@ -14,11 +18,30 @@ impl FakeSettings {
         Self {
             engine: value,
             history: Ok(true),
+            models: Vec::new(),
+            endpoint: Ok(None),
         }
     }
 
     pub(crate) fn with_history(mut self, value: Result<bool, SettingsError>) -> Self {
         self.history = value;
+        self
+    }
+
+    pub(crate) fn with_model(
+        mut self,
+        provider: ProviderKind,
+        value: Result<Option<ModelName>, SettingsError>,
+    ) -> Self {
+        self.models.push((provider, value));
+        self
+    }
+
+    pub(crate) fn with_endpoint(
+        mut self,
+        value: Result<Option<OllamaEndpoint>, SettingsError>,
+    ) -> Self {
+        self.endpoint = value;
         self
     }
 }
@@ -30,5 +53,17 @@ impl Settings for FakeSettings {
 
     fn history_enabled(&self) -> Result<bool, SettingsError> {
         self.history
+    }
+
+    fn ai_model(&self, provider: ProviderKind) -> Result<Option<ModelName>, SettingsError> {
+        self.models
+            .iter()
+            .rev()
+            .find(|(p, _)| *p == provider)
+            .map_or(Ok(None), |(_, v)| v.clone())
+    }
+
+    fn ollama_endpoint(&self) -> Result<Option<OllamaEndpoint>, SettingsError> {
+        self.endpoint.clone()
     }
 }

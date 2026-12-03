@@ -1,6 +1,8 @@
 //! Port `Settings` : lecture de la configuration locale. Le format du fichier reste côté adaptateur.
 
-use vigie_domain::{SearchEngine, SearchEngineError};
+use vigie_domain::{OllamaEndpoint, OllamaEndpointError, SearchEngine, SearchEngineError};
+
+use crate::ai::{ModelName, ModelNameError, ProviderKind};
 
 /// Configuration locale de l'utilisateur, en lecture seule.
 pub trait Settings {
@@ -18,6 +20,23 @@ pub trait Settings {
     ///
     /// [`SettingsError`] si la configuration est illisible, trop grande ou mal formée.
     fn history_enabled(&self) -> Result<bool, SettingsError>;
+
+    /// Model chosen for a provider, `None` if the user chose none (use
+    /// [`ModelName::default_for`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError`] if the configuration is unreadable, too large, malformed or the
+    /// model is rejected. An invalid value is never replaced by the default.
+    fn ai_model(&self, provider: ProviderKind) -> Result<Option<ModelName>, SettingsError>;
+
+    /// Ollama endpoint chosen by the user, `None` if none (use [`OllamaEndpoint::DEFAULT`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError`] if the configuration is unreadable, too large, malformed or the
+    /// endpoint is rejected (for example not loopback). Never replaced by the default.
+    fn ollama_endpoint(&self) -> Result<Option<OllamaEndpoint>, SettingsError>;
 }
 
 /// Échecs de lecture de la configuration. Aucune variante ne porte de chemin ni de contenu.
@@ -35,6 +54,12 @@ pub enum SettingsError {
     /// Le modèle de moteur de recherche est rejeté.
     #[error("moteur de recherche invalide : {0}")]
     InvalidSearchEngine(#[from] SearchEngineError),
+    /// The AI model name is rejected.
+    #[error("invalid AI model : {0}")]
+    InvalidModel(#[from] ModelNameError),
+    /// The Ollama endpoint is rejected.
+    #[error("invalid Ollama endpoint : {0}")]
+    InvalidOllamaEndpoint(#[from] OllamaEndpointError),
 }
 
 #[cfg(test)]
@@ -73,6 +98,27 @@ mod tests {
         assert_eq!(fake.history_enabled(), Ok(false));
         let fake = fake.with_history(Err(SettingsError::Malformed));
         assert_eq!(fake.history_enabled(), Err(SettingsError::Malformed));
+    }
+
+    #[test]
+    fn fake_ai_settings_default_to_none_and_are_programmable() {
+        let fake = FakeSettings::new(Ok(None));
+        assert_eq!(fake.ai_model(ProviderKind::OpenAi), Ok(None));
+        assert_eq!(fake.ollama_endpoint(), Ok(None));
+        let model = ModelName::parse("m").unwrap();
+        let fake = fake
+            .with_model(ProviderKind::OpenAi, Ok(Some(model.clone())))
+            .with_endpoint(Err(SettingsError::InvalidOllamaEndpoint(
+                OllamaEndpointError::NotLoopback,
+            )));
+        assert_eq!(fake.ai_model(ProviderKind::OpenAi), Ok(Some(model)));
+        assert_eq!(fake.ai_model(ProviderKind::Mistral), Ok(None));
+        assert_eq!(
+            fake.ollama_endpoint(),
+            Err(SettingsError::InvalidOllamaEndpoint(
+                OllamaEndpointError::NotLoopback
+            ))
+        );
     }
 
     #[test]

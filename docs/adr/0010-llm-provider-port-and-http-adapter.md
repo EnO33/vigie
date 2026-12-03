@@ -174,7 +174,10 @@ Types, all in `vigie-app::ai` (std only, `vigie-app` allowlist unchanged):
   `MAX_CONVERSATION_BYTES = 1 MiB`. `ConversationError { Empty, TooManyMessages, TooLarge,
   LastNotFromUser }`, `MessageTextError { Empty, TooLong }`.
 - `ModelName`: 1 to 128 bytes of `[A-Za-z0-9._:/-]`. `ModelNameError { Empty, TooLong,
-  InvalidCharacter }`. `ModelName::default_for(ProviderKind)` holds the defaults.
+  InvalidCharacter, CloudModel }`. `ModelName::default_for(ProviderKind)` holds the defaults.
+  `ModelName::parse_for(provider, raw)` rejects Ollama cloud models (PO decision on #236), mirroring
+  Ollama's own rule: tag after the last `:`, case-insensitive, equal to `cloud` or ending in
+  `-cloud` (tag without `/`).
 - `AnswerChunk`: model text as **plain data**. A newtype over `String`, with no `Display` and no
   method that renders markup. The panel (roadmap item 8) is responsible for rendering it as text.
 - `CancelToken`: `Arc<AtomicBool>` newtype, `cancel()`, `is_cancelled()`.
