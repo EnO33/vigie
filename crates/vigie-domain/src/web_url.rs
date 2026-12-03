@@ -70,6 +70,13 @@ impl WebUrl {
         Some(Self(url))
     }
 
+    /// Same address without its fragment.
+    pub(crate) fn without_fragment(&self) -> Self {
+        let mut url = self.0.clone();
+        url.set_fragment(None);
+        Self(url)
+    }
+
     /// Hôte seul : sans schéma, identifiants, port, chemin, requête ni fragment.
     ///
     /// Pour `http`/`https`, `url` garantit un hôte non vide ; le repli sur `""`

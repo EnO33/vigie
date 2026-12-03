@@ -570,3 +570,29 @@ fn search_timing_on_10000_entries() {
         millis[9]
     );
 }
+
+#[test]
+fn visit_fragment_never_reaches_the_disk_and_old_row_is_removable() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let visit = WebUrl::parse("https://app.test/cb?x=1#access_token=SECRETWITNESS").unwrap();
+    h.record_visit(
+        &HistoryUrl::for_visit(&visit).unwrap(),
+        VisitTime::from_millis(1),
+    )
+    .unwrap();
+    // A row recorded before the fragment rule: read path is unchanged.
+    h.record_visit(&url("https://old.test/#tok"), VisitTime::from_millis(2))
+        .unwrap();
+    let all = h.search(&query(""), 10).unwrap();
+    assert_eq!(
+        urls(&all),
+        ["https://old.test/#tok", "https://app.test/cb?x=1"]
+    );
+    h.remove(all[0].id, &all[0].url).unwrap();
+    drop(h);
+    assert!(!any_file_contains(
+        tmp.db().parent().unwrap(),
+        "SECRETWITNESS"
+    ));
+}

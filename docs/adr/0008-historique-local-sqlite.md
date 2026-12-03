@@ -65,6 +65,8 @@ linked. Each is established by the story that needs it.
   (milliseconds since the Unix epoch, `u64`), `HistoryQuery` (search text, at most
   `HistoryQuery::MAX_LEN` = 512 bytes, `Debug` without content, empty = "most recent"),
   `HistoryEntry { id, url: HistoryUrl, title: Option<PageTitle>, last_visit: VisitTime }`.
+- A recorded visit has no fragment (PO decision, #172): `HistoryUrl::for_visit` removes it before
+  the bound is measured; `from_web_url` keeps it so stored rows stay readable and removable.
 - `Debug` of `HistoryUrl`: length only (rule of #130 applied from the start).
 
 ### 3. `History` port and `Clock` port in `vigie-app`
