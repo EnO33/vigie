@@ -240,14 +240,17 @@ mod tests {
             .search(&q(""), 3)
             .unwrap()
             .iter()
-            .map(|e| e.url.host().to_owned())
+            .map(|e| e.url.host().unwrap().to_owned())
             .collect();
         assert_eq!(hosts, ["e.example", "d.example", "c.example"]);
 
         let mut tie = FakeHistory::new();
         tie.record_visit(&url("https://a.example/"), at(5)).unwrap();
         tie.record_visit(&url("https://b.example/"), at(5)).unwrap();
-        assert_eq!(tie.search(&q(""), 10).unwrap()[0].url.host(), "b.example");
+        assert_eq!(
+            tie.search(&q(""), 10).unwrap()[0].url.host(),
+            Some("b.example")
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use vigie_domain::{HistoryEntry, HistoryEntryId};
+use vigie_domain::{HistoryEntry, HistoryEntryId, PageTitle};
 
 use crate::address_bar::AddressText;
 use crate::browse::HistoryStatus;
@@ -54,14 +54,18 @@ impl fmt::Debug for HistoryRow {
 
 impl From<&HistoryEntry> for HistoryRow {
     fn from(entry: &HistoryEntry) -> Self {
+        let url = AddressText::from_url(entry.url.as_str(), URL_MAX_BYTES).0;
+        // A host always exists for http(s); the bounded address text is the never-empty fallback.
         let label = entry
             .title
             .as_ref()
-            .map_or_else(|| entry.url.host(), |title| title.as_str());
+            .map(PageTitle::as_str)
+            .or_else(|| entry.url.host())
+            .unwrap_or_else(|| url.as_str());
         Self {
             id: entry.id,
-            url: AddressText::from_url(entry.url.as_str(), URL_MAX_BYTES).0,
             label: HistoryLabel(label.to_owned()),
+            url,
         }
     }
 }
