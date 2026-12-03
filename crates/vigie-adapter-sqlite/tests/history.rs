@@ -381,9 +381,8 @@ fn rows_that_do_not_read_back_are_skipped() {
         .unwrap();
     let raw = Connection::open(&path).unwrap();
     for (u, title, at) in [
-        ("javascript:x", None, 5_i64),
+        ("javascript:x", None::<&str>, 5_i64),
         ("https://neg.test/", None, -1),
-        ("https://badtitle.test/", Some(""), 7),
     ] {
         raw.execute(
             "INSERT INTO entry (url, title, last_visit) VALUES (?1, ?2, ?3)",
@@ -408,6 +407,45 @@ fn rows_that_do_not_read_back_are_skipped() {
     }
     let found = h.search(&query(""), 10).unwrap();
     assert_eq!(urls(&found), vec!["https://good.test/"]);
+}
+
+#[test]
+fn unparsable_stored_title_reads_back_as_none_and_can_be_removed() {
+    let tmp = Tmp::new();
+    let path = tmp.db();
+    let mut h = SqliteHistory::open(&path).unwrap();
+    let raw = Connection::open(&path).unwrap();
+    for (u, title) in [
+        ("https://hangul.test/", "\u{3164}"),
+        ("https://empty.test/", ""),
+    ] {
+        raw.execute(
+            "INSERT INTO entry (url, title, last_visit) VALUES (?1, ?2, 7)",
+            rusqlite::params![u, title],
+        )
+        .unwrap();
+    }
+    for term in ["", "hangul.test"] {
+        let found = h.search(&query(term), 10).unwrap();
+        let e = found
+            .iter()
+            .find(|e| e.url.as_str().contains("hangul"))
+            .unwrap();
+        assert_eq!(e.title, None);
+    }
+    let found = h.search(&query(""), 10).unwrap();
+    assert_eq!(found.len(), 2);
+    h.remove(found[0].id, &found[0].url).unwrap();
+    assert_eq!(h.search(&query(""), 10).unwrap().len(), 1);
+    // Not rewritten on read.
+    let stored: String = raw
+        .query_row(
+            "SELECT title FROM entry WHERE url LIKE '%hangul%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "\u{3164}");
 }
 
 #[test]
