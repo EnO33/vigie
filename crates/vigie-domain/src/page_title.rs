@@ -1,79 +1,134 @@
-//! Titre de page nettoyé et borné : il vient d'un site hostile.
+//! Cleaned, bounded page title: it comes from a hostile site.
 
 use std::fmt;
 
-/// Titre de page : sans caractère de contrôle, espaces normalisés, au plus
-/// [`PageTitle::MAX_CHARS`] caractères.
+/// Page title: no control character, normalised whitespace, at most
+/// [`PageTitle::MAX_CHARS`] characters.
 ///
-/// Ne se construit que via [`PageTitle::parse`].
+/// Only built through [`PageTitle::parse`].
 ///
-/// Des caractères de catégorie Cf, non `is_control`, sont **retirés** :
-/// - contrôles bidirectionnels (`U+202A..=U+202E`, `U+2066..=U+2069`, `U+200E`, `U+200F`,
-///   `U+061C`) : ils inversent l'affichage pour usurper un site ;
-/// - invisibles (`U+00AD`, `U+180E`, `U+200B`, `U+2060..=U+2064`, `U+206A..=U+206F`,
-///   `U+FEFF`, `U+FFF9..=U+FFFB`) : `Pay\u{200B}Pal` s'afficherait « `PayPal` » ;
-/// - Tags (`U+E0000..=U+E007F`) : un LLM les lit comme de l'ASCII, l'utilisateur ne les voit
-///   pas (injection de prompt cachée). Conséquence assumée : les drapeaux de subdivision
-///   (🏴 Écosse…) perdent leur suite et s'affichent en drapeau noir simple.
+/// Every `Default_Ignorable_Code_Point` (UCD 18.0.0) is **removed**, plus
+/// `U+FFF9..=U+FFFB`. This covers bidi controls (spoofing), zero-width and Tag characters,
+/// variation selectors and fillers (a model reads them, the user does not see them).
+/// Accepted cost: ideographic variation sequences fall back to the base ideograph.
 ///
-/// `U+200C` (ZWNJ) et `U+200D` (ZWJ) sont **conservés** : ils sont nécessaires au persan
-/// et aux séquences emoji.
+/// Four points are kept in context only (a character is *visible* if it is kept, is not
+/// whitespace and is not one of these four):
+/// - `U+FE0E` / `U+FE0F`: only right after a visible character;
+/// - `U+200C` / `U+200D`: only between a visible character (or a kept `FE0E`/`FE0F`) and a
+///   following visible character, never repeated.
+///
+/// Residual risk: `Pay\u{200D}Pal` still displays as "`PayPal`" (needed for Persian and emoji).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PageTitle(String);
 
-/// Raisons pour lesquelles une saisie n'est pas un [`PageTitle`].
+/// Reasons why an input is not a [`PageTitle`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PageTitleError {
-    /// Titre vide après nettoyage.
+    /// Title empty after cleaning.
     #[error("titre vide après nettoyage")]
     Empty,
 }
 
-fn is_hidden_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{180E}'
-            | '\u{200B}'
-            | '\u{200E}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
-    )
+/// `Default_Ignorable_Code_Point`, `DerivedCoreProperties.txt` of UCD 18.0.0.
+const DEFAULT_IGNORABLE: &[(char, char)] = &[
+    ('\u{00AD}', '\u{00AD}'),
+    ('\u{034F}', '\u{034F}'),
+    ('\u{061C}', '\u{061C}'),
+    ('\u{115F}', '\u{1160}'),
+    ('\u{17B4}', '\u{17B5}'),
+    ('\u{180B}', '\u{180F}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'),
+    ('\u{2060}', '\u{206F}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{FE00}', '\u{FE0F}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFA0}', '\u{FFA0}'),
+    ('\u{FFF0}', '\u{FFF8}'),
+    ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'),
+    ('\u{E0000}', '\u{E0FFF}'),
+];
+
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || ('\u{FFF9}'..='\u{FFFB}').contains(&c)
+        || DEFAULT_IGNORABLE
+            .iter()
+            .any(|&(lo, hi)| (lo..=hi).contains(&c))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Last {
+    Boundary,
+    Visible,
+    Selector,
+    Joiner,
 }
 
 impl PageTitle {
-    /// Longueur maximale, en `char`.
+    /// Maximum length, in `char`.
     pub const MAX_CHARS: usize = 512;
 
-    /// Nettoie et borne un titre brut.
+    /// Cleans and bounds a raw title.
     ///
-    /// Les blancs (dont `\n`, `\t`) deviennent un espace unique ; les autres contrôles
-    /// et les invisibles (bidi, Tags, ZWSP…) sont retirés ; troncature à [`Self::MAX_CHARS`] `char`.
+    /// Whitespace runs become one space; hidden characters are removed (see the type docs);
+    /// a single lazy pass stops once [`Self::MAX_CHARS`] `char` are produced.
     ///
     /// # Errors
     ///
-    /// [`PageTitleError::Empty`] si rien ne subsiste.
+    /// [`PageTitleError::Empty`] if nothing remains.
     pub fn parse(raw: &str) -> Result<Self, PageTitleError> {
-        let kept: String = raw
-            .chars()
-            .filter(|c| c.is_whitespace() || !(c.is_control() || is_hidden_format(*c)))
-            .collect();
-        let joined = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-        let truncated: String = joined.chars().take(Self::MAX_CHARS).collect();
-        // La coupe peut laisser un espace final.
-        let title = truncated.trim_end();
-        if title.is_empty() {
+        let mut out = String::new();
+        let mut n = 0usize;
+        let mut last = Last::Boundary;
+        let mut space = false;
+        let mut joiner: Option<char> = None;
+        for c in raw.chars() {
+            if n >= Self::MAX_CHARS {
+                break;
+            }
+            if c.is_whitespace() {
+                space = true;
+                joiner = None;
+                last = Last::Boundary;
+            } else if matches!(c, '\u{FE0E}' | '\u{FE0F}') {
+                if last == Last::Visible {
+                    out.push(c);
+                    n = n.saturating_add(1);
+                    last = Last::Selector;
+                }
+            } else if matches!(c, '\u{200C}' | '\u{200D}') {
+                if matches!(last, Last::Visible | Last::Selector) {
+                    joiner = Some(c);
+                    last = Last::Joiner;
+                }
+            } else if !is_hidden(c) {
+                let sep = space && n > 0;
+                let cost = 1_usize
+                    .saturating_add(usize::from(sep))
+                    .saturating_add(usize::from(joiner.is_some()));
+                if n.saturating_add(cost) > Self::MAX_CHARS {
+                    break;
+                }
+                if sep {
+                    out.push(' ');
+                }
+                out.extend(joiner.take());
+                out.push(c);
+                n = n.saturating_add(cost);
+                space = false;
+                last = Last::Visible;
+            }
+        }
+        if out.is_empty() {
             return Err(PageTitleError::Empty);
         }
-        Ok(Self(title.to_owned()))
+        Ok(Self(out))
     }
 
-    /// Texte nettoyé.
+    /// Cleaned text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -89,6 +144,7 @@ impl fmt::Display for PageTitle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn cleans_controls_and_spaces() {
@@ -136,6 +192,10 @@ mod tests {
         assert_eq!(t.as_ref().map(PageTitle::as_str), Ok("abcdef"));
     }
 
+    fn ok(raw: &str) -> Option<String> {
+        PageTitle::parse(raw).ok().map(|t| t.as_str().to_owned())
+    }
+
     #[test]
     fn hidden_format_families_are_removed() {
         for (raw, want) in [
@@ -144,60 +204,149 @@ mod tests {
             ("a\u{FEFF}\u{2060}b", "ab"),
             ("a\u{00AD}b", "ab"),
             ("x\u{FFF9}y", "xy"),
+            ("x\u{E0100}\u{E0101}", "x"),
         ] {
-            let t = PageTitle::parse(raw);
-            assert_eq!(t.as_ref().map(PageTitle::as_str), Ok(want), "{raw:?}");
+            assert_eq!(ok(raw).as_deref(), Some(want), "{raw:?}");
         }
-        assert_eq!(PageTitle::parse("\u{E0041}"), Err(PageTitleError::Empty));
-        assert_eq!(PageTitle::parse("\u{200B}"), Err(PageTitleError::Empty));
     }
 
     #[test]
-    fn zwj_and_zwnj_are_kept() {
-        let t = PageTitle::parse("a\u{200D}b\u{200C}c");
-        assert_eq!(t.as_ref().map(PageTitle::as_str), Ok("a\u{200D}b\u{200C}c"));
-    }
-
-    #[test]
-    fn invariants_hold_on_sample() {
-        let atoms = [
-            "",
-            " ",
-            "a",
-            "é",
-            "\n",
-            "\t",
-            "\u{0}",
-            "\u{7}",
-            "\u{202E}",
-            "\u{2066}",
+    fn only_invisible_is_empty() {
+        for raw in [
             "\u{E0041}",
             "\u{200B}",
-            "\u{FEFF}",
+            "\u{FE00}",
+            "\u{034F}",
+            "\u{3164}",
+            "\u{115F}\u{1160}",
+            "\u{FFA0}",
+            "\u{1D173}",
+            "\u{1BCA0}",
             "\u{200D}",
-            "\u{a0}",
-            "\u{3000}",
-            "😀",
-            "x y",
-        ];
-        let mut samples = vec!["é".repeat(600), format!("{} b", "a".repeat(511))];
-        for a in atoms {
-            for b in atoms {
-                for c in atoms {
-                    samples.push(format!("{a}{b}{c}"));
-                    samples.push(format!("{a} {b}\n{c}"));
-                }
-            }
+            "\u{200C}",
+            "\u{FE0F}",
+        ] {
+            assert_eq!(PageTitle::parse(raw), Err(PageTitleError::Empty), "{raw:?}");
         }
-        for raw in &samples {
-            if let Ok(t) = PageTitle::parse(raw) {
+    }
+
+    #[test]
+    fn joiner_next_to_space_is_dropped() {
+        assert_eq!(ok("a \u{200D}b").as_deref(), Some("a b"));
+        assert_eq!(ok("a\u{200D} b").as_deref(), Some("a b"));
+        assert_eq!(ok("a\u{200D}\u{200D}b").as_deref(), Some("a\u{200D}b"));
+        assert_eq!(ok("a\u{200D}").as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn contextual_points_are_kept() {
+        for raw in [
+            "a\u{200D}b\u{200C}c",
+            "👨\u{200D}👩\u{200D}👧",
+            "🏳\u{FE0F}\u{200D}🌈",
+        ] {
+            assert_eq!(ok(raw).as_deref(), Some(raw));
+        }
+        assert_eq!(ok("a\u{FE0F}\u{FE0F}").as_deref(), Some("a\u{FE0F}"));
+    }
+
+    #[test]
+    fn huge_input_is_truncated_at_max_chars() {
+        let big = "ab ".repeat(4 * 1024 * 1024);
+        assert_eq!(
+            PageTitle::parse(&big).map(|t| t.as_str().chars().count()),
+            Ok(PageTitle::MAX_CHARS)
+        );
+        let raw = format!("{} b", "a".repeat(PageTitle::MAX_CHARS - 1));
+        assert_eq!(ok(&raw), Some("a".repeat(PageTitle::MAX_CHARS - 1)));
+    }
+
+    // Written independently of the production table.
+    const REFERENCE: &[(u32, u32)] = &[
+        (0xAD, 0xAD),
+        (0x34F, 0x34F),
+        (0x61C, 0x61C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    ];
+
+    #[test]
+    fn table_matches_ucd_18() {
+        let got: Vec<(u32, u32)> = DEFAULT_IGNORABLE
+            .iter()
+            .map(|&(a, b)| (u32::from(a), u32::from(b)))
+            .collect();
+        assert_eq!(got, REFERENCE);
+    }
+
+    fn alphabet() -> Vec<char> {
+        let mut v: Vec<char> = "aZ0é 😀🏳".chars().collect();
+        v.extend(['\n', '\t', '\u{0}', '\u{a0}', '\u{3000}']);
+        for &(lo, hi) in REFERENCE {
+            v.extend([lo, hi].into_iter().filter_map(char::from_u32));
+        }
+        v.extend([
+            '\u{FFF9}', '\u{FFFB}', '\u{200C}', '\u{200D}', '\u{FE0E}', '\u{FE0F}',
+        ]);
+        v
+    }
+
+    fn is_joiner(c: char) -> bool {
+        matches!(c, '\u{200C}' | '\u{200D}')
+    }
+
+    fn is_selector(c: char) -> bool {
+        matches!(c, '\u{FE0E}' | '\u{FE0F}')
+    }
+
+    fn is_ignorable(c: char) -> bool {
+        let u = u32::from(c);
+        REFERENCE.iter().any(|&(lo, hi)| (lo..=hi).contains(&u)) || (0xFFF9..=0xFFFB).contains(&u)
+    }
+
+    proptest! {
+        #[test]
+        fn output_obeys_the_rules(
+            chars in prop::collection::vec(prop::sample::select(alphabet()), 0..700)
+        ) {
+            let raw: String = chars.into_iter().collect();
+            if let Ok(t) = PageTitle::parse(&raw) {
                 let s = t.as_str();
-                assert!(!s.chars().any(|c| c.is_control() || is_hidden_format(c)));
-                // Liste de référence indépendante du prédicat.
-                assert!(!s.contains(['\u{200B}', '\u{FEFF}', '\u{202E}', '\u{E0041}']));
-                assert_eq!(s, s.trim());
-                assert!(s.chars().count() <= PageTitle::MAX_CHARS);
-                assert_eq!(PageTitle::parse(s), Ok(t.clone()));
+                let cs: Vec<char> = s.chars().collect();
+                prop_assert!(cs.len() <= PageTitle::MAX_CHARS);
+                prop_assert_eq!(s, s.trim());
+                for (i, &c) in cs.iter().enumerate() {
+                    prop_assert!(!c.is_control());
+                    if !is_ignorable(c) {
+                        continue;
+                    }
+                    prop_assert!(is_joiner(c) || is_selector(c), "{:?}", s);
+                    let prev = i.checked_sub(1).and_then(|j| cs.get(j)).copied();
+                    let next = cs.get(i.saturating_add(1)).copied();
+                    let visible = |x: char| !x.is_whitespace() && !is_joiner(x) && !is_selector(x);
+                    let prev_ok = if is_selector(c) {
+                        prev.is_some_and(visible)
+                    } else {
+                        prev.is_some_and(|p| visible(p) || is_selector(p))
+                    };
+                    prop_assert!(prev_ok, "{:?}", s);
+                    if is_joiner(c) {
+                        prop_assert!(next.is_some_and(visible), "{:?}", s);
+                    }
+                }
+                prop_assert_eq!(PageTitle::parse(s), Ok(t.clone()));
             }
         }
     }
