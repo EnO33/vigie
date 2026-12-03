@@ -349,6 +349,10 @@ impl Browser {
                     Some(history.set_title(&url, &title))
                 });
             }
+            PageEventKind::TitleCleared => {
+                // The history keeps the last non-empty title: no `History` call.
+                self.tabs.clear_title(tab).ok();
+            }
             PageEventKind::RendererLost => {
                 self.renderer_lost.insert(tab);
             }
@@ -781,6 +785,7 @@ mod tests {
         for kind in [
             PageEventKind::UrlChanged(url("https://a.test/")),
             PageEventKind::TitleChanged(title("T")),
+            PageEventKind::TitleCleared,
             PageEventKind::RendererLost,
             PageEventKind::ViewClosed,
         ] {
@@ -1282,6 +1287,26 @@ mod tests {
             assert_eq!(found[0].title, Some(title("T")));
             // The tab's own address keeps its fragment.
             assert_eq!(b.tabs().tabs()[0].url(), Some(&full));
+        }
+
+        #[test]
+        fn title_cleared_falls_back_to_host_without_touching_history() {
+            let (mut b, mut e, t, h, _) = rig();
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("T")));
+            let before = h.borrow().calls().len();
+            send(&mut b, &mut e, t, PageEventKind::TitleCleared);
+            assert_eq!(b.window_title(), "a.test");
+            assert_eq!(b.tabs().tabs()[0].title(), None);
+            assert_eq!(h.borrow().calls().len(), before);
+            let all = HistoryQuery::new("").unwrap();
+            let found = h.borrow().search(&all, 10).unwrap();
+            assert_eq!(found[0].title, Some(title("T")));
         }
 
         #[test]
