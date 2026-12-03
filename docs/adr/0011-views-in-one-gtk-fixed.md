@@ -107,8 +107,8 @@ now resolves wry **0.57.4** (`Cargo.lock`).
 | # | Fact | Proof |
 |---|---|---|
 | F9 | wry 0.57.4 `add_to_container` matches the container by exact type name: `"GtkBox"` → `pack_start`, `"GtkFixed"` → `set_size_request` + `put` and `is_in_fixed_parent = true`, anything else → `container.add(webview)`. | `wry-0.57.4/src/webkitgtk/mod.rs` l. 691-728 |
-| F10 | wry 0.57.4 `set_bounds` without an X11 child window only acts when `is_in_fixed_parent` (`size_allocate`); for any other container it does nothing. `bounds()` then returns position (0, 0) and the allocated size. F3 is unchanged in 0.57.4 (its CHANGELOG lists no Linux bounds fix). | `wry-0.57.4/src/webkitgtk/mod.rs` l. 948-1000; `wry-0.57.4/CHANGELOG.md` l. 3-8 |
-| F11 | gtk-rs 0.18.2 exposes `gtk::Layout` with `put`, `move_` (`LayoutExt`) and `PolicyType::External`. | `gtk-0.18.2/src/auto/layout.rs` l. 366-390; `gtk-0.18.2/src/auto/enums.rs` l. 5422-5423 |
+| F10 | wry 0.57.4 `set_bounds` without an X11 child window only acts when `is_in_fixed_parent` (`size_allocate`); for any other container it does nothing. `bounds()` then returns position (0, 0) and the allocated size. F3 is unchanged in 0.57.4 (its CHANGELOG lists no Linux bounds fix). | `wry-0.57.4/src/webkitgtk/mod.rs` l. 949-1000; `wry-0.57.4/CHANGELOG.md` l. 3-8 |
+| F11 | gtk-rs 0.18.2 exposes `gtk::Layout` with `put`, `move_` (`LayoutExt`) and `PolicyType::External`. | `gtk-0.18.2/src/auto/layout.rs` l. 366-378; `gtk-0.18.2/src/auto/enums.rs` l. 5422-5423 |
 | F12 | Measured with gtk 0.18.2 on GTK 3.24.49 under Xvfb: a child with `set_size_request(1280, 800)` placed at (313, 40) in a container packed (expand, fill) in a vertical `gtk::Box` of a toplevel. `Fixed`: toplevel minimum 1593x840, the window cannot be made smaller. `Layout`: minimum 0x0, window resized to 300x200, child allocation still (313, 40, 1280x800). `Fixed` in a `ScrolledWindow` with `PolicyType::External` on both axes: same as `Layout`. | throwaway probe (`gtk::Widget::preferred_size`, `allocation`), output quoted in #258 |
 
 ### Decision
