@@ -30,7 +30,7 @@ The outputs are copied below.
 | U5 | In a template, `{query}` is kept as is in the **query** (`https://ex.org/s?q={query}&x=1`). In the **path**, it is encoded (`/%7Bquery%7D`). | run |
 | U6 | `url` re-exports `form_urlencoded` (`pub use form_urlencoded;`). `byte_serialize("rust thiserror & é/#?+")` gives `rust+thiserror+%26+%C3%A9%2F%23%3F%2B`. `{`, `}` and U+202E are encoded. The domain therefore uses it without a new dependency. | `url-2.5.9/src/lib.rs` l. 151; run |
 | W1 | `webkit2gtk::WebView` exposes `uri()` and `connect_uri_notify` (notification of the `uri` property). It is a candidate for following `pushState`, fragments and same-document history (#70, point 1). Whether it actually fires is **not verified**. | `webkit2gtk-2.0.2/src/auto/web_view.rs` l. 1219, 3229 |
-| W2 | wry exposes `WebView::focus()` (`grab_focus`) and `focus_parent()`. It remains **not verified** whether a click in the interface view gives it keyboard focus under X11, and whether a click in a page view takes it back. | `wry-0.57.3/src/webkitgtk/mod.rs` l. 1044-1051 |
+| W2 | wry exposes `WebView::focus()` (`grab_focus`) and `focus_parent()`. Measured by the X11 scenario `abandoned_draft` (`tests/x11.rs`), under plain Xvfb with no window manager and again under Xvfb + openbox: a click in the interface view gives it keyboard focus, and a click in a page view takes it back (`document.hasFocus()` becomes `false`). Under openbox, when another toplevel takes the input focus, `gtk_widget_is_focus` on the interface view stays `true` (scenario `deactivated_window_keeps_draft`). | `wry-0.57.3/src/webkitgtk/mod.rs` l. 1044-1051 |
 | C1 | toml: latest version 1.2.3 (2026-11-25, less than 7 days, therefore not eligible). Eligible version: **1.2.2+spec-1.1.0** (2026-11-21, not yanked), `MIT OR Apache-2.0`, MSRV 1.85. The workspace declares `toml = "1.2.1"`, and `Cargo.lock` resolves 1.2.2. | `cargo info toml`; `GET https://crates.io/api/v1/crates/toml/versions` |
 | C2 | proptest 1.12.0 (2026-10-10, not yanked), `MIT OR Apache-2.0`, MSRV 1.88 (≤ rustc 1.100.0). It is used as a **dev-dependency** only, so outside the allowlist (`xtask/src/rules.rs` only looks at `normal` and `build`). | `cargo info proptest`; crates.io API |
 | C3 | No configuration storage exists in the repository. `vigie-app` only allows `thiserror`, `vigie-domain` allows `thiserror` and `url`. | `xtask/src/rules.rs` l. 40-44 |
@@ -240,15 +240,20 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   case above, and a scripted lone surrogate. A real Ctrl+V paste is not verified.
 - An unknown field gives `Malformed`, not `Unknown`: the ADR is aligned with the code and with
   serde (#109, point 1).
-- The render becomes `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null})`.
-  `notice` is a closed code (`empty`, `forbidden_scheme`, `malformed`, `no_search_engine`,
+- The render becomes `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null,"focused":bool})`.
+  `focused` is adapter-to-interface data, not part of `AddressBar`: `WryChrome::render` sets it to
+  `gtk_widget_is_focus` of the interface view (§6). `notice` is a closed code (`empty`, `forbidden_scheme`, `malformed`, `no_search_engine`,
   `input_too_long`). The French text lives in `chrome.html`: no free text crosses the bridge.
 
 ### 6. Input being typed versus `UrlChanged`: the interface keeps the draft, the core is authoritative for the address
 
 - The draft never leaves the interface view before Enter (rank 1). The core knows nothing of it.
-- On each render, the field takes the `address` value, **unless** the interface view has keyboard
-  focus (`document.hasFocus()`), the `<input>` is its active element and its content differs from
+- "Focus in a page view" is told apart from "window inactive" (alt-tab): `gtk_widget_is_focus` stays
+  `true` on the interface view while the whole window is deactivated, and becomes `false` once a page
+  view takes focus. `document.hasFocus()` is `false` in both cases, so it is not used. A render queued
+  before the page has loaded carries the value read when it was encoded; harmless, no draft exists yet.
+- On each render, the field takes the `address` value, **unless** the interface view is the focus
+  widget of its toplevel (`focused` in the render, `gtk_widget_is_focus`), the `<input>` is its active element and its content differs from
   the last rendered address ("dirty" draft). When the active tab id of the render
   differs from the previous render's, the field takes `address` whatever the focus ("New tab",
   "Close" on the active tab, any future path). No protocol change: the render already carries
@@ -277,8 +282,10 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
 - New crate `vigie-adapter-config`, and `toml` raised to `1.2.2` in `[workspace.dependencies]`.
   `proptest = "1.12.0"` becomes a dev-dependency of `vigie-domain`. The allowlists of
   `vigie-domain` and `vigie-app` do not change.
-- Facts W1 (`uri` notification on `pushState`) and W2 (keyboard focus between views) are
-  established by a research story, before the interface and the engine adapter.
+- Fact W1 (`uri` notification on `pushState`) is established by a research story, before the
+  interface and the engine adapter. Fact W2 (keyboard focus between views) is measured by the X11
+  scenarios `abandoned_draft` and `deactivated_window_keeps_draft`, under Xvfb with no window manager
+  and under Xvfb + openbox (#301).
 - Known limitation: a host name without a dot other than `localhost` (`intranet`, `nas`) goes to
   search if typed without a scheme or port. The user types `https://nas` or `nas:443`.
   This limitation is accepted (decision 1).
@@ -287,9 +294,11 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   long as `WebUrl` is not masked too, or `Destination` is not.
 - The "dirty" draft (§6) depends on the focus of the interface view, not only of the `<input>`:
   the interface document keeps its `activeElement` when a click goes into a page view, so the rule
-  also requires `document.hasFocus()`. Verified by the X11 scenario `abandoned_draft`
-  (`tests/x11.rs`): after a click in the page view `document.hasFocus()` is `false` and the next
-  render replaces the draft (#279).
+  also requires `focused`, the render field read from `gtk_widget_is_focus`. Not
+  `document.hasFocus()`, which is also `false` when the whole window is deactivated and would drop the
+  draft on alt-tab. Verified by `abandoned_draft` (a click in the page view, then a render, replaces
+  the draft: #279) and `deactivated_window_keeps_draft` (another toplevel takes the focus, a render
+  keeps the draft, and the field keeps focus on reactivation: #301), both under openbox.
 - With no engine configured, the first search shows an explanation and not a result. This is
   accepted (decision 2).
-- Not verified: W1, W2, and the XDG rule on relative paths, read by the configuration story.
+- Not verified: W1, and the XDG rule on relative paths, read by the configuration story.
