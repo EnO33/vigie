@@ -14,5 +14,6 @@ pub mod history_view;
 pub mod keys_view;
 pub mod layout;
 pub mod ports;
+pub mod send_to_model;
 pub mod tab_bar;
 pub mod ui_command;
