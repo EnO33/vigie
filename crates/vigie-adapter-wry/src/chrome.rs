@@ -145,11 +145,9 @@ impl WryChrome {
             })
             .with_ipc_handler(move |request| sink(decode(request.body())))
             .with_bounds(bounds(Some(area)))
-            .build_gtk(host.fixed())
+            .build_gtk(host.layout())
             .map_err(|e| build_error(&e))?;
-        // `with_bounds` seul laisse une allocation fausse sous la taille naturelle de GTK (#97).
-        host.place(&webview, bounds(Some(area)))
-            .map_err(|e| build_error(&e))?;
+        host.place(&webview, bounds(Some(area)));
         // Même réglage que les vues de page (`engine.rs`) : aucune résolution DNS anticipée.
         let settings = webview.webview().settings().ok_or(ChromeError::Build {
             reason: "réglages de la vue indisponibles".to_owned(),
@@ -237,9 +235,8 @@ impl WryChrome {
     ///
     /// [`ChromeError::Build`] si wry échoue.
     pub fn set_area(&self, area: PageArea) -> Result<(), ChromeError> {
-        self.host
-            .place(self.view()?, bounds(Some(area)))
-            .map_err(|e| build_error(&e))
+        self.host.place(self.view()?, bounds(Some(area)));
+        Ok(())
     }
 }
 

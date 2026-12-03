@@ -172,7 +172,7 @@ fn ok(r: Result<(), PageEngineError>) -> Result<(), String> {
     r.map_err(|err| err.to_string())
 }
 
-/// The view host of a tao window: one `gtk::Fixed` in its default box.
+/// The view host of a tao window: one `gtk::Layout` in its default box.
 fn host_of(env: &X11Environment, window: &Window) -> Result<ViewHost, String> {
     let window_box = window
         .default_vbox()
@@ -209,7 +209,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     hardening(&mut fx)?;
     self_closed_view(&mut fx)?;
     visibility_and_area(&mut fx)?;
-    hosted_in_one_fixed(&mut fx)?;
+    hosted_in_one_layout(&mut fx)?;
     closed_view(&mut fx)
 }
 
@@ -533,6 +533,7 @@ fn push_state_while_loading(fx: &mut Fx) -> Result<(), String> {
         events,
         port,
         t,
+        ..
     } = fx;
     let t = *t;
     let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
@@ -844,7 +845,7 @@ fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
     )
 }
 
-/// Position and size of a view inside the `Fixed`.
+/// Position and size of a view inside the host.
 fn allocation(w: &webkit2gtk::WebView) -> (i32, i32, i32, i32) {
     let a = gtk::prelude::WidgetExt::allocation(w);
     (a.x(), a.y(), a.width(), a.height())
@@ -893,7 +894,7 @@ fn new_view(fx: &mut Fx, tab: TabId) -> Result<webkit2gtk::WebView, String> {
 }
 
 /// Views live in the tao window and keep their bounds across a window resize and `set_page_area`.
-fn hosted_in_one_fixed(fx: &mut Fx) -> Result<(), String> {
+fn hosted_in_one_layout(fx: &mut Fx) -> Result<(), String> {
     let mut strip = strip_after_fx()?;
     let (a, b) = (
         strip.open_blank().map_err(|e| e.to_string())?,
@@ -915,7 +916,7 @@ fn hosted_in_one_fixed(fx: &mut Fx) -> Result<(), String> {
         pump(TIMEOUT, || allocation(&wa) == (300, 0, 500, 400)),
         &format!("initial area: {:?}", allocation(&wa)),
     )?;
-    // Relayout of the `Fixed` without a new `set_page_area` (wry 0.57.3 bug, ADR-0011 F3).
+    // Relayout of the host without a new `set_page_area`.
     resize_window(fx, 900, 700)?;
     check(
         allocation(&wa) == (300, 0, 500, 400),
@@ -932,9 +933,28 @@ fn hosted_in_one_fixed(fx: &mut Fx) -> Result<(), String> {
         }),
         &format!("new area: {:?} {:?}", allocation(&wa), allocation(&wb)),
     )?;
+    window_can_shrink(fx, &wa)?;
     ok(fx.engine.close_view(a))?;
     ok(fx.engine.close_view(b))?;
     many_views(fx)
+}
+
+/// A page area larger than the window must not raise the window's minimum size (ADR-0011,
+/// amendment 1): with a `gtk::Fixed` host the minimum follows the views and the window cannot shrink.
+fn window_can_shrink(fx: &mut Fx, view: &webkit2gtk::WebView) -> Result<(), String> {
+    let big = PageArea::new(300, 0, 1280, 800).map_err(|e| e.to_string())?;
+    ok(fx.engine.set_page_area(big))?;
+    resize_window(fx, 1400, 900)?;
+    resize_window(fx, 700, 500)?;
+    let min = gtk::prelude::WidgetExt::preferred_size(fx.window.gtk_window()).0;
+    check(
+        min.width < 700 && min.height < 500,
+        &format!("window minimum size {}x{}", min.width, min.height),
+    )?;
+    check(
+        pump(TIMEOUT, || allocation(view) == (300, 0, 1280, 800)),
+        &format!("view allocation: {:?}", allocation(view)),
+    )
 }
 
 /// Ten views, nine closed, then a resize: no panic, the survivor keeps its bounds.

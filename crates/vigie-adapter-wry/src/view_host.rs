@@ -1,35 +1,34 @@
-//! `ViewHost`: the one `gtk::Fixed` that holds the interface view and every page view (ADR-0011).
+//! `ViewHost`: the one `gtk::Layout` that holds the interface view and every page view (ADR-0011).
 
-use gtk::prelude::{BoxExt, FixedExt, WidgetExt};
+use gtk::prelude::{BoxExt, LayoutExt, WidgetExt};
 use wry::{Rect, WebView, WebViewExtUnix};
 
 use crate::environment::X11Environment;
 
-/// The `gtk::Fixed` packed in the tao window; all views share its toplevel, so GTK routes focus.
+/// The `gtk::Layout` packed in the tao window; all views share its toplevel, so GTK routes focus.
+///
+/// A `Layout` (not a `Fixed`) so that the views' size requests do not raise the window's
+/// minimum size (ADR-0011, amendment 1).
 #[derive(Debug, Clone)]
-pub struct ViewHost(gtk::Fixed);
+pub struct ViewHost(gtk::Layout);
 
 impl ViewHost {
-    /// Packs a new `Fixed` in `window_box` (tao's `default_vbox`). The [`X11Environment`] token
+    /// Packs a new `Layout` in `window_box` (tao's `default_vbox`). The [`X11Environment`] token
     /// proves GTK is initialised.
     #[must_use]
     pub fn new(_env: X11Environment, window_box: &gtk::Box) -> Self {
-        let fixed = gtk::Fixed::new();
-        window_box.pack_start(&fixed, true, true, 0);
-        fixed.show();
-        Self(fixed)
+        let layout = gtk::Layout::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        window_box.pack_start(&layout, true, true, 0);
+        layout.show();
+        Self(layout)
     }
 
-    pub(crate) fn fixed(&self) -> &gtk::Fixed {
+    pub(crate) fn layout(&self) -> &gtk::Layout {
         &self.0
     }
 
-    /// Places `view` at `rect`, and keeps it there across relayouts.
-    ///
-    /// shortcut: wry 0.57.3 loses Fixed bounds on relayout, remove with wry >= 0.58.0 (#1930):
-    /// its `set_bounds` only calls `size_allocate`, so a window resize puts the view back.
-    pub(crate) fn place(&self, view: &WebView, rect: Rect) -> Result<(), wry::Error> {
-        view.set_bounds(rect)?;
+    /// Places `view` at `rect`. wry leaves the bounds of a non-`Fixed` container to the adapter.
+    pub(crate) fn place(&self, view: &WebView, rect: Rect) {
         let widget = view.webview();
         let scale = f64::from(widget.scale_factor());
         let (width, height): (i32, i32) = rect.size.to_logical::<i32>(scale).into();
@@ -38,6 +37,5 @@ impl ViewHost {
         self.0.move_(&widget, x, y);
         // A hidden view keeps its old allocation when shown, unless a relayout is requested.
         widget.queue_resize();
-        Ok(())
     }
 }

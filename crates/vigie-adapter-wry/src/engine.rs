@@ -183,12 +183,10 @@ impl WryPageEngine {
                 response
             })
             .with_bounds(bounds(self.area))
-            .build_gtk(self.host.fixed())
+            .build_gtk(self.host.layout())
             .map_err(|e| engine_error(&e))?;
-        // `with_bounds` alone leaves a wrong allocation below the natural GTK size (#97).
-        self.host
-            .place(&view, bounds(self.area))
-            .map_err(|e| engine_error(&e))?;
+        // wry leaves the bounds of a `Layout` child to the adapter (ADR-0011, amendment 1).
+        self.host.place(&view, bounds(self.area));
         // Hide afterwards: `with_visible(false)` left a black rectangle (#97).
         view.set_visible(false).map_err(|e| engine_error(&e))?;
         let webview = view.webview();
@@ -342,10 +340,9 @@ impl PageEngine for WryPageEngine {
             return Ok(());
         }
         let rect = bounds(Some(area));
-        self.views
-            .values()
-            .try_for_each(|v| self.host.place(&v.webview, rect))
-            .map_err(|e| engine_error(&e))?;
+        for v in self.views.values() {
+            self.host.place(&v.webview, rect);
+        }
         // Mémorisée après succès.
         self.area = Some(area);
         Ok(())
