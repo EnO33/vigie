@@ -100,8 +100,25 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    /// Errors on a read after EOF, so a reader that loops on EOF fails fast, not by timeout.
+    struct EofOnce<'a>(&'a [u8], bool);
+    impl<'a> EofOnce<'a> {
+        fn new(body: &'a [u8]) -> Self {
+            Self(body, false)
+        }
+    }
+    impl Read for EofOnce<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buf)?;
+            if n == 0 && std::mem::replace(&mut self.1, true) {
+                return Err(std::io::ErrorKind::Other.into());
+            }
+            Ok(n)
+        }
+    }
+
     fn collect(body: &[u8]) -> Result<Vec<String>, LlmError> {
-        let mut r = LineReader::new(body);
+        let mut r = LineReader::new(EofOnce::new(body));
         let cancel = CancelToken::default();
         let mut out = Vec::new();
         loop {
@@ -125,18 +142,7 @@ mod tests {
 
     #[test]
     fn eof_is_not_read_past() {
-        // Errors on a read after EOF, so a reader that loops on EOF fails fast, not by timeout.
-        struct OnceThenFail(bool);
-        impl Read for OnceThenFail {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                if self.0 {
-                    return Err(std::io::ErrorKind::Other.into());
-                }
-                self.0 = true;
-                Ok(0)
-            }
-        }
-        let mut r = LineReader::new(OnceThenFail(false));
+        let mut r = LineReader::new(EofOnce::new(b""));
         assert_eq!(r.next_line(&CancelToken::default()).unwrap(), Line::Eof);
     }
 
