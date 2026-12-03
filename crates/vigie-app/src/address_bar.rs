@@ -227,9 +227,8 @@ mod tests {
     #[test]
     fn url_changed_keeps_malformed_notice_on_loaded_tab() {
         let (mut browser, mut fake, tab) = with_tab(None);
-        browser
-            .submit_address(&mut fake, &input("example.com"))
-            .unwrap();
+        url_changed(&mut browser, &mut fake, tab, "https://example.com/");
+        assert!(browser.address_bar().text.is_some());
         browser
             .submit_address(&mut fake, &input("https://"))
             .unwrap();

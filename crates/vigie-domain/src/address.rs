@@ -315,6 +315,7 @@ mod tests {
             ("//1.2.3.4", Page("https://1.2.3.4/")),
             ("////1.2.3.4", Page("https://1.2.3.4/")),
             ("//1.2.3.4:8080", Page("https://1.2.3.4:8080/")),
+            ("//1.2.3.4:0", Want::Err(m)),
             ("//0127.0.0.1", Search),
             ("//3.14", Search),
             ("example.com", Page("https://example.com/")),
