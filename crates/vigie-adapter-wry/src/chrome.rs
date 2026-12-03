@@ -99,9 +99,8 @@ impl Loading {
     }
 }
 
-/// Vue d'interface wry, dans le `ViewHost` fourni par le shell.
+/// wry interface view, hosted in the shell's `ViewHost`.
 pub struct WryChrome {
-    // The view drops before its host.
     view: Rc<OnceCell<WebView>>,
     loading: Rc<Loading>,
     host: ViewHost,

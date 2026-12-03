@@ -24,7 +24,6 @@ const DEFAULT_SIZE: PhysicalSize<u32> = PhysicalSize::new(1024, 768);
 
 /// Moteur de pages basé sur wry, parent fourni par le shell.
 pub struct WryPageEngine {
-    // Fields drop in order: views before their host.
     views: BTreeMap<TabId, View>,
     host: ViewHost,
     sink: Sink,
@@ -173,6 +172,8 @@ impl WryPageEngine {
     fn build_view(&self, tab: TabId) -> Result<View, PageEngineError> {
         let new_window_sink = Rc::clone(&self.sink);
         let view = WebViewBuilder::new()
+            // wry grabs focus by default; the new view must not take it from the focused one.
+            .with_focused(false)
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
@@ -343,7 +344,7 @@ impl PageEngine for WryPageEngine {
         for v in self.views.values() {
             self.host.place(&v.webview, rect);
         }
-        // Mémorisée après succès.
+        // Stored once placed.
         self.area = Some(area);
         Ok(())
     }

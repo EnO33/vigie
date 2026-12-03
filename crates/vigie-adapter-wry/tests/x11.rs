@@ -851,6 +851,12 @@ fn allocation(w: &webkit2gtk::WebView) -> (i32, i32, i32, i32) {
     (a.x(), a.y(), a.width(), a.height())
 }
 
+/// The tao window's focus widget is `w`.
+fn focused_is(fx: &Fx, w: &webkit2gtk::WebView) -> bool {
+    gtk::prelude::GtkWindowExt::focused_widget(fx.window.gtk_window())
+        == Some(w.clone().upcast::<gtk::Widget>())
+}
+
 /// The view's toplevel is the tao window: one toplevel for every view (ADR-0011).
 fn in_tao_window(w: &webkit2gtk::WebView, window: &Window) -> bool {
     gtk::prelude::WidgetExt::toplevel(w)
@@ -922,8 +928,15 @@ fn hosted_in_one_layout(fx: &mut Fx) -> Result<(), String> {
         allocation(&wa) == (300, 0, 500, 400),
         &format!("area lost on resize: {:?}", allocation(&wa)),
     )?;
+    // Creating a view must not take the keyboard focus from the focused one.
+    gtk::prelude::WidgetExt::grab_focus(&wa);
+    check(
+        pump(TIMEOUT, || focused_is(fx, &wa)),
+        "view did not take focus",
+    )?;
     // A hidden view and a visible one both end up at the new area.
     let wb = new_view(fx, b)?;
+    check(focused_is(fx, &wa), "create_view cleared the window focus")?;
     let moved = PageArea::new(300, 0, 450, 350).map_err(|e| e.to_string())?;
     ok(fx.engine.set_page_area(moved))?;
     ok(fx.engine.show_view(b))?;
@@ -1038,7 +1051,7 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
     ok(engine.set_page_area(wide))?;
     check(
         pump(TIMEOUT, || allocation(&wv) == (300, 0, 724, 768)),
-        &format!("allocation inattendue : {:?}", allocation(&wv)),
+        &format!("unexpected allocation : {:?}", allocation(&wv)),
     )?;
     ok(engine.close_view(t3))?;
     show_one_of_two(fx)
