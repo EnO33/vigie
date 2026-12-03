@@ -39,6 +39,13 @@ Read every review comment. Handle each one (fix it, or refute it with an argumen
 Push, reply in caveman, remove `status:changes-requested`, put back `status:in-review`,
 remove `review:approved` / `security:approved` if present.
 
+A comment needs a decision you cannot take (ADR change, design choice, unverified engine fact,
+board action)? Push what you could fix, then hand the question over **through the labels**, not
+only in a comment: the orchestrator sends the architect to `status:blocked` issues only.
+`gh issue edit N --remove-label status:in-review --add-label status:blocked` on the story the PR
+closes, with a comment stating the question and the options. Leave the PR in
+`status:changes-requested`. Without that, nobody reads the question and the PR loops (PR #267).
+
 ## Forbidden
 
 `unwrap`/`expect`/`panic`/`as`/`unsafe`/`#[allow]`/`anyhow` outside tests; touching a protected
