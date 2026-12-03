@@ -7,6 +7,8 @@
   ui_drive.py typing SECONDES          clique dans le champ d'adresse puis tape des textes variés pendant SECONDES, sans Entrée
   ui_drive.py history                  panneau Historique : ouvre, cherche « filler 999 » (11 lignes), supprime la première,
                                        « Tout effacer » (deux clics : confirmation), ferme. Positions mesurées sur capture.
+  ui_drive.py layout W H               exit 0 if the bar (#f6f5f4) fills x < 300 and a white page the rest of a W x H window;
+                                       views are no longer X windows (ADR-0011), so layout is read from pixels
   ui_drive.py shot FICHIER             PNG screenshot of the root window (diagnostics)
   ui_drive.py click X Y                XTest click (e.g. the "Cancel" button of the keychain unlock prompt)
   ui_drive.py keys-open|keys-close     opens / closes the "Clés IA" (AI keys) view
@@ -275,6 +277,12 @@ def main():
         click(244, 76)  # « Fermer »
         time.sleep(1)
         mark_driven()
+    elif cmd == "layout":
+        w, h = int(sys.argv[2]), int(sys.argv[3])
+        bar = [(2, 2), (CHROME_WIDTH - 3, 2), (2, h - 3), (CHROME_WIDTH - 3, h - 3)]
+        body = [(CHROME_WIDTH + 2, h - 3), (w - 3, 2), (w - 3, h - 3)]
+        if any(pixel(*p) != 0xF6F5F4 for p in bar) or any(pixel(*p) != 0xFFFFFF for p in body):
+            sys.exit(1)
     elif cmd == "shot":
         shot(sys.argv[2], width, height)
     elif cmd == "click":

@@ -11,11 +11,11 @@ use vigie_domain::{TabId, WebUrl};
 use webkit2gtk::glib::{ObjectExt, SignalHandlerId};
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
-use wry::raw_window_handle::HasWindowHandle;
-use wry::{Rect, WebView, WebViewBuilder, WebViewExtUnix};
+use wry::{Rect, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use crate::environment::X11Environment;
 use crate::policy;
+use crate::view_host::ViewHost;
 
 type Sink = Rc<dyn Fn(PageEvent)>;
 
@@ -23,10 +23,9 @@ type Sink = Rc<dyn Fn(PageEvent)>;
 const DEFAULT_SIZE: PhysicalSize<u32> = PhysicalSize::new(1024, 768);
 
 /// Moteur de pages basé sur wry, parent fourni par le shell.
-pub struct WryPageEngine<W: HasWindowHandle> {
-    // Les champs se droppent dans l'ordre : les vues avant leur fenêtre parente.
+pub struct WryPageEngine {
     views: BTreeMap<TabId, View>,
-    window: W,
+    host: ViewHost,
     sink: Sink,
     /// Zone courante ; `None` avant le premier `set_page_area`.
     area: Option<PageArea>,
@@ -159,12 +158,12 @@ fn area_changed(current: Option<PageArea>, new: PageArea) -> bool {
     current != Some(new)
 }
 
-impl<W: HasWindowHandle> WryPageEngine<W> {
+impl WryPageEngine {
     /// Le jeton [`X11Environment`] prouve que GTK est initialisé sur X11.
-    pub fn new(_env: X11Environment, window: W, sink: Sink) -> Self {
+    pub fn new(_env: X11Environment, host: ViewHost, sink: Sink) -> Self {
         Self {
             views: BTreeMap::new(),
-            window,
+            host,
             sink,
             area: None,
         }
@@ -173,6 +172,8 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
     fn build_view(&self, tab: TabId) -> Result<View, PageEngineError> {
         let new_window_sink = Rc::clone(&self.sink);
         let view = WebViewBuilder::new()
+            // wry grabs focus by default; the new view must not take it from the focused one.
+            .with_focused(false)
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
@@ -183,12 +184,11 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
                 response
             })
             .with_bounds(bounds(self.area))
-            .build_as_child(&self.window)
+            .build_gtk(self.host.layout())
             .map_err(|e| engine_error(&e))?;
-        // Sous la taille naturelle de GTK, `with_bounds` seul laisse une allocation fausse (#97).
-        view.set_bounds(bounds(self.area))
-            .map_err(|e| engine_error(&e))?;
-        // `with_visible(false)` ne démappe pas la fenêtre X11 (rectangle noir, #97) : masquer après coup.
+        // wry leaves the bounds of a `Layout` child to the adapter (ADR-0011, amendment 1).
+        self.host.place(&view, bounds(self.area));
+        // Hide afterwards: `with_visible(false)` left a black rectangle (#97).
         view.set_visible(false).map_err(|e| engine_error(&e))?;
         let webview = view.webview();
         // Réglages posés avant tout `load_url` ; sans eux, la vue est jetée.
@@ -287,7 +287,7 @@ impl<W: HasWindowHandle> WryPageEngine<W> {
     }
 }
 
-impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
+impl PageEngine for WryPageEngine {
     fn create_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
         if self.views.contains_key(&tab) {
             return Err(PageEngineError::ViewAlreadyExists(tab));
@@ -341,11 +341,10 @@ impl<W: HasWindowHandle> PageEngine for WryPageEngine<W> {
             return Ok(());
         }
         let rect = bounds(Some(area));
-        self.views
-            .values()
-            .try_for_each(|v| v.webview.set_bounds(rect))
-            .map_err(|e| engine_error(&e))?;
-        // Mémorisée après succès.
+        for v in self.views.values() {
+            self.host.place(&v.webview, rect);
+        }
+        // Stored once placed.
         self.area = Some(area);
         Ok(())
     }
