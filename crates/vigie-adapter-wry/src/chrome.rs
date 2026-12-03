@@ -173,7 +173,9 @@ impl WryChrome {
     ///
     /// [`ChromeError::Encode`] ou [`ChromeError::Script`].
     pub fn render(&self, rows: &[TabRow], bar: &AddressBar) -> Result<(), ChromeError> {
-        self.send(Slot::Render, encode_render(rows, bar)?)
+        // A render queued before the page loads keeps the value read now: no draft exists yet.
+        let focused = gtk::prelude::WidgetExt::is_focus(&self.view()?.webview());
+        self.send(Slot::Render, encode_render(rows, bar, focused)?)
     }
 
     /// Shows the history panel, or closes it with `None`. Before the page has loaded, the last

@@ -148,6 +148,7 @@ struct WireRender<'a> {
     address: Option<&'a str>,
     truncated: bool,
     notice: Option<WireNotice>,
+    focused: bool,
 }
 
 #[derive(Serialize)]
@@ -213,11 +214,16 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
 }
 
 /// Produces the JavaScript call `vigie.render(<json>);`; the JSON comes from `serde_json`.
+/// `focused`: the interface view is the focus widget of its toplevel (ADR-0007 §6).
 ///
 /// # Errors
 ///
 /// [`UiMessageError::Encode`] if serialisation fails.
-pub fn encode_render(rows: &[TabRow], bar: &AddressBar) -> Result<String, UiMessageError> {
+pub fn encode_render(
+    rows: &[TabRow],
+    bar: &AddressBar,
+    focused: bool,
+) -> Result<String, UiMessageError> {
     let wire = WireRender {
         tabs: rows
             .iter()
@@ -231,6 +237,7 @@ pub fn encode_render(rows: &[TabRow], bar: &AddressBar) -> Result<String, UiMess
         address: bar.text.as_ref().map(AddressText::as_str),
         truncated: bar.truncated,
         notice: bar.notice.map(WireNotice::from),
+        focused,
     };
     let json = serde_json::to_string(&wire).map_err(|_| UiMessageError::Encode)?;
     Ok(format!("vigie.render({json});"))
@@ -618,10 +625,11 @@ mod tests {
         address: Option<String>,
         truncated: bool,
         notice: Option<String>,
+        focused: bool,
     }
 
     fn render_back(rows: &[TabRow], bar: &AddressBar) -> OwnedRender {
-        let out = encode_render(rows, bar).unwrap();
+        let out = encode_render(rows, bar, true).unwrap();
         let json = out
             .strip_prefix("vigie.render(")
             .and_then(|s| s.strip_suffix(");"))
@@ -747,16 +755,26 @@ mod tests {
     #[test]
     fn empty_list_renders_empty_array() {
         assert_eq!(
-            encode_render(&[], &bar(None)).as_deref(),
-            Ok(r#"vigie.render({"tabs":[],"address":null,"truncated":false,"notice":null});"#)
+            encode_render(&[], &bar(None), true).as_deref(),
+            Ok(
+                r#"vigie.render({"tabs":[],"address":null,"truncated":false,"notice":null,"focused":true});"#
+            )
         );
     }
 
     #[test]
+    fn render_carries_the_focused_flag() {
+        for focused in [true, false] {
+            let out = encode_render(&[], &bar(None), focused).unwrap();
+            assert!(out.contains(&format!(r#""focused":{focused}"#)), "{out}");
+        }
+    }
+
+    #[test]
     fn render_maps_fields() {
-        let out = encode_render(&[row("Hello", true, false)], &bar(None)).unwrap();
+        let out = encode_render(&[row("Hello", true, false)], &bar(None), true).unwrap();
         let expected = format!(
-            r#"vigie.render({{"tabs":[{{"id":{},"label":"Hello","active":true,"lost":false}}],"address":null,"truncated":false,"notice":null}});"#,
+            r#"vigie.render({{"tabs":[{{"id":{},"label":"Hello","active":true,"lost":false}}],"address":null,"truncated":false,"notice":null,"focused":true}});"#,
             id(0).get()
         );
         assert_eq!(out, expected);

@@ -1253,7 +1253,28 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     tab_change_resets_draft(&ui)?;
     notice_not_rewritten(&ui)?;
     set_area_resizes(&ui)?;
-    page_cannot_reach_bridge(env, &mut ui, port)
+    let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
+    abandoned_draft(&ui)
+}
+
+/// Run under openbox (`VIGIE_X11_WM=1`): the interface keeps focus when the window is deactivated.
+fn run_chrome_wm(env: &X11Environment) -> Result<(), String> {
+    let port = serve()?;
+    let received: Received = Rc::default();
+    let sink = Rc::clone(&received);
+    let (chrome, window, host) =
+        open_chrome(env.clone(), Rc::new(move |m| sink.borrow_mut().push(m)))?;
+    let mut ui = Ui {
+        chrome,
+        received,
+        window,
+        host,
+        strip: TabStrip::new(),
+    };
+    let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
+    wait_active(&ui, true, "Vigie window never became active")?;
+    abandoned_draft(&ui)?;
+    deactivated_window_keeps_draft(&ui)
 }
 
 const XTEST: &str = concat!(
@@ -1292,19 +1313,23 @@ fn press_enter() -> Result<(), String> {
     Ok(())
 }
 
-/// Clic `XTest` dans le champ (en haut de la colonne, fenêtre en (0, 0) sous Xvfb sans gestionnaire).
+/// Clic `XTest` dans le champ (en haut de la colonne, relatif à l'origine de la fenêtre).
 fn focus_field(ui: &Ui) -> Result<(), String> {
-    xtest(&["click", "100", "24"])?;
-    let start = Instant::now();
-    while chrome_js(&ui.chrome, "document.activeElement.id")? != "\"address\"" {
-        check(start.elapsed() < TIMEOUT, "le champ n'a pas le focus")?;
-        pump(Duration::from_millis(50), || false);
-    }
+    click_in_window(ui, 100, 24)?;
+    wait_js(
+        ui,
+        "document.activeElement.id",
+        "\"address\"",
+        "le champ n'a pas le focus",
+    )?;
+    // Let the click's caret placement land before anything is typed.
+    pump(Duration::from_millis(200), || false);
     Ok(())
 }
 
-/// Donne le focus au champ par script et y met `text` (le focus réel par clic est testé à part).
+/// Gives the field real GTK focus by a click (independent of earlier scenarios), then sets `text`.
 fn draft(ui: &Ui, text: &str) -> Result<(), String> {
+    focus_field(ui)?;
     chrome_js(
         &ui.chrome,
         &format!(
@@ -1318,7 +1343,7 @@ fn draft(ui: &Ui, text: &str) -> Result<(), String> {
 fn address_typing(ui: &Ui) -> Result<(), String> {
     render_state(
         ui,
-        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
+        r#"{"tabs":[],"address":null,"focused":true,"truncated":false,"notice":null}"#,
     )?;
     focus_field(ui)?;
     xtest(&["type", "example.com"])?;
@@ -1344,7 +1369,9 @@ fn blur_field(ui: &Ui) -> Result<(), String> {
 /// est gardé même sans focus. Chaque cas échoue si la règle `sent` de `chrome.html` saute.
 fn address_after_send(ui: &Ui) -> Result<(), String> {
     let state = |notice: &str| {
-        format!(r#"{{"tabs":[],"address":"https://a.test/","truncated":false,"notice":{notice}}}"#)
+        format!(
+            r#"{{"tabs":[],"address":"https://a.test/","focused":true,"truncated":false,"notice":{notice}}}"#
+        )
     };
     // (a) envoi, le champ garde le focus, rendu sans notice : adresse affichée.
     render_state(ui, &state("null"))?;
@@ -1389,7 +1416,9 @@ fn address_after_send(ui: &Ui) -> Result<(), String> {
 /// Brouillon, adresse tronquée, notice, texte hostile et codes de notice.
 fn address_rendering(ui: &Ui) -> Result<(), String> {
     let at = |address: &str, extra: &str| {
-        format!(r#"{{"tabs":[],"address":{address},"truncated":false,"notice":null{extra}}}"#)
+        format!(
+            r#"{{"tabs":[],"address":{address},"focused":true,"truncated":false,"notice":null{extra}}}"#
+        )
     };
     // Brouillon : gardé avec le focus, remplacé sans focus.
     render_state(ui, &at("null", ""))?;
@@ -1408,12 +1437,12 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
     // Tabs render while typing (same active tab): focus and value untouched.
     render_state(
         ui,
-        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","truncated":false,"notice":null}"#,
+        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
     )?;
     draft(ui, "abc")?;
     render_state(
         ui,
-        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","truncated":false,"notice":null}"#,
+        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
     )?;
     check(
         chrome_js(&ui.chrome, "document.activeElement.id")? == "\"address\"",
@@ -1424,7 +1453,7 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
     blur_field(ui)?;
     render_state(
         ui,
-        r#"{"tabs":[],"address":"https://a.test/long","truncated":true,"notice":null}"#,
+        r#"{"tabs":[],"address":"https://a.test/long","focused":true,"truncated":true,"notice":null}"#,
     )?;
     focus_field(ui)?;
     press_enter()?;
@@ -1442,7 +1471,7 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
     // Notice après envoi : brouillon gardé et phrase affichée.
     render_state(
         ui,
-        r#"{"tabs":[],"address":"https://a.test/","truncated":false,"notice":"no_search_engine"}"#,
+        r#"{"tabs":[],"address":"https://a.test/","focused":true,"truncated":false,"notice":"no_search_engine"}"#,
     )?;
     check(
         {
@@ -1467,7 +1496,7 @@ fn address_notices(ui: &Ui) -> Result<(), String> {
     blur_field(ui)?;
     render_state(
         ui,
-        r#"{"tabs":[],"address":"<img src=x onerror=alert(1)>","truncated":false,"notice":null}"#,
+        r#"{"tabs":[],"address":"<img src=x onerror=alert(1)>","focused":true,"truncated":false,"notice":null}"#,
     )?;
     check(dom_count(ui, "img")? == "0", "élément img créé")?;
     check(
@@ -1483,14 +1512,18 @@ fn address_notices(ui: &Ui) -> Result<(), String> {
     ] {
         render_state(
             ui,
-            &format!(r#"{{"tabs":[],"address":null,"truncated":false,"notice":"{code}"}}"#),
+            &format!(
+                r#"{{"tabs":[],"address":null,"focused":true,"truncated":false,"notice":"{code}"}}"#
+            ),
         )?;
         check(notice_text(ui)? != "\"\"", code)?;
     }
     for notice in ["null", "\"constructor\"", "\"<b>x</b>\""] {
         render_state(
             ui,
-            &format!(r#"{{"tabs":[],"address":null,"truncated":false,"notice":{notice}}}"#),
+            &format!(
+                r#"{{"tabs":[],"address":null,"focused":true,"truncated":false,"notice":{notice}}}"#
+            ),
         )?;
         check(notice_text(ui)? == "\"\"", notice)?;
     }
@@ -1501,7 +1534,7 @@ fn address_notices(ui: &Ui) -> Result<(), String> {
 fn paste_and_enter(ui: &Ui, value: &str) -> Result<(), String> {
     render_state(
         ui,
-        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
+        r#"{"tabs":[],"address":null,"focused":true,"truncated":false,"notice":null}"#,
     )?;
     chrome_js(
         &ui.chrome,
@@ -1527,7 +1560,7 @@ fn address_limits(ui: &Ui) -> Result<(), String> {
     // Typing past the limit: the field stops at 8,194 characters, the core refuses, draft kept.
     render_state(
         ui,
-        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
+        r#"{"tabs":[],"address":null,"focused":true,"truncated":false,"notice":null}"#,
     )?;
     focus_field(ui)?;
     chrome_js(
@@ -1565,7 +1598,7 @@ fn address_limits(ui: &Ui) -> Result<(), String> {
     // pair, so the margin of 2 keeps more than `MAX_LEN` bytes and the core refuses with a notice.
     render_state(
         ui,
-        r#"{"tabs":[],"address":null,"truncated":false,"notice":null}"#,
+        r#"{"tabs":[],"address":null,"focused":true,"truncated":false,"notice":null}"#,
     )?;
     chrome_js(
         &ui.chrome,
@@ -1614,7 +1647,7 @@ fn address_limits(ui: &Ui) -> Result<(), String> {
 fn tab_change_resets_draft(ui: &Ui) -> Result<(), String> {
     let at = |id: u32, address: &str| {
         format!(
-            r#"{{"tabs":[{{"id":{id},"label":"t","active":true,"lost":false}}],"address":{address},"truncated":false,"notice":null}}"#
+            r#"{{"tabs":[{{"id":{id},"label":"t","active":true,"lost":false}}],"address":{address},"focused":true,"truncated":false,"notice":null}}"#
         )
     };
     render_state(ui, &at(1, "\"https://a.test/\""))?;
@@ -1634,7 +1667,7 @@ fn tab_change_resets_draft(ui: &Ui) -> Result<(), String> {
 
 /// An identical notice does not touch the live region.
 fn notice_not_rewritten(ui: &Ui) -> Result<(), String> {
-    let state = r#"{"tabs":[],"address":null,"truncated":false,"notice":"empty"}"#;
+    let state = r#"{"tabs":[],"address":null,"focused":true,"truncated":false,"notice":"empty"}"#;
     render_state(ui, state)?;
     chrome_js(
         &ui.chrome,
@@ -2165,7 +2198,11 @@ fn malformed_and_navigation(ui: &Ui, rows: &[TabRow]) -> Result<(), String> {
 }
 
 /// Une page de la même fenêtre n'atteint pas le pont de l'interface.
-fn page_cannot_reach_bridge(env: &X11Environment, ui: &mut Ui, port: u16) -> Result<(), String> {
+fn page_cannot_reach_bridge(
+    env: &X11Environment,
+    ui: &mut Ui,
+    port: u16,
+) -> Result<WryPageEngine, String> {
     let events: Events = Rc::default();
     let page_sink = Rc::clone(&events);
     let mut engine = WryPageEngine::new(
@@ -2186,42 +2223,121 @@ fn page_cannot_reach_bridge(env: &X11Environment, ui: &mut Ui, port: u16) -> Res
         "page /ipc exécutée",
     )?;
     no_message(ui, "la page a atteint le pont de l'interface")?;
-    abandoned_draft(ui)
+    Ok(engine)
 }
 
-fn wait_focus(ui: &Ui, focused: bool) -> Result<(), String> {
+/// Polls `js` in the interface view until it evaluates to `expected` (JSON).
+fn wait_js(ui: &Ui, js: &str, expected: &str, what: &str) -> Result<(), String> {
     let start = Instant::now();
-    while chrome_js(&ui.chrome, "document.hasFocus()")? != focused.to_string() {
-        check(
-            start.elapsed() < TIMEOUT,
-            "interface focus state not reached",
-        )?;
+    while chrome_js(&ui.chrome, js)? != expected {
+        check(start.elapsed() < TIMEOUT, what)?;
         pump(Duration::from_millis(50), || false);
     }
     Ok(())
 }
 
+fn wait_focus(ui: &Ui, focused: bool) -> Result<(), String> {
+    wait_js(
+        ui,
+        "document.hasFocus()",
+        &focused.to_string(),
+        "interface focus state not reached",
+    )
+}
+
+/// Root coordinates of the window origin: (0, 0) without a window manager, decorated under one.
+fn origin(ui: &Ui) -> Result<(i32, i32), String> {
+    let (_, x, y) = gtk::prelude::WidgetExt::window(ui.window.gtk_window())
+        .ok_or("window not realized")?
+        .origin();
+    Ok((x, y))
+}
+
+/// `XTest` click at (`dx`, `dy`) from the window origin.
+fn click_in_window(ui: &Ui, dx: i32, dy: i32) -> Result<(), String> {
+    let (ox, oy) = origin(ui)?;
+    xtest(&[
+        "click",
+        &ox.saturating_add(dx).to_string(),
+        &oy.saturating_add(dy).to_string(),
+    ])
+}
+
+/// Waits until the Vigie window is (`active`) or is not active.
+fn wait_active(ui: &Ui, active: bool, what: &str) -> Result<(), String> {
+    let start = Instant::now();
+    while gtk::prelude::GtkWindowExt::is_active(ui.window.gtk_window()) != active {
+        check(start.elapsed() < TIMEOUT, what)?;
+        pump(Duration::from_millis(50), || false);
+    }
+    Ok(())
+}
+
+/// Typed draft in the address field after a real click, then a render through `WryChrome`.
+fn deactivated_window_keeps_draft(ui: &Ui) -> Result<(), String> {
+    let render = || {
+        ui.chrome
+            .render(&[], &no_address())
+            .map_err(|e| e.to_string())
+    };
+    focus_field(ui)?;
+    wait_focus(ui, true)?;
+    xtest(&["type", "keep"])?;
+    pump(Duration::from_millis(300), || false);
+    // Another toplevel takes the input focus: the Vigie window is deactivated.
+    let other = gtk::Window::new(gtk::WindowType::Toplevel);
+    gtk::prelude::WidgetExt::show_all(&other);
+    gtk::prelude::GtkWindowExt::present(&other);
+    let kept = (|| {
+        wait_active(ui, false, "window not deactivated")?;
+        wait_focus(ui, false)?;
+        render()?;
+        pump(Duration::from_millis(500), || false);
+        Ok::<_, String>(address_value(ui)?.contains("keep"))
+    })();
+    // Always close the helper window, even when a step above failed.
+    gtk::prelude::GtkWindowExt::close(&other);
+    wait_active(ui, true, "window not reactivated")?;
+    check(kept?, "draft lost while the window was deactivated")?;
+    wait_js(
+        ui,
+        "document.activeElement.id",
+        "\"address\"",
+        "field lost focus after reactivation",
+    )?;
+    check(
+        address_value(ui)?.contains("keep"),
+        "draft lost after reactivation",
+    )
+}
+
 /// ADR-0007 §6: a draft is kept only while the interface view has keyboard focus.
 fn abandoned_draft(ui: &Ui) -> Result<(), String> {
-    let state = |address: &str| {
-        format!(r#"{{"tabs":[],"address":"{address}","truncated":false,"notice":null}}"#)
+    let state = |address: &str, focused: bool| {
+        format!(
+            r#"{{"tabs":[],"address":"{address}","focused":{focused},"truncated":false,"notice":null}}"#
+        )
     };
-    render_state(ui, &state("https://a.test/"))?;
+    render_state(ui, &state("https://a.test/", true))?;
     focus_field(ui)?;
+    wait_focus(ui, true)?;
     xtest(&["type", "abc"])?;
     pump(Duration::from_millis(300), || false);
     // 1. Focus still in the bar: a navigation of the page keeps the draft.
-    render_state(ui, &state("https://b.test/"))?;
+    render_state(ui, &state("https://b.test/", true))?;
     check(
         address_value(ui)?.contains("abc"),
         "draft kept while focused",
     )?;
     // 2. Click in the page view: the interface document loses focus.
-    xtest(&["click", "600", "300"])?;
+    click_in_window(ui, 600, 300)?;
     wait_focus(ui, false)?;
-    render_state(ui, &state("https://c.test/"))?;
+    // Real render path: `WryChrome::render` must read `is_focus() == false` itself.
+    ui.chrome
+        .render(&[], &no_address())
+        .map_err(|e| e.to_string())?;
     check(
-        address_value(ui)? == "\"https://c.test/\"",
+        !address_value(ui)?.contains("abc"),
         "abandoned draft replaced",
     )?;
     // 3. Click back in the bar: typing is a draft again.
@@ -2229,12 +2345,9 @@ fn abandoned_draft(ui: &Ui) -> Result<(), String> {
     wait_focus(ui, true)?;
     xtest(&["type", "xyz"])?;
     pump(Duration::from_millis(300), || false);
-    render_state(ui, &state("https://d.test/"))?;
+    render_state(ui, &state("https://d.test/", true))?;
     let v = address_value(ui)?;
-    check(
-        v != "\"https://c.test/\"" && v != "\"https://d.test/\"",
-        "new draft kept",
-    )
+    check(v.contains("xyz"), &format!("new draft kept: {v}"))
 }
 
 fn main() -> ExitCode {
@@ -2252,6 +2365,15 @@ fn main() -> ExitCode {
     match (X11Environment::check(), has_display) {
         (Ok(env), true) if std::env::var_os("VIGIE_CHROME_IDLE").is_some() => {
             run_chrome_idle(env).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS)
+        }
+        (Ok(env), true) if std::env::var_os("VIGIE_X11_WM").is_some() => {
+            match run_chrome_wm(&env) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(msg) => {
+                    writeln!(std::io::stderr(), "openbox scenario failed: {msg}").ok();
+                    ExitCode::FAILURE
+                }
+            }
         }
         (Ok(env), true) => match run_chrome(&env).and_then(|()| run_engine(env)) {
             Ok(()) => ExitCode::SUCCESS,
