@@ -467,6 +467,7 @@ mod tests {
             ("//admin:hunter2@ex<ample.com", Want::Err(m)),
             ("\\\\u:p@x.test", Want::Err(m)),
             ("//:secret@x.test a", Want::Err(m)),
+            ("https://:secret@x.test", Want::Err(m)),
             ("10:30@office", Want::Err(m)),
             ("see me 10:30@office", Search),
             ("rdv@10:30", Search),
