@@ -48,8 +48,9 @@ enum UrlSignal {
     LoadingStopped,
 }
 
-/// Décide quand une URI devient `UrlChanged` (issue #126). Une notification `uri` pendant un
-/// chargement (`is_loading()` vrai) est une URL non validée : l'afficher usurperait la barre d'adresse.
+/// Decides when a URI becomes `UrlChanged` (#126, #137). A `uri` notification while loading
+/// (`is_loading()` true) is unvalidated and stays hidden, except a same-origin change of a
+/// validated document (a page `pushState`).
 #[derive(Debug, Default)]
 struct UrlTracker {
     last: Option<WebUrl>,
@@ -65,7 +66,10 @@ impl UrlTracker {
                 self.validated = false;
                 return None;
             }
-            UrlSignal::Committed | UrlSignal::LoadingStopped => self.validated = true,
+            // A non-web URI leaves both fields untouched (it cannot validate the stale origin).
+            UrlSignal::Committed | UrlSignal::LoadingStopped => {
+                self.validated = self.validated || uri.is_some();
+            }
             UrlSignal::UriNotify { loading: true } => {
                 // Busy: only a same-origin change of a validated document (a page `pushState`) shows.
                 let same_origin =
@@ -487,6 +491,14 @@ mod tests {
         assert_eq!(t.observe(IDLE, None), None);
         assert_eq!(t.observe(IDLE, u("http://a.test/")), None);
         assert_eq!(t.observe(UrlSignal::Committed, None), None);
+    }
+
+    #[test]
+    fn non_web_commit_does_not_validate_the_stale_origin() {
+        let mut t = tracker_at("http://a.test/");
+        t.observe(UrlSignal::Started, None);
+        assert_eq!(t.observe(UrlSignal::Committed, None), None);
+        assert_eq!(t.observe(BUSY, u("http://a.test/x")), None);
     }
 
     #[test]

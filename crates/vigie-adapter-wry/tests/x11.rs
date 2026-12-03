@@ -76,6 +76,11 @@ fn page(path: &str) -> &'static str {
             "setTimeout(() => history.back(), 900)",
             "</script>"
         ),
+        "/spa" => concat!(
+            "<title>s</title><img src=/slow><script>",
+            "setTimeout(() => history.pushState({}, \"\", \"/route2\"), 300)",
+            "</script>"
+        ),
         "/blank" => "<script>setTimeout(() => { location = \"about:blank\" }, 300)</script>",
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         "/link" => concat!(
@@ -93,23 +98,26 @@ fn serve() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     std::thread::spawn(move || {
+        // One thread per connection: `/slow` must not block the other requests.
         for mut stream in listener.incoming().flatten() {
-            let mut buf = [0_u8; 2048];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).into_owned();
-            let path = req.split_whitespace().nth(1).unwrap_or("/");
-            if req.starts_with("POST /pinged") {
-                PINGED.store(true, Ordering::SeqCst);
-            }
-            if path == "/slow" {
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            let body = page(path);
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(resp.as_bytes()).ok();
+            std::thread::spawn(move || {
+                let mut buf = [0_u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/");
+                if req.starts_with("POST /pinged") {
+                    PINGED.store(true, Ordering::SeqCst);
+                }
+                if path == "/slow" {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                let body = page(path);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).ok();
+            });
         }
     });
     Ok(port)
@@ -177,6 +185,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     initial_and_load(&mut fx)?;
     history_and_reload(&mut fx)?;
     url_changes(&mut fx)?;
+    push_state_while_loading(&mut fx)?;
     adversarial(&mut fx)?;
     hardening(&mut fx)?;
     self_closed_view(&mut fx)?;
@@ -489,6 +498,91 @@ fn url_changes_slow(fx: &mut Fx, start: Instant) -> Result<(), String> {
         url_changed(events) == [at("/blank")],
         "UrlChanged pour about:blank",
     )
+}
+
+/// #137 : a page `pushState` shows while a sub-resource still loads; a host `load()` (same or
+/// other origin) never shows before its `Committed`. Timestamped log on stderr.
+fn push_state_while_loading(fx: &mut Fx) -> Result<(), String> {
+    let Fx {
+        engine,
+        events,
+        port,
+        t,
+    } = fx;
+    let t = *t;
+    let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
+    let other = |p: &str| format!("http://localhost:{port}{p}");
+    let log = |what: &str, start: Instant, evs: &Events| {
+        writeln!(
+            std::io::stderr(),
+            "{:>5}ms {what}: {:?}",
+            start.elapsed().as_millis(),
+            evs.borrow()
+                .iter()
+                .map(|e| e.kind.clone())
+                .collect::<Vec<_>>()
+        )
+        .ok();
+    };
+    // AC1: pushState at 300 ms, sub-resource until 2 s: shown before LoadFinished, within 1 s.
+    events.borrow_mut().clear();
+    let mut start = Instant::now();
+    ok(engine.load(t, &url(*port, "/spa")?))?;
+    check(
+        pump(Duration::from_millis(1300), || {
+            url_changed(events).contains(&at("/route2"))
+        }),
+        "pushState not shown during sub-resource load",
+    )
+    .inspect_err(|_| log("pushState missing", start, events))?;
+    log("pushState shown", start, events);
+    check(
+        !has(events, &PageEventKind::LoadFinished),
+        "pushState shown only after LoadFinished",
+    )?;
+    // AC2: host loads during the sub-resource load; `/slow` answers after 2 s.
+    for (what, target) in [
+        ("same origin", at("/slow")),
+        ("other origin", other("/slow")),
+    ] {
+        events.borrow_mut().clear();
+        ok(engine.load(t, &url(*port, "/spa")?))?;
+        pump(Duration::from_millis(500), || false);
+        let before = url_changed(events);
+        let target_url = WebUrl::parse(&target).map_err(|e| e.to_string())?;
+        ok(engine.load(t, &target_url))?;
+        start = Instant::now();
+        pump(Duration::from_millis(1200), || false);
+        log(&format!("host load {what} at 1,2 s"), start, events);
+        check(
+            !url_changed(events).contains(&target),
+            "UrlChanged before Committed for a host load",
+        )?;
+        check(
+            pump(TIMEOUT, || url_changed(events).contains(&target)),
+            "UrlChanged after Committed for a host load",
+        )?;
+        log(&format!("host load {what} committed"), start, events);
+        check(
+            url_changed(events).len() > before.len(),
+            "no new UrlChanged",
+        )?;
+    }
+    // Residual limit (#137): host same-document Back while the sub-resource still loads. Logged,
+    // not asserted: `HostNavigation` hides the notification until `is-loading` turns false.
+    events.borrow_mut().clear();
+    ok(engine.load(t, &url(*port, "/spa")?))?;
+    pump(Duration::from_millis(500), || false);
+    ok(engine.load(t, &url(*port, "/spa#x")?))?;
+    pump(Duration::from_millis(300), || false);
+    events.borrow_mut().clear();
+    start = Instant::now();
+    ok(engine.history(t, HistoryStep::Back))?;
+    pump(TIMEOUT, || {
+        url_changed(events).len() > 1 && has(events, &PageEventKind::LoadFinished)
+    });
+    log("host Back during sub-resource load", start, events);
+    Ok(())
 }
 
 /// `file:` refusé, titre hostile nettoyé.
