@@ -280,7 +280,9 @@ fn host_port_host(text: &str, blank: bool) -> Option<&str> {
     let rest = rest.strip_prefix(':')?;
     if host.starts_with('[') {
         // Rule 3: only bracketed IPv6, no zone.
-        is_bracketed_ipv6(host).then_some(())?;
+        if !is_bracketed_ipv6(host) {
+            return None;
+        }
     } else if host.is_empty() || host.contains('@') {
         return None;
     }
@@ -316,12 +318,13 @@ fn is_bracketed_ipv6(raw: &str) -> bool {
 /// Rule 7 calls it after a failed parse: nothing has range-checked the octets yet.
 fn is_ip_literal(raw: &str) -> bool {
     raw.parse::<Ipv4Addr>().is_ok()
-        || is_bracketed_ipv6(raw)
         || raw
             .strip_prefix('[')
             .and_then(|r| r.strip_suffix(']'))
-            .and_then(|inner| inner.split_once('%'))
-            .is_some_and(|(addr, zone)| !zone.is_empty() && addr.parse::<Ipv6Addr>().is_ok())
+            .is_some_and(|inner| match inner.split_once('%') {
+                Some((addr, zone)) => !zone.is_empty() && addr.parse::<Ipv6Addr>().is_ok(),
+                None => inner.parse::<Ipv6Addr>().is_ok(),
+            })
 }
 
 /// Raw host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
@@ -487,6 +490,7 @@ mod tests {
             ("v1.2:abc", Want::Err(f)),
             ("/tmp:1", Page("https://tmp:1/")),
             ("/a:1", Page("https://a:1/")),
+            ("[fe80::1%]", Search),
             ("e.g.", Search),
             ("example.com.", Search),
         ];
