@@ -35,9 +35,10 @@ their browsing to a third party whose business model is opaque.
 |---|---|
 | M1 — Shell | Window, vertical tabs, URL bar, navigation, local history |
 | M2 — BYOK AI | AI panel, Anthropic / OpenAI / Mistral / Ollama providers, keys in the keychain |
-| M3 — Context | "Chat with this tab / these tabs", summary, source citations |
-| M4 — Skills | Reusable user-defined prompts, stored locally |
-| M5 — Spaces | Workspaces (persistent tab groups), isolated profiles |
+| M3 — Design | A calm interface inspired by Zen's design principles (not its code or assets): design system, themes, compact mode, fluid motion, WCAG 2.2 AA in every theme |
+| M4 — Context | "Chat with this tab / these tabs", summary, source citations |
+| M5 — Skills | Reusable user-defined prompts, stored locally |
+| M6 — Spaces | Workspaces (persistent tab groups), isolated profiles, link preview overlay, split view |
 
 ## Non-goals
 
