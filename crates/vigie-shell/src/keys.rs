@@ -370,4 +370,18 @@ mod tests {
             "keychain failure"
         );
     }
+
+    #[test]
+    fn no_vault_refuses_every_call() {
+        let mut vault = NoVault;
+        let key = ApiKey::parse("sk-vigie-witness").expect("valid key");
+        assert_eq!(
+            vault.store(ProviderKind::Anthropic, key),
+            Err(SecretStoreError::Unavailable)
+        );
+        assert_eq!(
+            vault.delete(ProviderKind::Anthropic),
+            Err(SecretStoreError::Unavailable)
+        );
+    }
 }
