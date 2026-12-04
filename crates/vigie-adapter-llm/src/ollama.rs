@@ -36,6 +36,19 @@ struct Message {
     content: Option<String>,
 }
 
+/// Pins the name to the local source (ADR-0010 L17-L18): Ollama answers 404 for a model that
+/// is only a remote forwarder when the name carries `:local`. Already suffixed names are kept.
+fn local_name(model: &str) -> String {
+    let tagged_local = model
+        .rsplit_once(':')
+        .is_some_and(|(_, tag)| tag.eq_ignore_ascii_case("local"));
+    if tagged_local {
+        model.to_owned()
+    } else {
+        format!("{model}:local")
+    }
+}
+
 fn body(request: &LlmRequest<'_>) -> Result<Vec<u8>, LlmError> {
     let messages = request
         .conversation
@@ -49,8 +62,9 @@ fn body(request: &LlmRequest<'_>) -> Result<Vec<u8>, LlmError> {
             content: m.text.as_str(),
         })
         .collect();
+    let model = local_name(request.model.as_str());
     serde_json::to_vec(&Body {
-        model: request.model.as_str(),
+        model: &model,
         stream: true,
         messages,
     })
@@ -192,8 +206,34 @@ mod tests {
         assert_eq!(req.header("authorization"), None);
         assert_eq!(
             String::from_utf8(req.body).unwrap(),
-            r#"{"model":"gemma3:4b","stream":true,"messages":[{"role":"user","content":"Say OK"}]}"#
+            r#"{"model":"gemma3:4b:local","stream":true,"messages":[{"role":"user","content":"Say OK"}]}"#
         );
+    }
+
+    #[test]
+    fn local_suffix_is_added_once() {
+        let cases = [
+            ("gemma3:4b", "gemma3:4b:local"),
+            ("llama3", "llama3:local"),
+            ("gemma3:local", "gemma3:local"),
+            ("gemma3:LOCAL", "gemma3:LOCAL"),
+            ("hf.co/org/repo:Q4_K_M", "hf.co/org/repo:Q4_K_M:local"),
+            ("x:", "x::local"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(local_name(input), expected);
+        }
+    }
+
+    #[test]
+    fn remote_configured_model_404_is_unknown_and_request_carries_suffix() {
+        let reply = "{\"error\":\"model 'x:local' not found\"}";
+        let (res, chunks, server) =
+            run(Script::new(404, reply.as_bytes()), &CancelToken::default());
+        assert_eq!(res, Err(LlmError::ModelUnknown));
+        assert_eq!(chunks.len(), 0);
+        let body = String::from_utf8(server.request().body).unwrap();
+        assert!(body.contains(r#""model":"gemma3:4b:local""#));
     }
 
     #[test]
