@@ -3,6 +3,7 @@
 //! it may hold the URL or headers, and the URL may carry a key.
 
 mod anthropic;
+mod chat_completions;
 pub mod http;
 pub mod line_reader;
 
@@ -18,6 +19,8 @@ const ANTHROPIC_BASE: &str = "https://api.anthropic.com";
 /// Providers whose story has not landed yet answer `Rejected`.
 pub struct HttpLlm {
     anthropic_base: String,
+    /// Replaces the `OpenAI` and Mistral hosts; only tests set it.
+    chat_base: Option<String>,
 }
 
 impl HttpLlm {
@@ -26,13 +29,17 @@ impl HttpLlm {
     pub fn new() -> Self {
         Self {
             anthropic_base: ANTHROPIC_BASE.to_owned(),
+            chat_base: None,
         }
     }
 
-    /// Points Anthropic at a fake server, `http://127.0.0.1:<port>`.
+    /// Points the providers at a fake server, `http://127.0.0.1:<port>`.
     #[cfg(test)]
-    pub(crate) fn for_test(anthropic_base: String) -> Self {
-        Self { anthropic_base }
+    pub(crate) fn for_test(base: String) -> Self {
+        Self {
+            chat_base: Some(base.clone()),
+            anthropic_base: base,
+        }
     }
 }
 
@@ -59,9 +66,20 @@ impl LlmProvider for HttpLlm {
                 };
                 anthropic::stream(&agent, &self.anthropic_base, request, cancel, on_chunk)
             }
-            ProviderKind::OpenAi | ProviderKind::Mistral | ProviderKind::Ollama => {
-                Err(LlmError::Rejected)
+            ProviderKind::OpenAi | ProviderKind::Mistral => {
+                let base = self
+                    .chat_base
+                    .as_deref()
+                    .or_else(|| chat_completions::host(request.provider))
+                    .ok_or(LlmError::Rejected)?;
+                let agent = if base.starts_with("https://") {
+                    http::remote_agent()?
+                } else {
+                    http::loopback_agent()
+                };
+                chat_completions::stream(&agent, base, request, cancel, on_chunk)
             }
+            ProviderKind::Ollama => Err(LlmError::Rejected),
         }
     }
 }
