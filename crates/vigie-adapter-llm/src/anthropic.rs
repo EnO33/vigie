@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use vigie_app::ai::{AnswerChunk, CancelToken, Role};
 use vigie_app::ports::{LlmError, LlmRequest, StreamEnd};
 
-use crate::http::map_status;
+use crate::http::{map_status, map_transport};
 use crate::line_reader::{Line, LineReader};
 
 /// Value from `docs/knowledge/llm/wire-facts.md` A1.
@@ -91,8 +91,7 @@ pub(crate) fn stream(
         .header("anthropic-version", ANTHROPIC_VERSION)
         .header("content-type", "application/json")
         .send(payload.as_slice())
-        // The error is dropped unread: it may hold the URL or headers.
-        .map_err(|_| LlmError::Unreachable)?;
+        .map_err(|e| map_transport(&e))?;
     // The error body is not read: wire facts A6 need no `error.type` refinement.
     if let Some(err) = map_status(response.status().as_u16()) {
         return Err(err);

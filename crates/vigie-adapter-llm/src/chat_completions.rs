@@ -3,22 +3,13 @@
 //! echoes a masked key in its error bodies, so an error body is never read.
 
 use serde::{Deserialize, Serialize};
-use vigie_app::ai::{AnswerChunk, CancelToken, ProviderKind, Role};
+use vigie_app::ai::{AnswerChunk, CancelToken, Role};
 use vigie_app::ports::{LlmError, LlmRequest, StreamEnd};
 
-use crate::http::map_status;
+use crate::http::{map_status, map_transport};
 use crate::line_reader::{Line, LineReader};
 
 const PATH: &str = "/v1/chat/completions";
-
-/// Production host of a provider; `None` for a provider that does not speak this protocol.
-pub(crate) fn host(provider: ProviderKind) -> Option<&'static str> {
-    match provider {
-        ProviderKind::OpenAi => Some("https://api.openai.com"),
-        ProviderKind::Mistral => Some("https://api.mistral.ai"),
-        ProviderKind::Anthropic | ProviderKind::Ollama => None,
-    }
-}
 
 #[derive(Serialize)]
 struct Body<'a> {
@@ -82,17 +73,12 @@ pub(crate) fn stream(
 ) -> Result<StreamEnd, LlmError> {
     let key = request.key.ok_or(LlmError::InvalidKey)?;
     let payload = body(request)?;
-    // A send cancelled before it starts is never sent (nor billed).
-    if cancel.is_cancelled() {
-        return Ok(StreamEnd::Cancelled);
-    }
     let response = agent
         .post(format!("{base}{PATH}"))
         .header("authorization", format!("Bearer {}", key.expose()))
         .header("content-type", "application/json")
         .send(payload.as_slice())
-        // The error is dropped unread: it may hold the URL or headers.
-        .map_err(|_| LlmError::Unreachable)?;
+        .map_err(|e| map_transport(&e))?;
     // The error body is not read: it may echo the key and no variant needs it (O4).
     if let Some(err) = map_status(response.status().as_u16()) {
         return Err(err);
@@ -145,16 +131,8 @@ mod tests {
     use crate::fake_server::{Mode, Script, serve};
     use proptest::prelude::*;
     use std::time::{Duration, Instant};
-    use vigie_app::ai::{ApiKey, Conversation, Message, MessageText, ModelName};
+    use vigie_app::ai::{ApiKey, Conversation, Message, MessageText, ModelName, ProviderKind};
     use vigie_app::ports::LlmProvider;
-
-    #[test]
-    fn production_hosts_are_pinned() {
-        assert_eq!(host(ProviderKind::OpenAi), Some("https://api.openai.com"));
-        assert_eq!(host(ProviderKind::Mistral), Some("https://api.mistral.ai"));
-        assert_eq!(host(ProviderKind::Anthropic), None);
-        assert_eq!(host(ProviderKind::Ollama), None);
-    }
 
     const WITNESS: &str = "sk-vigie-witness-0123456789abcdef";
     const OPENAI_OK: &str =
@@ -380,17 +358,6 @@ mod tests {
             assert_eq!(res, Ok(StreamEnd::Cancelled));
             assert!(took.unwrap() < Duration::from_millis(200));
         }
-    }
-
-    #[test]
-    fn cancelled_before_send_is_never_sent() {
-        let cancel = CancelToken::default();
-        cancel.cancel();
-        let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
-        let res = request_for(ProviderKind::Mistral, Some(WITNESS), |req| {
-            llm.stream(req, &cancel, &mut |_| {})
-        });
-        assert_eq!(res, Ok(StreamEnd::Cancelled));
     }
 
     #[test]
