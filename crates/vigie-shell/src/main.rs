@@ -1,5 +1,8 @@
 //! Racine de composition : une fenêtre tao, la barre d'onglets et les vues de page (ADR-0006).
 
+// Test-only until #360 adds the first caller (`--ai-send`); without one, dead-code lints fail.
+#[cfg(test)]
+mod ai;
 mod args;
 mod clock;
 mod events;

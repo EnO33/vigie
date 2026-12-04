@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+vigie-adapter-llm = { path = "../vigie-adapter-llm", version = "0.1.0" }
 tao.workspace = true
 vigie-domain = { path = "../vigie-domain", version = "0.1.0" }
 vigie-app = { path = "../vigie-app", version = "0.1.0" }
