@@ -163,20 +163,22 @@ fn connect_platform() -> Result<Arc<CredentialStore>, SecretStoreError> {
 
 /// `NoResult` is an alias lookup resolving to `/`: no `default` collection exists, so there is
 /// nowhere to store a key (ADR-0009 K4). Any other refusal means locked or denied.
-#[cfg(target_os = "linux")]
 fn no_access(source: &(dyn std::error::Error + 'static)) -> SecretStoreError {
-    match source.downcast_ref::<secret_service::Error>() {
-        Some(secret_service::Error::NoResult) => SecretStoreError::Unavailable,
-        _ => SecretStoreError::AccessDenied,
+    #[cfg(target_os = "linux")]
+    {
+        match source.downcast_ref::<secret_service::Error>() {
+            Some(secret_service::Error::NoResult) => SecretStoreError::Unavailable,
+            _ => SecretStoreError::AccessDenied,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = source;
+        SecretStoreError::AccessDenied
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-const fn no_access(_: &(dyn std::error::Error + 'static)) -> SecretStoreError {
-    SecretStoreError::AccessDenied
-}
-
-/// Pure mapping; the input (which may carry secret bytes) is consumed and not inspected.
+/// Pure mapping; reads only the error variant and, for `NoStorageAccess`, the `secret_service::Error` tag.
 fn map_error(err: &Error) -> SecretStoreError {
     match *err {
         Error::NoStorageAccess(ref source) => no_access(source.as_ref()),
