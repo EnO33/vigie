@@ -399,14 +399,39 @@ fn rows_that_do_not_read_back_are_skipped() {
     for sql in [
         "INSERT INTO entry (url, last_visit) VALUES ('https://text.test/', 'abc')",
         "INSERT INTO entry (url, last_visit) VALUES (x'68747470733a2f2f622e746573742f', 3)",
+    ] {
+        raw.execute(sql, []).unwrap();
+    }
+    let found = h.search(&query(""), 10).unwrap();
+    assert_eq!(urls(&found), vec!["https://good.test/"]);
+}
+
+#[test]
+fn title_with_wrong_storage_type_reads_back_as_none_and_can_be_removed() {
+    let tmp = Tmp::new();
+    let path = tmp.db();
+    let mut h = SqliteHistory::open(&path).unwrap();
+    let raw = Connection::open(&path).unwrap();
+    for sql in [
         "INSERT INTO entry (url, title, last_visit) VALUES ('https://blobtitle.test/', x'6162', 4)",
         "INSERT INTO entry (url, title, last_visit) \
          VALUES ('https://badutf8.test/', CAST(x'ff80' AS TEXT), 6)",
     ] {
         raw.execute(sql, []).unwrap();
     }
+    for term in ["", "blobtitle.test", "badutf8.test"] {
+        let found = h.search(&query(term), 10).unwrap();
+        assert!(found.iter().all(|e| e.title.is_none()), "term {term:?}");
+        assert!(
+            found.iter().any(|e| e.url.as_str().contains(term)),
+            "term {term:?}"
+        );
+    }
     let found = h.search(&query(""), 10).unwrap();
-    assert_eq!(urls(&found), vec!["https://good.test/"]);
+    assert_eq!(found.len(), 2);
+    h.remove(found[0].id, &found[0].url).unwrap();
+    h.remove(found[1].id, &found[1].url).unwrap();
+    assert_eq!(h.search(&query(""), 10).unwrap().len(), 0);
 }
 
 #[test]
