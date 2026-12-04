@@ -8,7 +8,7 @@ use std::thread::{Builder, JoinHandle};
 
 use tao::event_loop::EventLoopProxy;
 use vigie_app::ai::{ApiKey, ProviderKind};
-use vigie_app::keys_view::{KeyNotice, KeysView, key_statuses, run_key_command};
+use vigie_app::keys_view::{KeyNotice, KeysView, run_key_command};
 use vigie_app::ports::{SecretStore, SecretStoreError};
 use vigie_app::ui_command::KeyCommand;
 
@@ -75,7 +75,15 @@ pub(crate) fn worker_or_unavailable(
     mut log: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<KeysWorker> {
     spawned
-        .inspect_err(|_| log(&"keychain worker unavailable: AI keys view disabled"))
+        .inspect_err(|error| {
+            let cause = match error {
+                KeysWorkerError::Spawn(io) => io.kind().to_string(),
+                KeysWorkerError::Stopped => "stopped".to_owned(),
+            };
+            log(&format!(
+                "keychain worker unavailable ({cause}): AI keys view disabled"
+            ));
+        })
         .ok()
 }
 
@@ -94,9 +102,26 @@ impl SecretStore for NoVault {
     }
 }
 
-/// The view shown when the worker could not start.
-pub(crate) fn unavailable_view() -> KeysView {
-    key_statuses(&NoVault)
+/// Sends `command` to the worker. With no worker, or one that has stopped, the worker is
+/// dropped (`None`, so later commands do not try again) and the view answers at once, from a
+/// vault that fails every call: the unavailable view, notices included. `Some(view)` is to be
+/// rendered now; `None` means the worker will answer.
+pub(crate) fn dispatch(
+    worker: &mut Option<KeysWorker>,
+    command: KeyCommand,
+    mut log: impl FnMut(&dyn std::fmt::Display),
+) -> Option<KeysView> {
+    let Some(live) = worker.as_ref() else {
+        return run_key_command(&mut NoVault, command);
+    };
+    match live.send(command.clone()) {
+        Ok(()) => None,
+        Err(error) => {
+            log(&error);
+            *worker = None;
+            run_key_command(&mut NoVault, command)
+        }
+    }
 }
 
 /// `deliver` hands a view to the UI and returns `false` once the UI is gone. A tao proxy
@@ -346,14 +371,53 @@ mod tests {
         assert!(worker_or_unavailable(failed, |m| lines.push(m.to_string())).is_none());
         assert_eq!(lines.len(), 1);
         assert!(!lines[0].contains("/secret/path"));
+        assert!(lines[0].contains("other error"));
     }
 
     #[test]
     fn the_unavailable_view_says_the_keychain_is_unavailable() {
-        let view = unavailable_view();
+        let view = dispatch(&mut None, KeyCommand::Open, |_| {}).unwrap();
         assert_eq!(view.keychain, KeychainState::Unavailable);
-        assert_eq!(view.rows.len(), 4);
+        assert_eq!(view.rows.len(), vigie_app::keys_view::ORDER.len());
         assert_eq!(view.notice, None);
+    }
+
+    #[test]
+    fn without_a_worker_a_command_shows_its_notice() {
+        let view = dispatch(&mut None, set(ProviderKind::OpenAi), |_| {}).unwrap();
+        assert_eq!(
+            view.notice,
+            Some(KeyNotice::Store(SecretStoreError::Unavailable))
+        );
+    }
+
+    #[test]
+    fn a_stopped_worker_is_dropped_and_the_next_command_does_not_send() {
+        let (worker, _keys, rx) = start(None);
+        drop(rx);
+        worker.send(KeyCommand::Open).unwrap();
+        let deadline = std::time::Instant::now() + WAIT;
+        while worker.send(KeyCommand::Open).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "worker did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut worker = Some(worker);
+        let mut lines = 0;
+        let view = dispatch(&mut worker, KeyCommand::Open, |_| lines += 1).unwrap();
+        assert_eq!(view.keychain, KeychainState::Unavailable);
+        assert!(worker.is_none());
+        assert_eq!(lines, 1);
+        let again = dispatch(&mut worker, KeyCommand::Open, |_| lines += 1).unwrap();
+        assert_eq!(again.keychain, KeychainState::Unavailable);
+        assert_eq!(lines, 1);
+    }
+
+    #[test]
+    fn a_live_worker_answers_later() {
+        let (worker, _keys, _rx) = start(None);
+        let mut worker = Some(worker);
+        assert!(dispatch(&mut worker, KeyCommand::Open, |_| {}).is_none());
+        assert!(worker.is_some());
     }
 
     #[test]

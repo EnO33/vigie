@@ -109,6 +109,10 @@ freeze browsing (rank 5). The startup status check is the first job on that thre
 does not wait for D-Bus. Commands are handled in order. A command sent while a prompt is open
 waits behind it. The view shows "working…" until the result arrives.
 
+Degraded mode: if the thread cannot start, or stops later, the shell drops the worker and
+answers every key command itself with the unavailable view (a vault that fails every call);
+nothing is queued.
+
 Rejected: calling on the UI thread (K6); one thread per command (concurrent writes to the same
 entry, no ordering).
 
