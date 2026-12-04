@@ -119,7 +119,8 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         let url = WebUrl::parse(&format!("https://{bare}")).map_err(|_| AddressError::Malformed)?;
         // Host check first: `10:00` is a time (`url` reads port 0), not an address.
         return if !host_acceptable(&url, host, true) {
-            // Only a trailing dot lands here with a host-looking text: `example.com.:80`.
+            // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
+            // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a raw host that `reads_as_host` is `Malformed`.
             if reads_as_host(host) {
                 Err(AddressError::Malformed)
             } else {
@@ -151,11 +152,12 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     }
     // 7
     let (raw_host, after_host) = split_host(bare);
+    // A host followed by `:` reads as an address; after a slash, so does one bare label (`//nas:abc`).
+    let host_colon = after_host.starts_with(':')
+        && (reads_as_host(raw_host) || (text.starts_with('/') && is_single_label(raw_host)));
     let Ok(url) = WebUrl::parse(&format!("https://{bare}")) else {
         // A typed IP literal, or a host followed by `:`, that fails to parse is a bad address, never a search.
-        return if is_ip_literal(raw_host)
-            || (after_host.starts_with(':') && reads_as_host(raw_host))
-        {
+        return if is_ip_literal(raw_host) || host_colon {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -164,8 +166,17 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     // Rule 6 already refuses a raw password; this also covers a password read only after parsing.
     if has_password(&url) {
         Err(AddressError::Malformed)
-    } else if has_username(&url) || !host_acceptable(&url, raw_host, false) {
+    } else if has_username(&url) {
         Ok(search(text))
+    } else if !host_acceptable(&url, raw_host, false) {
+        // An IPv4 with one trailing dot (`1.2.3.4.`) reads as an address; a dotted name stays a query.
+        let host = dotted(raw_host);
+        // `//a:000000` parses (port 0) but reads as an address too.
+        if host_colon || is_ip_literal(host.strip_suffix('.').unwrap_or(&host)) {
+            Err(AddressError::Malformed)
+        } else {
+            Ok(search(text))
+        }
     } else if port_zero(&url) {
         Err(AddressError::Malformed)
     } else {
@@ -302,7 +313,7 @@ fn host_acceptable(url: &WebUrl, raw: &str, explicit_port: bool) -> bool {
         }
         Some(Host::Ipv6(_)) => true,
         // `url` completes `3.14` to `3.0.0.14` and reads `0127` as octal: only four decimal numbers pass.
-        Some(Host::Ipv4(_)) => raw.parse::<Ipv4Addr>().is_ok(),
+        Some(Host::Ipv4(_)) => dotted(raw).parse::<Ipv4Addr>().is_ok(),
         None => false,
     }
 }
@@ -314,22 +325,37 @@ fn is_bracketed_ipv6(raw: &str) -> bool {
         .is_some_and(|inner| inner.parse::<Ipv6Addr>().is_ok())
 }
 
-/// Raw host that is a decimal IPv4 (octets 0 to 255) or a bracketed IPv6, zone id included.
+/// The raw host with the dots `url` (IDNA) also reads as `.`: U+3002, U+FF0E and U+FF61.
+fn dotted(raw: &str) -> String {
+    raw.replace(['\u{3002}', '\u{FF0E}', '\u{FF61}'], ".")
+}
+
+/// Raw host that is a decimal IPv4 (octets 0 to 255) or a bracketed IPv6, any zone id included (empty too).
 /// Rule 7 calls it after a failed parse: nothing has range-checked the octets yet.
 fn is_ip_literal(raw: &str) -> bool {
+    let raw = dotted(raw);
     raw.parse::<Ipv4Addr>().is_ok()
-        || is_bracketed_ipv6(raw)
         || raw
             .strip_prefix('[')
             .and_then(|r| r.strip_suffix(']'))
-            .and_then(|inner| inner.split_once('%'))
-            .is_some_and(|(addr, zone)| !zone.is_empty() && addr.parse::<Ipv6Addr>().is_ok())
+            .is_some_and(|inner| {
+                let addr = inner.split_once('%').map_or(inner, |(addr, _)| addr);
+                addr.parse::<Ipv6Addr>().is_ok()
+            })
+}
+
+/// One label (one trailing `.` ignored) that starts with a letter: `nas`, `a-b`; not `10`, `1nas`.
+fn is_single_label(raw: &str) -> bool {
+    let label = raw.strip_suffix('.').unwrap_or(raw);
+    label.chars().next().is_some_and(char::is_alphabetic)
+        && label.chars().all(|c| c.is_alphanumeric() || c == '-')
 }
 
 /// Raw host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
 /// starts with a letter (versions and times end in a number). One trailing dot is ignored.
 fn reads_as_host(raw: &str) -> bool {
-    let host = raw.strip_suffix('.').unwrap_or(raw);
+    let raw = dotted(raw);
+    let host = raw.strip_suffix('.').unwrap_or(&raw);
     if is_ip_literal(host) || host.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -489,9 +515,43 @@ mod tests {
             ("v1.2:abc", Want::Err(f)),
             ("/tmp:1", Page("https://tmp:1/")),
             ("/a:1", Page("https://a:1/")),
-            ("[fe80::1%]", Search),
+            ("[fe80::1%]", Want::Err(m)),
             ("e.g.", Search),
             ("example.com.", Search),
+        ];
+        check(table);
+    }
+
+    #[test]
+    fn host_port_gaps_table() {
+        let f = AddressError::ForbiddenScheme;
+        let m = AddressError::Malformed;
+        let table: Vec<(&str, Want)> = vec![
+            ("//example。com:abc", Want::Err(m)),
+            ("//example．com:abc", Want::Err(m)),
+            ("//example｡com:abc", Want::Err(m)),
+            ("example。com:abc", Want::Err(m)),
+            ("1。2。3。4:abc", Want::Err(m)),
+            ("1．2．3．4:80", Page("https://1.2.3.4:80/")),
+            ("1｡2｡3｡4/x", Page("https://1.2.3.4/x")),
+            ("1。2。3。4", Page("https://1.2.3.4/")),
+            ("//nas:abc", Want::Err(m)),
+            ("//nas:123456", Want::Err(m)),
+            ("/nas:abc", Want::Err(m)),
+            ("//nas:8080x", Want::Err(m)),
+            ("//nas.:abc", Want::Err(m)),
+            ("/tmp:abc", Want::Err(m)),
+            ("//a-b:abc", Want::Err(m)),
+            ("//1nas:abc", Search),
+            ("//u@nas:abc", Search),
+            ("nas:abc", Want::Err(f)),
+            ("[::1%]:80", Want::Err(m)),
+            ("[::1%]:abc", Want::Err(m)),
+            ("1.2.3.4.", Want::Err(m)),
+            ("1.2.3.4./x", Want::Err(m)),
+            ("1.2.3.4..", Search),
+            ("300.1.1.1.", Search),
+            ("/nas:8080", Page("https://nas:8080/")),
         ];
         check(table);
     }
@@ -520,7 +580,6 @@ mod tests {
             ("//[::1]:99999", Want::Err(m)),
             ("//nas:0", Want::Err(m)),
             ("//nas:8080", Page("https://nas:8080/")),
-            ("/nas:8080", Page("https://nas:8080/")),
             ("1.2.3.4:abc", Want::Err(m)),
             ("//1.2.3.4:abc", Want::Err(m)),
             ("/1.2.3.4:abc", Want::Err(m)),
@@ -631,6 +690,12 @@ mod tests {
                 Err(e) => Err(e),
             };
             prop_assert_eq!(kind(&format!("//{s}")), kind(&s));
+        }
+
+        #[test]
+        fn label_then_bad_port_is_never_searched(l in "[a-z]{1,10}", port in "[a-z]{1,5}|[0-9]{6,8}") {
+            let input = AddressInput::new(&format!("//{l}:{port}")).unwrap();
+            prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))));
         }
 
         #[test]
