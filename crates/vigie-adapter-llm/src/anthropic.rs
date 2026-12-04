@@ -43,6 +43,24 @@ enum Delta {
 }
 
 #[derive(Deserialize)]
+struct MessageDeltaEvent {
+    delta: MessageDelta,
+}
+
+#[derive(Deserialize)]
+struct MessageDelta {
+    stop_reason: Option<String>,
+}
+
+fn end_for(stop_reason: Option<&str>) -> StreamEnd {
+    match stop_reason {
+        Some("max_tokens" | "model_context_window_exceeded") => StreamEnd::Truncated,
+        Some("refusal") => StreamEnd::Refused,
+        _ => StreamEnd::Done,
+    }
+}
+
+#[derive(Deserialize)]
 struct ErrorEvent {
     error: ErrorDetail,
 }
@@ -111,6 +129,8 @@ fn read_events<R: std::io::Read>(
     on_chunk: &mut dyn FnMut(AnswerChunk),
 ) -> Result<StreamEnd, LlmError> {
     let mut event: Option<String> = None;
+    // Last non-null value wins: a later null never erases it (ADR-0010 amendment #359 §1).
+    let mut stop_reason: Option<String> = None;
     loop {
         let line = match lines.next_line(cancel)? {
             Line::Cancelled => return Ok(StreamEnd::Cancelled),
@@ -131,9 +151,16 @@ fn read_events<R: std::io::Read>(
                         on_chunk(AnswerChunk::new(text));
                     }
                 }
-                "message_stop" => return Ok(StreamEnd::Done),
+                "message_delta" => {
+                    let parsed: MessageDeltaEvent =
+                        serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
+                    if parsed.delta.stop_reason.is_some() {
+                        stop_reason = parsed.delta.stop_reason;
+                    }
+                }
+                "message_stop" => return Ok(end_for(stop_reason.as_deref())),
                 "error" => return Err(stream_error(data)),
-                // ping, message_start, content_block_*, message_delta, unknown: ignored.
+                // ping, message_start, content_block_*, unknown: ignored.
                 _ => {}
             }
         }
@@ -160,6 +187,10 @@ mod tests {
 
     const WITNESS: &str = "sk-vigie-witness-0123456789abcdef";
     const OK: &str = include_str!("../../../docs/knowledge/llm/fixtures/anthropic-stream-ok.sse");
+    const MAX: &str =
+        include_str!("../../../docs/knowledge/llm/fixtures/anthropic-stream-max-tokens.sse");
+    const REFUSAL: &str =
+        include_str!("../../../docs/knowledge/llm/fixtures/anthropic-stream-refusal.sse");
     const ERR: &str =
         include_str!("../../../docs/knowledge/llm/fixtures/anthropic-stream-error-event.sse");
 
@@ -213,6 +244,62 @@ mod tests {
         assert_eq!(
             String::from_utf8(req.body).unwrap(),
             r#"{"model":"claude-test","max_tokens":4096,"stream":true,"messages":[{"role":"user","content":"Say OK"}]}"#
+        );
+    }
+
+    fn deltas(reasons: &[&str]) -> String {
+        let mut parts: Vec<String> = reasons
+            .iter()
+            .map(|r| {
+                format!("event: message_delta\ndata: {{\"delta\":{{\"stop_reason\":{r}}}}}\n\n")
+            })
+            .collect();
+        parts.push("event: message_stop\ndata: {}\n\n".to_owned());
+        parts.concat()
+    }
+
+    #[test]
+    fn stop_reason_fixtures() {
+        for (fixture, end) in [(MAX, StreamEnd::Truncated), (REFUSAL, StreamEnd::Refused)] {
+            let (res, chunks, _s) = run(sse(fixture), &CancelToken::default());
+            assert_eq!(res, Ok(end));
+            assert_eq!(chunks, ["Hello", "!"]);
+        }
+    }
+
+    #[test]
+    fn stop_reason_table() {
+        let table: [(&[&str], StreamEnd); 8] = [
+            (&["\"max_tokens\""], StreamEnd::Truncated),
+            (&["\"model_context_window_exceeded\""], StreamEnd::Truncated),
+            (&["\"refusal\""], StreamEnd::Refused),
+            (&["\"max_tokens\"", "\"end_turn\""], StreamEnd::Done),
+            (&["\"max_tokens\"", "null"], StreamEnd::Truncated),
+            (&["\"something_new\""], StreamEnd::Done),
+            (&["null"], StreamEnd::Done),
+            (&[], StreamEnd::Done),
+        ];
+        for (reasons, end) in table {
+            let res = run(sse(&deltas(reasons)), &CancelToken::default()).0;
+            assert_eq!(res, Ok(end), "{reasons:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_message_delta() {
+        let body = "event: message_delta\ndata: {\"delta\":\n\n";
+        assert_eq!(
+            run(sse(body), &CancelToken::default()).0,
+            Err(LlmError::MalformedAnswer)
+        );
+    }
+
+    #[test]
+    fn truncated_without_message_stop_is_interrupted() {
+        let cut = MAX.split("event: message_stop").next().unwrap();
+        assert_eq!(
+            run(sse(cut), &CancelToken::default()).0,
+            Err(LlmError::Interrupted)
         );
     }
 
@@ -400,11 +487,17 @@ mod tests {
 
     proptest! {
         #[test]
+        fn unmapped_stop_reason_is_done(reason in "[a-z_]{0,24}") {
+            prop_assume!(!["max_tokens", "model_context_window_exceeded", "refusal"].contains(&reason.as_str()));
+            prop_assert_eq!(end_for(Some(&reason)), StreamEnd::Done);
+        }
+
+        #[test]
         fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
             let res = read_events(LineReader::new(&bytes[..]), &CancelToken::default(), &mut |_| {});
             prop_assert!(matches!(
                 res,
-                Ok(StreamEnd::Done) | Err(LlmError::Interrupted | LlmError::MalformedAnswer | LlmError::ProviderFailure | LlmError::QuotaOrRateLimit)
+                Ok(StreamEnd::Done | StreamEnd::Truncated | StreamEnd::Refused) | Err(LlmError::Interrupted | LlmError::MalformedAnswer | LlmError::ProviderFailure | LlmError::QuotaOrRateLimit)
             ));
         }
     }

@@ -24,6 +24,10 @@ pub struct LlmRequest<'a> {
 pub enum StreamEnd {
     /// The model finished its answer.
     Done,
+    /// The model stopped before finishing: the text is incomplete.
+    Truncated,
+    /// The provider refused or filtered the answer: the text may be partial or empty.
+    Refused,
     /// The caller cancelled through the [`CancelToken`].
     Cancelled,
 }
