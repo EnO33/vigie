@@ -152,7 +152,7 @@ pub enum StreamEnd { Done, Cancelled }
 pub enum LlmError {
     InvalidKey,        // 401, 403
     QuotaOrRateLimit,  // 429, 402, and provider-specific quota answers (wire facts story)
-    Unreachable,       // DNS, connect, TLS, no root certificate, timeout before the first byte, Ollama not running
+    Unreachable,       // DNS, connect, TLS, no root certificate, timeout before the response headers (amendment #311), Ollama not running
     ModelUnknown,      // 404 on the model, provider-specific "model not found"
     Rejected,          // other 4xx, 3xx (request refused as sent)
     ProviderFailure,   // 5xx, 529, error event inside the stream
@@ -281,3 +281,61 @@ Decisions from the review of PR #245, settled by the architect on 2026-12-02.
 4. **No `Send` bound on `LlmProvider`.** `send_to_model` is generic (`L: LlmProvider + ?Sized`),
    so `Send` is checked on the concrete type where the `vigie-ai` thread is spawned. For a stored
    `dyn`, write `Box<dyn LlmProvider + Send>` at that point.
+
+## Amendment (#311)
+
+Decisions from the review of PR #310, settled by the architect on 2026-12-03. Facts read in
+`ureq-3.5.2/src/config.rs` (l. 796-930, 1010-1100), `src/lib.rs` (l. 90-105) and
+`src/unversioned/resolver.rs` (l. 110-155). ureq 3.5.2 is still the latest stable release on
+2026-12-03 (crates.io API, `max_stable_version`).
+
+| # | Fact | Proof |
+|---|---|---|
+| L14 | `timeout_per_write` bounds each transport write, restarted on every write. It covers headers, body and TLS handshake writes. `timeout_send_request` is a **total** budget for the request headers, `timeout_send_body` a total budget for the body. All default to `None`. | `config.rs` l. 796-905, 1080-1085 |
+| L15 | `timeout_connect` starts **after** local name resolution. `timeout_resolve` bounds the lookup: when it is set, ureq runs `to_socket_addrs` on a spawned thread and gives up on `recv_timeout`; when it is `None`, the lookup runs on the calling thread with no bound from ureq. | `config.rs` l. 816-850; `resolver.rs` l. 113-153 |
+| L16 | `timeout_recv_response` covers the wait for the first response byte **and** the headers. It stops applying once the headers are received. | `config.rs` l. 895-910 |
+
+1. **Write side and resolution (§3).** The builder also sets `timeout_resolve(10 s)`,
+   `timeout_send_request(10 s)`, `timeout_send_body(60 s)` and `timeout_per_write(60 s)`. With
+   these, every phase before the response headers has a total bound: resolve 10 s, connect 10 s,
+   headers 10 s, body 60 s, response headers 60 s. A server that accepts the connection and stops
+   reading can hold the `vigie-ai` worker for at most these budgets, never forever. 60 s for a
+   body of at most `MAX_CONVERSATION_BYTES` (1 MiB, plus JSON framing) needs an upload rate of
+   about 20 KB/s. `timeout_recv_body`, `timeout_per_call` and `timeout_global` stay unset: a long
+   answer is legitimate, and the idle stream is bounded by `timeout_per_read`. The constants live
+   in `http.rs` next to the existing ones, and the policy test checks every timeout getter
+   (`timeout_per_read()`, `timeout_per_write()`, and the `Timeouts` fields `resolve`, `connect`,
+   `send_request`, `send_body`, `recv_response`), plus `max_idle_connections_per_host()`.
+   Residual risk: a lookup that never returns leaves its ureq thread behind (L15); the worker
+   still returns `Unreachable`.
+2. **"Before the first byte" means before the response headers (§6).** The phase is decided by
+   which call failed, and nothing else:
+   - an error from `call()`/`send()` (resolve, connect, TLS, send, waiting for the headers) is
+     `Unreachable`;
+   - once `call()` has returned a response, the provider was reached: any body read error or
+     timeout is `Interrupted`, even before the first body byte. Example: Ollama sends 200 headers,
+     then loads a model for more than `timeout_per_read`. Saying "unreachable" there would
+     wrongly suggest the server is not running.
+
+   Owner: `http::map_transport` keeps the request-side half and loses its `started` parameter
+   (the error is still dropped unread); `LineReader::next_line` keeps the body-side half. The
+   `LlmError::Unreachable` comment in §6 reads "timeout before the response headers".
+3. **Cancel wins over a read error (§4).** `LineReader::next_line` checks the `CancelToken`
+   after each read **before** looking at the read result: a cancelled send returns
+   `Ok(Line::Cancelled)`, even when the read failed.
+4. **Empty roots are tested.** `remote_agent()` only loads the native certificates and hands them
+   to a private helper that converts them and returns `Unreachable` on an empty list. Unit tests
+   call the helper with an empty list and with one certificate.
+5. **Test server.** `fake_server` gets `Script::chunked(status, chunks, mode)` and drops
+   `Script::new(..).chunks(..)`. A chunk with an empty payload is never written as `0\r\n\r\n`
+   (it would end the body): the constructor skips it, or the writer does.
+6. **Round-1 reminders.**
+   - **CRLF:** `LineReader` removes one `\r` right before the `\n` that ends a line (SSE allows
+     CRLF). A lone `\r` as a line end is not supported: no provider of L8-L13 is known to send
+     it (**not verified**), and it stays part of the line.
+   - **Roots in a `OnceLock`: rejected.** Roots are loaded on each send, like the agent itself
+     (§3, no state outlives a send). The cost is measured in the measurements story; caching
+     can be reconsidered with a number.
+   - **`pub mod` → private:** done by the story that adds `HttpLlm` (the first of #239, #240,
+     #241 to land), not by #311, because the modules have no other user before that.
+   - **Policy test coverage:** see point 1.
