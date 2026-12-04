@@ -230,7 +230,11 @@ Facts, read in the crate sources (architect decision on #306):
   blocking (#79 §3) is unchanged.
 - ADR-0011 needs no amendment: our `gtk::Layout` is neither a `gtk::Box` nor a `gtk::Fixed`, so
   the wry 0.58 changes to those paths do not apply.
-- The ADR-0004 measurements are replayed by `tools/engine/net_attribution_test.sh`,
-  `x11_test.sh` and `wm_focus_scenario_test.sh`.
+- No ADR-0004 measurement was replayed. Regression coverage after the upgrade: `x11_test.sh` and
+  `wm_focus_scenario_test.sh` (behaviour), and `net_attribution_test.sh` (parser only, on fixed
+  strace lines). Startup, RSS and real-page traffic on wry 0.58.2 are not re-measured (ADR-0004
+  next stories).
+- wry 0.58.2 `set_visible(true)` now calls `queue_resize()` itself, so `ViewHost::place`'s
+  `queue_resize()` may be redundant; not verified, a follow-up can test removing it.
 - Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; it is imported from
   `glib::object`.
