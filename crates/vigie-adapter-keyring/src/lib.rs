@@ -5,7 +5,7 @@
 //! kept: its payloads can hold the stored secret (ADR-0009, K5).
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use keyring_core::api::CredentialStore;
 use keyring_core::{Entry, Error};
@@ -17,7 +17,7 @@ const SERVICE: &str = "vigie";
 type Connect = dyn Fn() -> Result<Arc<CredentialStore>, SecretStoreError> + Send + Sync;
 
 /// [`SecretStore`] on the OS keychain. The connection opens on first use and is dropped after
-/// `Unavailable` or `Failed`, so the next call reconnects.
+/// `Unavailable` or `Failed`; a stale cached one is reconnected and retried once.
 pub struct KeyringStore {
     connect: Box<Connect>,
     store: Mutex<Option<Arc<CredentialStore>>>,
@@ -55,37 +55,65 @@ impl KeyringStore {
         }
     }
 
-    /// Runs `op` on the entry of `provider`; drops the connection after `Unavailable`/`Failed`.
+    /// Runs `op` on the entry of `provider`. After `Unavailable`/`Failed` the connection is
+    /// dropped; if it was a cached one (possibly stale), reconnects and retries once.
     fn with_entry<T>(
         &self,
         provider: ProviderKind,
-        op: impl FnOnce(&Entry) -> Result<T, Error>,
+        op: impl Fn(&Entry) -> Result<T, Error>,
     ) -> Result<T, SecretStoreError> {
         let id = provider_id(provider)?;
-        let mut slot = self.store.lock().map_err(|_| SecretStoreError::Failed)?;
-        let store = if let Some(store) = slot.as_ref() {
-            Arc::clone(store)
-        } else {
-            let store = (self.connect)()?;
-            *slot = Some(Arc::clone(&store));
-            store
-        };
-        let result = Entry::new_in_store(&store, SERVICE, id)
-            .and_then(|entry| op(&entry))
-            .map_err(|e| map_error(&e));
-        if matches!(
-            result,
-            Err(SecretStoreError::Unavailable | SecretStoreError::Failed)
-        ) {
-            *slot = None;
+        // The slot only caches a connection: a poisoned lock holds nothing inconsistent.
+        let mut slot = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut retried = false;
+        loop {
+            let cached = slot.is_some();
+            let store = if let Some(store) = slot.as_ref() {
+                Arc::clone(store)
+            } else {
+                let store = (self.connect)()?;
+                *slot = Some(Arc::clone(&store));
+                store
+            };
+            let result = Entry::new_in_store(&store, SERVICE, id)
+                .and_then(|entry| op(&entry))
+                .map_err(|e| map_error(&e));
+            if matches!(
+                result,
+                Err(SecretStoreError::Unavailable | SecretStoreError::Failed)
+            ) {
+                *slot = None;
+                if cached && !retried {
+                    retried = true;
+                    continue;
+                }
+            }
+            return result;
         }
-        result
     }
+}
+
+/// Deletes the entries an `Ambiguous` error carries; they are used for nothing else.
+fn delete_all(entries: &[Entry]) -> Result<(), Error> {
+    for entry in entries {
+        match entry.delete_credential() {
+            Ok(()) | Err(Error::NoEntry) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 impl SecretStore for KeyringStore {
     fn store(&mut self, provider: ProviderKind, key: ApiKey) -> Result<(), SecretStoreError> {
-        self.with_entry(provider, |entry| entry.set_password(key.expose()))
+        self.with_entry(provider, |entry| match entry.set_password(key.expose()) {
+            // Replacing is an explicit user action: clear the duplicates, then write.
+            Err(Error::Ambiguous(entries)) => {
+                delete_all(&entries)?;
+                entry.set_password(key.expose())
+            }
+            other => other,
+        })
     }
 
     fn load(&self, provider: ProviderKind) -> Result<Option<ApiKey>, SecretStoreError> {
@@ -104,6 +132,7 @@ impl SecretStore for KeyringStore {
     fn delete(&mut self, provider: ProviderKind) -> Result<(), SecretStoreError> {
         self.with_entry(provider, |entry| match entry.delete_credential() {
             Err(Error::NoEntry) => Ok(()),
+            Err(Error::Ambiguous(entries)) => delete_all(&entries),
             other => other,
         })
     }
@@ -304,6 +333,120 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
+    /// A store whose first connection is `first`, then `second`; counts connects.
+    fn two_stores(
+        first: &Arc<CredentialStore>,
+        second: &Arc<CredentialStore>,
+    ) -> (KeyringStore, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let (a, b) = (Arc::clone(first), Arc::clone(second));
+        let s = KeyringStore::with_connect(Box::new(move || {
+            Ok(Arc::clone(if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                &a
+            } else {
+                &b
+            }))
+        }));
+        (s, calls)
+    }
+
+    #[test]
+    fn stale_cached_connection_is_retried_once() {
+        let (a, b) = (mock_store(), mock_store());
+        let (s, calls) = two_stores(&a, &b);
+        assert_eq!(s.load(ProviderKind::OpenAi), Ok(None));
+        inject(&a, "openai", Error::PlatformFailure(platform_err()));
+        assert_eq!(s.load(ProviderKind::OpenAi), Ok(None));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn second_failure_is_returned_without_a_loop() {
+        let (a, b) = (mock_store(), mock_store());
+        let (s, calls) = two_stores(&a, &b);
+        assert_eq!(s.load(ProviderKind::OpenAi), Ok(None));
+        inject(&a, "openai", Error::NoDefaultStore);
+        inject(&b, "openai", Error::PlatformFailure(platform_err()));
+        assert_eq!(s.load(ProviderKind::OpenAi), Err(SecretStoreError::Failed));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn poisoned_lock_is_survived() {
+        let s = Arc::new(KeyringStore::with_store(mock_store()));
+        let held = Arc::clone(&s);
+        let joined = std::thread::spawn(move || {
+            let _guard = held.store.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(s.store.is_poisoned());
+        assert_eq!(s.load(ProviderKind::OpenAi), Ok(None));
+    }
+
+    /// Two extra entries holding a key, as an `Ambiguous` error would carry them.
+    fn duplicates(store: &Arc<CredentialStore>) -> Vec<Entry> {
+        ["dup1", "dup2"]
+            .map(|id| {
+                let e = entry(store, id);
+                e.set_password("sk-old").unwrap();
+                e
+            })
+            .into()
+    }
+
+    fn all_gone(store: &Arc<CredentialStore>) -> bool {
+        ["dup1", "dup2"]
+            .iter()
+            .all(|id| matches!(entry(store, id).get_password(), Err(Error::NoEntry)))
+    }
+
+    #[test]
+    fn delete_clears_every_ambiguous_entry() {
+        let store = mock_store();
+        let mut s = KeyringStore::with_store(Arc::clone(&store));
+        inject(&store, "openai", Error::Ambiguous(duplicates(&store)));
+        assert_eq!(s.delete(ProviderKind::OpenAi), Ok(()));
+        assert!(all_gone(&store));
+    }
+
+    #[test]
+    fn delete_returns_the_failure_of_an_ambiguous_entry() {
+        let store = mock_store();
+        let mut s = KeyringStore::with_store(Arc::clone(&store));
+        let dups = duplicates(&store);
+        inject(&store, "dup1", Error::NoStorageAccess(platform_err()));
+        inject(&store, "openai", Error::Ambiguous(dups));
+        assert_eq!(
+            s.delete(ProviderKind::OpenAi),
+            Err(SecretStoreError::AccessDenied)
+        );
+    }
+
+    #[test]
+    fn store_replaces_ambiguous_entries() {
+        let store = mock_store();
+        let mut s = KeyringStore::with_store(Arc::clone(&store));
+        inject(&store, "openai", Error::Ambiguous(duplicates(&store)));
+        assert_eq!(s.store(ProviderKind::OpenAi, key("sk-new")), Ok(()));
+        assert!(all_gone(&store));
+        assert_eq!(s.load(ProviderKind::OpenAi), Ok(Some(key("sk-new"))));
+    }
+
+    #[test]
+    fn load_on_ambiguous_stays_malformed_and_deletes_nothing() {
+        let store = mock_store();
+        let s = KeyringStore::with_store(Arc::clone(&store));
+        inject(&store, "openai", Error::Ambiguous(duplicates(&store)));
+        assert_eq!(
+            s.load(ProviderKind::OpenAi),
+            Err(SecretStoreError::Malformed)
+        );
+        assert_eq!(entry(&store, "dup1").get_password().unwrap(), "sk-old");
+    }
+
     /// Body run in a child process with a dead session bus (see the test below).
     #[cfg(target_os = "linux")]
     #[test]
@@ -321,14 +464,16 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn no_session_bus_is_unavailable_and_retried() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::dead_bus_child", "--ignored"])
             .env(
                 "DBUS_SESSION_BUS_ADDRESS",
                 "unix:path=/nonexistent/vigie-bus",
             )
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(out.status.success());
+        // Guards against a filter that matches no test (which also exits 0).
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
     }
 }
