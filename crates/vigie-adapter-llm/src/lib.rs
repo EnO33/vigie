@@ -10,8 +10,6 @@ mod ollama;
 
 use vigie_app::ai::{AnswerChunk, CancelToken, ProviderKind};
 use vigie_app::ports::{LlmError, LlmProvider, LlmRequest, StreamEnd};
-use vigie_domain::OllamaEndpoint;
-
 #[cfg(test)]
 mod fake_server;
 
@@ -32,18 +30,15 @@ pub struct HttpLlm {
     transport: Transport,
     /// Replaces every provider host; only tests set it.
     test_base: Option<String>,
-    /// Loopback address from the settings; the type rules out any other host.
-    ollama: OllamaEndpoint,
 }
 
 impl HttpLlm {
     /// Production wiring: real provider hosts over HTTPS.
     #[must_use]
-    pub fn new(ollama: OllamaEndpoint) -> Self {
+    pub fn new() -> Self {
         Self {
             transport: Transport::Remote,
             test_base: None,
-            ollama,
         }
     }
 
@@ -52,7 +47,6 @@ impl HttpLlm {
     pub(crate) fn for_test(base: String) -> Self {
         Self {
             transport: Transport::Loopback,
-            ollama: OllamaEndpoint::parse(&base).unwrap(),
             test_base: Some(base),
         }
     }
@@ -79,7 +73,7 @@ impl HttpLlm {
             ProviderKind::Anthropic => ANTHROPIC_BASE,
             ProviderKind::OpenAi => OPENAI_BASE,
             ProviderKind::Mistral => MISTRAL_BASE,
-            // Never reached: Ollama goes to its configured loopback endpoint.
+            // Never reached: Ollama goes to `request.ollama_endpoint`.
             ProviderKind::Ollama => "",
         })
     }
@@ -97,6 +91,12 @@ impl HttpLlm {
             cancel,
             on_chunk,
         )
+    }
+}
+
+impl Default for HttpLlm {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -121,13 +121,10 @@ impl LlmProvider for HttpLlm {
                 on_chunk,
             ),
             ProviderKind::OpenAi | ProviderKind::Mistral => self.chat(request, cancel, on_chunk),
-            ProviderKind::Ollama => ollama::stream(
-                &http::loopback_agent(),
-                &self.ollama,
-                request,
-                cancel,
-                on_chunk,
-            ),
+            ProviderKind::Ollama => {
+                let endpoint = request.ollama_endpoint.ok_or(LlmError::Rejected)?;
+                ollama::stream(&http::loopback_agent(), endpoint, request, cancel, on_chunk)
+            }
         }
     }
 }
@@ -138,7 +135,9 @@ mod tests {
     use crate::fake_server::{Script, serve};
     use std::time::Duration;
     use vigie_app::ai::{ApiKey, Conversation, Message, MessageText, ModelName, Role};
+    use vigie_domain::OllamaEndpoint;
 
+    const OK: &[u8] = b"{\"message\":{\"content\":\"a\"},\"done\":false}\n{\"done\":true}\n";
     const KEY: &str = "sk-vigie-witness-0123456789abcdef";
     const PROVIDERS: [ProviderKind; 4] = [
         ProviderKind::Anthropic,
@@ -162,18 +161,23 @@ mod tests {
         (model, key, conv)
     }
 
+    /// `base` is the fake server's URL; only an Ollama request carries it as its endpoint.
     fn send(
         llm: &HttpLlm,
+        base: &str,
         provider: ProviderKind,
         key: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<StreamEnd, LlmError> {
         let (model, key, conv) = inputs(provider, key);
+        let endpoint =
+            (provider == ProviderKind::Ollama).then(|| OllamaEndpoint::parse(base).unwrap());
         let req = LlmRequest {
             provider,
             model: &model,
             key: key.as_ref(),
             conversation: &conv,
+            ollama_endpoint: endpoint.as_ref(),
         };
         llm.stream(&req, cancel, &mut |_| {})
     }
@@ -186,7 +190,7 @@ mod tests {
             let cancel = CancelToken::default();
             cancel.cancel();
             let key = (provider != ProviderKind::Ollama).then_some(KEY);
-            let res = send(&llm, provider, key, &cancel);
+            let res = send(&llm, &server.url(""), provider, key, &cancel);
             assert_eq!(res, Ok(StreamEnd::Cancelled), "{provider:?}");
             assert!(
                 !server.connected_within(Duration::from_millis(200)),
@@ -207,7 +211,7 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(100));
                     cancel.cancel();
                 });
-                send(&llm, provider, key, &cancel)
+                send(&llm, &server.url(""), provider, key, &cancel)
             });
             assert_eq!(res, Ok(StreamEnd::Cancelled), "{provider:?}");
         }
@@ -232,7 +236,13 @@ mod tests {
     fn hang_up_without_cancel_is_unreachable() {
         let server = serve(Script::new(200, b"").hang_up_after(Duration::ZERO));
         let llm = HttpLlm::for_test(server.url(""));
-        let res = send(&llm, ProviderKind::Ollama, None, &CancelToken::default());
+        let res = send(
+            &llm,
+            &server.url(""),
+            ProviderKind::Ollama,
+            None,
+            &CancelToken::default(),
+        );
         assert_eq!(res, Err(LlmError::Unreachable));
     }
 
@@ -247,7 +257,7 @@ mod tests {
             ProviderKind::Mistral,
         ] {
             assert_eq!(
-                send(&llm, provider, None, &cancel),
+                send(&llm, "http://127.0.0.1:9", provider, None, &cancel),
                 Ok(StreamEnd::Cancelled)
             );
         }
@@ -255,9 +265,8 @@ mod tests {
 
     #[test]
     fn remote_transport_uses_the_https_only_agent() {
-        let endpoint = OllamaEndpoint::parse(OllamaEndpoint::DEFAULT).unwrap();
         let remote = || Ok(http::remote_agent_with(http::tests::dummy_roots()));
-        let agent = HttpLlm::new(endpoint).agent_with(remote).unwrap();
+        let agent = HttpLlm::new().agent_with(remote).unwrap();
         assert!(agent.config().https_only());
         let loopback = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
         let local = loopback.agent_with(|| Err(LlmError::Unreachable)).unwrap();
@@ -265,8 +274,42 @@ mod tests {
     }
 
     #[test]
+    fn one_llm_follows_the_endpoint_of_each_request() {
+        let (a, b) = (serve(Script::new(200, OK)), serve(Script::new(200, OK)));
+        let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
+        for server in [&a, &b] {
+            let res = send(
+                &llm,
+                &server.url(""),
+                ProviderKind::Ollama,
+                None,
+                &CancelToken::default(),
+            );
+            assert_eq!(res, Ok(StreamEnd::Done));
+            assert!(server.connected_within(Duration::from_millis(200)));
+        }
+    }
+
+    #[test]
+    fn ollama_without_endpoint_is_rejected_without_connecting() {
+        let server = serve(Script::new(200, OK));
+        let llm = HttpLlm::for_test(server.url(""));
+        let (model, _, conv) = inputs(ProviderKind::Ollama, None);
+        let req = LlmRequest {
+            provider: ProviderKind::Ollama,
+            model: &model,
+            key: None,
+            conversation: &conv,
+            ollama_endpoint: None,
+        };
+        let res = llm.stream(&req, &CancelToken::default(), &mut |_| {});
+        assert_eq!(res, Err(LlmError::Rejected));
+        assert!(!server.connected_within(Duration::from_millis(300)));
+    }
+
+    #[test]
     fn production_hosts_are_pinned() {
-        let llm = HttpLlm::new(OllamaEndpoint::parse(OllamaEndpoint::DEFAULT).unwrap());
+        let llm = HttpLlm::new();
         assert_eq!(
             llm.base(ProviderKind::Anthropic),
             "https://api.anthropic.com"

@@ -163,6 +163,7 @@ mod tests {
             model: &model,
             key: key.as_ref(),
             conversation: &conv,
+            ollama_endpoint: None,
         })
     }
 

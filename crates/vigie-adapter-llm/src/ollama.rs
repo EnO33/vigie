@@ -155,7 +155,8 @@ mod tests {
     const STREAM_ERROR: &str =
         include_str!("../../../docs/knowledge/llm/fixtures/ollama-stream-error.ndjson");
 
-    fn request_with<T>(key: Option<&str>, f: impl FnOnce(&LlmRequest<'_>) -> T) -> T {
+    fn request_with<T>(key: Option<&str>, base: &str, f: impl FnOnce(&LlmRequest<'_>) -> T) -> T {
+        let endpoint = OllamaEndpoint::parse(base).unwrap();
         let model = ModelName::parse_for(ProviderKind::Ollama, "gemma3:4b").unwrap();
         let key = key.map(|k| ApiKey::parse(k).unwrap());
         let conv = Conversation::new(vec![ChatMessage {
@@ -168,6 +169,7 @@ mod tests {
             model: &model,
             key: key.as_ref(),
             conversation: &conv,
+            ollama_endpoint: Some(&endpoint),
         })
     }
 
@@ -180,9 +182,9 @@ mod tests {
         crate::fake_server::Server,
     ) {
         let server = serve(script);
-        let llm = HttpLlm::for_test(server.url(""));
+        let llm = HttpLlm::new();
         let mut chunks = Vec::new();
-        let res = request_with(None, |req| {
+        let res = request_with(None, &server.url(""), |req| {
             llm.stream(req, cancel, &mut |c| chunks.push(c.as_str().to_owned()))
         });
         (res, chunks, server)
@@ -238,8 +240,9 @@ mod tests {
     #[test]
     fn a_key_is_rejected_without_connecting() {
         let server = serve(nd(OK));
-        let llm = HttpLlm::for_test(server.url(""));
-        let res = request_with(Some("sk-vigie-witness-0123456789abcdef"), |req| {
+        let llm = HttpLlm::new();
+        let key = Some("sk-vigie-witness-0123456789abcdef");
+        let res = request_with(key, &server.url(""), |req| {
             llm.stream(req, &CancelToken::default(), &mut |_| {})
         });
         assert_eq!(res, Err(LlmError::Rejected));
@@ -249,9 +252,9 @@ mod tests {
     #[test]
     fn nothing_listening_is_unreachable() {
         // Port 9 (discard) is closed on the test host: the connection is refused.
-        let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
+        let llm = HttpLlm::new();
         let started = Instant::now();
-        let res = request_with(None, |req| {
+        let res = request_with(None, "http://127.0.0.1:9", |req| {
             llm.stream(req, &CancelToken::default(), &mut |_| {})
         });
         assert_eq!(res, Err(LlmError::Unreachable));
@@ -318,7 +321,7 @@ mod tests {
             vec![(Duration::ZERO, chunk)],
             Mode::Endless,
         ));
-        let llm = HttpLlm::for_test(server.url(""));
+        let llm = HttpLlm::new();
         let cancel = CancelToken::default();
         let mut at = None;
         // Watchdog: an endless stream that never delivers must still fail fast.
@@ -327,7 +330,7 @@ mod tests {
                 std::thread::sleep(Duration::from_secs(3));
                 cancel.cancel();
             });
-            let res = request_with(None, |req| {
+            let res = request_with(None, &server.url(""), |req| {
                 llm.stream(req, &cancel, &mut |_| {
                     cancel.cancel();
                     at = Some(Instant::now());

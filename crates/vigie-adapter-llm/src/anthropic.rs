@@ -186,6 +186,7 @@ mod tests {
             model: &model,
             key: Some(&key),
             conversation: &conv,
+            ollama_endpoint: None,
         };
         let mut chunks = Vec::new();
         let res = llm.stream(&req, cancel, &mut |c| chunks.push(c.as_str().to_owned()));
@@ -354,6 +355,7 @@ mod tests {
             model: &model,
             key: Some(&key),
             conversation: &conv,
+            ollama_endpoint: None,
         };
         let cancel = CancelToken::default();
         let mut at = None;
@@ -390,6 +392,7 @@ mod tests {
             model: &model,
             key: None,
             conversation: &conv,
+            ollama_endpoint: None,
         };
         let res = llm.stream(&req, &CancelToken::default(), &mut |_| {});
         assert_eq!(res, Err(LlmError::InvalidKey));

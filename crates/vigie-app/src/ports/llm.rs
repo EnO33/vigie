@@ -1,5 +1,7 @@
 //! Port `LlmProvider`: streams a model answer for a conversation.
 
+use vigie_domain::OllamaEndpoint;
+
 use crate::ai::{AnswerChunk, ApiKey, CancelToken, Conversation, ModelName, ProviderKind};
 
 /// What to ask a provider.
@@ -13,6 +15,8 @@ pub struct LlmRequest<'a> {
     pub key: Option<&'a ApiKey>,
     /// What was said so far.
     pub conversation: &'a Conversation,
+    /// Where the local Ollama server listens; `Some` only for Ollama.
+    pub ollama_endpoint: Option<&'a OllamaEndpoint>,
 }
 
 /// How a stream that did not fail ended.

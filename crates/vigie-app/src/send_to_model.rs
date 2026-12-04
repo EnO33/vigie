@@ -1,5 +1,7 @@
 //! Use case: send a conversation to a model.
 
+use vigie_domain::OllamaEndpoint;
+
 use crate::ai::{
     AnswerChunk, CancelToken, Conversation, MAX_MESSAGE_BYTES, ModelName, ProviderKind,
 };
@@ -51,9 +53,17 @@ pub fn send_to_model<S: Settings + ?Sized, K: SecretStore + ?Sized, L: LlmProvid
         .ai_model(provider)
         .map_err(SendError::Settings)?
         .unwrap_or_else(|| ModelName::default_for(provider));
-    if provider == ProviderKind::Ollama {
-        settings.ollama_endpoint().map_err(SendError::Settings)?;
-    }
+    let ollama_endpoint = if provider == ProviderKind::Ollama {
+        Some(
+            match settings.ollama_endpoint().map_err(SendError::Settings)? {
+                Some(endpoint) => endpoint,
+                None => OllamaEndpoint::parse(OllamaEndpoint::DEFAULT)
+                    .map_err(|e| SendError::Settings(SettingsError::InvalidOllamaEndpoint(e)))?,
+            },
+        )
+    } else {
+        None
+    };
     let key = if provider.requires_api_key() {
         Some(
             store
@@ -69,6 +79,7 @@ pub fn send_to_model<S: Settings + ?Sized, K: SecretStore + ?Sized, L: LlmProvid
         model: &model,
         key: key.as_ref(),
         conversation,
+        ollama_endpoint: ollama_endpoint.as_ref(),
     };
     let mut total = 0_usize;
     let mut too_long = false;
@@ -97,7 +108,7 @@ pub fn send_to_model<S: Settings + ?Sized, K: SecretStore + ?Sized, L: LlmProvid
 mod tests {
     use super::*;
     use crate::ai::{ApiKey, Message, MessageText, Role};
-    use crate::ports::fake_llm::FakeLlmProvider;
+    use crate::ports::fake_llm::{FakeLlmProvider, SeenRequest};
     use crate::ports::fake_secret_store::FakeSecretStore;
     use crate::ports::fake_settings::FakeSettings;
     use vigie_domain::OllamaEndpointError;
@@ -226,6 +237,62 @@ mod tests {
         assert_eq!(r, Ok(StreamEnd::Done));
         assert_eq!(store.loads(), 0);
         assert!(!llm.last_request().unwrap().had_key);
+    }
+
+    fn endpoint(port: u16) -> OllamaEndpoint {
+        OllamaEndpoint::parse(&format!("http://127.0.0.1:{port}")).unwrap()
+    }
+
+    fn ollama_endpoint_seen(s: &FakeSettings, llm: &FakeLlmProvider) -> Option<OllamaEndpoint> {
+        let seen = ollama_request_seen(s, llm);
+        seen.ollama_endpoint
+    }
+
+    fn ollama_request_seen(s: &FakeSettings, llm: &FakeLlmProvider) -> SeenRequest {
+        let store = FakeSecretStore::default();
+        send(
+            ProviderKind::Ollama,
+            s,
+            &store,
+            llm,
+            &CancelToken::default(),
+        )
+        .0
+        .unwrap();
+        llm.last_request().unwrap()
+    }
+
+    #[test]
+    fn ollama_endpoint_is_read_on_each_send() {
+        let llm = FakeLlmProvider::new(&[], Ok(StreamEnd::Done));
+        let a = settings().with_endpoint(Ok(Some(endpoint(1111))));
+        assert_eq!(ollama_endpoint_seen(&a, &llm), Some(endpoint(1111)));
+        let b = settings().with_endpoint(Ok(Some(endpoint(2222))));
+        assert_eq!(ollama_endpoint_seen(&b, &llm), Some(endpoint(2222)));
+    }
+
+    #[test]
+    fn ollama_endpoint_defaults() {
+        let llm = FakeLlmProvider::new(&[], Ok(StreamEnd::Done));
+        let seen = ollama_endpoint_seen(&settings(), &llm);
+        assert_eq!(seen, Some(endpoint(11434)));
+    }
+
+    #[test]
+    fn remote_request_has_no_ollama_endpoint() {
+        let store = store_with(ProviderKind::OpenAi);
+        let llm = FakeLlmProvider::new(&[], Ok(StreamEnd::Done));
+        let s = settings().with_endpoint(Ok(Some(endpoint(1111))));
+        send(
+            ProviderKind::OpenAi,
+            &s,
+            &store,
+            &llm,
+            &CancelToken::default(),
+        )
+        .0
+        .unwrap();
+        assert_eq!(llm.last_request().unwrap().ollama_endpoint, None);
     }
 
     #[test]
