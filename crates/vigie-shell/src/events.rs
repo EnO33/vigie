@@ -38,7 +38,7 @@ pub(crate) enum KeysAction {
 }
 
 /// Splits the "AI keys" events off; anything else comes back for [`apply`]. `Close` never
-/// reaches the worker: the UI thread hides the view itself.
+/// reaches the worker: the view script hides and empties itself.
 pub(crate) fn keys_action(event: ShellEvent) -> Result<KeysAction, ShellEvent> {
     match event {
         ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Close))) => Ok(KeysAction::Hide),
@@ -73,8 +73,8 @@ pub(crate) struct KeysGate {
 pub(crate) enum KeysStep {
     /// Queue the command, tagged with the opening, on the worker.
     Send(KeysGeneration, KeyCommand),
-    /// Draw the view, or hide it for `None`.
-    Render(Option<KeysView>),
+    /// Draw the view.
+    Render(KeysView),
     /// Drop the worker; show the unavailable view if the view is open.
     WorkerStopped { open: bool },
     /// Nothing to do.
@@ -92,10 +92,11 @@ pub(crate) fn keys_step(gate: &mut KeysGate, action: KeysAction) -> KeysStep {
         KeysAction::Hide => {
             gate.open = false;
             gate.generation = gate.generation.next();
-            KeysStep::Render(None)
+            // The view empties and hides itself on click: nothing to echo back.
+            KeysStep::Ignore
         }
         KeysAction::Show(generation, view) if gate.open && generation == gate.generation => {
-            KeysStep::Render(Some(view))
+            KeysStep::Render(view)
         }
         KeysAction::Show(..) => KeysStep::Ignore,
         KeysAction::Stopped => KeysStep::WorkerStopped { open: gate.open },
@@ -478,11 +479,11 @@ mod tests {
         ));
         assert!(matches!(
             keys_step(&mut gate, KeysAction::Show(g0, empty_view())),
-            KeysStep::Render(Some(_))
+            KeysStep::Render(_)
         ));
         assert!(matches!(
             keys_step(&mut gate, KeysAction::Hide),
-            KeysStep::Render(None)
+            KeysStep::Ignore
         ));
         assert!(matches!(
             keys_step(&mut gate, KeysAction::Show(g0, empty_view())),
@@ -509,7 +510,7 @@ mod tests {
         ));
         assert!(matches!(
             keys_step(&mut gate, KeysAction::Show(second, empty_view())),
-            KeysStep::Render(Some(_))
+            KeysStep::Render(_)
         ));
     }
 

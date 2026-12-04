@@ -240,7 +240,7 @@ fn main() -> ExitCode {
                             }
                         }
                         KeysStep::Render(view) => {
-                            if let Err(error) = chrome.render_keys(view.as_ref()) {
+                            if let Err(error) = chrome.render_keys(Some(&view)) {
                                 report(&error);
                             }
                         }

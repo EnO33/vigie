@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-lKyxowKpwGpiqkjgqZvhSz14lwwmfooKmiqp0XiDYNs='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-99jTR2Rp4VpjycjmGpwUuzVkZ+Y/a/RGRCIQJObqWjg='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -344,12 +344,16 @@ keysOpenButton.onclick = () => {
 };
 document.getElementById("keys-close").onclick = () => {
   resetRemoval();
+  keysRows.replaceChildren();
+  keysBanner.textContent = "";
+  keysNotice.textContent = "";
   keysShown = false;
   layout();
   keysOpenButton.focus();
   post({ cmd: "keys_close" });
 };
 window.vigie.renderKeys = (state) => {
+  if (!keysShown) return;
   resetRemoval();
   keysRows.replaceChildren();
   if (state == null) {

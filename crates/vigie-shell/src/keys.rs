@@ -25,6 +25,10 @@ pub(crate) enum KeysWorkerError {
     Stopped,
 }
 
+/// A command the worker did not take, handed back so it is not copied on every send.
+#[derive(Debug)]
+pub(crate) struct NotSent(pub(crate) KeyCommand);
+
 /// Handle on the `vigie-keys` thread. Dropping it stops the thread once its command is done.
 pub(crate) struct KeysWorker {
     commands: Sender<(KeysGeneration, KeyCommand)>,
@@ -36,15 +40,15 @@ impl KeysWorker {
     ///
     /// # Errors
     ///
-    /// [`KeysWorkerError::Stopped`] if the thread has ended.
+    /// [`NotSent`] with the command itself if the thread has ended.
     pub(crate) fn send(
         &self,
         generation: KeysGeneration,
         command: KeyCommand,
-    ) -> Result<(), KeysWorkerError> {
+    ) -> Result<(), NotSent> {
         self.commands
             .send((generation, command))
-            .map_err(|_| KeysWorkerError::Stopped)
+            .map_err(|mpsc::SendError((_, command))| NotSent(command))
     }
 
     /// Stops the worker and waits for it (tests only: the shell never waits on a prompt).
@@ -123,10 +127,10 @@ pub(crate) fn dispatch(
     let Some(live) = worker.as_ref() else {
         return unavailable(command, &mut log);
     };
-    match live.send(generation, command.clone()) {
+    match live.send(generation, command) {
         Ok(()) => None,
-        Err(error) => {
-            log(&error);
+        Err(NotSent(command)) => {
+            log(&KeysWorkerError::Stopped);
             *worker = None;
             unavailable(command, &mut log)
         }
@@ -322,10 +326,10 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "worker did not stop");
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(matches!(
-            worker.send(g(), KeyCommand::Open),
-            Err(KeysWorkerError::Stopped)
-        ));
+        let Err(NotSent(back)) = worker.send(g(), set(ProviderKind::Mistral)) else {
+            panic!("worker still running");
+        };
+        assert_eq!(back, set(ProviderKind::Mistral));
         assert!(worker.join());
     }
 
