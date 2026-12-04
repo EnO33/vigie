@@ -12,13 +12,13 @@ use vigie_app::keys_view::{KeyNotice, KeysView, run_key_command};
 use vigie_app::ports::{SecretStore, SecretStoreError};
 use vigie_app::ui_command::KeyCommand;
 
-use crate::events::ShellEvent;
+use crate::events::{KeysGeneration, ShellEvent};
 
 /// Why the worker could not start or take a command.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum KeysWorkerError {
     /// The OS refused the thread.
-    #[error("keychain worker thread: {0}")]
+    #[error("keychain worker thread: {}", .0.kind())]
     Spawn(#[from] std::io::Error),
     /// The worker has stopped.
     #[error("keychain worker stopped")]
@@ -27,7 +27,7 @@ pub(crate) enum KeysWorkerError {
 
 /// Handle on the `vigie-keys` thread. Dropping it stops the thread once its command is done.
 pub(crate) struct KeysWorker {
-    commands: Sender<KeyCommand>,
+    commands: Sender<(KeysGeneration, KeyCommand)>,
     _handle: JoinHandle<()>,
 }
 
@@ -37,9 +37,13 @@ impl KeysWorker {
     /// # Errors
     ///
     /// [`KeysWorkerError::Stopped`] if the thread has ended.
-    pub(crate) fn send(&self, command: KeyCommand) -> Result<(), KeysWorkerError> {
+    pub(crate) fn send(
+        &self,
+        generation: KeysGeneration,
+        command: KeyCommand,
+    ) -> Result<(), KeysWorkerError> {
         self.commands
-            .send(command)
+            .send((generation, command))
             .map_err(|_| KeysWorkerError::Stopped)
     }
 
@@ -64,9 +68,7 @@ pub(crate) fn spawn_keys_worker<S: SecretStore + Send + 'static>(
     store: S,
     proxy: EventLoopProxy<ShellEvent>,
 ) -> Result<KeysWorker, KeysWorkerError> {
-    spawn_with(store, move |view| {
-        proxy.send_event(ShellEvent::Keys(view)).is_ok()
-    })
+    spawn_with(store, move |event| proxy.send_event(event).is_ok())
 }
 
 /// Keeps the worker, or logs one line (no path, no key) and runs without the keys view.
@@ -76,12 +78,8 @@ pub(crate) fn worker_or_unavailable(
 ) -> Option<KeysWorker> {
     spawned
         .inspect_err(|error| {
-            let cause = match error {
-                KeysWorkerError::Spawn(io) => io.kind().to_string(),
-                KeysWorkerError::Stopped => "stopped".to_owned(),
-            };
             log(&format!(
-                "keychain worker unavailable ({cause}): AI keys view disabled"
+                "keychain worker unavailable ({error}): AI keys view in degraded mode"
             ));
         })
         .ok()
@@ -102,44 +100,68 @@ impl SecretStore for NoVault {
     }
 }
 
+/// The answer of a vault that fails every call, logged like a worker answer.
+fn unavailable(
+    command: KeyCommand,
+    log: &mut impl FnMut(&dyn std::fmt::Display),
+) -> Option<KeysView> {
+    let view = run_key_command(&mut NoVault, command)?;
+    if let Some(notice) = &view.notice {
+        log(&format!("keys: {}", notice_kind(notice)));
+    }
+    Some(view)
+}
+
 /// Sends `command` to the worker. With no worker, or one that has stopped, the worker is
 /// dropped (`None`, so later commands do not try again) and the view answers at once, from a
 /// vault that fails every call: the unavailable view, notices included. `Some(view)` is to be
 /// rendered now; `None` means the worker will answer.
 pub(crate) fn dispatch(
     worker: &mut Option<KeysWorker>,
+    generation: KeysGeneration,
     command: KeyCommand,
     mut log: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<KeysView> {
     let Some(live) = worker.as_ref() else {
-        return run_key_command(&mut NoVault, command);
+        return unavailable(command, &mut log);
     };
-    match live.send(command.clone()) {
+    match live.send(generation, command.clone()) {
         Ok(()) => None,
         Err(error) => {
             log(&error);
             *worker = None;
-            run_key_command(&mut NoVault, command)
+            unavailable(command, &mut log)
         }
     }
 }
 
-/// `deliver` hands a view to the UI and returns `false` once the UI is gone. A tao proxy
+/// Posts [`ShellEvent::KeysStopped`] when the thread ends, however it ends (a panic included),
+/// so a command still queued does not leave the view waiting for an answer.
+struct StopNotice<'a, D: Fn(ShellEvent) -> bool>(&'a D);
+
+impl<D: Fn(ShellEvent) -> bool> Drop for StopNotice<'_, D> {
+    fn drop(&mut self) {
+        (self.0)(ShellEvent::KeysStopped);
+    }
+}
+
+/// `deliver` hands an event to the UI and returns `false` once the UI is gone. A tao proxy
 /// cannot be built without a display, so tests pass a channel here.
 fn spawn_with<S: SecretStore + Send + 'static>(
     mut store: S,
-    deliver: impl Fn(KeysView) -> bool + Send + 'static,
+    deliver: impl Fn(ShellEvent) -> bool + Send + 'static,
 ) -> Result<KeysWorker, KeysWorkerError> {
-    let (commands, inbox) = mpsc::channel::<KeyCommand>();
+    let (commands, inbox) = mpsc::channel::<(KeysGeneration, KeyCommand)>();
     let handle = Builder::new().name("vigie-keys".into()).spawn(move || {
-        for command in inbox {
+        let _stop = StopNotice(&deliver);
+        for (generation, command) in inbox {
             let Some(view) = run_key_command(&mut store, command) else {
                 continue;
             };
             if let Some(notice) = &view.notice {
                 crate::report(&format!("keys: {}", notice_kind(notice)));
             }
-            if !deliver(view) {
+            if !deliver(ShellEvent::Keys(generation, view)) {
                 break;
             }
         }
@@ -210,6 +232,22 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(5);
 
+    /// Forwards the views the worker answers with; the stop notice is not an answer.
+    fn answers(tx: Sender<KeysView>) -> impl Fn(ShellEvent) -> bool + Send {
+        let sender = Mutex::new(tx);
+        move |event| match event {
+            ShellEvent::Keys(_, view) => sender.lock().is_ok_and(|s| s.send(view).is_ok()),
+            ShellEvent::Page(_)
+            | ShellEvent::Ui(_)
+            | ShellEvent::KeysStopped
+            | ShellEvent::Shutdown => true,
+        }
+    }
+
+    fn g() -> KeysGeneration {
+        KeysGeneration::default()
+    }
+
     fn start(gate: Option<Gate>) -> (KeysWorker, Shared, Receiver<KeysView>) {
         let keys = Shared::default();
         let (tx, rx) = channel();
@@ -217,10 +255,7 @@ mod tests {
             keys: Arc::clone(&keys),
             gate,
         };
-        let sender = Mutex::new(tx);
-        let worker = spawn_with(store, move |view| {
-            sender.lock().is_ok_and(|s| s.send(view).is_ok())
-        });
+        let worker = spawn_with(store, answers(tx));
         (worker.unwrap(), keys, rx)
     }
 
@@ -231,9 +266,9 @@ mod tests {
     #[test]
     fn set_then_remove_arrive_in_order_and_empty_the_store() {
         let (worker, keys, rx) = start(None);
-        worker.send(set(ProviderKind::OpenAi)).unwrap();
+        worker.send(g(), set(ProviderKind::OpenAi)).unwrap();
         worker
-            .send(KeyCommand::Remove(ProviderKind::OpenAi))
+            .send(g(), KeyCommand::Remove(ProviderKind::OpenAi))
             .unwrap();
         let first = rx.recv_timeout(WAIT).unwrap();
         let second = rx.recv_timeout(WAIT).unwrap();
@@ -257,7 +292,7 @@ mod tests {
     fn send_does_not_wait_for_a_blocked_store() {
         let (release, gate) = channel();
         let (worker, keys, rx) = start(Some(Arc::new(Mutex::new(gate))));
-        worker.send(set(ProviderKind::Mistral)).unwrap();
+        worker.send(g(), set(ProviderKind::Mistral)).unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         assert!(keys.lock().unwrap().is_empty());
         release.send(()).unwrap();
@@ -269,8 +304,8 @@ mod tests {
     #[test]
     fn close_produces_no_view_and_open_lists_the_providers() {
         let (worker, _keys, rx) = start(None);
-        worker.send(KeyCommand::Close).unwrap();
-        worker.send(KeyCommand::Open).unwrap();
+        worker.send(g(), KeyCommand::Close).unwrap();
+        worker.send(g(), KeyCommand::Open).unwrap();
         let view = rx.recv_timeout(WAIT).unwrap();
         assert_eq!(view.notice, None);
         assert_eq!(view.rows.len(), 4);
@@ -281,15 +316,15 @@ mod tests {
     fn worker_stops_when_the_ui_is_gone() {
         let (worker, _keys, rx) = start(None);
         drop(rx);
-        worker.send(KeyCommand::Open).unwrap();
+        worker.send(g(), KeyCommand::Open).unwrap();
         // The thread ends by itself; a later send reports it.
         let deadline = std::time::Instant::now() + WAIT;
-        while worker.send(KeyCommand::Open).is_ok() {
+        while worker.send(g(), KeyCommand::Open).is_ok() {
             assert!(std::time::Instant::now() < deadline, "worker did not stop");
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(matches!(
-            worker.send(KeyCommand::Open),
+            worker.send(g(), KeyCommand::Open),
             Err(KeysWorkerError::Stopped)
         ));
         assert!(worker.join());
@@ -318,14 +353,10 @@ mod tests {
         use std::sync::atomic::Ordering::SeqCst;
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (tx, rx) = channel();
-        let sender = Mutex::new(tx);
-        let worker = spawn_with(Counting(Arc::clone(&calls)), move |view| {
-            sender.lock().is_ok_and(|s| s.send(view).is_ok())
-        })
-        .unwrap();
+        let worker = spawn_with(Counting(Arc::clone(&calls)), answers(tx)).unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         assert_eq!(calls.load(SeqCst), 0);
-        worker.send(KeyCommand::Open).unwrap();
+        worker.send(g(), KeyCommand::Open).unwrap();
         rx.recv_timeout(WAIT).unwrap();
         assert!(calls.load(SeqCst) > 0);
         assert!(worker.join());
@@ -337,12 +368,8 @@ mod tests {
     #[ignore = "child body of no_session_bus_shows_the_keychain_unavailable"]
     fn dead_bus_child() {
         let (tx, rx) = channel();
-        let sender = Mutex::new(tx);
-        let worker = spawn_with(vigie_adapter_keyring::KeyringStore::new(), move |view| {
-            sender.lock().is_ok_and(|s| s.send(view).is_ok())
-        })
-        .unwrap();
-        worker.send(KeyCommand::Open).unwrap();
+        let worker = spawn_with(vigie_adapter_keyring::KeyringStore::new(), answers(tx)).unwrap();
+        worker.send(g(), KeyCommand::Open).unwrap();
         let view = rx.recv_timeout(WAIT).unwrap();
         assert_eq!(view.keychain, KeychainState::Unavailable);
         assert!(worker.join());
@@ -351,15 +378,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn no_session_bus_shows_the_keychain_unavailable() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "keys::tests::dead_bus_child", "--ignored"])
             .env(
                 "DBUS_SESSION_BUS_ADDRESS",
                 "unix:path=/nonexistent/vigie-bus",
             )
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "child ran no test: {stdout}");
     }
 
     #[test]
@@ -376,7 +405,7 @@ mod tests {
 
     #[test]
     fn the_unavailable_view_says_the_keychain_is_unavailable() {
-        let view = dispatch(&mut None, KeyCommand::Open, |_| {}).unwrap();
+        let view = dispatch(&mut None, g(), KeyCommand::Open, |_| {}).unwrap();
         assert_eq!(view.keychain, KeychainState::Unavailable);
         assert_eq!(view.rows.len(), vigie_app::keys_view::ORDER.len());
         assert_eq!(view.notice, None);
@@ -384,7 +413,7 @@ mod tests {
 
     #[test]
     fn without_a_worker_a_command_shows_its_notice() {
-        let view = dispatch(&mut None, set(ProviderKind::OpenAi), |_| {}).unwrap();
+        let view = dispatch(&mut None, g(), set(ProviderKind::OpenAi), |_| {}).unwrap();
         assert_eq!(
             view.notice,
             Some(KeyNotice::Store(SecretStoreError::Unavailable))
@@ -395,28 +424,79 @@ mod tests {
     fn a_stopped_worker_is_dropped_and_the_next_command_does_not_send() {
         let (worker, _keys, rx) = start(None);
         drop(rx);
-        worker.send(KeyCommand::Open).unwrap();
+        worker.send(g(), KeyCommand::Open).unwrap();
         let deadline = std::time::Instant::now() + WAIT;
-        while worker.send(KeyCommand::Open).is_ok() {
+        while worker.send(g(), KeyCommand::Open).is_ok() {
             assert!(std::time::Instant::now() < deadline, "worker did not stop");
             std::thread::sleep(Duration::from_millis(10));
         }
         let mut worker = Some(worker);
         let mut lines = 0;
-        let view = dispatch(&mut worker, KeyCommand::Open, |_| lines += 1).unwrap();
+        let view = dispatch(&mut worker, g(), KeyCommand::Open, |_| lines += 1).unwrap();
         assert_eq!(view.keychain, KeychainState::Unavailable);
         assert!(worker.is_none());
         assert_eq!(lines, 1);
-        let again = dispatch(&mut worker, KeyCommand::Open, |_| lines += 1).unwrap();
+        let again = dispatch(&mut worker, g(), KeyCommand::Open, |_| lines += 1).unwrap();
         assert_eq!(again.keychain, KeychainState::Unavailable);
         assert_eq!(lines, 1);
+    }
+
+    #[test]
+    fn without_a_worker_remove_shows_the_unavailable_notice() {
+        let mut lines = Vec::new();
+        let view = dispatch(
+            &mut None,
+            g(),
+            KeyCommand::Remove(ProviderKind::OpenAi),
+            |m| lines.push(m.to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            view.notice,
+            Some(KeyNotice::Store(SecretStoreError::Unavailable))
+        );
+        assert_eq!(lines, ["keys: keychain failure"]);
+    }
+
+    /// Store that dies on the first `store` call.
+    struct Panicking;
+
+    impl SecretStore for Panicking {
+        fn store(&mut self, _: ProviderKind, _: ApiKey) -> Result<(), SecretStoreError> {
+            std::hint::black_box(None::<()>).unwrap();
+            Ok(())
+        }
+        fn load(&self, _: ProviderKind) -> Result<Option<ApiKey>, SecretStoreError> {
+            Ok(None)
+        }
+        fn delete(&mut self, _: ProviderKind) -> Result<(), SecretStoreError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_thread_that_dies_with_a_queued_command_posts_one_stop_event() {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let worker = spawn_with(Panicking, move |event| {
+            tx.lock().is_ok_and(|t| t.send(event).is_ok())
+        })
+        .unwrap();
+        worker.send(g(), set(ProviderKind::OpenAi)).unwrap();
+        worker.send(g(), KeyCommand::Open).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(WAIT).unwrap(),
+            ShellEvent::KeysStopped
+        ));
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        assert!(!worker.join());
     }
 
     #[test]
     fn a_live_worker_answers_later() {
         let (worker, _keys, _rx) = start(None);
         let mut worker = Some(worker);
-        assert!(dispatch(&mut worker, KeyCommand::Open, |_| {}).is_none());
+        assert!(dispatch(&mut worker, g(), KeyCommand::Open, |_| {}).is_none());
         assert!(worker.is_some());
     }
 
