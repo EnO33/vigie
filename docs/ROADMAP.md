@@ -19,12 +19,44 @@
 7. **`LlmProvider` port** ([#230](https://github.com/EnO33/vigie/issues/230)) + Anthropic, OpenAI, Mistral, Ollama adapters (streaming).
 8. **AI panel**: conversation, provider choice, error handling (invalid key, quota).
 
-## M3 — Context
+## M3 — Design
 
-9. **Content extraction** from the active tab (readable text), treated as untrusted data.
-10. **Prompt-injection defence**: strict separation of instructions / content, adversarial tests.
-11. **Multiple tabs** and source citations.
+Direction: inspired by Zen Browser's principles (an interface that gets out of the way, a colour
+per space, the page as a floating card). Original implementation only: no code, CSS, icons, names
+or branding taken from Zen (MPL-2.0).
 
-## M4 — Skills · M5 — Spaces
+9. **Spike first**: an ADR on what GTK + WebKit views allow (rounded page corners and margins, a
+   tinted or gradient window background behind the pages, a sidebar sliding over the page in
+   compact mode), measured with a throwaway prototype, and how screenshots reach a PR (`gh`
+   cannot attach images: for example an orphan `screenshots` branch, never merged, linked from
+   the PR body).
+10. **Design system**: tokens (colour, type, spacing, radius, elevation, motion) as the single
+    source of the interface; fonts bundled, nothing loaded from the network.
+11. **Themes**: follow the OS (light/dark), at least four curated themes including a high-contrast
+    one, accent colour, optional gradient with grain; choice stored locally, applied without a
+    restart.
+12. **Compact mode**: sidebar hidden, revealed on hover or shortcut; density setting.
+13. **Pinned essentials**: a grid of pinned site icons at the top of the sidebar.
+14. **Motion**: tab open/close/switch, sidebar, panels; transform and opacity only, 60 fps
+    measured, `prefers-reduced-motion` honoured.
 
-To be detailed by the PO once M3 is done.
+Milestone acceptance: a test checks WCAG 2.2 AA contrast over every theme's tokens; keyboard
+navigation and visible focus everywhere; startup stays under 1 s; every interface PR attaches
+Xvfb screenshots of each theme for the board.
+
+## M4 — Context
+
+15. **Content extraction** from the active tab (readable text), treated as untrusted data.
+16. **Prompt-injection defence**: strict separation of instructions / content, adversarial tests.
+17. **Multiple tabs** and source citations.
+
+## M5 — Skills
+
+To be detailed by the PO once M4 is done.
+
+## M6 — Spaces
+
+To be detailed by the PO once M5 is done. Already planned:
+
+- **Link preview overlay**: open a link in an overlay above the current page.
+- **Split view**: two tabs side by side.
