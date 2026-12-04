@@ -28,7 +28,8 @@ use vigie_app::ui_command::{ApiKeyInput, KeyCommand, UiCommand};
 use vigie_domain::{
     AddressInput, HistoryEntryId, HistoryQuery, PageTitle, TabId, TabStrip, WebUrl,
 };
-use webkit2gtk::glib::{LogLevels, ObjectExt, log_set_always_fatal};
+use webkit2gtk::glib::object::ObjectExt;
+use webkit2gtk::glib::{LogLevels, log_set_always_fatal};
 use webkit2gtk::{SettingsExt, WebViewExt};
 
 type Events = Rc<RefCell<Vec<PageEvent>>>;

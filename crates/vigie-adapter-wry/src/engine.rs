@@ -8,7 +8,8 @@ use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
 use vigie_domain::{TabId, WebUrl};
-use webkit2gtk::glib::{ObjectExt, SignalHandlerId};
+use webkit2gtk::glib::SignalHandlerId;
+use webkit2gtk::glib::object::ObjectExt;
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};

@@ -206,3 +206,31 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
   (`app.register(cancellable)?` → `expect`, `tao-0.37.3/src/platform_impl/linux/event_loop.rs` l. 219-231).
 - Windows/macOS/Wayland remain out of scope (#40): `vigie-adapter-wry` only compiles on
   Linux in this epic.
+
+## Amendment 1 (2026-12-04): UI stack moved to wry 0.58 / tao 0.38 / gtk 0.19 / webkit2gtk 3 (#306)
+
+The pins named in this ADR (F1, F2: wry 0.57.4, tao 0.37.3, gtk/gdkx11 0.18.2, webkit2gtk 2.0.2)
+are dated facts and stay as written. They are now:
+
+| crate | pin |
+|---|---|
+| wry | `=0.58.2` |
+| tao | `=0.38.0` |
+| gtk, gdkx11 | `=0.19.0` |
+| webkit2gtk | `=3.0.0` (feature `v2_38`) |
+
+Facts, read in the crate sources (architect decision on #306):
+
+- wry 0.58.2 needs gtk/gdkx11 0.19, webkit2gtk 3, webkit2gtk-sys 3, javascriptcore-rs 2, soup3 0.9
+  (`wry-0.58.2/Cargo.toml` l. 200-227); tao 0.38.0 needs gtk 0.19 (`tao-0.38.0/Cargo.toml` l. 275-276).
+- `webkit2gtk 3.0.0` depends on `webkit2gtk-sys = "3.0.0"` (caret): `Cargo.lock` holds webkit2gtk-sys
+  and javascriptcore-rs(-sys) at 3.0.0 / 2.0.0 by hand, because 3.1.0 / 2.1.0 (2026-12-02) are
+  younger than 7 days. A later tech watch moves them.
+- `UserContentManagerExt::add_filter` is still ignored in webkit2gtk 3.0.0 and 3.1.0: `<a ping>`
+  blocking (#79 §3) is unchanged.
+- ADR-0011 needs no amendment: our `gtk::Layout` is neither a `gtk::Box` nor a `gtk::Fixed`, so
+  the wry 0.58 changes to those paths do not apply.
+- The ADR-0004 measurements are replayed by `tools/engine/net_attribution_test.sh`,
+  `x11_test.sh` and `wm_focus_scenario_test.sh`.
+- Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; it is imported from
+  `glib::object`.
