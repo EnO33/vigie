@@ -81,6 +81,25 @@ fn page(path: &str) -> &'static str {
             "setTimeout(() => history.pushState({}, \"\", \"/route2\"), 300)",
             "</script>"
         ),
+        // #282 pages: sub-resource `/slow` loading, then a navigation that may not commit, then a
+        // `pushState` 300 ms later.
+        "/p-nocontent" => concat!(
+            "<img src=/slow><script>setTimeout(() => { location.href = \"/nocontent\" }, 300);",
+            "setTimeout(() => history.pushState({}, \"\", \"/route2\"), 600)</script>"
+        ),
+        "/p-attach" => concat!(
+            "<img src=/slow><script>setTimeout(() => { location.href = \"/attach\" }, 300);",
+            "setTimeout(() => history.pushState({}, \"\", \"/route2\"), 600)</script>"
+        ),
+        "/stopper" => concat!(
+            "<img src=/slow><script>location.href = \"/slow\";",
+            "setTimeout(() => window.stop(), 300);",
+            "setTimeout(() => history.pushState({}, \"\", \"/route2\"), 600)</script>"
+        ),
+        "/hang-page" => concat!(
+            "<img src=/hang><script>",
+            "setTimeout(() => history.pushState({}, \"\", \"/route3\"), 1500)</script>"
+        ),
         "/blank" => "<script>setTimeout(() => { location = \"about:blank\" }, 300)</script>",
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         "/untitle" => concat!(
@@ -119,9 +138,24 @@ fn serve() -> Result<u16, String> {
                 if path == "/slow" {
                     std::thread::sleep(Duration::from_secs(2));
                 }
+                // #282: answers after longer than `TIMEOUT`, so `is-loading` never ends in a test.
+                if path == "/hang" {
+                    std::thread::sleep(TIMEOUT.saturating_add(Duration::from_secs(2)));
+                }
+                if path == "/nocontent" {
+                    stream
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .ok();
+                    return;
+                }
                 let body = page(path);
+                let disposition = if path == "/attach" {
+                    "Content-Disposition: attachment; filename=a.html\r\n"
+                } else {
+                    ""
+                };
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n{disposition}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 stream.write_all(resp.as_bytes()).ok();
@@ -205,6 +239,9 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     history_and_reload(&mut fx)?;
     url_changes(&mut fx)?;
     push_state_while_loading(&mut fx)?;
+    if std::env::var_os("VIGIE_MEASURE_282").is_some() {
+        measure_282(&mut fx)?;
+    }
     adversarial(&mut fx)?;
     hardening(&mut fx)?;
     self_closed_view(&mut fx)?;
@@ -2362,6 +2399,159 @@ fn abandoned_draft(ui: &Ui) -> Result<(), String> {
     render_state(ui, &state("https://d.test/", true))?;
     let v = address_value(ui)?;
     check(v.contains("xyz"), &format!("new draft kept: {v}"))
+}
+
+/// #282 measurement: raw `WebKit` signals next to the `UrlChanged` events of `WryPageEngine`. Logs
+/// only, asserts nothing about the disputed behaviour. Run with `VIGIE_MEASURE_282=1`.
+struct Meter {
+    t0: Rc<std::cell::Cell<Option<Instant>>>,
+    seen: std::cell::Cell<usize>,
+}
+
+impl Meter {
+    /// Silent outside a scenario (`t0` is `None`): the probes stay connected to the view.
+    fn say(t0: &std::cell::Cell<Option<Instant>>, what: &str) {
+        if let Some(start) = t0.get() {
+            writeln!(
+                std::io::stderr(),
+                "{:>5}ms {what}",
+                start.elapsed().as_millis()
+            )
+            .ok();
+        }
+    }
+
+    /// Starts a scenario: new time origin, empty event list.
+    fn begin(&self, name: &str, events: &Events) {
+        events.borrow_mut().clear();
+        self.seen.set(0);
+        self.t0.set(Some(Instant::now()));
+        writeln!(std::io::stderr(), "------ {name}").ok();
+    }
+
+    /// Pumps GTK for `ms`, logging each new `PageEvent` as it arrives.
+    fn wait(&self, events: &Events, ms: u64) {
+        pump(Duration::from_millis(ms), || {
+            let evs = events.borrow();
+            for ev in evs.iter().skip(self.seen.get()) {
+                Self::say(&self.t0, &format!("engine {:?}", ev.kind));
+            }
+            self.seen.set(evs.len());
+            false
+        });
+    }
+
+    fn mark(&self, what: &str) {
+        Self::say(&self.t0, &format!("host   {what}"));
+    }
+}
+
+/// Logs `uri` notifications, `load-changed`, `is-loading` and `load-failed` of the page view.
+fn probe_signals(port: u16, t0: &Rc<std::cell::Cell<Option<Instant>>>) {
+    let page_views = webviews()
+        .into_iter()
+        .filter(|w| w.uri().is_some_and(|u| u.contains(&format!(":{port}/"))));
+    for wv in page_views {
+        let uri_clock = Rc::clone(t0);
+        wv.connect_uri_notify(move |w| {
+            Meter::say(
+                &uri_clock,
+                &format!(
+                    "raw    uri-notify uri()={:?} is_loading={}",
+                    w.uri(),
+                    w.is_loading()
+                ),
+            );
+        });
+        let load_clock = Rc::clone(t0);
+        wv.connect_load_changed(move |w, e| {
+            Meter::say(
+                &load_clock,
+                &format!("raw    load-changed {e:?} uri()={:?}", w.uri()),
+            );
+        });
+        let loading_clock = Rc::clone(t0);
+        wv.connect_is_loading_notify(move |w| {
+            Meter::say(
+                &loading_clock,
+                &format!("raw    is-loading -> {}", w.is_loading()),
+            );
+        });
+        let failed_clock = Rc::clone(t0);
+        wv.connect_load_failed(move |_, e, failing, err| {
+            Meter::say(
+                &failed_clock,
+                &format!("raw    load-failed {e:?} uri={failing} error={err:?}"),
+            );
+            false
+        });
+    }
+}
+
+fn measure_282(fx: &mut Fx) -> Result<(), String> {
+    let Fx {
+        engine,
+        events,
+        port,
+        t,
+        ..
+    } = fx;
+    let t = *t;
+    let m = Meter {
+        t0: Rc::new(std::cell::Cell::new(None)),
+        seen: std::cell::Cell::new(0),
+    };
+    probe_signals(*port, &m.t0);
+    let mut load = |meter: &Meter, path: &str| -> Result<(), String> {
+        meter.mark(&format!("load({path})"));
+        ok(engine.load(t, &url(*port, path)?))
+    };
+    // Case 1: committed `/spa` loading `/slow`, then a same-origin host load that does not commit.
+    for target in ["/nocontent", "/attach"] {
+        m.begin(
+            &format!("case 1: /spa loading /slow, host load {target}"),
+            events,
+        );
+        load(&m, "/spa")?;
+        m.wait(events, 800);
+        load(&m, target)?;
+        m.wait(events, 3500);
+    }
+    // Case 1 bis: same origin, same port: a `/hang` load replaced by a refused host load.
+    for target in ["/nocontent", "/attach"] {
+        m.begin(
+            &format!("case 1 bis: /hang load replaced by host load {target}"),
+            events,
+        );
+        load(&m, "/spa")?;
+        m.wait(events, 800);
+        load(&m, "/hang")?;
+        m.wait(events, 500);
+        load(&m, target)?;
+        m.wait(events, 3500);
+    }
+    // Case 2: the page navigates without committing, `pushState` 300 ms later.
+    for page in ["/p-nocontent", "/p-attach", "/stopper"] {
+        m.begin(&format!("case 2: page {page}"), events);
+        load(&m, "/spa")?;
+        m.wait(events, 800);
+        load(&m, page)?;
+        m.wait(events, 4000);
+    }
+    // Case 3: host same-document navigation on a page that never finishes loading.
+    m.begin(
+        "case 3: /hang-page, host load(#frag), Back, page pushState at 1500 ms",
+        events,
+    );
+    load(&m, "/hang-page")?;
+    m.wait(events, 400);
+    load(&m, "/hang-page#frag")?;
+    m.wait(events, 300);
+    m.mark("history(Back)");
+    ok(engine.history(t, HistoryStep::Back))?;
+    m.wait(events, 9000);
+    m.t0.set(None);
+    Ok(())
 }
 
 fn main() -> ExitCode {

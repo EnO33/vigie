@@ -219,3 +219,287 @@ links anyway, and this scenario has none, so it **does not prove** the setting i
 like `engine.rs`). In the probe, the setting is applied **after** `build_as_child` (the content is already loaded),
 whereas production applies it before any load. A limit of `measure.sh`: a `send()` without an address on an already
 connected socket is not traced.
+
+## Measured by #282 (cases 1 to 3 of the `UrlTracker` rule of #137)
+
+Environment: Docker container on WSL2 (`Linux 6.6.87.2-microsoft-standard-WSL2`), Debian 13, Xvfb via `xvfb-run -a`, no
+window manager, WebKitGTK **2.54.3** (`pkg-config --modversion webkit2gtk-4.1`), wry **0.57.4**, tao **0.37.3**
+(`Cargo.lock`), base commit `0038738`, on 2026-12-03. Views use `with_incognito(true)`. Production code unchanged.
+
+Scenario `measure_282` of `crates/vigie-adapter-wry/tests/x11.rs`, **log only**, enabled by `VIGIE_MEASURE_282=1`. It
+connects raw handlers to the page view (`uri` notify with `is_loading()`, `load-changed`, `is-loading` notify,
+`load-failed`) next to `WryPageEngine`, and prints the `PageEvent`s (`engine` lines) in the same timeline. Replay, from the
+repository root:
+
+```
+VIGIE_REQUIRE_X11=1 VIGIE_MEASURE_282=1 xvfb-run -a cargo test -p vigie-adapter-wry --test x11 2>&1 | grep -E '^(------| *[0-9]+ms )'
+```
+
+Server responses added to the test server: `/nocontent` (204), `/attach` (200 + `Content-Disposition: attachment`,
+refused by the download handler), `/hang` (answers after `TIMEOUT` + 2 s). Pages: `/p-nocontent`, `/p-attach`, `/stopper`
+(`<img src=/slow>`, a navigation at +300 ms, `pushState('/route2')` at +600 ms), `/hang-page` (`<img src=/hang>`,
+`pushState('/route3')` at 1500 ms). The whole scenario ran **twice**: the sequences of `raw` and `engine` lines are
+identical (only the ms and the port differ). The log below is run 1, verbatim, ms since the scenario start; `P` is the
+port 44515. `WebUrl(<N bytes>)` hides the URL (26 = `/spa`, 29 = `/route2`).
+
+```
+------ case 1: /spa loading /slow, host load /nocontent
+     (setup: host load(/spa), see replay; lines before the first host load below omitted)
+    0ms host   load(/spa)
+    0ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/spa") is_loading=true
+    2ms raw    load-failed Committed uri=http://127.0.0.1:40501/route2 error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+    2ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/spa")
+    3ms engine TitleChanged(PageTitle("s"))
+    3ms engine LoadFinished
+    5ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/spa")
+    6ms engine LoadStarted
+    7ms raw    load-changed Committed uri()=Some("http://127.0.0.1:40501/spa")
+    9ms engine TitleCleared
+    9ms engine UrlChanged(WebUrl(<26 bytes>))
+    9ms engine TitleChanged(PageTitle("s"))
+  310ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=true
+  312ms engine UrlChanged(WebUrl(<29 bytes>))
+  801ms host   load(/nocontent)
+  801ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/nocontent") is_loading=true
+  804ms raw    load-failed Committed uri=http://127.0.0.1:40501/route2 error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+  804ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/nocontent")
+  804ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/nocontent")
+  805ms engine LoadFinished
+  805ms engine LoadStarted
+  806ms raw    is-loading -> false
+  806ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=false
+  806ms raw    load-failed Started uri=http://127.0.0.1:40501/nocontent error=Error { domain: WebKitPolicyError, code: 102, message: "Frame load interrupted" }
+  806ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/route2")
+  807ms engine LoadFinished
+------ case 1: /spa loading /slow, host load /attach
+     (setup: host load(/spa), see replay; lines before the first host load below omitted)
+    0ms host   load(/spa)
+    0ms raw    is-loading -> true
+    0ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/spa") is_loading=true
+    2ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/spa")
+    4ms engine LoadStarted
+    5ms raw    load-changed Committed uri()=Some("http://127.0.0.1:40501/spa")
+    6ms engine TitleCleared
+    6ms engine UrlChanged(WebUrl(<26 bytes>))
+    9ms engine TitleChanged(PageTitle("s"))
+  308ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=true
+  309ms engine UrlChanged(WebUrl(<29 bytes>))
+  801ms host   load(/attach)
+  801ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/attach") is_loading=true
+  804ms raw    load-failed Committed uri=http://127.0.0.1:40501/route2 error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+  804ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/attach")
+  804ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/attach")
+  805ms engine LoadFinished
+  805ms engine LoadStarted
+  809ms raw    is-loading -> false
+  809ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=false
+  809ms raw    load-failed Started uri=http://127.0.0.1:40501/attach error=Error { domain: WebKitPolicyError, code: 102, message: "Frame load interrupted" }
+  809ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/route2")
+  810ms engine LoadFinished
+------ case 1 bis: /hang load replaced by host load /nocontent
+     (setup: host load(/spa), see replay; lines before the first host load below omitted)
+    0ms host   load(/spa)
+    0ms raw    is-loading -> true
+    0ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/spa") is_loading=true
+    2ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/spa")
+    4ms engine LoadStarted
+    8ms raw    load-changed Committed uri()=Some("http://127.0.0.1:40501/spa")
+   10ms engine TitleCleared
+   10ms engine UrlChanged(WebUrl(<26 bytes>))
+   10ms engine TitleChanged(PageTitle("s"))
+  311ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=true
+  312ms engine UrlChanged(WebUrl(<29 bytes>))
+  801ms host   load(/hang)
+  801ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/hang") is_loading=true
+  804ms raw    load-failed Committed uri=http://127.0.0.1:40501/route2 error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+  804ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/hang")
+  804ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/hang")
+  805ms engine LoadFinished
+  805ms engine LoadStarted
+ 1303ms host   load(/nocontent)
+ 1303ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/nocontent") is_loading=true
+ 1304ms raw    load-failed Started uri=http://127.0.0.1:40501/hang error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+ 1304ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/nocontent")
+ 1305ms engine LoadFinished
+ 1307ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/nocontent")
+ 1308ms engine LoadStarted
+ 1309ms raw    is-loading -> false
+ 1309ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=false
+ 1309ms raw    load-failed Started uri=http://127.0.0.1:40501/nocontent error=Error { domain: WebKitPolicyError, code: 102, message: "Frame load interrupted" }
+ 1309ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/route2")
+ 1310ms engine LoadFinished
+------ case 1 bis: /hang load replaced by host load /attach
+     (setup: host load(/spa), see replay; lines before the first host load below omitted)
+    0ms host   load(/spa)
+    0ms raw    is-loading -> true
+    0ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/spa") is_loading=true
+    2ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/spa")
+    4ms engine LoadStarted
+    5ms raw    load-changed Committed uri()=Some("http://127.0.0.1:40501/spa")
+    6ms engine TitleCleared
+    6ms engine UrlChanged(WebUrl(<26 bytes>))
+    9ms engine TitleChanged(PageTitle("s"))
+  308ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=true
+  309ms engine UrlChanged(WebUrl(<29 bytes>))
+  800ms host   load(/hang)
+  801ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/hang") is_loading=true
+  803ms raw    load-failed Committed uri=http://127.0.0.1:40501/route2 error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+  803ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/hang")
+  803ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/hang")
+  805ms engine LoadFinished
+  805ms engine LoadStarted
+ 1301ms host   load(/attach)
+ 1301ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/attach") is_loading=true
+ 1303ms raw    load-failed Started uri=http://127.0.0.1:40501/hang error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+ 1303ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/attach")
+ 1304ms engine LoadFinished
+ 1305ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/attach")
+ 1306ms engine LoadStarted
+ 1309ms raw    is-loading -> false
+ 1309ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=false
+ 1309ms raw    load-failed Started uri=http://127.0.0.1:40501/attach error=Error { domain: WebKitPolicyError, code: 102, message: "Frame load interrupted" }
+ 1309ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/route2")
+ 1310ms engine LoadFinished
+------ case 2: page /p-nocontent
+     (setup: host load(/spa), see replay; lines before the first host load below omitted)
+  801ms host   load(/p-nocontent)
+  801ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/p-nocontent") is_loading=true
+  804ms raw    load-failed Committed uri=http://127.0.0.1:40501/route2 error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+  804ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/p-nocontent")
+  804ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/p-nocontent")
+  805ms engine LoadFinished
+  805ms engine LoadStarted
+  810ms raw    load-changed Committed uri()=Some("http://127.0.0.1:40501/p-nocontent")
+  811ms engine TitleCleared
+  811ms engine UrlChanged(WebUrl(<34 bytes>))
+ 1112ms raw    load-failed Committed uri=http://127.0.0.1:40501/p-nocontent error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+ 1112ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/p-nocontent")
+ 1112ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/p-nocontent")
+ 1114ms engine LoadFinished
+ 1114ms engine LoadStarted
+ 1116ms raw    is-loading -> false
+ 1116ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/p-nocontent") is_loading=false
+ 1116ms raw    load-failed Started uri=http://127.0.0.1:40501/nocontent error=Error { domain: WebKitPolicyError, code: 102, message: "Frame load interrupted" }
+ 1116ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/p-nocontent")
+ 1118ms engine LoadFinished
+ 1412ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=false
+ 1413ms engine UrlChanged(WebUrl(<29 bytes>))
+------ case 2: page /p-attach
+     (setup: host load(/spa), see replay; lines before the first host load below omitted)
+  801ms host   load(/p-attach)
+  801ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/p-attach") is_loading=true
+  804ms raw    load-failed Committed uri=http://127.0.0.1:40501/route2 error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+  804ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/p-attach")
+  804ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/p-attach")
+  805ms engine LoadFinished
+  805ms engine LoadStarted
+  806ms raw    load-changed Committed uri()=Some("http://127.0.0.1:40501/p-attach")
+  807ms engine TitleCleared
+  807ms engine UrlChanged(WebUrl(<31 bytes>))
+ 1109ms raw    load-failed Committed uri=http://127.0.0.1:40501/p-attach error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+ 1109ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/p-attach")
+ 1109ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/p-attach")
+ 1110ms engine LoadFinished
+ 1110ms engine LoadStarted
+ 1114ms raw    is-loading -> false
+ 1114ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/p-attach") is_loading=false
+ 1114ms raw    load-failed Started uri=http://127.0.0.1:40501/attach error=Error { domain: WebKitPolicyError, code: 102, message: "Frame load interrupted" }
+ 1114ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/p-attach")
+ 1115ms engine LoadFinished
+ 1409ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=false
+ 1410ms engine UrlChanged(WebUrl(<29 bytes>))
+------ case 2: page /stopper
+     (setup: host load(/spa), see replay; lines before the first host load below omitted)
+  801ms host   load(/stopper)
+  801ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/stopper") is_loading=true
+  804ms raw    load-failed Committed uri=http://127.0.0.1:40501/route2 error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+  804ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/stopper")
+  804ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/stopper")
+  805ms engine LoadFinished
+  805ms engine LoadStarted
+  810ms raw    load-changed Committed uri()=Some("http://127.0.0.1:40501/stopper")
+  811ms engine TitleCleared
+  811ms engine UrlChanged(WebUrl(<30 bytes>))
+  813ms raw    load-failed Committed uri=http://127.0.0.1:40501/stopper error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+  813ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/stopper")
+  813ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/stopper")
+  814ms engine LoadFinished
+  814ms engine LoadStarted
+ 1110ms raw    is-loading -> false
+ 1110ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/stopper") is_loading=false
+ 1110ms raw    load-failed Started uri=http://127.0.0.1:40501/slow error=Error { domain: WebKitNetworkError, code: 302, message: "Load request cancelled" }
+ 1110ms raw    load-changed Finished uri()=Some("http://127.0.0.1:40501/stopper")
+ 1111ms engine LoadFinished
+ 1412ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route2") is_loading=false
+ 1413ms engine UrlChanged(WebUrl(<29 bytes>))
+------ case 3: /hang-page, host load(#frag), Back, page pushState at 1500 ms
+    0ms host   load(/hang-page)
+    0ms raw    is-loading -> true
+    0ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/hang-page") is_loading=true
+    2ms raw    load-changed Started uri()=Some("http://127.0.0.1:40501/hang-page")
+    4ms engine LoadStarted
+    5ms raw    load-changed Committed uri()=Some("http://127.0.0.1:40501/hang-page")
+    6ms engine UrlChanged(WebUrl(<32 bytes>))
+  401ms host   load(/hang-page#frag)
+  401ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/hang-page#frag") is_loading=true
+  702ms host   history(Back)
+  702ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/hang-page") is_loading=true
+ 1509ms raw    uri-notify uri()=Some("http://127.0.0.1:40501/route3") is_loading=true
+```
+
+### Answers
+
+**Case 1: same-origin host load that does not commit** (`/nocontent`, `/attach`, and with a cancelled `/hang` load).
+
+- **`is-loading` does turn false before the end of the navigation**, in all four runs: `host load(new)` →
+  `uri-notify(new, loading=true)` → `load-failed Committed(old)` (code 302) → `load-changed Finished` →
+  `load-changed Started(new)` → `is-loading → false` → `uri-notify(old, loading=false)` →
+  `load-failed Started(new)` → `Finished(old)`.
+- **`load-failed` fires, phase `Started`**, `failing_uri` = the refused target (`/nocontent`, `/attach`), domain
+  `WebKitPolicyError`, code **102** ("Frame load interrupted"), **after** `is-loading → false`.
+- **No leak observed**: `UrlChanged(/nocontent | /attach)` is **never** emitted through `WryPageEngine`. The last `uri`
+  notification is the **old** URL (`/route2`, `loading=false`), deduplicated against the one already shown. The leak of
+  the issue needs a `uri-notify(new)` **after** `is-loading → false`, and here the only `uri-notify(new)` comes
+  **before** it.
+- A `load-failed` of the **committed** old load always reports phase **`Committed`**, code 302 ("Load request cancelled").
+  A cancelled **provisional** old load (`/hang`, never committed, case 1 bis) reports phase **`Started`**, domain
+  `WebKitNetworkError`, code 302, with `failing_uri` = the old `/hang`, **before** `Started(new)`. A rule that clears a
+  `pending` flag on any `Started` failure would clear it at that point, too early; one that checks `failing_uri` against
+  the target, or the policy error code 102, would not.
+
+**Case 2: page navigation that does not commit during a sub-resource load.** Not reproduced for `/nocontent`, `/attach`
+and `/stopper`.
+
+- Starting the navigation cancels the sub-resource load of the old document (`load-failed Committed(/p-nocontent) 302`);
+  WebKit then reports `Started`, and `is-loading → false` follows within about 4 ms with `load-failed Started` (code
+  102 for `/nocontent` and `/attach`, **network error 302 for `/stopper`**, `failing_uri` = `/slow`).
+- `pushState` at +300 ms is emitted: `uri-notify(/route2, loading=false)` then `UrlChanged(/route2)` about 300 ms after
+  `is-loading → false`, **after** `LoadFinished`, never hidden.
+- Limit: the only pending load is the `<img>` of the old document, which a navigation cancels. A load that survives the
+  provisional failure (long poll, `EventSource`, a second frame) was **not measured**.
+
+**Case 3: host same-document navigation on a page that never finishes loading.** The host `load(#frag)` and Back
+produce **no `load-changed` at all** (neither `Started`, nor `Committed`, nor `Finished`) and no `is-loading` change:
+only `uri-notify(…#frag, loading=true)` and `uri-notify(/hang-page, loading=true)`. The page `pushState` at 1500 ms gives
+`uri-notify(/route3, loading=true)` and **no `UrlChanged` for the remaining 9.7 s** (up to `TIMEOUT`, `/hang` still
+pending). The residual limit of #137 is **confirmed**, and also holds for the `load(#frag)` alone; neither navigation
+emitted `UrlChanged` through the engine, even the host ones.
+
+### Input for the follow-up story (criteria of the architect decision)
+
+- (a) `load-failed` in phase `Started` for `/nocontent`, `/attach` and `/stopper`: **holds** (code 102 for the first two,
+  302 for `/stopper`).
+- (b) a cancelled committed old load never reports phase `Started`: **holds**; but a cancelled **provisional** old load
+  does (case 1 bis, `/hang`, `failing_uri` = the old URL).
+- Case 1 (a `LoadingStopped` that validates before the new commit): the sequence is present (`is-loading → false`
+  during the refused host load) but **no URL leaked** in these runs because the last notification carries the old URL.
+- Case 2: not reproduced, no rule needed for these three pages. Case 3: confirmed, and **no `Started`/`Committed`** for a
+  host same-document navigation: the `pending` flag of rule R would be set by `HostNavigation` and never cleared.
+
+### Not verified
+
+- Other servers or WebKitGTK versions; a desktop machine; a window manager; the variance beyond two runs.
+- Cases 2 and 3 with a sub-resource that survives a navigation (EventSource, XHR, iframe); a download refused after a
+  redirect; HTTP redirects.
+- That the leak of case 1 cannot happen with another timing (`is-loading → false` followed by `uri-notify(new)`): not
+  observed, not excluded.
