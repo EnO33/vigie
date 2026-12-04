@@ -30,7 +30,7 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 use crate::args::{ArgsError, parse_args};
 use crate::events::{KeysStep, ShellEvent, Shown, apply, keys_action, keys_step};
 use crate::history::compose_history;
-use crate::keys::{KeysWorker, KeysWorkerError, spawn_keys_worker};
+use crate::keys::{KeysWorker, spawn_keys_worker, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
 use crate::signals::{SignalsError, spawn_signal_watcher};
 
@@ -54,8 +54,6 @@ enum ShellError {
     #[error("mise en page : {0}")]
     Layout(#[from] PageAreaError),
     #[error(transparent)]
-    Keys(#[from] KeysWorkerError),
-    #[error(transparent)]
     Signals(#[from] SignalsError),
 }
 
@@ -70,7 +68,6 @@ impl ShellError {
             | Self::Engine(_)
             | Self::Chrome(_)
             | Self::Layout(_)
-            | Self::Keys(_)
             | Self::Signals(_) => ExitCode::FAILURE,
         }
     }
@@ -117,7 +114,8 @@ struct Shell {
     chrome: WryChrome,
     browser: Browser,
     marker: ReadyMarker,
-    keys: KeysWorker,
+    /// `None` when the thread could not start: browsing runs without the AI keys view.
+    keys: Option<KeysWorker>,
 }
 
 fn start() -> Result<Shell, ShellError> {
@@ -157,7 +155,10 @@ fn start() -> Result<Shell, ShellError> {
     let areas = layout(size.width, size.height)?;
     let (page_proxy, ui_proxy) = (event_loop.create_proxy(), event_loop.create_proxy());
     // The keychain is not queried here: the first `keys_open` does, on the worker.
-    let keys = spawn_keys_worker(KeyringStore::new(), event_loop.create_proxy())?;
+    let keys = worker_or_unavailable(
+        spawn_keys_worker(KeyringStore::new(), event_loop.create_proxy()),
+        report,
+    );
     let mut engine = WryPageEngine::new(
         env.clone(),
         host.clone(),
@@ -229,9 +230,9 @@ fn main() -> ExitCode {
         } else if let Event::UserEvent(event) = event {
             let event = match keys_action(event) {
                 Ok(action) => {
-                    match keys_step(&mut keys_open, action) {
+                    match keys_step(&mut keys_open, action, keys.is_some()) {
                         KeysStep::Send(command) => {
-                            if let Err(error) = keys.send(command) {
+                            if let Some(Err(error)) = keys.as_ref().map(|k| k.send(command)) {
                                 report(&error);
                             }
                         }

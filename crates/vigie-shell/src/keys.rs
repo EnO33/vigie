@@ -7,8 +7,9 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::{Builder, JoinHandle};
 
 use tao::event_loop::EventLoopProxy;
-use vigie_app::keys_view::{KeyNotice, KeysView, run_key_command};
-use vigie_app::ports::SecretStore;
+use vigie_app::ai::{ApiKey, ProviderKind};
+use vigie_app::keys_view::{KeyNotice, KeysView, key_statuses, run_key_command};
+use vigie_app::ports::{SecretStore, SecretStoreError};
 use vigie_app::ui_command::KeyCommand;
 
 use crate::events::ShellEvent;
@@ -68,6 +69,36 @@ pub(crate) fn spawn_keys_worker<S: SecretStore + Send + 'static>(
     })
 }
 
+/// Keeps the worker, or logs one line (no path, no key) and runs without the keys view.
+pub(crate) fn worker_or_unavailable(
+    spawned: Result<KeysWorker, KeysWorkerError>,
+    mut log: impl FnMut(&dyn std::fmt::Display),
+) -> Option<KeysWorker> {
+    spawned
+        .inspect_err(|_| log(&"keychain worker unavailable: AI keys view disabled"))
+        .ok()
+}
+
+/// Vault whose every call fails: what the keys view shows when no worker runs.
+struct NoVault;
+
+impl SecretStore for NoVault {
+    fn store(&mut self, _: ProviderKind, _: ApiKey) -> Result<(), SecretStoreError> {
+        Err(SecretStoreError::Unavailable)
+    }
+    fn load(&self, _: ProviderKind) -> Result<Option<ApiKey>, SecretStoreError> {
+        Err(SecretStoreError::Unavailable)
+    }
+    fn delete(&mut self, _: ProviderKind) -> Result<(), SecretStoreError> {
+        Err(SecretStoreError::Unavailable)
+    }
+}
+
+/// The view shown when the worker could not start.
+pub(crate) fn unavailable_view() -> KeysView {
+    key_statuses(&NoVault)
+}
+
 /// `deliver` hands a view to the UI and returns `false` once the UI is gone. A tao proxy
 /// cannot be built without a display, so tests pass a channel here.
 fn spawn_with<S: SecretStore + Send + 'static>(
@@ -113,9 +144,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use vigie_app::ai::{ApiKey, ProviderKind};
     use vigie_app::keys_view::{KeyState, KeychainState};
-    use vigie_app::ports::SecretStoreError;
     use vigie_app::ui_command::ApiKeyInput;
 
     use super::*;
@@ -309,6 +338,25 @@ mod tests {
     }
 
     #[test]
+    fn a_spawn_failure_logs_one_clean_line_and_yields_no_worker() {
+        let mut lines = Vec::new();
+        let failed = Err(KeysWorkerError::Spawn(std::io::Error::other(
+            "/secret/path",
+        )));
+        assert!(worker_or_unavailable(failed, |m| lines.push(m.to_string())).is_none());
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].contains("/secret/path"));
+    }
+
+    #[test]
+    fn the_unavailable_view_says_the_keychain_is_unavailable() {
+        let view = unavailable_view();
+        assert_eq!(view.keychain, KeychainState::Unavailable);
+        assert_eq!(view.rows.len(), 4);
+        assert_eq!(view.notice, None);
+    }
+
+    #[test]
     fn notice_kinds_are_fixed_words_without_provider() {
         let kind = |n| notice_kind(&n);
         assert_eq!(kind(KeyNotice::Saved(ProviderKind::OpenAi)), "saved");
@@ -320,6 +368,20 @@ mod tests {
         assert_eq!(
             kind(KeyNotice::Store(SecretStoreError::Unavailable)),
             "keychain failure"
+        );
+    }
+
+    #[test]
+    fn no_vault_refuses_every_call() {
+        let mut vault = NoVault;
+        let key = ApiKey::parse("sk-vigie-witness").expect("valid key");
+        assert_eq!(
+            vault.store(ProviderKind::Anthropic, key),
+            Err(SecretStoreError::Unavailable)
+        );
+        assert_eq!(
+            vault.delete(ProviderKind::Anthropic),
+            Err(SecretStoreError::Unavailable)
         );
     }
 }
