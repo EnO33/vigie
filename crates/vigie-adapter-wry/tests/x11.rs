@@ -2191,7 +2191,18 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
         "inputs empty after saved",
     )?;
     // Open and close controls.
+    eval_ok(
+        ui,
+        "document.querySelector('#keys-rows input').value = 'typed-not-saved'; 1",
+    )?;
     eval_ok(ui, "document.getElementById('keys-close').click(); 1")?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.querySelectorAll('#keys-rows input').length)",
+        )? == "\"0\"",
+        "rows emptied on close",
+    )?;
     expect_sent(ui, &[Ok(UiCommand::Keys(KeyCommand::Close))], "keys_close")?;
     eval_ok(ui, "document.getElementById('keys-open').click(); 1")?;
     expect_sent(ui, &[Ok(UiCommand::Keys(KeyCommand::Open))], "keys_open")?;
