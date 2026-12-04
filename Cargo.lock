@@ -3056,6 +3056,7 @@ name = "vigie-adapter-keyring"
 version = "0.1.0"
 dependencies = [
  "keyring-core",
+ "secret-service",
  "vigie-app",
  "zbus-secret-service-keyring-store",
 ]
