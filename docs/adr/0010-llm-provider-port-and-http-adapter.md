@@ -401,16 +401,20 @@ and restores the input. That fits a failure, not a cut answer. Two flat variants
 rather than `Stopped(StopReason)`: the panel words the two cases differently, and a nested enum
 would add a type with no extra case.
 
-Mapping. The adapter keeps the **last** reason seen and returns the mapped end at the stream
-terminator, which is unchanged (`message_stop`, `[DONE]`, `done: true`):
+Mapping. The adapter keeps the last **non-null** reason seen (a later null never erases it) and, for
+Chat Completions, a sticky `refused` flag set by any non-empty `delta.refusal`. At the stream
+terminator, which is unchanged (`message_stop`, `[DONE]`, `done: true`), it returns the mapped
+end; `refused` wins over the reason (OpenAI ends a refusal with `finish_reason: "stop"`):
 
 | Provider | `Truncated` | `Refused` | `Err(ProviderFailure)` | `Done` |
 |---|---|---|---|---|
 | Anthropic (L21) | `max_tokens`, `model_context_window_exceeded` | `refusal` | — | `end_turn`, `stop_sequence`, null, absent, any other value |
-| OpenAI (L22) | `length` | `content_filter`, or any non-empty `delta.refusal` | — | `stop`, null, any other value |
-| Mistral (L23) | `length` | — | `error`, returned as soon as it is read | `stop`, null, any other value |
-| Ollama (L25) | `done_reason: "length"` | — | — | anything else |
+| Chat Completions (OpenAI L22, Mistral L23, one parser and one table) | `length` | `content_filter`, or `refused` set | `error` (Mistral only documents it), returned as soon as it is read | `stop`, null, any other value |
+| Ollama (L25) | `done_reason: "length"` | — | — | anything else (see below) |
 
+- Ollama has an internal connection-closed `done_reason` (wire facts L3); its exact value is
+  **not verified**, so it maps to `Done` like any unknown value. A stream that closes without
+  `done: true` is already an error (L3).
 - An unknown reason is `Done`: a new normal reason must not mark every answer as cut. Only
   documented truncation and refusal reasons change the end.
 - `tool_use`, `tool_calls`, `pause_turn` and `function_call` cannot occur because Vigie sends
@@ -423,10 +427,13 @@ terminator, which is unchanged (`message_stop`, `[DONE]`, `done: true`):
   question for the PO (BYOK), outside this amendment.
 - `send_to_model` forwards the end unchanged. `AnswerTooLong` (amendment #246 §1) is unchanged.
 
-**Panel recording rule (replaces the first sentence of amendment #246 §3):** after a send,
+**Panel recording rule (replaces the **Panel recording rule** paragraph of amendment #246 §3):** after a send,
 record `Message { Assistant, from_answer(text) }` if the end is `Done`, `Cancelled`,
 `Truncated` or `Refused` and `from_answer` succeeds. For `Truncated` and `Refused`, the panel
-also shows that the answer was cut or refused (wording by the panel story). Otherwise, as before.
+also shows that the answer was cut or refused (wording by the panel story). If the end is
+`Truncated` or `Refused` and the text is empty, no message is recorded, the input is restored
+and the same cut or refused notice is shown: the user must learn the answer was refused.
+Otherwise, as before.
 
 ### 2. Mistral array content (L24)
 
@@ -453,7 +460,8 @@ pub struct LlmRequest<'a> {
 - `send_to_model` already reads and validates `settings.ollama_endpoint()` on every Ollama send.
   It now passes the result, or the default (`OllamaEndpoint::parse(OllamaEndpoint::DEFAULT)`,
   whose error maps to `SendError::Settings(SettingsError::InvalidOllamaEndpoint(_))` without a
-  panic), in the request. Remote providers get `None`.
+  panic; an infallible domain constructor for the built-in default would be cleaner and is left
+  to the story), in the request. Remote providers get `None`.
 - `HttpLlm::new()` takes no argument and holds no endpoint. An Ollama request with `None` is
   `Err(Rejected)` with no connection: like a key sent to Ollama, it can only be a bug.
   An endpoint on a remote request is ignored: remote hosts are constants (§9).
