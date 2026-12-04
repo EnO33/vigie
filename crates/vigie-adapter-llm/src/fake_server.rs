@@ -80,6 +80,11 @@ impl Server {
         self.request.recv_timeout(Duration::from_secs(5)).unwrap()
     }
 
+    /// Whether a client connected and sent a request within `wait`.
+    pub(crate) fn connected_within(&self, wait: Duration) -> bool {
+        self.request.recv_timeout(wait).is_ok()
+    }
+
     pub(crate) fn wait_client_closed(&self) -> bool {
         for _ in 0..500 {
             if self.client_closed.load(Ordering::SeqCst) {

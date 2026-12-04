@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 vigie-app = { path = "../vigie-app", version = "0.1.0" }
+vigie-domain = { version = "0.1.0", path = "../vigie-domain" }
 
 [dev-dependencies]
 proptest.workspace = true
