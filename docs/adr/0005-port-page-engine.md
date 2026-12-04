@@ -20,7 +20,7 @@ Sources read in `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/
 | F1 | wry 0.57.3 (2026-11-18, MSRV 1.85, `Apache-2.0 OR MIT`) and tao 0.37.3 (2026-11-18, MSRV 1.85, `Apache-2.0`) are the latest eligible versions; 0.57.4/0.58.x and tao 0.38.0 are less than 7 days old. | `GET https://crates.io/api/v1/crates/{wry,tao}/versions` |
 | F2 | wry 0.57.3 pins `webkit2gtk = "=2.0.2"` (feature `v2_38`), `gtk = "0.18"`, `gdkx11 = "0.18"`. Resolved: gtk 0.18.2, gdkx11 0.18.2, glib 0.18.5 (MIT). | `wry-0.57.3/Cargo.toml` l. 200-227; `Cargo.lock` of a throwaway project |
 | F3 | The `web-process-terminated` signal is exposed: `WebViewExt::connect_web_process_terminated(Fn(&Self, WebProcessTerminationReason))`, feature `v2_20`, included in `v2_38`. Access goes through `WebViewExtUnix::webview() -> webkit2gtk::WebView`. Runtime behaviour **not tested**. | `webkit2gtk-2.0.2/src/auto/web_view.rs` l. 2850-2853; `Cargo.toml` l. 76, 112; `wry-0.57.3/src/lib.rs` l. 2430 |
-| F4 | Without `with_url` or `with_html`, `build_as_child` loads nothing: the initial load only happens if one of the two is provided. The settings `set_enable_dns_prefetching(false)` and `set_enable_hyperlink_auditing(false)` can therefore be applied **before** the first `load_url`. Both are **deprecated** in the installed WebKitGTK 2.54.3 (DNS prefetch since 2.48, default `FALSE`; hyperlink auditing since 2.50, default `TRUE`: the #51 baseline therefore differs for both) with no documented replacement: their real effect is **not verified**. | `wry-0.57.3/src/webkitgtk/mod.rs` l. 384-389; `webkit2gtk-2.0.2/src/auto/settings.rs` l. 1485, 1549; `/usr/share/gir-1.0/WebKit2-4.1.gir` l. 20588-20592, 20749-20753, 22282 |
+| F4 | Without `with_url` or `with_html`, `build_as_child` loads nothing: the initial load only happens if one of the two is provided. The settings `set_enable_dns_prefetching(false)` and `set_enable_hyperlink_auditing(false)` can therefore be applied **before** the first `load_url`. Both are **deprecated** in the installed WebKitGTK 2.54.3 (DNS prefetch since 2.48, default `FALSE`; hyperlink auditing since 2.50, default `TRUE`: the #51 baseline therefore differs for both) with no documented replacement: their real effect is **not verified** (hyperlink auditing: no effect, see Amendment 2). | `wry-0.57.3/src/webkitgtk/mod.rs` l. 384-389; `webkit2gtk-2.0.2/src/auto/settings.rs` l. 1485, 1549; `/usr/share/gir-1.0/WebKit2-4.1.gir` l. 20588-20592, 20749-20753, 22282 |
 | F5 | `with_incognito(true)` replaces any provided context with webkit2gtk's `WebContext::new_ephemeral()`. What is written to disk in incognito remains **not measured**. | `wry-0.57.3/src/webkitgtk/mod.rs` l. 259-261; `web_context.rs` l. 54-58 |
 | F6 | Initialisation scripts go through `UserScript::new(…)` without an execution world: they run in the page's world (no `new_for_world` used). They can therefore be read and modified by the page. | `wry-0.57.3/src/webkitgtk/mod.rs` l. 828-841 |
 | F7 | `NewWindowResponse` has three variants: `Allow`, `Create { webview }`, `Deny`. | `wry-0.57.3/src/lib.rs` l. 458-480 |
@@ -201,7 +201,7 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
   the tabs epic.
 - Not verified, to be established by the stories: real effect of `web-process-terminated` after `kill -9`,
   disk writes in incognito, iframe coverage by the navigation handler, traffic
-  of a real page, effect of the deprecated settings (F4), `pushState` (decision 3), GDK backend choice, destruction by
+  of a real page, effect of the deprecated settings (F4; hyperlink auditing settled in Amendment 2), `pushState` (decision 3), GDK backend choice, destruction by
   `window.close()` (decision 5), reachability of an `EventLoop::new` panic after `check()`
   (`app.register(cancellable)?` → `expect`, `tao-0.37.3/src/platform_impl/linux/event_loop.rs` l. 219-231).
 - Windows/macOS/Wayland remain out of scope (#40): `vigie-adapter-wry` only compiles on
@@ -238,3 +238,75 @@ Facts, read in the crate sources (architect decision on #306):
   `queue_resize()` may be redundant; not verified, a follow-up can test removing it.
 - Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; it is imported from
   `glib::object`.
+
+## Amendment 2 (2026-12-04): `<a ping>` goes out, limit accepted by the board (#79)
+
+F4 and decision 5 left the effect of the two deprecated settings "not verified" and handed the
+measurement to #51. It was measured in #49 (PR #77). F4 and decision 5 are dated facts; this
+amendment supersedes their "not verified" for hyperlink auditing.
+
+Facts:
+
+- The installed WebKitGTK is 2.54.3 (`pkg-config --modversion webkit2gtk-4.1`, 2026-12-04). Both
+  setters are `WEBKIT_DEPRECATED` (`/usr/include/webkitgtk-4.1/webkit/WebKitSettings.h` l. 158-163
+  for hyperlink auditing, l. 277-282 for DNS prefetch). WebKitGTK logs "deprecated and does nothing"
+  at runtime (#79).
+- **Hyperlink auditing: no effect.** With `set_enable_hyperlink_auditing(false)` applied before the
+  first load (`crates/vigie-adapter-wry/src/engine.rs` l. 221), a click on `<a ping="/pinged">` still
+  sends `POST /pinged` to the address the page chose, with the `Ping-From` and `Ping-To` headers. The
+  `x11` target asserts that the ping **is** received (`crates/vigie-adapter-wry/tests/x11.rs`
+  l. 791-797), so a WebKitGTK change that stops it turns the test red.
+- The click in that test is a scripted `element.click()`, not a user gesture: a page script can
+  fire a ping too, and the x11 fixture pings without any user click. Whether WebKit also sends the
+  ping for a real user gesture is not what that test shows.
+- **The getters prove nothing.** A deprecated getter returning `FALSE` says nothing about what the
+  engine does. No test or measurement may use `get_enable_hyperlink_auditing` or
+  `get_enable_dns_prefetching` as proof.
+- **DNS prefetch: not verified.** No current measurement can see it. A prefetch is only a DNS query
+  to the loopback resolver (`127.0.0.11:53`), and `tools/engine/net_attribution.py` drops loopback
+  destinations (l. 77-78) and lists only `connect`/`send*` destinations; DNS answers only name IPs
+  (l. 64-71). A working prefetch leaves no trace in its output, so
+  `docs/knowledge/moteur/vigie-shell-mesures.md` §3 staying green says nothing about it. A
+  measurement that could see it would compare the DNS query names in the trace with the hosts
+  actually fetched.
+- **No safe way to block the ping.** `UserContentManagerExt::add_filter` is still commented out as
+  `/*Ignored*/` in webkit2gtk 3.0.0 (`webkit2gtk-3.0.0/src/auto/user_content_manager.rs` l. 50-53).
+  Amendment 1 (l. 229) says the same for 3.1.0. Calling the C function directly would need `unsafe`, which is
+  forbidden (`unsafe_code = "forbid"`, RUST_STRICT).
+
+Decision (board, 2026-11-30, recorded in #79). The board's premise in #79, "ping only on user
+click", is corrected by the facts above (script can fire a ping). The decision still holds, for
+this reason:
+
+1. **The ping leak is an accepted known limit.** Vigie never disables JavaScript (no
+   `set_enable_javascript` call in `crates/`, checked 2026-12-04). A page script can therefore already
+   send the same request with `navigator.sendBeacon` or `fetch`, click or no click. `<a ping>` opens no
+   new tracking path. The adapter keeps calling `set_enable_hyperlink_auditing(false)`, which is
+   harmless and becomes effective again if a future WebKitGTK restores it. The `x11` assertion stays
+   "ping received" until a story inverts it.
+2. **How the network measurements classify a ping.** A ping is traffic **initiated by the page**.
+   It is tied to the page that holds the `<a ping>` and to the click (user or script) that fired it.
+   It is **not** an unsolicited connection and does not make the "zero unsolicited connection"
+   criterion red:
+   - the "no URL" measurement has no page and no click, so it can see no ping. A connection there
+     stays a `prio:p0` bug;
+   - a real-page measurement that includes a click lists the ping destination like any other
+     resource of the page. `net_attribution.py` names a ping host only when it resolved through
+     DNS; a ping to an IP literal shows as `NON-RATTACHEE`, so check the trace by hand against the
+     `ping` attributes of the page. No `real` scenario clicks today (`measure-scenarios.sh real` only
+     loads the page), so a click scenario has to be added first. The result names the page and the
+     click. A ping destination is not a reason to open a `type:bug`
+     issue;
+   - a destination that neither the page, nor its resources, nor a ping from that page explains
+     still counts as unattributed, and a `type:bug` issue is opened.
+3. **Re-check at every webkit2gtk upgrade** (tech watch / dependency upgrade story): does
+   `add_filter`, or another API usable without `unsafe`, now let the adapter block the ping? If yes,
+   open a story that blocks it and inverts the `x11` assertion. Does WebKitGTK restore the effect of
+   `set_enable_hyperlink_auditing`? If yes, the `x11` test turns red. A red test can also mean
+   WebKit ignores pings from scripted clicks, so the story that inverts the assertion first checks
+   with a real gesture.
+
+Consequences: the "not verified" item "effect of the deprecated settings (F4)" in Consequences is
+settled for hyperlink auditing (no effect, accepted). DNS prefetch stays not verified. No user-side
+mitigation exists short of not visiting the page. A known-limits page for users is out of scope
+here.
