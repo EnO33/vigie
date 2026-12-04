@@ -145,7 +145,7 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     // 7
     let raw_host = split_host(bare).0;
     let Ok(url) = WebUrl::parse(&format!("https://{text}")) else {
-        // A typed IP literal with a broken port is a bad address, never a search.
+        // A typed IP literal that fails to parse is a bad address, never a search.
         return if is_ip_literal(raw_host) {
             Err(AddressError::Malformed)
         } else {
@@ -314,9 +314,10 @@ fn is_decimal_ipv4(raw: &str) -> bool {
     parts == 4
 }
 
-/// Raw host that is a decimal IPv4 or a bracketed IPv6.
+/// Raw host that is a decimal IPv4 (octets 0 to 255) or a bracketed IPv6.
+/// Rule 7 calls it after a failed parse: nothing has range-checked the octets yet.
 fn is_ip_literal(raw: &str) -> bool {
-    is_decimal_ipv4(raw)
+    (is_decimal_ipv4(raw) && raw.parse::<std::net::Ipv4Addr>().is_ok())
         || raw
             .strip_prefix('[')
             .and_then(|r| r.strip_suffix(']'))
@@ -481,6 +482,13 @@ mod tests {
             ("/1.2.3.4:abc", Want::Err(m)),
             ("[::1]:abc", Want::Err(m)),
             ("1.2.3.4:8080x", Want::Err(m)),
+            // Out-of-range octets are version strings, not IP literals.
+            ("120.0.6099.109", Search),
+            ("10.0.19041.1234", Search),
+            ("1.2.3.400", Search),
+            ("1.2.3.256", Search),
+            ("1.2.3.255:abc", Want::Err(m)),
+            ("300.1.1.1:abc", Search),
             ("10:30am", Search),
             ("//10:30am", Search),
             ("3:16pm", Search),
