@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 use url::Host;
 
 use crate::invisible::is_invisible;
@@ -117,7 +119,12 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         let url = WebUrl::parse(&format!("https://{bare}")).map_err(|_| AddressError::Malformed)?;
         // Host check first: `10:00` is a time (`url` reads port 0), not an address.
         return if !host_acceptable(&url, host, true) {
-            Ok(search(text))
+            // Only a trailing dot lands here with a host-looking text: `example.com.:80`.
+            if reads_as_host(host) {
+                Err(AddressError::Malformed)
+            } else {
+                Ok(search(text))
+            }
         } else if refused(&url) {
             Err(AddressError::Malformed)
         } else {
@@ -143,10 +150,12 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         return Ok(search(text));
     }
     // 7
-    let raw_host = split_host(bare).0;
-    let Ok(url) = WebUrl::parse(&format!("https://{text}")) else {
-        // A typed IP literal that fails to parse is a bad address, never a search.
-        return if is_ip_literal(raw_host) {
+    let (raw_host, after_host) = split_host(bare);
+    let Ok(url) = WebUrl::parse(&format!("https://{bare}")) else {
+        // A typed IP literal, or a host followed by `:`, that fails to parse is a bad address, never a search.
+        return if is_ip_literal(raw_host)
+            || (after_host.starts_with(':') && reads_as_host(raw_host))
+        {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -269,12 +278,9 @@ fn host_port_host(text: &str, blank: bool) -> Option<&str> {
     }
     let (host, rest) = split_host(text);
     let rest = rest.strip_prefix(':')?;
-    if let Some(inner) = host.strip_prefix('[') {
-        // Rule 3: only bracketed IPv6.
-        inner
-            .strip_suffix(']')?
-            .parse::<std::net::Ipv6Addr>()
-            .ok()?;
+    if host.starts_with('[') {
+        // Rule 3: only bracketed IPv6, no zone.
+        is_bracketed_ipv6(host).then_some(())?;
     } else if host.is_empty() || host.contains('@') {
         return None;
     }
@@ -294,34 +300,42 @@ fn host_acceptable(url: &WebUrl, raw: &str, explicit_port: bool) -> bool {
         }
         Some(Host::Ipv6(_)) => true,
         // `url` completes `3.14` to `3.0.0.14` and reads `0127` as octal: only four decimal numbers pass.
-        Some(Host::Ipv4(_)) => is_decimal_ipv4(raw),
+        Some(Host::Ipv4(_)) => raw.parse::<Ipv4Addr>().is_ok(),
         None => false,
     }
 }
 
-/// Four decimal numbers without a leading zero.
-fn is_decimal_ipv4(raw: &str) -> bool {
-    let mut parts = 0_usize;
-    for p in raw.split('.') {
-        let decimal = !p.is_empty()
-            && p.bytes().all(|b| b.is_ascii_digit())
-            && (p.len() == 1 || !p.starts_with('0'));
-        if !decimal {
-            return false;
-        }
-        parts = parts.saturating_add(1);
-    }
-    parts == 4
+/// Bracketed `Ipv6Addr`, no zone.
+fn is_bracketed_ipv6(raw: &str) -> bool {
+    raw.strip_prefix('[')
+        .and_then(|r| r.strip_suffix(']'))
+        .is_some_and(|inner| inner.parse::<Ipv6Addr>().is_ok())
 }
 
-/// Raw host that is a decimal IPv4 (octets 0 to 255) or a bracketed IPv6.
+/// Raw host that is a decimal IPv4 (octets 0 to 255) or a bracketed IPv6, zone id included.
 /// Rule 7 calls it after a failed parse: nothing has range-checked the octets yet.
 fn is_ip_literal(raw: &str) -> bool {
-    (is_decimal_ipv4(raw) && raw.parse::<std::net::Ipv4Addr>().is_ok())
+    raw.parse::<Ipv4Addr>().is_ok()
+        || is_bracketed_ipv6(raw)
         || raw
             .strip_prefix('[')
             .and_then(|r| r.strip_suffix(']'))
-            .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
+            .and_then(|inner| inner.split_once('%'))
+            .is_some_and(|(addr, zone)| !zone.is_empty() && addr.parse::<Ipv6Addr>().is_ok())
+}
+
+/// Raw host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
+/// starts with a letter (versions and times end in a number). One trailing dot is ignored.
+fn reads_as_host(raw: &str) -> bool {
+    let host = raw.strip_suffix('.').unwrap_or(raw);
+    if is_ip_literal(host) || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let mut labels = host.split('.');
+    let last = labels.next_back().unwrap_or_default();
+    host.contains('.')
+        && labels.all(|l| !l.is_empty())
+        && last.chars().next().is_some_and(char::is_alphabetic)
 }
 
 #[cfg(test)]
@@ -453,6 +467,33 @@ mod tests {
     }
 
     #[test]
+    fn host_port_refusal_table() {
+        let f = AddressError::ForbiddenScheme;
+        let m = AddressError::Malformed;
+        let table: Vec<(&str, Want)> = vec![
+            ("//example.com:123456", Want::Err(m)),
+            ("//example.com:abc", Want::Err(m)),
+            ("//localhost:abc", Want::Err(m)),
+            ("/localhost:abc", Want::Err(m)),
+            ("Bücher.example:abc", Want::Err(m)),
+            ("1.2.3.4.:abc", Want::Err(m)),
+            ("1.2.3.4.:80", Want::Err(m)),
+            ("example.com.:80", Want::Err(m)),
+            ("[fe80::1%eth0]:80", Want::Err(m)),
+            ("[fe80::1%eth0]:abc", Want::Err(m)),
+            ("//[fe80::1%eth0]:80", Want::Err(m)),
+            ("[fe80::1%eth0]", Want::Err(m)),
+            ("example.com:abc", Want::Err(f)),
+            ("v1.2:abc", Want::Err(f)),
+            ("/tmp:1", Page("https://tmp:1/")),
+            ("/a:1", Page("https://a:1/")),
+            ("e.g.", Search),
+            ("example.com.", Search),
+        ];
+        check(table);
+    }
+
+    #[test]
     fn edge_case_table() {
         let f = AddressError::ForbiddenScheme;
         let m = AddressError::Malformed;
@@ -581,10 +622,21 @@ mod tests {
     proptest! {
         #[test]
         fn leading_slashes_do_not_change_host_port_class(s in "([a-z0-9.]{1,8}|\\[::1\\]):[0-9]{1,5}") {
-            let kind = |t: &str| {
-                matches!(classify(&AddressInput::new(t).unwrap()), Ok(Destination::Search(_)))
+            let kind = |t: &str| match classify(&AddressInput::new(t).unwrap()) {
+                Ok(Destination::Page(_)) => Ok("page"),
+                Ok(Destination::Search(_)) => Ok("search"),
+                Err(e) => Err(e),
             };
             prop_assert_eq!(kind(&format!("//{s}")), kind(&s));
+        }
+
+        #[test]
+        fn host_then_bad_port_is_never_searched(
+            host in "[a-z]{1,8}(\\.[a-z]{1,8}){1,3}",
+            port in "[a-z]{1,5}|[0-9]{6,8}",
+        ) {
+            let input = AddressInput::new(&format!("//{host}:{port}")).unwrap();
+            prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))));
         }
 
         // Independent of `has_raw_credentials`: a password before a blank is never searched.
