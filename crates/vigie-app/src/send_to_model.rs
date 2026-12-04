@@ -154,6 +154,23 @@ mod tests {
     }
 
     #[test]
+    fn truncated_and_refused_pass_through() {
+        for end in [StreamEnd::Truncated, StreamEnd::Refused] {
+            let store = store_with(ProviderKind::Anthropic);
+            let llm = FakeLlmProvider::new(&["a"], Ok(end));
+            let (r, seen) = send(
+                ProviderKind::Anthropic,
+                &settings(),
+                &store,
+                &llm,
+                &CancelToken::default(),
+            );
+            assert_eq!(r, Ok(end));
+            assert_eq!(seen, ["a"]);
+        }
+    }
+
+    #[test]
     fn happy_path_anthropic() {
         let store = store_with(ProviderKind::Anthropic);
         let llm = FakeLlmProvider::new(&["a", "b", "c"], Ok(StreamEnd::Done));
