@@ -2,6 +2,8 @@
 
 use std::cell::RefCell;
 
+use vigie_domain::OllamaEndpoint;
+
 use crate::ai::{AnswerChunk, CancelToken, Conversation, ModelName, ProviderKind};
 use crate::ports::llm::{LlmError, LlmProvider, LlmRequest, StreamEnd};
 
@@ -12,6 +14,7 @@ pub(crate) struct SeenRequest {
     pub model: ModelName,
     pub had_key: bool,
     pub conversation: Conversation,
+    pub ollama_endpoint: Option<OllamaEndpoint>,
 }
 
 /// Streams programmed chunks, then the programmed end.
@@ -47,6 +50,7 @@ impl LlmProvider for FakeLlmProvider {
             model: request.model.clone(),
             had_key: request.key.is_some(),
             conversation: request.conversation.clone(),
+            ollama_endpoint: request.ollama_endpoint.cloned(),
         });
         for chunk in &self.chunks {
             if cancel.is_cancelled() {
@@ -91,6 +95,7 @@ mod tests {
             model: &model,
             key,
             conversation: &conv,
+            ollama_endpoint: None,
         };
         fake.stream(&request, cancel, &mut on)
     }

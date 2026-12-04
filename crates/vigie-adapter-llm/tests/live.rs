@@ -5,7 +5,6 @@ use vigie_app::ai::{
     ApiKey, CancelToken, Conversation, Message, MessageText, ModelName, ProviderKind, Role,
 };
 use vigie_app::ports::{LlmProvider, LlmRequest, StreamEnd};
-use vigie_domain::OllamaEndpoint;
 
 #[test]
 fn live_anthropic() {
@@ -24,9 +23,10 @@ fn live_anthropic() {
         model: &model,
         key: Some(&key),
         conversation: &conversation,
+        ollama_endpoint: None,
     };
     let mut answer = String::new();
-    let end = HttpLlm::new(OllamaEndpoint::parse(OllamaEndpoint::DEFAULT).unwrap())
+    let end = HttpLlm::new()
         .stream(&request, &CancelToken::default(), &mut |c| {
             answer.push_str(c.as_str());
         })
@@ -54,9 +54,10 @@ macro_rules! live_chat {
             model: &model,
             key: Some(&key),
             conversation: &conversation,
+            ollama_endpoint: None,
         };
         let mut answer = String::new();
-        let end = HttpLlm::new(OllamaEndpoint::parse(OllamaEndpoint::DEFAULT).unwrap())
+        let end = HttpLlm::new()
             .stream(&request, &CancelToken::default(), &mut |c| {
                 answer.push_str(c.as_str());
             })
