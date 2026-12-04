@@ -238,3 +238,63 @@ Facts, read in the crate sources (architect decision on #306):
   `queue_resize()` may be redundant; not verified, a follow-up can test removing it.
 - Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; it is imported from
   `glib::object`.
+
+## Amendment 2 (2026-12-04): `<a ping>` goes out, limit accepted by the board (#79)
+
+F4 and decision 5 left the effect of the two deprecated settings "not verified" and handed the
+measurement to #51. It was measured in #49 (PR #77). F4 and decision 5 stay as written (dated
+facts); they now read as follows.
+
+Facts:
+
+- The installed WebKitGTK is 2.54.3 (`pkg-config --modversion webkit2gtk-4.1`, 2026-12-04). Both
+  setters are `WEBKIT_DEPRECATED` (`/usr/include/webkitgtk-4.1/webkit/WebKitSettings.h` l. 158-163
+  for hyperlink auditing, l. 277-282 for DNS prefetch). WebKitGTK logs "deprecated and does nothing"
+  at runtime (#79).
+- **Hyperlink auditing: no effect.** With `set_enable_hyperlink_auditing(false)` applied before the
+  first load (`crates/vigie-adapter-wry/src/engine.rs` l. 221), a click on `<a ping="/pinged">` still
+  sends `POST /pinged` to the address the page chose, with the `Ping-From` and `Ping-To` headers. The
+  `x11` target asserts that the ping **is** received (`crates/vigie-adapter-wry/tests/x11.rs`
+  l. 791-797), so a WebKitGTK change that stops it turns the test red.
+- The click in that test is a scripted `element.click()`, not a user gesture: a page script can
+  fire a ping too. Pinging does not need a real click.
+- **The getters prove nothing.** A deprecated getter returning `FALSE` says nothing about what the
+  engine does. No test or measurement may use `get_enable_hyperlink_auditing` or
+  `get_enable_dns_prefetching` as proof. DNS prefetch has no dedicated measurement. Its effect is
+  only covered indirectly by the real-page traffic measurement
+  (`docs/knowledge/moteur/vigie-shell-mesures.md` §3: no unattributed destination).
+- **No safe way to block the ping.** `UserContentManagerExt::add_filter` is still commented out as
+  `/*Ignored*/` in webkit2gtk 3.0.0 (`webkit2gtk-3.0.0/src/auto/user_content_manager.rs` l. 50-53).
+  Amendment 1 says the same for 3.1.0. Calling the C function directly would need `unsafe`, which is
+  forbidden (`unsafe_code = "forbid"`, RUST_STRICT).
+
+Decision (board, 2026-11-30, recorded in #79):
+
+1. **The ping leak is an accepted known limit.** Vigie never disables JavaScript (no
+   `set_enable_javascript` call in `crates/`, checked 2026-12-04). A page can therefore already send
+   the same request with `navigator.sendBeacon` or `fetch` when a link is clicked. `<a ping>` opens no
+   new tracking path. The adapter keeps calling `set_enable_hyperlink_auditing(false)`, which is
+   harmless and becomes effective again if a future WebKitGTK restores it. The `x11` assertion stays
+   "ping received" until a story inverts it.
+2. **How the network measurements classify a ping.** A ping is traffic **initiated by the page**.
+   It is tied to the page that holds the `<a ping>` and to the click (user or script) that fired it.
+   It is **not** an unsolicited connection and does not make the "zero unsolicited connection"
+   criterion red:
+   - the "no URL" measurement has no page and no click, so it can see no ping. A connection there
+     stays a `prio:p0` bug;
+   - a real-page measurement that includes a click lists the ping destination like any other
+     resource of the page (`net_attribution.py` gives it the name of the host the page chose). The
+     result names the page and the click. A ping destination is not a reason to open a `type:bug`
+     issue;
+   - a destination that neither the page, nor its resources, nor a ping from that page explains
+     still counts as unattributed, and a `type:bug` issue is opened.
+3. **Re-check at every webkit2gtk upgrade** (tech watch / dependency upgrade story): does
+   `add_filter`, or another API usable without `unsafe`, now let the adapter block the ping? If yes,
+   open a story that blocks it and inverts the `x11` assertion. Does WebKitGTK restore the effect of
+   `set_enable_hyperlink_auditing`? If yes, the `x11` test turns red and the story that fixes it
+   inverts the assertion.
+
+Consequences: the "not verified" item "effect of the deprecated settings (F4)" in Consequences is
+settled for hyperlink auditing (no effect, accepted). DNS prefetch stays measured only indirectly.
+Users who need to stop pings must, for now, avoid clicking links on pages they do not trust. A
+known-limits page for users is out of scope here.
