@@ -35,11 +35,13 @@ struct Chunk {
 #[derive(Deserialize)]
 struct Choice {
     delta: Option<Delta>,
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Delta {
     content: Option<String>,
+    refusal: Option<String>,
 }
 
 fn body(request: &LlmRequest<'_>) -> Result<Vec<u8>, LlmError> {
@@ -97,6 +99,9 @@ fn read_events<R: std::io::Read>(
     cancel: &CancelToken,
     on_chunk: &mut dyn FnMut(AnswerChunk),
 ) -> Result<StreamEnd, LlmError> {
+    // Last non-null `finish_reason` of the first choice; any non-empty `delta.refusal` sets `refused`.
+    let mut reason: Option<String> = None;
+    let mut refused = false;
     loop {
         let line = match lines.next_line(cancel)? {
             Line::Cancelled => return Ok(StreamEnd::Cancelled),
@@ -108,20 +113,36 @@ fn read_events<R: std::io::Read>(
             continue;
         };
         if data.trim() == "[DONE]" {
-            return Ok(StreamEnd::Done);
+            return Ok(if refused || reason.as_deref() == Some("content_filter") {
+                StreamEnd::Refused
+            } else if reason.as_deref() == Some("length") {
+                StreamEnd::Truncated
+            } else {
+                StreamEnd::Done
+            });
         }
         let chunk: Chunk = serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
         if chunk.error.is_some() {
             return Err(LlmError::ProviderFailure);
         }
-        let text = chunk
-            .choices
-            .into_iter()
-            .next()
-            .and_then(|c| c.delta)
-            .and_then(|d| d.content);
-        if let Some(text) = text.filter(|t| !t.is_empty()) {
-            on_chunk(AnswerChunk::new(text));
+        let Some(choice) = chunk.choices.into_iter().next() else {
+            continue;
+        };
+        if let Some(r) = choice.finish_reason {
+            if r == "error" {
+                return Err(LlmError::ProviderFailure);
+            }
+            reason = Some(r);
+        }
+        let Some(delta) = choice.delta else {
+            continue;
+        };
+        let refusal = delta.refusal.filter(|t| !t.is_empty());
+        refused |= refusal.is_some();
+        for text in [delta.content, refusal].into_iter().flatten() {
+            if !text.is_empty() {
+                on_chunk(AnswerChunk::new(text));
+            }
         }
     }
 }
@@ -141,6 +162,16 @@ mod tests {
         include_str!("../../../docs/knowledge/llm/fixtures/openai-stream-ok.sse");
     const MISTRAL_OK: &str =
         include_str!("../../../docs/knowledge/llm/fixtures/mistral-stream-ok.sse");
+    const OPENAI_LENGTH: &str =
+        include_str!("../../../docs/knowledge/llm/fixtures/openai-stream-length.sse");
+    const OPENAI_FILTER: &str =
+        include_str!("../../../docs/knowledge/llm/fixtures/openai-stream-content-filter.sse");
+    const OPENAI_REFUSAL: &str =
+        include_str!("../../../docs/knowledge/llm/fixtures/openai-stream-refusal.sse");
+    const MISTRAL_LENGTH: &str =
+        include_str!("../../../docs/knowledge/llm/fixtures/mistral-stream-length.sse");
+    const MISTRAL_ERROR: &str =
+        include_str!("../../../docs/knowledge/llm/fixtures/mistral-stream-error.sse");
     const PROVIDERS: [(ProviderKind, &str); 2] = [
         (ProviderKind::OpenAi, OPENAI_OK),
         (ProviderKind::Mistral, MISTRAL_OK),
@@ -214,6 +245,66 @@ mod tests {
                 String::from_utf8(req.body).unwrap(),
                 r#"{"model":"model-test","stream":true,"messages":[{"role":"user","content":"Say OK"}]}"#
             );
+        }
+    }
+
+    #[test]
+    fn length_ends_truncated_with_all_text() {
+        for (provider, fixture) in [
+            (ProviderKind::OpenAi, OPENAI_LENGTH),
+            (ProviderKind::Mistral, MISTRAL_LENGTH),
+        ] {
+            let (res, chunks, _s) = run(provider, sse(fixture), &CancelToken::default());
+            assert_eq!(res, Ok(StreamEnd::Truncated), "{provider:?}");
+            assert_eq!(chunks, ["Hello", "!"]);
+        }
+    }
+
+    #[test]
+    fn content_filter_ends_refused() {
+        let (res, chunks, _s) = run(
+            ProviderKind::OpenAi,
+            sse(OPENAI_FILTER),
+            &CancelToken::default(),
+        );
+        assert_eq!(res, Ok(StreamEnd::Refused));
+        assert_eq!(chunks, ["Hello", "!"]);
+    }
+
+    #[test]
+    fn refusal_text_is_forwarded_and_ends_refused() {
+        let (res, chunks, _s) = run(
+            ProviderKind::OpenAi,
+            sse(OPENAI_REFUSAL),
+            &CancelToken::default(),
+        );
+        assert_eq!(res, Ok(StreamEnd::Refused));
+        assert_eq!(chunks.concat(), "I can't help with that.");
+    }
+
+    #[test]
+    fn mistral_error_reason_is_provider_failure() {
+        let (res, _, _s) = run(
+            ProviderKind::Mistral,
+            sse(MISTRAL_ERROR),
+            &CancelToken::default(),
+        );
+        assert_eq!(res, Err(LlmError::ProviderFailure));
+    }
+
+    #[test]
+    fn length_without_done_is_interrupted() {
+        let cut = OPENAI_LENGTH.split("data: [DONE]").next().unwrap();
+        let (res, _, _s) = run(ProviderKind::OpenAi, sse(cut), &CancelToken::default());
+        assert_eq!(res, Err(LlmError::Interrupted));
+    }
+
+    #[test]
+    fn tool_calls_and_unknown_reasons_are_done() {
+        for reason in ["tool_calls", "function_call", "model_length", "stop"] {
+            let body = OPENAI_OK.replace("\"stop\"", &format!("{reason:?}"));
+            let (res, _, _s) = run(ProviderKind::OpenAi, sse(&body), &CancelToken::default());
+            assert_eq!(res, Ok(StreamEnd::Done), "{reason}");
         }
     }
 
@@ -376,11 +467,21 @@ mod tests {
 
     proptest! {
         #[test]
+        fn other_reasons_end_done(reason in "[a-z_]{0,12}") {
+            prop_assume!(!["length", "content_filter", "error"].contains(&reason.as_str()));
+            let body = format!(
+                "data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":{reason:?}}}]}}\n\ndata: [DONE]\n\n"
+            );
+            let res = read_events(LineReader::new(body.as_bytes()), &CancelToken::default(), &mut |_| {});
+            prop_assert_eq!(res, Ok(StreamEnd::Done));
+        }
+
+        #[test]
         fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
             let res = read_events(LineReader::new(&bytes[..]), &CancelToken::default(), &mut |_| {});
             prop_assert!(matches!(
                 res,
-                Ok(StreamEnd::Done) | Err(LlmError::Interrupted | LlmError::MalformedAnswer | LlmError::ProviderFailure)
+                Ok(StreamEnd::Done | StreamEnd::Truncated | StreamEnd::Refused) | Err(LlmError::Interrupted | LlmError::MalformedAnswer | LlmError::ProviderFailure)
             ));
         }
     }
