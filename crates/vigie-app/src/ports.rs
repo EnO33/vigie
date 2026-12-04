@@ -31,7 +31,7 @@ pub trait SecretStore {
 /// Secret vault failures. Unit variants only: nothing secret can leak.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SecretStoreError {
-    /// The vault does not answer (no service, no session bus...).
+    /// The vault does not answer (no service, no session bus...) or has no default collection.
     #[error("keychain unavailable")]
     Unavailable,
     /// The vault is locked or refused access.

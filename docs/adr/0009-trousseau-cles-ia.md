@@ -25,7 +25,7 @@ x86_64-unknown-linux-gnu`). Publication dates: crates.io API `GET /api/v1/crates
 | K1 | `keyring` 4.2.0 (2026-08-29, 94 days, `MIT OR Apache-2.0`, MSRV 1.88) is a thin facade: `v1` re-exports `keyring_core::{Error, Result}` and builds the platform store **once** in a `static LazyLock<Result<()>>`. If the Secret Service is absent at the first call, every later `Entry::new` returns `NoDefaultStore` for the life of the process, even if the daemon starts afterwards. | `keyring-4.2.0/src/v1.rs` (`SET_CREDENTIAL_STORE_RESULT`) |
 | K2 | `keyring-core` 1.1.0 (2026-11-20, 11 days, `MIT OR Apache-2.0`, MSRV 1.85) exposes `Entry::new_in_store(&Arc<CredentialStore>, service, user)`, `set_password(&str)`, `get_password() -> String`, `delete_credential()`. A store can be built and dropped by the caller: no global state needed. | `keyring-core-1.1.0/src/lib.rs` l. 223, 410, 459, 556 |
 | K3 | `zbus-secret-service-keyring-store` 1.0.1 (2026-08-15, `MIT OR Apache-2.0`, MSRV 1.88): `Store::new()` connects to the session bus right away (`SecretService::connect(EncryptionType::Dh)`); a failure becomes `Error::PlatformFailure`. | `zbus-secret-service-keyring-store-1.0.1/src/store.rs` l. 31-70, `src/service.rs` l. 24-28 |
-| K4 | Error mapping of that store: `secret_service::Error::{Locked, NoResult, Prompt}` → `keyring_core::Error::NoStorageAccess`; everything else (`Unavailable`, `Zbus`, `PromptDisconnected`, `Crypto`…) → `PlatformFailure`. "Locked" and "prompt dismissed" are therefore **one** category without downcasting the boxed source; a missing entry is `NoEntry`. | `zbus-secret-service-keyring-store-1.0.1/src/errors.rs` l. 11-30; `secret-service-5.2.0/src/error.rs` l. 6-28 |
+| K4 | Error mapping of that store: `secret_service::Error::{Locked, NoResult, Prompt}` → `keyring_core::Error::NoStorageAccess`; everything else (`Unavailable`, `Zbus`, `PromptDisconnected`, `Crypto`…) → `PlatformFailure`. "Locked" and "prompt dismissed" are therefore **one** category without downcasting the boxed source. `NoResult` comes from an alias lookup that resolves to `/`: the `default` collection does not exist (K10). The boxed source of `NoStorageAccess` is the `secret_service::Error`, which a downcast tells apart; a missing entry is `NoEntry`. | `zbus-secret-service-keyring-store-1.0.1/src/errors.rs` l. 11-30; `secret-service-5.2.0/src/error.rs` l. 6-28 |
 | K5 | `keyring_core::Error` derives `Debug`, and `BadEncoding(Vec<u8>)` and `BadDataFormat(Vec<u8>, _)` **carry the raw secret bytes**: `{:?}` on such an error prints the key. `Display` of these two variants does not print the bytes, but `Ambiguous` prints the matching entries with `{:?}`. | `keyring-core-1.1.0/src/error.rs` l. 26-105 |
 | K6 | Locked items trigger `unlock_all`, then `exec_prompt_blocking` waits for the D-Bus `Completed` signal with **no timeout**: a call can block the calling thread until the user answers the unlock prompt. | `zbus-secret-service-keyring-store-1.0.1/src/service.rs` l. 34-42; `secret-service-5.2.0/src/util.rs` l. 104-140 |
 | K7 | The Linux tree is pure Rust with zbus 5.19.0 on `async-io` (no tokio); zbus starts its own executor thread by default (`internal_executor: true`). 57 crates not yet in `Cargo.lock`, licences MIT / Apache-2.0 / `Unlicense OR MIT` / Unicode-3.0, all allowed by `deny.toml`; no new major-version duplicate (only semver-compatible patch levels that unify in the workspace). | `cargo tree`, `cargo metadata` of the throwaway crate; `zbus-5.19.0/src/connection/builder.rs` l. 94, 653, 785 |
@@ -43,7 +43,11 @@ x86_64-unknown-linux-gnu`). Publication dates: crates.io API `GET /api/v1/crates
 
 `vigie-adapter-keyring` depends on `keyring-core = "1.1.0"` and, on Linux only
 (`[target.'cfg(target_os = "linux")'.dependencies]`), `zbus-secret-service-keyring-store =
-"1.0.1"` with its default features (`crypto-rust`, async-io). It depends on `vigie-app` and
+"1.0.1"` with its default features (`crypto-rust`, async-io), and `secret-service = "5.2.0"`
+(Linux, `default-features = false`), pinned to the major the store uses: the error downcast of
+§3 only matches that exact type. A mapping test builds its input with the store's own
+`errors::decode_error(secret_service::Error::NoResult)`, so a version mismatch fails to compile
+instead of silently falling back to `AccessDenied`. It depends on `vigie-app` and
 `vigie-domain` only. Reason: K1. With the facade, a keychain absent at startup would stay
 absent until Vigie restarts. With our own store instance, each command retries the connection
 (rank 4, robustness). Windows/macOS: the adapter compiles there and returns `Unavailable`
@@ -79,7 +83,8 @@ replaces or deletes it (rank 4).
 ### 3. Mapping and naming in the adapter
 
 - Entry: service `vigie`, user = provider id (`anthropic`, `openai`, `mistral`); no modifiers.
-- `Store::new()` failure → `Unavailable`. `NoStorageAccess` → `AccessDenied`.
+- `Store::new()` failure → `Unavailable`. `NoStorageAccess` whose source is `secret_service::Error::NoResult` → `Unavailable` (no
+  `default` collection, K4, K10); any other `NoStorageAccess` → `AccessDenied`.
   `BadEncoding` / `BadDataFormat` / `Ambiguous` / `BadStoreFormat` → `Malformed`. `NoEntry` →
   `Ok(None)` / `Ok(())`. Everything else → `Failed`. The mapping is one pure function over
   `keyring_core::Error`, tested with the mock store (K8).
@@ -100,7 +105,9 @@ D-Bus. No error variant carries a part of the input.
 
 ### 5. Keychain worker: never on the UI thread
 
-Every `SecretStore` call runs on **one dedicated thread** (`vigie-keys`) started by the shell. It
+Every `SecretStore` call **that reaches the keychain** runs on one dedicated thread
+(`vigie-keys`) started by the shell. The only exception is degraded mode (below): the shell
+answers on the UI thread from a vault that makes no I/O and fails every call (`NoVault`). The thread
 owns the adapter, receives `KeyCommand`s over a `std::sync::mpsc` channel, runs the app use
 case, and posts the result (a `KeysView`, never a key) to the event loop through the
 `EventLoopProxy` (`ShellEvent::Keys`), like page and interface events (ADR-0006 §5). Reason: K6.
@@ -112,6 +119,12 @@ waits behind it. The view shows "working…" until the result arrives.
 Degraded mode: if the thread cannot start, or stops later, the shell drops the worker and
 answers every key command itself with the unavailable view (a vault that fails every call);
 nothing is queued.
+
+In release builds (`panic = "abort"`), a panic on `vigie-keys`, including the upstream `expect`
+of K9, aborts the whole process. Degraded mode after start-up therefore only covers a thread that
+has ended without a panic: its loop stops once the event loop no longer accepts events. A panic
+only unwinds in the test profile, where `StopNotice` posts `KeysStopped`. Degraded mode before
+start-up (the thread fails to spawn) holds in every profile.
 
 Rejected: calling on the UI thread (K6); one thread per command (concurrent writes to the same
 entry, no ordering).
@@ -165,7 +178,8 @@ the same run without the daemon.
 ## Consequences
 
 - New crate `crates/vigie-adapter-keyring`. New workspace dependencies `keyring-core = "1.1.0"`,
-  `zbus-secret-service-keyring-store = "1.0.1"`, to recheck with `check-versions` on the day of
+  `zbus-secret-service-keyring-store = "1.0.1"`, `secret-service = "5.2.0"` (Linux, pinned to the
+  store's major, guarded at compile time by the mapping test), to recheck with `check-versions` on the day of
   implementation. `vigie-app` and `vigie-domain` allowlists unchanged.
 - Port change: `delete` added, `SecretStoreError` reshaped. `configure_provider` tests and the
   `LockedStore` fake are updated.

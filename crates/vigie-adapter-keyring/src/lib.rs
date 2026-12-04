@@ -161,10 +161,27 @@ fn connect_platform() -> Result<Arc<CredentialStore>, SecretStoreError> {
     }
 }
 
-/// Pure mapping; the input (which may carry secret bytes) is consumed and not inspected.
+/// `NoResult` is an alias lookup resolving to `/`: no `default` collection exists, so there is
+/// nowhere to store a key (ADR-0009 K4). Any other refusal means locked or denied.
+fn no_access(source: &(dyn std::error::Error + 'static)) -> SecretStoreError {
+    #[cfg(target_os = "linux")]
+    {
+        match source.downcast_ref::<secret_service::Error>() {
+            Some(secret_service::Error::NoResult) => SecretStoreError::Unavailable,
+            _ => SecretStoreError::AccessDenied,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = source;
+        SecretStoreError::AccessDenied
+    }
+}
+
+/// Pure mapping; reads only the error variant and, for `NoStorageAccess`, the `secret_service::Error` tag.
 fn map_error(err: &Error) -> SecretStoreError {
     match *err {
-        Error::NoStorageAccess(_) => SecretStoreError::AccessDenied,
+        Error::NoStorageAccess(ref source) => no_access(source.as_ref()),
         Error::BadEncoding(_)
         | Error::BadDataFormat(..)
         | Error::Ambiguous(_)
@@ -279,6 +296,24 @@ mod tests {
         for (err, expected) in cases {
             assert_eq!(map_error(&err), expected);
             assert!(!format!("{expected} {expected:?}").contains("witness"));
+        }
+    }
+
+    /// Input built by the store's own decoder: a `secret-service` version mismatch fails to compile.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_default_collection_is_unavailable_other_refusals_are_denied() {
+        use secret_service::Error as Ss;
+        use zbus_secret_service_keyring_store::errors::decode_error;
+        assert_eq!(
+            map_error(&decode_error(Ss::NoResult)),
+            SecretStoreError::Unavailable
+        );
+        for denied in [Ss::Locked, Ss::Prompt] {
+            assert_eq!(
+                map_error(&decode_error(denied)),
+                SecretStoreError::AccessDenied
+            );
         }
     }
 

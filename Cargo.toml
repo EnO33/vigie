@@ -28,6 +28,8 @@ signal-hook = "0.4.6"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 keyring-core = "1.1.0"
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
+# Same major as the store uses: the error downcast only matches that exact type (ADR-0009 K4).
+secret-service = { version = "5.2.0", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
