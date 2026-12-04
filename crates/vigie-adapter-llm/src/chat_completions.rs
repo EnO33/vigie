@@ -40,8 +40,38 @@ struct Choice {
 
 #[derive(Deserialize)]
 struct Delta {
-    content: Option<String>,
+    content: Option<Content>,
     refusal: Option<String>,
+}
+
+/// `delta.content` is a string, or (Mistral) an array of content chunks.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Content {
+    Text(String),
+    Parts(Vec<Part>),
+}
+
+/// Optional fields, not a tagged enum: an unknown part type must never fail the parse.
+#[derive(Deserialize)]
+struct Part {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+}
+
+impl Content {
+    /// Texts to forward, in order; only untyped or `text` parts count (never `thinking`).
+    fn into_texts(self) -> Vec<String> {
+        match self {
+            Self::Text(t) => vec![t],
+            Self::Parts(parts) => parts
+                .into_iter()
+                .filter(|p| p.kind.as_deref().is_none_or(|k| k == "text"))
+                .filter_map(|p| p.text)
+                .collect(),
+        }
+    }
 }
 
 fn body(request: &LlmRequest<'_>) -> Result<Vec<u8>, LlmError> {
@@ -139,7 +169,8 @@ fn read_events<R: std::io::Read>(
         };
         let refusal = delta.refusal.filter(|t| !t.is_empty());
         refused |= refusal.is_some();
-        for text in [delta.content, refusal].into_iter().flatten() {
+        let texts = delta.content.map_or_else(Vec::new, Content::into_texts);
+        for text in texts.into_iter().chain(refusal) {
             if !text.is_empty() {
                 on_chunk(AnswerChunk::new(text));
             }
@@ -380,6 +411,52 @@ mod tests {
         }
     }
 
+    fn parts_run(
+        provider: ProviderKind,
+        content: &str,
+    ) -> (Result<StreamEnd, LlmError>, Vec<String>) {
+        let body = format!("{}data: [DONE]\n\n", data_line(content));
+        let (res, chunks, _s) = run(provider, sse(&body), &CancelToken::default());
+        (res, chunks)
+    }
+
+    #[test]
+    fn array_content_forwards_text_parts_in_order() {
+        let cases = [
+            (
+                r#"[{"type":"text","text":"Hel"},{"type":"text","text":"lo"}]"#,
+                vec!["Hel", "lo"],
+            ),
+            (r#"[{"text":"x"}]"#, vec!["x"]),
+            (
+                r#"[{"type":"thinking","thinking":[{"type":"text","text":"secret reasoning"}]},{"type":"text","text":"ok"}]"#,
+                vec!["ok"],
+            ),
+            (
+                r#"[{"type":"future_kind","text":"no"},{"type":"image_url"},{"type":"text","text":""}]"#,
+                vec![],
+            ),
+        ];
+        for (content, expected) in cases {
+            let (res, chunks) = parts_run(ProviderKind::Mistral, content);
+            assert_eq!(res, Ok(StreamEnd::Done), "{content}");
+            assert_eq!(chunks, expected, "{content}");
+        }
+    }
+
+    #[test]
+    fn string_content_unchanged_for_openai() {
+        let (res, chunks) = parts_run(ProviderKind::OpenAi, "\"hi\"");
+        assert_eq!((res, chunks), (Ok(StreamEnd::Done), vec!["hi".to_owned()]));
+    }
+
+    #[test]
+    fn numeric_content_is_malformed() {
+        let (res, chunks) = parts_run(ProviderKind::Mistral, "42");
+        assert_eq!(res, Err(LlmError::MalformedAnswer));
+        assert_eq!(chunks, Vec::<String>::new());
+    }
+
     #[test]
     fn mid_stream_error_object() {
         let body = format!(
@@ -466,6 +543,34 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn parts_never_malformed_and_forward_text_kinds(
+            parts in proptest::collection::vec(
+                (proptest::option::of("[a-z_]{0,8}"), proptest::option::of("[a-zA-Z0-9 ]{0,6}")),
+                0..8,
+            )
+        ) {
+            let json: Vec<String> = parts
+                .iter()
+                .map(|(k, t)| {
+                    let mut f = Vec::new();
+                    if let Some(k) = k { f.push(format!("\"type\":{k:?}")); }
+                    if let Some(t) = t { f.push(format!("\"text\":{t:?}")); }
+                    format!("{{{}}}", f.join(","))
+                })
+                .collect();
+            let expected: String = parts
+                .iter()
+                .filter(|(k, _)| k.as_deref().is_none_or(|k| k == "text"))
+                .filter_map(|(_, t)| t.clone())
+                .collect();
+            let body = format!("{}data: [DONE]\n\n", data_line(&format!("[{}]", json.join(","))));
+            let mut got = String::new();
+            let res = read_events(LineReader::new(body.as_bytes()), &CancelToken::default(), &mut |c| got.push_str(c.as_str()));
+            prop_assert_eq!(res, Ok(StreamEnd::Done));
+            prop_assert_eq!(got, expected);
+        }
+
         #[test]
         fn other_reasons_end_done(reason in "[a-z_]{0,12}") {
             prop_assume!(!["length", "content_filter", "error"].contains(&reason.as_str()));
