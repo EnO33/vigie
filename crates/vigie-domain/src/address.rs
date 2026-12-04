@@ -112,8 +112,9 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         return page(WebUrl::parse(text));
     }
     // 3
-    if let Some(host) = host_port_host(text, blank) {
-        let url = WebUrl::parse(&format!("https://{text}")).map_err(|_| AddressError::Malformed)?;
+    let bare = text.trim_start_matches('/');
+    if let Some(host) = host_port_host(bare, blank) {
+        let url = WebUrl::parse(&format!("https://{bare}")).map_err(|_| AddressError::Malformed)?;
         // Host check first: `10:00` is a time (`url` reads port 0), not an address.
         return if !host_acceptable(&url, host, true) {
             Ok(search(text))
@@ -142,15 +143,19 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         return Ok(search(text));
     }
     // 7
+    let raw_host = split_host(bare).0;
     let Ok(url) = WebUrl::parse(&format!("https://{text}")) else {
-        return Ok(search(text));
+        // A typed IP literal with a broken port is a bad address, never a search.
+        return if is_ip_literal(raw_host) {
+            Err(AddressError::Malformed)
+        } else {
+            Ok(search(text))
+        };
     };
     // Rule 6 already refuses a raw password; this also covers a password read only after parsing.
     if has_password(&url) {
         Err(AddressError::Malformed)
-    } else if has_username(&url)
-        || !host_acceptable(&url, split_host(text.trim_start_matches('/')).0, false)
-    {
+    } else if has_username(&url) || !host_acceptable(&url, raw_host, false) {
         Ok(search(text))
     } else if port_zero(&url) {
         Err(AddressError::Malformed)
@@ -289,21 +294,33 @@ fn host_acceptable(url: &WebUrl, raw: &str, explicit_port: bool) -> bool {
         }
         Some(Host::Ipv6(_)) => true,
         // `url` completes `3.14` to `3.0.0.14` and reads `0127` as octal: only four decimal numbers pass.
-        Some(Host::Ipv4(_)) => {
-            let mut parts = 0_usize;
-            for p in raw.split('.') {
-                let decimal = !p.is_empty()
-                    && p.bytes().all(|b| b.is_ascii_digit())
-                    && (p.len() == 1 || !p.starts_with('0'));
-                if !decimal {
-                    return false;
-                }
-                parts = parts.saturating_add(1);
-            }
-            parts == 4
-        }
+        Some(Host::Ipv4(_)) => is_decimal_ipv4(raw),
         None => false,
     }
+}
+
+/// Four decimal numbers without a leading zero.
+fn is_decimal_ipv4(raw: &str) -> bool {
+    let mut parts = 0_usize;
+    for p in raw.split('.') {
+        let decimal = !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && (p.len() == 1 || !p.starts_with('0'));
+        if !decimal {
+            return false;
+        }
+        parts = parts.saturating_add(1);
+    }
+    parts == 4
+}
+
+/// Raw host that is a decimal IPv4 or a bracketed IPv6.
+fn is_ip_literal(raw: &str) -> bool {
+    is_decimal_ipv4(raw)
+        || raw
+            .strip_prefix('[')
+            .and_then(|r| r.strip_suffix(']'))
+            .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
 #[cfg(test)]
@@ -452,6 +469,28 @@ mod tests {
             ("[::1]:0", Want::Err(m)),
             ("1.2.3.4:0", Want::Err(m)),
             ("nas:0", Want::Err(m)),
+            ("//1.2.3.4:99999", Want::Err(m)),
+            ("////1.2.3.4:99999", Want::Err(m)),
+            ("//example.com:99999", Want::Err(m)),
+            ("//[::1]:99999", Want::Err(m)),
+            ("//nas:0", Want::Err(m)),
+            ("//nas:8080", Page("https://nas:8080/")),
+            ("/nas:8080", Page("https://nas:8080/")),
+            ("1.2.3.4:abc", Want::Err(m)),
+            ("//1.2.3.4:abc", Want::Err(m)),
+            ("/1.2.3.4:abc", Want::Err(m)),
+            ("[::1]:abc", Want::Err(m)),
+            ("1.2.3.4:8080x", Want::Err(m)),
+            ("10:30am", Search),
+            ("//10:30am", Search),
+            ("3:16pm", Search),
+            ("//10:00", Search),
+            ("@1.2.3.4", Search),
+            ("//@1.2.3.4", Search),
+            ("1.2.3.4:abc def", Search),
+            ("//:@1.2.3.4", Want::Err(m)),
+            ("//u@nas:8080", Search),
+            ("//u:p@nas:8080", Want::Err(m)),
             ("10:00", Search),
             (":80", Search),
             ("user@example.com:80", Search),
@@ -532,6 +571,14 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn leading_slashes_do_not_change_host_port_class(s in "([a-z0-9.]{1,8}|\\[::1\\]):[0-9]{1,5}") {
+            let kind = |t: &str| {
+                matches!(classify(&AddressInput::new(t).unwrap()), Ok(Destination::Search(_)))
+            };
+            prop_assert_eq!(kind(&format!("//{s}")), kind(&s));
+        }
+
         // Independent of `has_raw_credentials`: a password before a blank is never searched.
         #[test]
         fn raw_password_is_never_searched(
