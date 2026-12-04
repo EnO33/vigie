@@ -136,6 +136,21 @@ check() {
 run_pr ""
 check "no red step" success
 
+# A run killed before its EXIT trap (container restart, PR #337) leaves its worktree behind.
+# Legacy layout: that worktree holds the local branch gates/pr-7, so a fetch into that branch
+# is refused. The next run must not depend on it.
+g fetch -q origin "pull/7/head:gates/pr-7"
+g worktree add -q "$TMP/killed-legacy" gates/pr-7
+run_pr ""
+check "worktree left by a killed run (legacy branch gates/pr-7)" success
+# Current layout: the killed run left a detached worktree on the PR head.
+g worktree add -q --detach "$TMP/killed-detached" "refs/factory-gates/pr-7"
+run_pr ""
+check "worktree left by a killed run (detached)" success
+g worktree remove --force "$TMP/killed-legacy"
+g worktree remove --force "$TMP/killed-detached"
+g branch -q -D gates/pr-7
+
 for step in fmt clippy test xtask deny llvm-cov; do
   run_pr "$step"
   check "cargo step $step red" failure
