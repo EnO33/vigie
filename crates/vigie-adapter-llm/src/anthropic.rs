@@ -356,12 +356,23 @@ mod tests {
         };
         let cancel = CancelToken::default();
         let mut at = None;
-        let res = llm.stream(&req, &cancel, &mut |_| {
-            cancel.cancel();
-            at = Some(Instant::now());
+        // Watchdog: if no chunk is ever delivered the stream is endless; cancel so the test fails fast.
+        let res = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_secs(3));
+                cancel.cancel();
+            });
+            let res = llm.stream(&req, &cancel, &mut |_| {
+                cancel.cancel();
+                at = Some(Instant::now());
+            });
+            // Measured before the scope joins the watchdog.
+            let took = at.map(|t| t.elapsed());
+            (res, took)
         });
+        let (res, took) = res;
         assert_eq!(res, Ok(StreamEnd::Cancelled));
-        assert!(at.unwrap().elapsed() < Duration::from_millis(200));
+        assert!(took.unwrap() < Duration::from_millis(200));
     }
 
     #[test]
