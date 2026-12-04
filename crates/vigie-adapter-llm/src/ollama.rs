@@ -6,7 +6,7 @@ use vigie_app::ai::{AnswerChunk, CancelToken, Role};
 use vigie_app::ports::{LlmError, LlmRequest, StreamEnd};
 use vigie_domain::OllamaEndpoint;
 
-use crate::http::{map_status, map_transport};
+use crate::http::{after_send, map_status};
 use crate::line_reader::{Line, LineReader};
 
 #[derive(Serialize)]
@@ -87,8 +87,10 @@ pub(crate) fn stream(
     let response = agent
         .post(endpoint.chat_url().as_str())
         .header("content-type", "application/json")
-        .send(payload.as_slice())
-        .map_err(|e| map_transport(&e))?;
+        .send(payload.as_slice());
+    let Some(response) = after_send(response, cancel)? else {
+        return Ok(StreamEnd::Cancelled);
+    };
     if let Some(err) = map_status(response.status().as_u16()) {
         return Err(err);
     }
