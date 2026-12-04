@@ -64,7 +64,7 @@ applies wins:
    `Err(Malformed)`; a `Url` with `port() == Some(0)` is also `Err(Malformed)` (rule 2, 3, 4 and 7:
    an address that cannot be reached is never a search). No host check: a typed `http`/`https` scheme counts as intent (`https://10:30` → `https://0.0.0.10:30/`); the bar shows the normalised host. `http:10:30` and `https:0127.0.0.1` fall under rule 4 and get no host check either. The extra `/` and `\` that `url` skips (`https:////banque.test@evil.test`, U7)
    therefore bypass nothing, and no password is displayed or sent to the interface.
-3. **`host:port` form, tested on the raw text before `Url::parse`.** It does not apply if the input
+3. **`host:port` form, tested on the raw text before `Url::parse`.** The text is first stripped of its leading `/` characters (as rule 7 does for the raw host; a `\` is not stripped), so `//nas:8080` and `/nas:8080` give `Page https://nas:8080/`, and `//1.2.3.4:99999`, `//example.com:99999`, `//[::1]:99999`, `//nas:0` and `////1.2.3.4:99999` give `Malformed`, like their unslashed forms. It does not apply if the input
    contains whitespace or a `\` anywhere: `example.com:443?q=a b` and `localhost:3000/ ne marche pas`
    go on to rules 4 to 7 and give `ForbiddenScheme` (rule 5, the known limitation below), and
    `[::1]:80 x` gives `Search` (rule 6). Otherwise the input has the form
@@ -104,7 +104,7 @@ applies wins:
    is never sent to a third party: `//user:secret@evil.test` and `//:secret@evil.test`); a non-empty `username()`
    gives `Search`; a failed host check gives `Search`; port 0 gives `Err(Malformed)`; otherwise `Page`. The host check
    comes before port 0, as in rule 3: `lunch@10:00`, `@10:00`, `//10:00` and `10:000000` are `Search`,
-   `1.2.3.4:000000` is `Malformed`. A `username()` gives `Search` (`user@host.com` and `//banque.test@evil.test`, which gives the host `evil.test` (U7), are the classic weapon, rank 2, but no secret leaves the device). The host check is a single function `host_acceptable(url, raw host text, explicit port)`, shared
+   `1.2.3.4:000000` is `Malformed`. When `WebUrl::parse` fails and the raw host is an IP literal (four decimal numbers **from 0 to 255** without a leading zero, the shape test of the `Ipv4` arm of `host_acceptable` plus a range check, since no parse has checked the octets yet; or a bracketed `Ipv6Addr`), the result is `Malformed`, never `Search`: `1.2.3.4:abc`, `//1.2.3.4:abc`, `/1.2.3.4:abc`, `[::1]:abc`, `1.2.3.255:abc` and `1.2.3.4:8080x`. Other hosts stay `Search` (`10:30am`, `//10:30am`, `3:16pm`), including out-of-range octets, which are version strings rather than IPs (`120.0.6099.109`, `10.0.19041.1234`, `1.2.3.400`, `300.1.1.1:abc`). Accepted limit: `@1.2.3.4` and `//@1.2.3.4` stay `Search` (empty userinfo, no secret leaves the device, and the input reads like a handle). A `username()` gives `Search` (`user@host.com` and `//banque.test@evil.test`, which gives the host `evil.test` (U7), are the classic weapon, rank 2, but no secret leaves the device). The host check is a single function `host_acceptable(url, raw host text, explicit port)`, shared
    with rule 3, on `Url::host()`. The raw host text is taken after any leading `/` (which `url` skips, U7), up to the first `:`, `/`, `?` or `#`, or the bracketed IPv6 including its brackets (a `\` never reaches it, rule 6). Rule 3's explicit port is read from the text, not from `Url::port()`:
    - `Domain("localhost")`;
    - a `Domain` without an empty label (`example..com` fails, as do a leading or trailing dot) that
@@ -127,7 +127,7 @@ The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sm
 `https:////banque.test@evil.test`, `https://user:mdp@h.test/`, `//user:secret@evil.test`, `//:secret@evil.test`, `example.com:0`,
 `[::1]:0` → `Malformed`; `user@host.com`, `//banque.test@evil.test`, `//user@evil.test`,
 `example..com`, `example..com:443`, `[::1]:80 x` → `Search`; `example.com:443?q=a b` →
-`ForbiddenScheme`; `\u{1}`, `\u{200B}`, `\u{FEFF}\u{202E}`, `\u{200B} \u{200B}`, `\u{FFF9}` → `Empty`; `//u:p@x.test\a`, `//u:p@`, `10:30@office` → `Malformed`; `lunch@10:00`, `//10:00`, `10:000000`, `rdv@10:30`, `\u{2800}` → `Search`.
+`ForbiddenScheme`; `\u{1}`, `\u{200B}`, `\u{FEFF}\u{202E}`, `\u{200B} \u{200B}`, `\u{FFF9}` → `Empty`; `//u:p@x.test\a`, `//u:p@`, `10:30@office` → `Malformed`; `lunch@10:00`, `//10:00`, `10:000000`, `rdv@10:30`, `\u{2800}` `10:30am`, `//10:30am`, `3:16pm`, `@1.2.3.4`, `//@1.2.3.4`, `1.2.3.4:abc def`, `120.0.6099.109`, `10.0.19041.1234`, `1.2.3.400`, `1.2.3.256`, `300.1.1.1:abc` → `Search`; `1.2.3.255:abc`, `//1.2.3.4:99999`, `//example.com:99999`, `//[::1]:99999`, `//nas:0`, `1.2.3.4:abc`, `//1.2.3.4:abc`, `[::1]:abc`, `1.2.3.4:8080x`, `//:@1.2.3.4` → `Malformed`; `//nas:8080` → `Page`.
 
 Known limitation: `error: cannot borrow` and `c++: templates` give a scheme (`error`, `c++`) and
 not a search: `ForbiddenScheme`, with a notice. That is the price of decision 4. A developer who

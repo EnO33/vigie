@@ -5,3 +5,6 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc ddf07f458ffe2cd20af2c128401cd944cd577f9eeb1d9c1594245d90648f7393 # shrinks to text = "a://a:a@a a"
+cc 4ef5d3424ab0d41bb15bafa1cbb78fea370a2d09c017e36735fa15c5ce2cfb17 # shrinks to s = "a:"
+cc c34924f5f68a32fe0dad4985a7af85e32d291bca5e67d2c5c4c3d191fafc252c # shrinks to s = "a:0x"
+cc 08b6566ef2bfd79640477bac29a33256fdfd3d610896e2b1847ddba34f11b9e0 # shrinks to s = "a:000000"
