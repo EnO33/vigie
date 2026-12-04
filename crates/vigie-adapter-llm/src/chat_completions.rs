@@ -148,6 +148,14 @@ mod tests {
     use vigie_app::ai::{ApiKey, Conversation, Message, MessageText, ModelName};
     use vigie_app::ports::LlmProvider;
 
+    #[test]
+    fn production_hosts_are_pinned() {
+        assert_eq!(host(ProviderKind::OpenAi), Some("https://api.openai.com"));
+        assert_eq!(host(ProviderKind::Mistral), Some("https://api.mistral.ai"));
+        assert_eq!(host(ProviderKind::Anthropic), None);
+        assert_eq!(host(ProviderKind::Ollama), None);
+    }
+
     const WITNESS: &str = "sk-vigie-witness-0123456789abcdef";
     const OPENAI_OK: &str =
         include_str!("../../../docs/knowledge/llm/fixtures/openai-stream-ok.sse");
