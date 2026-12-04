@@ -26,11 +26,12 @@ use vigie_adapter_wry::{
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::layout::layout;
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
+use vigie_app::ui_command::KeyCommand;
 
 use crate::args::{ArgsError, parse_args};
-use crate::events::{KeysStep, ShellEvent, Shown, apply, keys_action, keys_step};
+use crate::events::{KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step};
 use crate::history::compose_history;
-use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, worker_or_unavailable};
+use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
 use crate::signals::{SignalsError, spawn_signal_watcher};
 
@@ -222,7 +223,7 @@ fn main() -> ExitCode {
     shown
         .refresh_history(&browser, |_| Ok::<(), ChromeError>(()), |_| {})
         .ok();
-    let mut keys_open = false;
+    let mut keys_gate = KeysGate::default();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
@@ -230,9 +231,9 @@ fn main() -> ExitCode {
         } else if let Event::UserEvent(event) = event {
             let event = match keys_action(event) {
                 Ok(action) => {
-                    match keys_step(&mut keys_open, action) {
-                        KeysStep::Send(command) => {
-                            if let Some(view) = dispatch(&mut keys, command, report)
+                    match keys_step(&mut keys_gate, action) {
+                        KeysStep::Send(generation, command) => {
+                            if let Some(view) = dispatch(&mut keys, generation, command, report)
                                 && let Err(error) = chrome.render_keys(Some(&view))
                             {
                                 report(&error);
@@ -241,6 +242,19 @@ fn main() -> ExitCode {
                         KeysStep::Render(view) => {
                             if let Err(error) = chrome.render_keys(view.as_ref()) {
                                 report(&error);
+                            }
+                        }
+                        KeysStep::WorkerStopped { open } => {
+                            // Already dropped by a failed send: that path rendered its own view.
+                            if keys.take().is_some() {
+                                report(&"keys: worker stopped");
+                                // Which command was lost is unknown: show the unavailable view.
+                                if open
+                                    && let Some(view) = unavailable(KeyCommand::Open, &mut report)
+                                    && let Err(error) = chrome.render_keys(Some(&view))
+                                {
+                                    report(&error);
+                                }
                             }
                         }
                         KeysStep::Ignore => {}
