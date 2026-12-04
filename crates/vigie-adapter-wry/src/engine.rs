@@ -29,6 +29,8 @@ pub struct WryPageEngine {
     sink: Sink,
     /// Zone courante ; `None` avant le premier `set_page_area`.
     area: Option<PageArea>,
+    /// Tabs whose page closed its own view (`window.close()`); forgotten on the next engine call.
+    self_closed: Rc<RefCell<Vec<TabId>>>,
 }
 
 /// Ce qui fait avancer le suivi d'URL d'une vue.
@@ -124,11 +126,14 @@ struct View {
     /// Faux dès que la vue est détruite (par exemple `window.close()` côté wry) : ses handlers
     /// ont alors disparu et un `disconnect` déclencherait un GLib-CRITICAL.
     alive: Rc<Cell<bool>>,
+    /// Set by the host before it drops the view, so the `destroy` handler stays silent.
+    host_closing: Rc<Cell<bool>>,
     tracker: Rc<RefCell<UrlTracker>>,
 }
 
 impl Drop for View {
     fn drop(&mut self) {
+        self.host_closing.set(true);
         if let (true, Some(id)) = (self.alive.get(), self.terminated.take()) {
             self.webview.webview().disconnect(id);
         }
@@ -181,6 +186,7 @@ impl WryPageEngine {
             host,
             sink,
             area: None,
+            self_closed: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -270,15 +276,48 @@ impl WryPageEngine {
                 kind: PageEventKind::RendererLost,
             });
         });
-        let alive = Rc::new(Cell::new(true));
-        let destroyed = Rc::clone(&alive);
-        gtk::prelude::WidgetExt::connect_destroy(&webview, move |_| destroyed.set(false));
+        let (alive, host_closing) = self.watch_destroy(&webview, tab);
         Ok(View {
             webview: view,
             terminated: Some(terminated),
             alive,
+            host_closing,
             tracker: view_tracker,
         })
+    }
+
+    /// Hooks `destroy`: a page-initiated close is reported once; a host close stays silent.
+    fn watch_destroy(
+        &self,
+        webview: &webkit2gtk::WebView,
+        tab: TabId,
+    ) -> (Rc<Cell<bool>>, Rc<Cell<bool>>) {
+        let alive = Rc::new(Cell::new(true));
+        let host_closing = Rc::new(Cell::new(false));
+        let destroyed = Rc::clone(&alive);
+        let closing = Rc::clone(&host_closing);
+        let sink = Rc::clone(&self.sink);
+        let self_closed = Rc::clone(&self.self_closed);
+        // Never touches `views`: the host drops a view while it holds the table (ADR-0005 §5).
+        gtk::prelude::WidgetExt::connect_destroy(webview, move |_| {
+            destroyed.set(false);
+            if !closing.get() {
+                self_closed.borrow_mut().push(tab);
+                sink(PageEvent {
+                    tab,
+                    kind: PageEventKind::ViewClosed,
+                });
+            }
+        });
+        (alive, host_closing)
+    }
+
+    /// Drops the views their pages closed. A destroyed view has no handler left to disconnect.
+    fn forget_self_closed(&mut self) {
+        let tabs = std::mem::take(&mut *self.self_closed.borrow_mut());
+        for tab in tabs {
+            self.views.remove(&tab);
+        }
     }
 
     /// Marks the view's document unvalidated; must precede the wry call (the `uri` notification fires during it).
@@ -303,6 +342,7 @@ impl WryPageEngine {
 
 impl PageEngine for WryPageEngine {
     fn create_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.forget_self_closed();
         if self.views.contains_key(&tab) {
             return Err(PageEngineError::ViewAlreadyExists(tab));
         }
@@ -312,12 +352,14 @@ impl PageEngine for WryPageEngine {
     }
 
     fn load(&mut self, tab: TabId, url: &WebUrl) -> Result<(), PageEngineError> {
+        self.forget_self_closed();
         self.host_navigation(tab)?
             .load_url(url.as_str())
             .map_err(|e| engine_error(&e))
     }
 
     fn history(&mut self, tab: TabId, step: HistoryStep) -> Result<(), PageEngineError> {
+        self.forget_self_closed();
         let view = self.host_navigation(tab)?;
         match step {
             HistoryStep::Back => view.go_back(),
@@ -327,10 +369,12 @@ impl PageEngine for WryPageEngine {
     }
 
     fn reload(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.forget_self_closed();
         self.view(tab)?.reload().map_err(|e| engine_error(&e))
     }
 
     fn close_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.forget_self_closed();
         // Retirée de la table avant le drop : `Drop` détruit la vue de façon synchrone (ADR-0005 §5).
         self.views
             .remove(&tab)
@@ -339,18 +383,21 @@ impl PageEngine for WryPageEngine {
     }
 
     fn show_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.forget_self_closed();
         self.view(tab)?
             .set_visible(true)
             .map_err(|e| engine_error(&e))
     }
 
     fn hide_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.forget_self_closed();
         self.view(tab)?
             .set_visible(false)
             .map_err(|e| engine_error(&e))
     }
 
     fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
+        self.forget_self_closed();
         if !area_changed(self.area, area) {
             return Ok(());
         }
