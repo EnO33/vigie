@@ -2049,6 +2049,13 @@ fn keys_set(provider: ProviderKind, key: &str) -> UiCommand {
 /// key too long, no key in the rendered DOM.
 fn keys_view(ui: &Ui) -> Result<(), String> {
     ui.received.borrow_mut().clear();
+    // The view only accepts a render once the user opened it.
+    eval_ok(ui, "document.getElementById('keys-open').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Keys(KeyCommand::Open))],
+        "keys_open first",
+    )?;
     let view = keys_view_of(KeychainState::Available, KeyState::Configured, None);
     render_keys_wait(
         ui,
@@ -2204,6 +2211,23 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
         "rows emptied on close",
     )?;
     expect_sent(ui, &[Ok(UiCommand::Keys(KeyCommand::Close))], "keys_close")?;
+    // A late answer queued before `keys_close` must not reopen the closed view.
+    let late = keys_view_of(KeychainState::Available, KeyState::Configured, None);
+    ui.chrome
+        .render_keys(Some(&late))
+        .map_err(|e| e.to_string())?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        chrome_js(&ui.chrome, "String(document.getElementById('keys').hidden)")? == "\"true\"",
+        "late render reopened closed view",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.querySelectorAll('#keys-rows input').length)",
+        )? == "\"0\"",
+        "late render refilled rows",
+    )?;
     eval_ok(ui, "document.getElementById('keys-open').click(); 1")?;
     expect_sent(ui, &[Ok(UiCommand::Keys(KeyCommand::Open))], "keys_open")?;
     render_keys_wait(

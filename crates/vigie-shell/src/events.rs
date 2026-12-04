@@ -38,7 +38,7 @@ pub(crate) enum KeysAction {
 }
 
 /// Splits the "AI keys" events off; anything else comes back for [`apply`]. `Close` never
-/// reaches the worker: the UI thread hides the view itself.
+/// reaches the worker: the view script hides and empties itself.
 pub(crate) fn keys_action(event: ShellEvent) -> Result<KeysAction, ShellEvent> {
     match event {
         ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Close))) => Ok(KeysAction::Hide),
