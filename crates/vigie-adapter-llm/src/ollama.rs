@@ -28,6 +28,7 @@ struct Chunk {
     message: Option<Message>,
     #[serde(default)]
     done: bool,
+    done_reason: Option<String>,
     error: Option<String>,
 }
 
@@ -91,6 +92,10 @@ pub(crate) fn stream(
     let Some(response) = after_send(response, cancel)? else {
         return Ok(StreamEnd::Cancelled);
     };
+    // Ollama has no key: an auth failure is a misconfiguration (a proxy), not `InvalidKey`.
+    if matches!(response.status().as_u16(), 401 | 403) {
+        return Err(LlmError::Rejected);
+    }
     if let Some(err) = map_status(response.status().as_u16()) {
         return Err(err);
     }
@@ -133,7 +138,11 @@ fn read_lines<R: std::io::Read>(
             on_chunk(AnswerChunk::new(text));
         }
         if chunk.done {
-            return Ok(StreamEnd::Done);
+            return Ok(if chunk.done_reason.as_deref() == Some("length") {
+                StreamEnd::Truncated
+            } else {
+                StreamEnd::Done
+            });
         }
     }
 }
@@ -150,6 +159,8 @@ mod tests {
     use vigie_app::ports::LlmProvider;
 
     const OK: &str = include_str!("../../../docs/knowledge/llm/fixtures/ollama-chat-ok.ndjson");
+    const LENGTH: &str =
+        include_str!("../../../docs/knowledge/llm/fixtures/ollama-chat-length.ndjson");
     const NOT_FOUND: &str =
         include_str!("../../../docs/knowledge/llm/fixtures/ollama-404-unknown-model.json");
     const STREAM_ERROR: &str =
@@ -209,6 +220,36 @@ mod tests {
             String::from_utf8(req.body).unwrap(),
             r#"{"model":"gemma3:4b:local","stream":true,"messages":[{"role":"user","content":"Say OK"}]}"#
         );
+    }
+
+    #[test]
+    fn length_ends_truncated() {
+        let (res, chunks, _s) = run(nd(LENGTH), &CancelToken::default());
+        assert_eq!(res, Ok(StreamEnd::Truncated));
+        assert_eq!(chunks, ["Hello", "!"]);
+    }
+
+    #[test]
+    fn other_done_reasons_end_done() {
+        for reason in [
+            r#","done_reason":"stop""#,
+            r#","done_reason":"unload""#,
+            r#","done_reason":"zzz""#,
+            "",
+        ] {
+            let body = format!("{{\"done\":true{reason}}}\n");
+            let (res, _, _s) = run(nd(&body), &CancelToken::default());
+            assert_eq!(res, Ok(StreamEnd::Done), "{reason}");
+        }
+    }
+
+    #[test]
+    fn auth_statuses_are_rejected() {
+        for status in [401, 403] {
+            let (res, chunks, _s) = run(Script::new(status, b"{}"), &CancelToken::default());
+            assert_eq!(res, Err(LlmError::Rejected));
+            assert_eq!(chunks.len(), 0);
+        }
     }
 
     #[test]
@@ -348,7 +389,7 @@ mod tests {
             let res = read_lines(LineReader::new(&bytes[..]), &CancelToken::default(), &mut |_| {});
             prop_assert!(matches!(
                 res,
-                Ok(StreamEnd::Done)
+                Ok(StreamEnd::Done | StreamEnd::Truncated)
                     | Err(LlmError::Interrupted | LlmError::MalformedAnswer
                         | LlmError::ProviderFailure | LlmError::ModelUnknown)
             ));

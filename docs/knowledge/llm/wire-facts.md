@@ -74,7 +74,7 @@ Source at tag `v0.40.19`, commit `8ae8acb81afba9c3c67adf08190964eb7d1207ef` (pub
 2026-11-26, the latest release on 2026-12-02). Paths are in https://github.com/ollama/ollama at
 that commit.
 
-Fixtures `ollama-chat-ok.ndjson`, `ollama-404-unknown-model.json` and `ollama-stream-error.ndjson` are **built from the source structs, not recorded** from a running server.
+Fixtures `ollama-chat-ok.ndjson`, `ollama-404-unknown-model.json` and `ollama-stream-error.ndjson` are **built from the source structs, not recorded** from a running server. `ollama-chat-length.ndjson` is derived from `ollama-chat-ok.ndjson` with the final `done_reason` changed from `"stop"` to `"length"`.
 
 | # | Fact | Source |
 |---|---|---|
