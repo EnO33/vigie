@@ -78,9 +78,7 @@ pub(crate) fn worker_or_unavailable(
 ) -> Option<KeysWorker> {
     spawned
         .inspect_err(|error| {
-            log(&format!(
-                "keychain worker unavailable ({error}): AI keys view in degraded mode"
-            ));
+            log(&format!("{error}: AI keys view in degraded mode"));
         })
         .ok()
 }
@@ -101,7 +99,7 @@ impl SecretStore for NoVault {
 }
 
 /// The answer of a vault that fails every call, logged like a worker answer.
-fn unavailable(
+pub(crate) fn unavailable(
     command: KeyCommand,
     log: &mut impl FnMut(&dyn std::fmt::Display),
 ) -> Option<KeysView> {
@@ -135,8 +133,9 @@ pub(crate) fn dispatch(
     }
 }
 
-/// Posts [`ShellEvent::KeysStopped`] when the thread ends, however it ends (a panic included),
-/// so a command still queued does not leave the view waiting for an answer.
+/// Posts [`ShellEvent::KeysStopped`] when the thread ends, however it ends, so a command still
+/// queued does not leave the view waiting for an answer. A panic only unwinds in the test
+/// profile: the release profile aborts.
 struct StopNotice<'a, D: Fn(ShellEvent) -> bool>(&'a D);
 
 impl<D: Fn(ShellEvent) -> bool> Drop for StopNotice<'_, D> {
@@ -488,8 +487,31 @@ mod tests {
             rx.recv_timeout(WAIT).unwrap(),
             ShellEvent::KeysStopped
         ));
-        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            // The thread's closure (and its sender) is gone by now: no second event.
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
         assert!(!worker.join());
+    }
+
+    #[test]
+    fn an_answer_carries_the_generation_of_its_command() {
+        let later = g().next();
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let worker = spawn_with(Counting(Arc::default()), move |event| match event {
+            ShellEvent::Keys(generation, _) => tx.lock().is_ok_and(|t| t.send(generation).is_ok()),
+            ShellEvent::Page(_)
+            | ShellEvent::Ui(_)
+            | ShellEvent::KeysStopped
+            | ShellEvent::Shutdown => true,
+        })
+        .unwrap();
+        worker.send(later, KeyCommand::Open).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), later);
+        assert_ne!(later, g());
+        assert!(worker.join());
     }
 
     #[test]

@@ -29,11 +29,9 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 use vigie_app::ui_command::KeyCommand;
 
 use crate::args::{ArgsError, parse_args};
-use crate::events::{
-    KeysGate, KeysGeneration, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step,
-};
+use crate::events::{KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step};
 use crate::history::compose_history;
-use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, worker_or_unavailable};
+use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
 use crate::signals::{SignalsError, spawn_signal_watcher};
 
@@ -247,19 +245,16 @@ fn main() -> ExitCode {
                             }
                         }
                         KeysStep::WorkerStopped { open } => {
-                            keys = None;
-                            report(&"keys: worker stopped");
-                            // The unavailable view answers the command that was lost.
-                            if open
-                                && let Some(view) = dispatch(
-                                    &mut keys,
-                                    KeysGeneration::default(),
-                                    KeyCommand::Open,
-                                    report,
-                                )
-                                && let Err(error) = chrome.render_keys(Some(&view))
-                            {
-                                report(&error);
+                            // Already dropped by a failed send: that path rendered its own view.
+                            if keys.take().is_some() {
+                                report(&"keys: worker stopped");
+                                // Which command was lost is unknown: show the unavailable view.
+                                if open
+                                    && let Some(view) = unavailable(KeyCommand::Open, &mut report)
+                                    && let Err(error) = chrome.render_keys(Some(&view))
+                                {
+                                    report(&error);
+                                }
                             }
                         }
                         KeysStep::Ignore => {}

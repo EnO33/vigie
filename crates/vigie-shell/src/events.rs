@@ -54,6 +54,13 @@ pub(crate) fn keys_action(event: ShellEvent) -> Result<KeysAction, ShellEvent> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct KeysGeneration(u64);
 
+impl KeysGeneration {
+    /// The opening after this one.
+    pub(crate) fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 /// Whether the view is open, and its current opening.
 #[derive(Debug, Default)]
 pub(crate) struct KeysGate {
@@ -84,7 +91,7 @@ pub(crate) fn keys_step(gate: &mut KeysGate, action: KeysAction) -> KeysStep {
         }
         KeysAction::Hide => {
             gate.open = false;
-            gate.generation = KeysGeneration(gate.generation.0.wrapping_add(1));
+            gate.generation = gate.generation.next();
             KeysStep::Render(None)
         }
         KeysAction::Show(generation, view) if gate.open && generation == gate.generation => {
