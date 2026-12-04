@@ -851,8 +851,8 @@ fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
     ok(fx.engine.close_view(t))
 }
 
-/// Une page qui se ferme (`window.close()`, wry détruit la vue) puis `close_view` : ni CRITICAL
-/// `GLib` (rendu fatal ici), ni `RendererLost` pour l'onglet fermé.
+/// A page that closes itself (`window.close()`, wry destroys the view): exactly one `ViewClosed`,
+/// then `UnknownView` on every command, and no `GLib` CRITICAL (fatal here).
 fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
     // Deux ouvertures : le second identifiant diffère de celui de `fx.t`.
     let mut strip = TabStrip::new();
