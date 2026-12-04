@@ -64,7 +64,8 @@ pub struct KeysView {
     pub notice: Option<KeyNotice>,
 }
 
-const ORDER: [ProviderKind; 4] = [
+/// Providers in the order the view lists them.
+pub const ORDER: [ProviderKind; 4] = [
     ProviderKind::Anthropic,
     ProviderKind::OpenAi,
     ProviderKind::Mistral,

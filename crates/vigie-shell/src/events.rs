@@ -56,14 +56,8 @@ pub(crate) enum KeysStep {
 }
 
 /// Tracks whether the view is open, so a late worker answer cannot reopen a closed view.
-/// Without a worker (`has_worker` false) a command is never queued: the view answers
-/// "keychain unavailable" at once.
-pub(crate) fn keys_step(open: &mut bool, action: KeysAction, has_worker: bool) -> KeysStep {
+pub(crate) fn keys_step(open: &mut bool, action: KeysAction) -> KeysStep {
     match action {
-        KeysAction::Send(_) if !has_worker => {
-            *open = true;
-            KeysStep::Render(Some(crate::keys::unavailable_view()))
-        }
         KeysAction::Send(command) => {
             *open = true;
             KeysStep::Send(command)
@@ -440,50 +434,26 @@ mod tests {
         };
         let mut open = false;
         assert!(matches!(
-            keys_step(&mut open, KeysAction::Show(view()), true),
+            keys_step(&mut open, KeysAction::Show(view())),
             KeysStep::Ignore
         ));
         assert!(matches!(
-            keys_step(&mut open, KeysAction::Send(KeyCommand::Open), true),
+            keys_step(&mut open, KeysAction::Send(KeyCommand::Open)),
             KeysStep::Send(_)
         ));
         assert!(matches!(
-            keys_step(&mut open, KeysAction::Show(view()), true),
+            keys_step(&mut open, KeysAction::Show(view())),
             KeysStep::Render(Some(_))
         ));
         assert!(matches!(
-            keys_step(&mut open, KeysAction::Hide, true),
+            keys_step(&mut open, KeysAction::Hide),
             KeysStep::Render(None)
         ));
         assert!(!open);
         assert!(matches!(
-            keys_step(&mut open, KeysAction::Show(view()), true),
+            keys_step(&mut open, KeysAction::Show(view())),
             KeysStep::Ignore
         ));
-    }
-
-    #[test]
-    fn without_a_worker_every_key_command_shows_the_unavailable_view_and_queues_nothing() {
-        use vigie_app::ai::ProviderKind;
-        use vigie_app::keys_view::KeychainState;
-        use vigie_app::ui_command::ApiKeyInput;
-        let commands = [
-            KeyCommand::Open,
-            KeyCommand::Set(ProviderKind::OpenAi, ApiKeyInput::new("sk-w".into())),
-            KeyCommand::Remove(ProviderKind::OpenAi),
-        ];
-        for command in commands {
-            let mut open = false;
-            match keys_step(&mut open, KeysAction::Send(command), false) {
-                KeysStep::Render(Some(view)) => {
-                    assert_eq!(view.keychain, KeychainState::Unavailable);
-                }
-                other @ (KeysStep::Send(_) | KeysStep::Render(None) | KeysStep::Ignore) => {
-                    panic!("{other:?}")
-                }
-            }
-            assert!(open);
-        }
     }
 
     #[test]

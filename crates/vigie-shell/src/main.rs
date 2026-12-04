@@ -30,7 +30,7 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 use crate::args::{ArgsError, parse_args};
 use crate::events::{KeysStep, ShellEvent, Shown, apply, keys_action, keys_step};
 use crate::history::compose_history;
-use crate::keys::{KeysWorker, spawn_keys_worker, worker_or_unavailable};
+use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
 use crate::signals::{SignalsError, spawn_signal_watcher};
 
@@ -205,7 +205,7 @@ fn main() -> ExitCode {
         chrome,
         mut browser,
         mut marker,
-        keys,
+        mut keys,
     } = match start() {
         Ok(shell) => shell,
         Err(error) => {
@@ -230,9 +230,11 @@ fn main() -> ExitCode {
         } else if let Event::UserEvent(event) = event {
             let event = match keys_action(event) {
                 Ok(action) => {
-                    match keys_step(&mut keys_open, action, keys.is_some()) {
+                    match keys_step(&mut keys_open, action) {
                         KeysStep::Send(command) => {
-                            if let Some(Err(error)) = keys.as_ref().map(|k| k.send(command)) {
+                            if let Some(view) = dispatch(&mut keys, command, report)
+                                && let Err(error) = chrome.render_keys(Some(&view))
+                            {
                                 report(&error);
                             }
                         }
