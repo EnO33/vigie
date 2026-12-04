@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use vigie_app::ai::{AnswerChunk, CancelToken, Role};
 use vigie_app::ports::{LlmError, LlmRequest, StreamEnd};
 
-use crate::http::{map_status, map_transport};
+use crate::http::{after_send, map_status};
 use crate::line_reader::{Line, LineReader};
 
 const PATH: &str = "/v1/chat/completions";
@@ -77,8 +77,10 @@ pub(crate) fn stream(
         .post(format!("{base}{PATH}"))
         .header("authorization", format!("Bearer {}", key.expose()))
         .header("content-type", "application/json")
-        .send(payload.as_slice())
-        .map_err(|e| map_transport(&e))?;
+        .send(payload.as_slice());
+    let Some(response) = after_send(response, cancel)? else {
+        return Ok(StreamEnd::Cancelled);
+    };
     // The error body is not read: it may echo the key and no variant needs it (O4).
     if let Some(err) = map_status(response.status().as_u16()) {
         return Err(err);

@@ -24,6 +24,10 @@ pub(crate) struct Script {
     status: u16,
     chunks: Vec<(Duration, Vec<u8>)>,
     mode: Mode,
+    /// Wait before the status line and headers.
+    head_delay: Duration,
+    /// Close the connection after `head_delay` without answering.
+    hang_up: bool,
 }
 
 impl Script {
@@ -33,7 +37,22 @@ impl Script {
             status,
             chunks: vec![(Duration::ZERO, body.to_vec())],
             mode: Mode::Complete,
+            head_delay: Duration::ZERO,
+            hang_up: false,
         }
+    }
+
+    /// Waits `delay` before sending the headers.
+    pub(crate) fn head_after(mut self, delay: Duration) -> Self {
+        self.head_delay = delay;
+        self
+    }
+
+    /// Accepts the request, waits `delay`, then closes without answering.
+    pub(crate) fn hang_up_after(mut self, delay: Duration) -> Self {
+        self.head_delay = delay;
+        self.hang_up = true;
+        self
     }
 
     /// Several delayed chunks, ended according to `mode`.
@@ -42,6 +61,8 @@ impl Script {
             status,
             chunks,
             mode,
+            head_delay: Duration::ZERO,
+            hang_up: false,
         }
     }
 }
@@ -155,6 +176,10 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
 }
 
 fn respond(stream: &mut TcpStream, script: &Script) -> std::io::Result<()> {
+    thread::sleep(script.head_delay);
+    if script.hang_up {
+        return Ok(());
+    }
     let mut head = format!(
         "HTTP/1.1 {} X\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n",
         script.status

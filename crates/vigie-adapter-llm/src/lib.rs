@@ -195,6 +195,47 @@ mod tests {
         }
     }
 
+    /// Cancels 100 ms after the send starts, while the fake server is still silent.
+    fn cancelled_midway(script: impl Fn() -> Script) {
+        for provider in PROVIDERS {
+            let server = serve(script());
+            let llm = HttpLlm::for_test(server.url(""));
+            let cancel = CancelToken::default();
+            let key = (provider != ProviderKind::Ollama).then_some(KEY);
+            let res = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    cancel.cancel();
+                });
+                send(&llm, provider, key, &cancel)
+            });
+            assert_eq!(res, Ok(StreamEnd::Cancelled), "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn cancel_while_waiting_for_headers() {
+        cancelled_midway(|| Script::new(200, b"").head_after(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn cancel_then_close_without_answer_is_not_unreachable() {
+        cancelled_midway(|| Script::new(200, b"").hang_up_after(Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn cancel_wins_over_a_401() {
+        cancelled_midway(|| Script::new(401, b"{}").head_after(Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn hang_up_without_cancel_is_unreachable() {
+        let server = serve(Script::new(200, b"").hang_up_after(Duration::ZERO));
+        let llm = HttpLlm::for_test(server.url(""));
+        let res = send(&llm, ProviderKind::Ollama, None, &CancelToken::default());
+        assert_eq!(res, Err(LlmError::Unreachable));
+    }
+
     #[test]
     fn cancel_wins_over_a_missing_key() {
         let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());

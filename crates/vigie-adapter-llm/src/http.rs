@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ureq::Agent;
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
+use vigie_app::ai::CancelToken;
 use vigie_app::ports::LlmError;
 
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -97,6 +98,23 @@ pub fn map_status(status: u16) -> Option<LlmError> {
 #[must_use]
 pub fn map_transport(_err: &ureq::Error) -> LlmError {
     LlmError::Unreachable
+}
+
+/// Handles the result of `send()`: the cancel token is checked first, so a cancel wins over
+/// a transport error or a status (ADR-0010 amendment #359 §4). `Ok(None)` means cancelled;
+/// the response or error is dropped unread.
+///
+/// # Errors
+///
+/// [`LlmError::Unreachable`] when `send()` failed and the token is clear.
+pub fn after_send(
+    sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    cancel: &CancelToken,
+) -> Result<Option<ureq::http::Response<ureq::Body>>, LlmError> {
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    sent.map(Some).map_err(|e| map_transport(&e))
 }
 
 /// Reads at most `max` bytes of an error body, for the caller to classify then drop.
@@ -207,6 +225,21 @@ pub(crate) mod tests {
     fn transport_mapping() {
         let err = ureq::Error::Timeout(ureq::Timeout::Global);
         assert_eq!(map_transport(&err), LlmError::Unreachable);
+    }
+
+    #[test]
+    fn after_send_checks_the_token_first() {
+        let server = serve(Script::new(401, b""));
+        let resp = || loopback_agent().get(server.url("/")).call();
+        let err = || Err(ureq::Error::Timeout(ureq::Timeout::Global));
+        let clear = CancelToken::default();
+        let set = CancelToken::default();
+        set.cancel();
+        assert!(matches!(after_send(resp(), &clear), Ok(Some(_))));
+        assert_eq!(after_send(err(), &clear).err(), Some(LlmError::Unreachable));
+        assert!(matches!(after_send(err(), &set), Ok(None)));
+        // Cancel wins over a 401 too.
+        assert!(matches!(after_send(resp(), &set), Ok(None)));
     }
 
     #[test]
