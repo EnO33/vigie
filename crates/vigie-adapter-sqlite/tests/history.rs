@@ -422,7 +422,10 @@ fn title_with_wrong_storage_type_reads_back_as_none_and_can_be_removed() {
     for term in ["", "blobtitle.test", "badutf8.test"] {
         let found = h.search(&query(term), 10).unwrap();
         assert!(found.iter().all(|e| e.title.is_none()), "term {term:?}");
-        assert!(!found.is_empty(), "term {term:?}");
+        assert!(
+            found.iter().any(|e| e.url.as_str().contains(term)),
+            "term {term:?}"
+        );
     }
     let found = h.search(&query(""), 10).unwrap();
     assert_eq!(found.len(), 2);

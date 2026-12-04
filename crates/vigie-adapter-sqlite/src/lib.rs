@@ -289,8 +289,8 @@ fn like_pattern(text: &str) -> String {
     pattern
 }
 
-/// `None` when the stored row is not a valid entry, including wrong storage types
-/// (the schema is not STRICT, so a hand edit can store any type in any column).
+/// `None` when the stored row is not a valid entry, including a wrong storage type in
+/// id, url or `last_visit` (the schema is not STRICT, so a hand edit can store any type in any column).
 /// A title of the wrong type or invalid UTF-8 only drops the title, not the row.
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<HistoryEntry>> {
     let (id, url, title, last_visit) = (
