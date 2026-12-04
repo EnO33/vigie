@@ -851,8 +851,8 @@ fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
     ok(fx.engine.close_view(t))
 }
 
-/// Une page qui se ferme (`window.close()`, wry détruit la vue) puis `close_view` : ni CRITICAL
-/// `GLib` (rendu fatal ici), ni `RendererLost` pour l'onglet fermé.
+/// A page that closes itself (`window.close()`, wry destroys the view): exactly one `ViewClosed`,
+/// then `UnknownView` on every command, and no `GLib` CRITICAL (fatal here).
 fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
     // Deux ouvertures : le second identifiant diffère de celui de `fx.t`.
     let mut strip = TabStrip::new();
@@ -870,7 +870,40 @@ fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
         "la page ne s'est pas fermée",
     )?;
     log_set_always_fatal(LogLevels::LEVEL_ERROR | LogLevels::LEVEL_CRITICAL);
-    ok(fx.engine.close_view(t2))?;
+    // #329: the page's own close is reported once and the view is forgotten.
+    let closed = |f: &Fx| {
+        f.events
+            .borrow()
+            .iter()
+            .filter(|e| e.tab == t2 && e.kind == PageEventKind::ViewClosed)
+            .count()
+    };
+    check(
+        pump(TIMEOUT, || closed(fx) > 0),
+        "ViewClosed missing after window.close()",
+    )?;
+    pump(Duration::from_millis(500), || false);
+    check(closed(fx) == 1, "ViewClosed must be emitted exactly once")?;
+    let gone = Err(PageEngineError::UnknownView(t2));
+    let a = url(fx.port, "/a")?;
+    check(fx.engine.load(t2, &a) == gone, "load after self-close")?;
+    check(
+        fx.engine.history(t2, HistoryStep::Back) == gone,
+        "history after self-close",
+    )?;
+    check(fx.engine.reload(t2) == gone, "reload after self-close")?;
+    check(
+        fx.engine.show_view(t2) == gone,
+        "show_view after self-close",
+    )?;
+    check(
+        fx.engine.hide_view(t2) == gone,
+        "hide_view after self-close",
+    )?;
+    check(
+        fx.engine.close_view(t2) == gone,
+        "close_view after self-close",
+    )?;
     // Un rendu signalé perdu pendant la destruction de la vue ne doit plus remonter : la
     // déconnexion précède `destroy`.
     let known = webviews();
@@ -887,6 +920,7 @@ fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
     });
     ok(fx.engine.close_view(t2))?;
     pump(Duration::from_secs(1), || false);
+    check(closed(fx) == 1, "host close_view must not emit ViewClosed")?;
     check(
         fx.events
             .borrow()
