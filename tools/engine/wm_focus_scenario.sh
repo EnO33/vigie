@@ -29,14 +29,22 @@ fail() { echo "FAIL [$case_name]: $*" >&2; rc=1; }
 # poll CMD...: the command succeeds within 5 s.
 poll() { local i; for i in $(seq "${POLL_TRIES:-50}"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
-start_shell() { # PAGE (file name under $site)
-  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$1" >"$tmp/out" 2>"$tmp/err" &
+start_shell_process() {
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>"$tmp/err" &
   shell_pid=$!
   poll grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
   poll probe title || { fail "no Vigie window with a probe title"; return 1; }
+}
+start_shell() { # PAGE (file name under $site)
+  page=$1
+  start_shell_process || return 1
   # A window manager that failed to start must not give a false green.
-  # A cold first run needed more than 5 s here (not root-caused), so this one waits up to 20 s.
-  POLL_TRIES=200 poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
+  # Under CPU load openbox sometimes never activates the first window it sees (_NET_ACTIVE_WINDOW stays
+  # unset for 20 s; reproduced on main too, not root-caused). A second window then gets focus, so remap once.
+  if ! POLL_TRIES=100 poll probe active; then
+    stop_shell; start_shell_process || return 1
+    POLL_TRIES=100 poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
+  fi
   origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
   sleep 1  # interface view drawn
   BAR_X=$((ox + 150)) BAR_Y=$((oy + 24))
