@@ -30,9 +30,8 @@ enum Transport {
 /// Every provider behind one `LlmProvider`, dispatched on `request.provider`.
 pub struct HttpLlm {
     transport: Transport,
-    anthropic_base: String,
-    /// Replaces the `OpenAI` and Mistral hosts; only tests set it.
-    chat_base: Option<String>,
+    /// Replaces every provider host; only tests set it.
+    test_base: Option<String>,
     /// Loopback address from the settings; the type rules out any other host.
     ollama: OllamaEndpoint,
 }
@@ -43,8 +42,7 @@ impl HttpLlm {
     pub fn new(ollama: OllamaEndpoint) -> Self {
         Self {
             transport: Transport::Remote,
-            anthropic_base: ANTHROPIC_BASE.to_owned(),
-            chat_base: None,
+            test_base: None,
             ollama,
         }
     }
@@ -54,29 +52,51 @@ impl HttpLlm {
     pub(crate) fn for_test(base: String) -> Self {
         Self {
             transport: Transport::Loopback,
-            chat_base: Some(base.clone()),
             ollama: OllamaEndpoint::parse(&base).unwrap(),
-            anthropic_base: base,
+            test_base: Some(base),
         }
     }
 
     fn agent(&self) -> Result<ureq::Agent, LlmError> {
+        self.agent_with(http::remote_agent)
+    }
+
+    /// `remote` builds the HTTPS-only agent; tests inject it to skip the native certificates.
+    fn agent_with(
+        &self,
+        remote: impl FnOnce() -> Result<ureq::Agent, LlmError>,
+    ) -> Result<ureq::Agent, LlmError> {
         match self.transport {
-            Transport::Remote => http::remote_agent(),
+            Transport::Remote => remote(),
             #[cfg(test)]
             Transport::Loopback => Ok(http::loopback_agent()),
         }
     }
 
+    /// Host a remote provider is sent to.
+    fn base(&self, provider: ProviderKind) -> &str {
+        self.test_base.as_deref().unwrap_or(match provider {
+            ProviderKind::Anthropic => ANTHROPIC_BASE,
+            ProviderKind::OpenAi => OPENAI_BASE,
+            ProviderKind::Mistral => MISTRAL_BASE,
+            // Never reached: Ollama goes to its configured loopback endpoint.
+            ProviderKind::Ollama => "",
+        })
+    }
+
     fn chat(
         &self,
-        default_base: &'static str,
         request: &LlmRequest<'_>,
         cancel: &CancelToken,
         on_chunk: &mut dyn FnMut(AnswerChunk),
     ) -> Result<StreamEnd, LlmError> {
-        let base = self.chat_base.as_deref().unwrap_or(default_base);
-        chat_completions::stream(&self.agent()?, base, request, cancel, on_chunk)
+        chat_completions::stream(
+            &self.agent()?,
+            self.base(request.provider),
+            request,
+            cancel,
+            on_chunk,
+        )
     }
 }
 
@@ -95,13 +115,12 @@ impl LlmProvider for HttpLlm {
         match request.provider {
             ProviderKind::Anthropic => anthropic::stream(
                 &self.agent()?,
-                &self.anthropic_base,
+                self.base(ProviderKind::Anthropic),
                 request,
                 cancel,
                 on_chunk,
             ),
-            ProviderKind::OpenAi => self.chat(OPENAI_BASE, request, cancel, on_chunk),
-            ProviderKind::Mistral => self.chat(MISTRAL_BASE, request, cancel, on_chunk),
+            ProviderKind::OpenAi | ProviderKind::Mistral => self.chat(request, cancel, on_chunk),
             ProviderKind::Ollama => ollama::stream(
                 &http::loopback_agent(),
                 &self.ollama,
@@ -194,19 +213,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_test_constructor_is_loopback() {
+    fn remote_transport_uses_the_https_only_agent() {
         let endpoint = OllamaEndpoint::parse(OllamaEndpoint::DEFAULT).unwrap();
-        assert_eq!(HttpLlm::new(endpoint).transport, Transport::Remote);
-        assert_eq!(
-            HttpLlm::for_test("http://127.0.0.1:9".to_owned()).transport,
-            Transport::Loopback
-        );
+        let remote = || Ok(http::remote_agent_with(http::tests::dummy_roots()));
+        let agent = HttpLlm::new(endpoint).agent_with(remote).unwrap();
+        assert!(agent.config().https_only());
+        let loopback = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
+        let local = loopback.agent_with(|| Err(LlmError::Unreachable)).unwrap();
+        assert!(!local.config().https_only());
     }
 
     #[test]
     fn production_hosts_are_pinned() {
-        assert_eq!(ANTHROPIC_BASE, "https://api.anthropic.com");
-        assert_eq!(OPENAI_BASE, "https://api.openai.com");
-        assert_eq!(MISTRAL_BASE, "https://api.mistral.ai");
+        let llm = HttpLlm::new(OllamaEndpoint::parse(OllamaEndpoint::DEFAULT).unwrap());
+        assert_eq!(
+            llm.base(ProviderKind::Anthropic),
+            "https://api.anthropic.com"
+        );
+        assert_eq!(llm.base(ProviderKind::OpenAi), "https://api.openai.com");
+        assert_eq!(llm.base(ProviderKind::Mistral), "https://api.mistral.ai");
     }
 }

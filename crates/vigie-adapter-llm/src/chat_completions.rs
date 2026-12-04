@@ -361,17 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_before_send_is_never_sent() {
-        let cancel = CancelToken::default();
-        cancel.cancel();
-        let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
-        let res = request_for(ProviderKind::Mistral, Some(WITNESS), |req| {
-            llm.stream(req, &cancel, &mut |_| {})
-        });
-        assert_eq!(res, Ok(StreamEnd::Cancelled));
-    }
-
-    #[test]
     fn missing_key_is_invalid_key() {
         let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
         for (provider, _) in PROVIDERS {

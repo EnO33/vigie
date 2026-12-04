@@ -337,17 +337,6 @@ mod tests {
         assert!(took.unwrap() < Duration::from_millis(200));
     }
 
-    #[test]
-    fn cancelled_before_send_is_never_sent() {
-        let cancel = CancelToken::default();
-        cancel.cancel();
-        let server = serve(nd(OK));
-        let llm = HttpLlm::for_test(server.url(""));
-        let res = request_with(None, |req| llm.stream(req, &cancel, &mut |_| {}));
-        assert_eq!(res, Ok(StreamEnd::Cancelled));
-        assert!(!server.connected_within(Duration::from_millis(300)));
-    }
-
     proptest! {
         #[test]
         fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {

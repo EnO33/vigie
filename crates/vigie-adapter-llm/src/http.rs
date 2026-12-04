@@ -68,7 +68,7 @@ fn remote_agent_from(certs: &[rustls::pki_types::CertificateDer<'_>]) -> Result<
     Ok(remote_agent_with(roots))
 }
 
-fn remote_agent_with(roots: Vec<Certificate<'static>>) -> Agent {
+pub(crate) fn remote_agent_with(roots: Vec<Certificate<'static>>) -> Agent {
     Agent::new_with_config(builder(true, roots).build())
 }
 
@@ -108,11 +108,11 @@ pub fn read_error_body(reader: impl Read, max: u64) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fake_server::{Script, serve};
 
-    fn dummy_roots() -> Vec<Certificate<'static>> {
+    pub(crate) fn dummy_roots() -> Vec<Certificate<'static>> {
         vec![Certificate::from_der(&[0_u8]).to_owned()]
     }
 
