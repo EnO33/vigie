@@ -339,3 +339,30 @@ Decisions from the review of PR #310, settled by the architect on 2026-12-03. Fa
    - **`pub mod` → private:** done by the story that adds `HttpLlm` (the first of #239, #240,
      #241 to land), not by #311, because the modules have no other user before that.
    - **Policy test coverage:** see point 1.
+
+## Amendment (#343)
+
+Decision on the remote-model leak, settled by the architect on 2026-12-04. Facts read in the
+Ollama source at tag `v0.40.19` (the latest stable release published at least 7 days ago; GitHub
+releases API, 2026-12-04). In `v0.40.21`, the latest release, `modelref.go` is identical and the L18 guard is still there (`routes.go` l. 3146).
+
+| # | Fact | Proof |
+|---|---|---|
+| L17 | A model name may end with an explicit source suffix. The text after the last `:` is compared case-insensitively: `local` gives `ModelSourceLocal`, `cloud` (or a `-cloud` tag) gives `ModelSourceCloud`, anything else `ModelSourceUnspecified`. Two suffixes (`x:cloud:local`, `x:20b-cloud:local`, `x:local:local`) are a parse error (`use either :local or :cloud, not both`), answered 400. | `internal/modelref/modelref.go` l. 28-47, 99-118 |
+| L18 | In `ChatHandler`, a name with `ModelSourceLocal` whose config has `RemoteHost` and `RemoteModel` is answered **404 `model '…' not found`** before the remote branch. The cloud proxy runs only for `ModelSourceCloud`. So with `:local`, the conversation is never forwarded: the check and the forwarding read the same loaded config in the same request (no time-of-check gap). | `server/routes.go` l. 3074-3089 (parse, cloud proxy), l. 3098 (config loaded once), l. 3118-3121 (404), l. 3137-3160 (remote branch) |
+| L19 | `/api/show` also reports `remote_host`/`remote_model`, but checking it before `/api/chat` leaves a gap: the model can be re-created between the two calls. Not used. | `api/types.go` l. 939-940; `server/routes.go` l. 1977-1979 |
+| L20 | The `ModelSourceLocal` guard of L18 first appears in `v0.18.0` (absent from `v0.17.7`). What an older daemon does with `x:local` (probably a 404 for an unknown tag `local`) is **not verified**. | `server/routes.go` at both tags |
+
+1. **The Ollama adapter always asks for a local source.** `ollama::body` sends
+   `"<model>:local"` in the `model` field. If the tag after the last `:` already equals `local`
+   (ASCII case-insensitive), the name is sent unchanged, so Ollama never sees two suffixes. The
+   suffix exists only on the wire: `ModelName` and `config.toml` keep what the user wrote.
+2. **No extra call.** No `/api/show` before the send (L19). A remote-configured model gets 404,
+   which `map_status` already maps to `LlmError::ModelUnknown`: the send is refused before any
+   user content leaves the machine, as the PO asked (principle 1 over principle 5).
+3. **The `:cloud` check stays** (`ModelName::parse_for`): it gives a clear error in the settings,
+   before any request.
+4. **Minimum Ollama version: `v0.18.0`** (L20). The behaviour of older daemons is measured by
+   the measurements story (#243), and is listed there as a known limit until then.
+5. **Not adopted:** reading `remote_host` in the `/api/chat` answer. It arrives after the
+   conversation has been forwarded, so it cannot protect it.
