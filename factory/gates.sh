@@ -153,9 +153,13 @@ case "${1:-}" in
     pr="${2:?PR number required}"
     cd "$ROOT"
     wt="$(mktemp -d)/pr-$pr"
-    git fetch --quiet origin "pull/$pr/head:gates/pr-$pr" --force
+    # The PR head goes to refs/factory-gates/, not to a branch: a worktree left behind by a run
+    # killed before its EXIT trap (container restart, PR #337) would hold that branch and make
+    # git refuse every later fetch into it. A detached worktree holds no ref.
+    git fetch --quiet origin "+pull/$pr/head:refs/factory-gates/pr-$pr"
     git fetch --quiet origin "${BASE_REF#origin/}"  # up-to-date base for the --checks merge
-    git worktree add --quiet --force "$wt" "gates/pr-$pr"
+    git worktree prune  # registrations whose folder is gone
+    git worktree add --quiet --detach "$wt" "refs/factory-gates/pr-$pr"
     trap 'git -C "$ROOT" worktree remove --force "$wt"' EXIT
     cd "$wt"
     sha="$(git rev-parse HEAD)"
