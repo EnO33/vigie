@@ -23,11 +23,18 @@ pub(crate) struct FakeHistory {
     failure: Cell<Option<HistoryError>>,
     after_remove: Cell<Option<HistoryError>>,
     calls: RefCell<Vec<HistoryCall>>,
+    dropped: Option<Rc<Cell<bool>>>,
 }
 
 impl FakeHistory {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// `flag` is set when this fake is dropped.
+    pub(crate) fn with_drop_flag(mut self, flag: Rc<Cell<bool>>) -> Self {
+        self.dropped = Some(flag);
+        self
     }
 
     /// Le prochain appel, quel qu'il soit, échoue avec `error`.
@@ -47,6 +54,14 @@ impl FakeHistory {
     fn enter(&self, call: HistoryCall) -> Result<(), HistoryError> {
         self.calls.borrow_mut().push(call);
         self.failure.take().map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for FakeHistory {
+    fn drop(&mut self) {
+        if let Some(flag) = &self.dropped {
+            flag.set(true);
+        }
     }
 }
 
