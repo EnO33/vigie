@@ -1418,6 +1418,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     history_panel(&ui)?;
     history_rendering(&ui)?;
     keys_view(&ui)?;
+    focus_with_both_panels(&ui)?;
     let rows = close_click(&mut ui)?;
     malformed_and_navigation(&ui, &rows)?;
     address_typing(&ui)?;
@@ -1981,17 +1982,19 @@ fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
         )? == "\"Confirmer l'effacement\"",
         "confirmation asked",
     )?;
-    pump(Duration::from_millis(5500), || false);
+    check(
+        pump(Duration::from_millis(7000), || {
+            chrome_js(
+                &ui.chrome,
+                "document.getElementById('history-clear').textContent",
+            )
+            .is_ok_and(|t| t == "\"Tout effacer\"")
+        }),
+        "button back to initial state",
+    )?;
     check(
         ui.received.borrow().is_empty(),
         "history_clear sent without confirmation",
-    )?;
-    check(
-        chrome_js(
-            &ui.chrome,
-            "document.getElementById('history-clear').textContent",
-        )? == "\"Tout effacer\"",
-        "button back to initial state",
     )?;
     eval_ok(
         ui,
@@ -2351,7 +2354,7 @@ fn render_keys_wait(ui: &Ui, view: &KeysView, js: &str, expected: &str) -> Resul
     Ok(())
 }
 
-/// Types `value` in the first key field and clicks its "Save" button.
+/// Types `value` in the second key field (index 1) and clicks its "Save" button.
 fn type_and_save(ui: &Ui, value: &str) -> Result<(), String> {
     eval_ok(
         ui,
@@ -2365,6 +2368,41 @@ fn type_and_save(ui: &Ui, value: &str) -> Result<(), String> {
 const FIELD_VALUES: &str =
     "JSON.stringify([...document.querySelectorAll('#keys-rows input')].map((i) => i.value))";
 const KEYS_NOTICE: &str = "document.getElementById('keys-notice').textContent";
+
+/// Checks that the three key inputs are empty.
+fn inputs_empty(ui: &Ui, what: &str) -> Result<(), String> {
+    check(
+        chrome_js(&ui.chrome, FIELD_VALUES)? == r#""[\"\",\"\",\"\"]""#,
+        what,
+    )
+}
+
+/// Both panels forced shown (only reachable through a late render): closing one puts focus on the
+/// close button of the other, never on a hidden opener.
+fn focus_with_both_panels(ui: &Ui) -> Result<(), String> {
+    let both = "keysShown = true; panel.hidden = false; layout(); 1";
+    let active = "document.activeElement.id";
+    eval_ok(ui, both)?;
+    eval_ok(ui, "document.getElementById('keys-close').click(); 1")?;
+    expect_sent(ui, &[Ok(UiCommand::Keys(KeyCommand::Close))], "keys_close")?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"history-close\"",
+        "focus after keys close",
+    )?;
+    eval_ok(ui, both)?;
+    eval_ok(ui, "document.getElementById('history-close').click(); 1")?;
+    expect_sent(ui, &[Ok(UiCommand::HistoryClose)], "history_close")?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"keys-close\"",
+        "focus after history close",
+    )?;
+    eval_ok(ui, "document.getElementById('keys-close').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Keys(KeyCommand::Close))],
+        "keys_close last",
+    )
+}
 
 fn keys_set(provider: ProviderKind, key: &str) -> UiCommand {
     UiCommand::Keys(KeyCommand::Set(provider, ApiKeyInput::new(key.to_owned())))
@@ -2402,10 +2440,7 @@ fn keys_view(ui: &Ui) -> Result<(), String> {
         )? == "\"3\"",
         "three masked inputs",
     )?;
-    check(
-        chrome_js(&ui.chrome, FIELD_VALUES)? == r#""[\"\",\"\",\"\"]""#,
-        "inputs empty",
-    )?;
+    inputs_empty(ui, "inputs empty")?;
     // Save: message received, input emptied.
     type_and_save(ui, WITNESS)?;
     expect_sent(
@@ -2413,10 +2448,7 @@ fn keys_view(ui: &Ui) -> Result<(), String> {
         &[Ok(keys_set(ProviderKind::OpenAi, WITNESS))],
         "key_set",
     )?;
-    check(
-        chrome_js(&ui.chrome, FIELD_VALUES)? == r#""[\"\",\"\",\"\"]""#,
-        "input emptied",
-    )?;
+    inputs_empty(ui, "input emptied")?;
     keys_size_limit(ui, &view)?;
     keys_remove(ui, &view)?;
     keys_banner_and_witness(ui)
@@ -2432,10 +2464,7 @@ fn keys_size_limit(ui: &Ui, view: &KeysView) -> Result<(), String> {
             "too long notice",
         )?;
         no_message(ui, "oversized key sent")?;
-        check(
-            chrome_js(&ui.chrome, FIELD_VALUES)? == r#""[\"\",\"\",\"\"]""#,
-            "long input emptied",
-        )?;
+        inputs_empty(ui, "long input emptied")?;
     }
     render_keys_wait(ui, view, KEYS_NOTICE, "\"\"")?;
     let edge = "a".repeat(1024);
@@ -2450,7 +2479,6 @@ fn keys_size_limit(ui: &Ui, view: &KeysView) -> Result<(), String> {
 
 /// Remove: one click sends nothing and resets; two clicks send one message.
 fn keys_remove(ui: &Ui, view: &KeysView) -> Result<(), String> {
-    // Remove: one click sends nothing and resets; two clicks send one message.
     render_keys_wait(ui, view, KEYS_NOTICE, "\"\"")?;
     let remove = "document.querySelector('#keys-rows button.remove')";
     eval_ok(ui, &format!("{remove}.click(); 1"))?;
@@ -2458,14 +2486,16 @@ fn keys_remove(ui: &Ui, view: &KeysView) -> Result<(), String> {
         chrome_js(&ui.chrome, &format!("{remove}.textContent"))? == "\"Confirmer le retrait\"",
         "confirmation asked",
     )?;
-    pump(Duration::from_millis(5500), || false);
+    check(
+        pump(Duration::from_millis(7000), || {
+            chrome_js(&ui.chrome, &format!("{remove}.textContent"))
+                .is_ok_and(|t| t == "\"Retirer\"")
+        }),
+        "remove button reset",
+    )?;
     check(
         ui.received.borrow().is_empty(),
         "key_remove sent without confirmation",
-    )?;
-    check(
-        chrome_js(&ui.chrome, &format!("{remove}.textContent"))? == "\"Retirer\"",
-        "remove button reset",
     )?;
     eval_ok(ui, &format!("{remove}.click(); {remove}.click(); 1"))?;
     expect_sent(
@@ -2513,10 +2543,7 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
         )? == "\"false\"",
         "witness in DOM text",
     )?;
-    check(
-        chrome_js(&ui.chrome, FIELD_VALUES)? == r#""[\"\",\"\",\"\"]""#,
-        "inputs empty after saved",
-    )?;
+    inputs_empty(ui, "inputs empty after saved")?;
     // Open and close controls.
     eval_ok(
         ui,
