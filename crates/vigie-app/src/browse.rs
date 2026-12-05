@@ -473,6 +473,8 @@ impl Browser {
             return Err(BrowseError::History(HistoryError::NotFound));
         };
         let result = history.remove(id, &url);
+        // The call reached the port, whatever it answered.
+        self.forget_stale_recovery();
         match result {
             Err(error) if error != HistoryError::NotFound => {
                 self.history_status = HistoryStatus::Unavailable(error);
@@ -482,7 +484,6 @@ impl Browser {
             // A refresh failing after a removal that worked only sets the status.
             _ => {}
         }
-        self.forget_stale_recovery();
         if let Some((query, _)) = self.history_panel.take() {
             self.search_history(&query);
         }
@@ -496,11 +497,13 @@ impl Browser {
                 HistoryStatus::Enabled | HistoryStatus::Disabled => HistoryError::Unavailable,
             }));
         };
-        if let Err(error) = history.clear() {
+        let cleared = history.clear();
+        // The call reached the port, whatever it answered.
+        self.forget_stale_recovery();
+        if let Err(error) = cleared {
             self.history_status = HistoryStatus::Unavailable(error);
             return Err(error.into());
         }
-        self.forget_stale_recovery();
         self.history_status = HistoryStatus::Enabled;
         if let Some((_, entries)) = &mut self.history_panel {
             entries.clear();
@@ -2157,6 +2160,40 @@ mod tests {
                 assert_eq!(view.rows.len(), 1);
                 b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
                 assert_eq!(b.history_view().unwrap().rows, vec![]);
+            }
+
+            #[test]
+            fn failed_clear_after_recovery_drops_the_success_marker() {
+                let (rec, new) = rec_ok();
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
+                new.borrow().fail_next(HistoryError::Corrupt);
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryClear),
+                    Err(BrowseError::History(HistoryError::Corrupt))
+                );
+                assert_eq!(b.history_view().unwrap().recovery, RecoveryOffer::Offered);
+            }
+
+            #[test]
+            fn commands_that_miss_the_port_keep_a_failed_recovery() {
+                let (rec, _) = rec_ok();
+                rec.borrow_mut().script(Err(RecoveryError::SetAside));
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                assert!(b.handle(&mut e, UiCommand::HistoryRecover).is_err());
+                let failed = RecoveryOffer::Failed(RecoveryError::SetAside);
+                assert_eq!(b.history_view().unwrap().recovery, failed);
+                // No history installed: refused before the port.
+                assert!(b.handle(&mut e, UiCommand::HistoryClear).is_err());
+                assert_eq!(b.history_view().unwrap().recovery, failed);
+                // Stale id: no row shown.
+                let id = HistoryEntryId::from_raw(9);
+                assert!(b.handle(&mut e, UiCommand::HistoryRemove(id)).is_err());
+                assert_eq!(b.history_view().unwrap().recovery, failed);
             }
 
             #[test]
