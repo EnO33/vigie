@@ -1,4 +1,6 @@
-//! Événements de la boucle et projection affichée : logique pure, testable sans display.
+//! Événements de la boucle et projection affichée : testable sans display.
+
+use std::path::Path;
 
 use vigie_adapter_wry::UiMessageError;
 use vigie_app::address_bar::AddressBar;
@@ -8,6 +10,8 @@ use vigie_app::keys_view::KeysView;
 use vigie_app::ports::{HistoryError, PageEngine, PageEvent};
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::{KeyCommand, UiCommand};
+
+use crate::history::permissions_warning;
 
 /// Ce qui réveille la boucle : le moteur de pages ou l'interface.
 #[derive(Debug)]
@@ -147,7 +151,7 @@ pub(crate) fn apply(
     Ok(())
 }
 
-/// The single log line for a handled `HistoryRecover`: `ok` or the error's Display. `None` for
+/// The log line for a handled `HistoryRecover`: `ok` or the error's Display. `None` for
 /// any other failure (including `RecoveryNotOffered`), which the caller logs like any
 /// rejected command. Never carries a path or a file name.
 pub(crate) fn recovery_line(result: &Result<(), EventError>) -> Option<String> {
@@ -156,6 +160,28 @@ pub(crate) fn recovery_line(result: &Result<(), EventError>) -> Option<String> {
         Err(EventError::Browse(BrowseError::Recovery(e))) => Some(format!("history recovery: {e}")),
         Err(_) => None,
     }
+}
+
+/// All the log lines for a handled `HistoryRecover`: [`recovery_line`], then, after a success,
+/// the permissions warning for the new history file at `path` (as the startup open logs it).
+pub(crate) fn recovery_lines(result: &Result<(), EventError>, path: Option<&Path>) -> Vec<String> {
+    let warning = result.as_ref().ok().and(path).and_then(permissions_warning);
+    recovery_line(result).into_iter().chain(warning).collect()
+}
+
+/// The log lines for an applied event: a recovery's own lines, else the error's Display.
+pub(crate) fn applied_lines(
+    recovering: bool,
+    applied: Result<(), EventError>,
+    path: Option<&Path>,
+) -> Vec<String> {
+    if recovering {
+        let lines = recovery_lines(&applied, path);
+        if !lines.is_empty() {
+            return lines;
+        }
+    }
+    applied.err().map(|e| e.to_string()).into_iter().collect()
 }
 
 /// Derniers onglets, dernière barre d'URL et dernier titre effectivement affichés.

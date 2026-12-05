@@ -20,6 +20,7 @@ use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_config::TomlSettings;
 use vigie_adapter_keyring::KeyringStore;
+use vigie_adapter_sqlite::data_path;
 use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
 };
@@ -30,7 +31,7 @@ use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::args::{ArgsError, parse_args};
 use crate::events::{
-    KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step, recovery_line,
+    KeysGate, KeysStep, ShellEvent, Shown, applied_lines, apply, keys_action, keys_step,
 };
 use crate::history::compose_history;
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
@@ -119,6 +120,8 @@ struct Shell {
     marker: ReadyMarker,
     /// `None` when the thread could not start: browsing runs without the AI keys view.
     keys: Option<KeysWorker>,
+    /// Where the history file lives; `None` when the environment gives no usable location.
+    history_path: Option<std::path::PathBuf>,
 }
 
 fn start() -> Result<Shell, ShellError> {
@@ -138,13 +141,9 @@ fn start() -> Result<Shell, ShellError> {
         None
     });
     let browser = Browser::new().with_search_engine(search);
-    let mut browser = compose_history(
-        browser,
-        &settings,
-        std::env::var_os("XDG_DATA_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-        report,
-    );
+    let (xdg, home) = (std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"));
+    let history_path = data_path(xdg.as_deref(), home.as_deref());
+    let mut browser = compose_history(browser, &settings, xdg.as_deref(), home.as_deref(), report);
     let window = Rc::new(
         WindowBuilder::new()
             .with_title(browser.window_title())
@@ -197,6 +196,7 @@ fn start() -> Result<Shell, ShellError> {
         browser,
         marker,
         keys,
+        history_path,
     })
 }
 
@@ -209,6 +209,7 @@ fn main() -> ExitCode {
         mut browser,
         mut marker,
         mut keys,
+        history_path,
     } = match start() {
         Ok(shell) => shell,
         Err(error) => {
@@ -278,10 +279,8 @@ fn main() -> ExitCode {
             if recovering {
                 shown.settle_history_status(&browser);
             }
-            if let Some(line) = recovering.then(|| recovery_line(&applied)).flatten() {
+            for line in applied_lines(recovering, applied, history_path.as_deref()) {
                 report(&line);
-            } else if let Err(error) = applied {
-                report(&error);
             }
             if let Err(error) = shown.refresh(
                 &browser,
