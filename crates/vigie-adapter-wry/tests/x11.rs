@@ -30,7 +30,7 @@ use vigie_domain::{
 };
 use webkit2gtk::glib::object::ObjectExt;
 use webkit2gtk::glib::{LogLevels, log_set_always_fatal};
-use webkit2gtk::{SettingsExt, WebContextExt, WebViewExt};
+use webkit2gtk::{DownloadExt, SettingsExt, WebContextExt, WebViewExt};
 
 type Events = Rc<RefCell<Vec<PageEvent>>>;
 
@@ -843,39 +843,86 @@ fn hardening(fx: &mut Fx) -> Result<(), String> {
 /// ADR-0005 §5: every view is ephemeral and has no developer tools.
 fn private_view(wv: &webkit2gtk::WebView, what: &str) -> Result<(), String> {
     check(wv.is_ephemeral(), &format!("{what}: not ephemeral"))?;
-    let extras = wv.settings().is_some_and(|s| s.enables_developer_extras());
-    check(!extras, &format!("{what}: developer extras enabled"))
+    let settings = wv
+        .settings()
+        .ok_or_else(|| format!("{what}: view without settings"))?;
+    check(
+        !settings.enables_developer_extras(),
+        &format!("{what}: developer extras enabled"),
+    )
 }
 
-/// Files in the download directory wry would write to (`dirs::download_dir`, else the cwd).
-fn download_listing() -> Vec<std::ffi::OsString> {
-    let dir = webkit2gtk::glib::user_special_dir(webkit2gtk::glib::UserDirectory::Downloads)
-        .or_else(|| std::env::current_dir().ok());
-    let mut names: Vec<_> = dir
-        .and_then(|d| std::fs::read_dir(d).ok())
-        .map_or_default(|rd| rd.flatten().map(|e| e.file_name()).collect());
-    names.sort();
-    names
+/// A download that `WebKit` starts must be cancelled before it gets a destination: asserted on
+/// the `Download` itself. `trigger` provokes the download in the view owning `context`.
+fn download_refused(
+    context: &webkit2gtk::WebContext,
+    what: &str,
+    trigger: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    #[derive(Default)]
+    struct Seen {
+        started: bool,
+        /// Destination read when the download failed, i.e. after `decide-destination`.
+        destination: Option<String>,
+        /// `(cancelled by the user, error text)`.
+        failure: Option<(bool, String)>,
+    }
+    let seen: Rc<RefCell<Seen>> = Rc::default();
+    let on_start = Rc::clone(&seen);
+    // Order in wry 0.58.2: download-started -> decide-destination (where it cancels) -> failed.
+    let id = context.connect_download_started(move |_, download| {
+        on_start.borrow_mut().started = true;
+        let on_fail = Rc::clone(&on_start);
+        download.connect_failed(move |d, e| {
+            let mut state = on_fail.borrow_mut();
+            state.destination = d.destination().map(|p| p.to_string());
+            state.failure = Some((
+                e.matches(webkit2gtk::DownloadError::CancelledByUser),
+                e.to_string(),
+            ));
+        });
+    });
+    let sent = trigger();
+    let reached = sent.is_ok() && pump(TIMEOUT, || seen.borrow().failure.is_some());
+    context.disconnect(id);
+    sent?;
+    let state = seen.borrow();
+    check(
+        state.started,
+        &format!("{what}: download-started never fired"),
+    )?;
+    check(reached, &format!("{what}: download never failed"))?;
+    check(
+        state.destination.is_none(),
+        &format!("{what}: download got a destination {:?}", state.destination),
+    )?;
+    match &state.failure {
+        Some((true, _)) => Ok(()),
+        Some((false, error)) => Err(format!(
+            "{what}: download failed, but not as cancelled: {error}"
+        )),
+        None => Err(format!("{what}: download never failed")),
+    }
 }
 
-/// A `Content-Disposition: attachment` response starts a `WebKit` download that wry must cancel
-/// before any file is written.
+/// A `Content-Disposition: attachment` response starts a download that wry must cancel.
 fn downloads_refused(fx: &mut Fx) -> Result<(), String> {
     let wv = webviews().into_iter().next().ok_or("view not found")?;
     let context = wv.context().ok_or("view without a web context")?;
-    let started = Rc::new(AtomicBool::new(false));
-    let seen = Rc::clone(&started);
-    let id = context.connect_download_started(move |_, _| seen.store(true, Ordering::SeqCst));
-    let before = download_listing();
-    ok(fx.engine.load(fx.t, &url(fx.port, "/attach")?))?;
-    let reached = pump(TIMEOUT, || started.load(Ordering::SeqCst));
-    pump(Duration::from_secs(1), || false);
-    context.disconnect(id);
-    check(
-        reached,
-        "download-started never fired: the test observes nothing",
-    )?;
-    check(download_listing() == before, "a download wrote a file")
+    let target = url(fx.port, "/attach")?;
+    download_refused(&context, "page view", || ok(fx.engine.load(fx.t, &target)))
+}
+
+/// The interface view refuses downloads too (ADR-0005 §5). Its navigation handler blocks a
+/// navigation to an attachment, so the download is started through `download_uri`.
+fn interface_downloads_refused(wv: &webkit2gtk::WebView, port: u16) -> Result<(), String> {
+    let context = wv.context().ok_or("view without a web context")?;
+    let target = url(port, "/attach")?;
+    download_refused(&context, "interface view", || {
+        wv.download_uri(target.as_str())
+            .map(drop)
+            .ok_or_else(|| "download_uri returned no download".to_owned())
+    })
 }
 
 /// Les réglages sont posés dès `create_view`, avant tout `load`.
@@ -1365,6 +1412,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
         "interface view outside the tao window",
     )?;
     private_view(&chrome_view, "interface view")?;
+    interface_downloads_refused(&chrome_view, port)?;
     // Aucune pause : `render` juste après `new` doit s'afficher (le shell fait de même).
     hostile_labels(&mut ui)?;
     history_panel(&ui)?;
