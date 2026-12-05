@@ -31,8 +31,7 @@ use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::args::{ArgsError, parse_args};
 use crate::events::{
-    EventError, KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step,
-    recovery_lines,
+    KeysGate, KeysStep, ShellEvent, Shown, applied_lines, apply, keys_action, keys_step,
 };
 use crate::history::compose_history;
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
@@ -121,6 +120,8 @@ struct Shell {
     marker: ReadyMarker,
     /// `None` when the thread could not start: browsing runs without the AI keys view.
     keys: Option<KeysWorker>,
+    /// Where the history file lives; `None` when the environment gives no usable location.
+    history_path: Option<std::path::PathBuf>,
 }
 
 fn start() -> Result<Shell, ShellError> {
@@ -140,13 +141,9 @@ fn start() -> Result<Shell, ShellError> {
         None
     });
     let browser = Browser::new().with_search_engine(search);
-    let mut browser = compose_history(
-        browser,
-        &settings,
-        std::env::var_os("XDG_DATA_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-        report,
-    );
+    let (xdg, home) = (std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"));
+    let history_path = data_path(xdg.as_deref(), home.as_deref());
+    let mut browser = compose_history(browser, &settings, xdg.as_deref(), home.as_deref(), report);
     let window = Rc::new(
         WindowBuilder::new()
             .with_title(browser.window_title())
@@ -199,33 +196,8 @@ fn start() -> Result<Shell, ShellError> {
         browser,
         marker,
         keys,
+        history_path,
     })
-}
-
-/// Where the history file lives, from the environment (as `compose_history` is given it).
-fn history_path() -> Option<std::path::PathBuf> {
-    data_path(
-        std::env::var_os("XDG_DATA_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )
-}
-
-/// Logs the outcome of `apply`: a recovery's own lines, or the error of any other event.
-fn report_applied(recovering: bool, applied: Result<(), EventError>) {
-    let lines = if recovering {
-        recovery_lines(&applied, history_path().as_deref())
-    } else {
-        Vec::new()
-    };
-    if lines.is_empty() {
-        if let Err(error) = applied {
-            report(&error);
-        }
-    } else {
-        for line in &lines {
-            report(line);
-        }
-    }
 }
 
 fn main() -> ExitCode {
@@ -237,6 +209,7 @@ fn main() -> ExitCode {
         mut browser,
         mut marker,
         mut keys,
+        history_path,
     } = match start() {
         Ok(shell) => shell,
         Err(error) => {
@@ -306,7 +279,9 @@ fn main() -> ExitCode {
             if recovering {
                 shown.settle_history_status(&browser);
             }
-            report_applied(recovering, applied);
+            for line in applied_lines(recovering, applied, history_path.as_deref()) {
+                report(&line);
+            }
             if let Err(error) = shown.refresh(
                 &browser,
                 |rows, bar| chrome.render(rows, bar),

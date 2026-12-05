@@ -78,7 +78,9 @@ mod tests {
     use vigie_app::browse::BrowseError;
     use vigie_app::ports::Clock;
 
-    use crate::events::{EventError, ShellEvent, apply, recovery_line, recovery_lines};
+    use crate::events::{
+        EventError, ShellEvent, applied_lines, apply, recovery_line, recovery_lines,
+    };
 
     use super::*;
 
@@ -402,6 +404,35 @@ mod tests {
         let lines = recovery_log(0o755, true);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("history recovery: ") && lines[0] != "history recovery: ok");
+    }
+
+    #[test]
+    fn applied_lines_for_a_rejected_non_recovery_event_is_the_error() {
+        let mut browser = Browser::new();
+        let recover = ShellEvent::Ui(Ok(UiCommand::HistoryRecover));
+        let result = apply(&mut browser, &mut NoEngine, recover);
+        let expected = result.as_ref().err().map(ToString::to_string).unwrap();
+        // Same event, not flagged as a recovery: logged like any rejected command.
+        assert_eq!(applied_lines(false, result, None), [expected]);
+    }
+
+    #[test]
+    fn applied_lines_for_a_recovery_with_no_own_line_falls_back_to_the_error() {
+        let mut browser = Browser::new();
+        let recover = ShellEvent::Ui(Ok(UiCommand::HistoryRecover));
+        let result = apply(&mut browser, &mut NoEngine, recover);
+        let expected = result.as_ref().err().map(ToString::to_string).unwrap();
+        assert_eq!(applied_lines(true, result, None), [expected]);
+    }
+
+    #[test]
+    fn applied_lines_for_a_successful_non_recovery_event_is_empty() {
+        assert_eq!(applied_lines(false, Ok(()), None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn applied_lines_for_a_recovery_is_the_recovery_lines() {
+        assert_eq!(applied_lines(true, Ok(()), None), ["history recovery: ok"]);
     }
 
     #[test]
