@@ -30,7 +30,7 @@ use vigie_domain::{
 };
 use webkit2gtk::glib::object::ObjectExt;
 use webkit2gtk::glib::{LogLevels, log_set_always_fatal};
-use webkit2gtk::{SettingsExt, WebViewExt};
+use webkit2gtk::{SettingsExt, WebContextExt, WebViewExt};
 
 type Events = Rc<RefCell<Vec<PageEvent>>>;
 
@@ -244,6 +244,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
         measure_282(&mut fx)?;
     }
     adversarial(&mut fx)?;
+    downloads_refused(&mut fx)?;
     hardening(&mut fx)?;
     self_closed_view(&mut fx)?;
     visibility_and_area(&mut fx)?;
@@ -839,6 +840,44 @@ fn hardening(fx: &mut Fx) -> Result<(), String> {
     )
 }
 
+/// ADR-0005 §5: every view is ephemeral and has no developer tools.
+fn private_view(wv: &webkit2gtk::WebView, what: &str) -> Result<(), String> {
+    check(wv.is_ephemeral(), &format!("{what}: not ephemeral"))?;
+    let extras = wv.settings().is_some_and(|s| s.enables_developer_extras());
+    check(!extras, &format!("{what}: developer extras enabled"))
+}
+
+/// Files in the download directory wry would write to (`dirs::download_dir`, else the cwd).
+fn download_listing() -> Vec<std::ffi::OsString> {
+    let dir = webkit2gtk::glib::user_special_dir(webkit2gtk::glib::UserDirectory::Downloads)
+        .or_else(|| std::env::current_dir().ok());
+    let mut names: Vec<_> = dir
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .map_or_default(|rd| rd.flatten().map(|e| e.file_name()).collect());
+    names.sort();
+    names
+}
+
+/// A `Content-Disposition: attachment` response starts a `WebKit` download that wry must cancel
+/// before any file is written.
+fn downloads_refused(fx: &mut Fx) -> Result<(), String> {
+    let wv = webviews().into_iter().next().ok_or("view not found")?;
+    let context = wv.context().ok_or("view without a web context")?;
+    let started = Rc::new(AtomicBool::new(false));
+    let seen = Rc::clone(&started);
+    let id = context.connect_download_started(move |_, _| seen.store(true, Ordering::SeqCst));
+    let before = download_listing();
+    ok(fx.engine.load(fx.t, &url(fx.port, "/attach")?))?;
+    let reached = pump(TIMEOUT, || started.load(Ordering::SeqCst));
+    pump(Duration::from_secs(1), || false);
+    context.disconnect(id);
+    check(
+        reached,
+        "download-started never fired: the test observes nothing",
+    )?;
+    check(download_listing() == before, "a download wrote a file")
+}
+
 /// Les réglages sont posés dès `create_view`, avant tout `load`.
 fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
     let t = TabStrip::new()
@@ -847,6 +886,7 @@ fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
     ok(fx.engine.create_view(t))?;
     let wv = webviews().into_iter().next().ok_or("view not found")?;
     check(wv.settings().is_some(), "pas de réglages")?;
+    private_view(&wv, "page view")?;
     // WebKitGTK 2.54.3 : DNS prefetching et hyperlink auditing sont dépréciés, leurs getters ne
     // prouvent rien. Effet réel non vérifié, critère 3 de #49 à amender.
     ok(fx.engine.close_view(t))
@@ -1324,6 +1364,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
         in_tao_window(&chrome_view, &ui.window),
         "interface view outside the tao window",
     )?;
+    private_view(&chrome_view, "interface view")?;
     // Aucune pause : `render` juste après `new` doit s'afficher (le shell fait de même).
     hostile_labels(&mut ui)?;
     history_panel(&ui)?;
