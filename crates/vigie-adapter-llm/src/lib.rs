@@ -7,6 +7,7 @@ mod chat_completions;
 pub mod http;
 pub mod line_reader;
 mod ollama;
+mod wire;
 
 use vigie_app::ai::{AnswerChunk, CancelToken, ProviderKind};
 use vigie_app::ports::{LlmError, LlmProvider, LlmRequest, StreamEnd};
@@ -132,7 +133,7 @@ impl LlmProvider for HttpLlm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_server::{Script, serve};
+    use crate::fake_server::{Script, closed_url, serve};
     use std::time::Duration;
     use vigie_app::ai::{ApiKey, Conversation, Message, MessageText, ModelName, Role};
     use vigie_domain::OllamaEndpoint;
@@ -248,7 +249,8 @@ mod tests {
 
     #[test]
     fn cancel_wins_over_a_missing_key() {
-        let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
+        let base = closed_url();
+        let llm = HttpLlm::for_test(base.clone());
         let cancel = CancelToken::default();
         cancel.cancel();
         for provider in [
@@ -257,7 +259,7 @@ mod tests {
             ProviderKind::Mistral,
         ] {
             assert_eq!(
-                send(&llm, "http://127.0.0.1:9", provider, None, &cancel),
+                send(&llm, &base, provider, None, &cancel),
                 Ok(StreamEnd::Cancelled)
             );
         }
@@ -268,7 +270,7 @@ mod tests {
         let remote = || Ok(http::remote_agent_with(http::tests::dummy_roots()));
         let agent = HttpLlm::new().agent_with(remote).unwrap();
         assert!(agent.config().https_only());
-        let loopback = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
+        let loopback = HttpLlm::for_test(closed_url());
         let local = loopback.agent_with(|| Err(LlmError::Unreachable)).unwrap();
         assert!(!local.config().https_only());
     }
@@ -276,7 +278,7 @@ mod tests {
     #[test]
     fn one_llm_follows_the_endpoint_of_each_request() {
         let (a, b) = (serve(Script::new(200, OK)), serve(Script::new(200, OK)));
-        let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
+        let llm = HttpLlm::for_test(closed_url());
         for server in [&a, &b] {
             let res = send(
                 &llm,
