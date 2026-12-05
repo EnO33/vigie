@@ -1,13 +1,22 @@
 //! Projection de l'état des onglets pour la barre (lecture seule).
 
+use std::fmt;
+
 use vigie_domain::{PageTitle, Tab, TabId, WebUrl};
 
 /// Libellé « Nouvel onglet » d'un onglet sans titre ni adresse.
 const NEW_TAB_LABEL: &str = "Nouvel onglet";
 
 /// Texte affiché pour un onglet. Brut : l'échappement relève de l'interface.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TabLabel(String);
+
+/// Length only: a label is a title or a host, and `Debug` ends up in logs.
+impl fmt::Debug for TabLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TabLabel(<{} bytes>)", self.0.len())
+    }
+}
 
 impl TabLabel {
     /// Le texte du libellé.
@@ -41,4 +50,47 @@ pub(crate) fn page_label(tab: &Tab) -> Option<&str> {
     tab.title()
         .map(PageTitle::as_str)
         .or_else(|| tab.url().and_then(WebUrl::host))
+}
+
+#[cfg(test)]
+mod tests {
+    use vigie_domain::TabStrip;
+
+    use super::*;
+
+    #[test]
+    fn debug_hides_title_and_host() {
+        for with_title in [true, false] {
+            let mut strip = TabStrip::new();
+            let url = WebUrl::parse("https://bank.test/").unwrap();
+            let id = strip.open(url.clone()).unwrap();
+            if with_title {
+                strip
+                    .set_title(id, PageTitle::parse("SECRETWITNESS").unwrap())
+                    .unwrap();
+            }
+            let tab = strip.tabs().first().unwrap();
+            let label = TabLabel::from(tab);
+            let row = TabRow {
+                id,
+                label: label.clone(),
+                active: true,
+                renderer_lost: false,
+            };
+            for out in [
+                format!("{label:?}"),
+                format!("{label:#?}"),
+                format!("{row:?}"),
+                format!("{row:#?}"),
+            ] {
+                for witness in ["SECRETWITNESS", "bank", "test"] {
+                    assert!(!out.contains(witness), "{witness} in {out}");
+                }
+                assert!(
+                    out.contains(if with_title { "13 bytes" } else { "9 bytes" }),
+                    "{out}"
+                );
+            }
+        }
+    }
 }

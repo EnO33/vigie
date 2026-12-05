@@ -222,10 +222,18 @@ mod tests {
 
     proptest::proptest! {
         #[test]
-        fn debug_never_contains_the_query_value(value in "[A-Za-z0-9]{12,24}") {
-            let url = WebUrl::parse(&format!("https://h.test/p?k={value}")).unwrap();
-            let out = format!("{url:?}");
-            proptest::prop_assert!(!out.contains(&value));
+        fn debug_never_contains_the_host_or_the_query(
+            host in "[a-z]{12,20}\\.test",
+            path in "[a-z]{12,20}",
+            key in "[a-z]{12,20}",
+            value in "[A-Za-z0-9]{12,24}",
+        ) {
+            let url = WebUrl::parse(&format!("https://{host}/{path}?{key}={value}")).unwrap();
+            for out in [format!("{url:?}"), format!("{url:#?}")] {
+                for secret in [&host, &path, &key, &value] {
+                    proptest::prop_assert!(!out.contains(secret.as_str()));
+                }
+            }
         }
     }
 
