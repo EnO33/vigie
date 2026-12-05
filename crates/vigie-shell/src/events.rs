@@ -59,6 +59,11 @@ impl KeysGeneration {
     pub(crate) fn next(self) -> Self {
         Self(self.0.wrapping_add(1))
     }
+
+    /// Number of this opening, counted from 1: what the page counts on each click on open.
+    pub(crate) fn opening(self) -> u64 {
+        self.0.wrapping_add(1)
+    }
 }
 
 /// Whether the view is open, and its current opening.
@@ -73,10 +78,13 @@ pub(crate) struct KeysGate {
 pub(crate) enum KeysStep {
     /// Queue the command, tagged with the opening, on the worker.
     Send(KeysGeneration, KeyCommand),
-    /// Draw the view.
-    Render(KeysView),
+    /// Draw the view, which answers the given opening.
+    Render(KeysGeneration, KeysView),
     /// Drop the worker; show the unavailable view if the view is open.
-    WorkerStopped { open: bool },
+    WorkerStopped {
+        open: bool,
+        generation: KeysGeneration,
+    },
     /// Nothing to do.
     Ignore,
 }
@@ -96,10 +104,13 @@ pub(crate) fn keys_step(gate: &mut KeysGate, action: KeysAction) -> KeysStep {
             KeysStep::Ignore
         }
         KeysAction::Show(generation, view) if gate.open && generation == gate.generation => {
-            KeysStep::Render(view)
+            KeysStep::Render(generation, view)
         }
         KeysAction::Show(..) => KeysStep::Ignore,
-        KeysAction::Stopped => KeysStep::WorkerStopped { open: gate.open },
+        KeysAction::Stopped => KeysStep::WorkerStopped {
+            open: gate.open,
+            generation: gate.generation,
+        },
     }
 }
 
@@ -479,7 +490,7 @@ mod tests {
         ));
         assert!(matches!(
             keys_step(&mut gate, KeysAction::Show(g0, empty_view())),
-            KeysStep::Render(_)
+            KeysStep::Render(..)
         ));
         assert!(matches!(
             keys_step(&mut gate, KeysAction::Hide),
@@ -508,9 +519,11 @@ mod tests {
             keys_step(&mut gate, KeysAction::Show(first, empty_view())),
             KeysStep::Ignore
         ));
+        // The stamp the page compares with its own count: 1 for the first opening, 2 for the next.
+        assert_eq!((first.opening(), second.opening()), (1, 2));
         assert!(matches!(
             keys_step(&mut gate, KeysAction::Show(second, empty_view())),
-            KeysStep::Render(_)
+            KeysStep::Render(g, _) if g == second
         ));
     }
 
@@ -519,12 +532,12 @@ mod tests {
         let mut gate = KeysGate::default();
         assert!(matches!(
             keys_step(&mut gate, KeysAction::Stopped),
-            KeysStep::WorkerStopped { open: false }
+            KeysStep::WorkerStopped { open: false, .. }
         ));
         keys_step(&mut gate, KeysAction::Send(KeyCommand::Open));
         assert!(matches!(
             keys_step(&mut gate, KeysAction::Stopped),
-            KeysStep::WorkerStopped { open: true }
+            KeysStep::WorkerStopped { open: true, .. }
         ));
     }
 

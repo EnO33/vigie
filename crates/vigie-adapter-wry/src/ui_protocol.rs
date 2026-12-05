@@ -198,7 +198,7 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         WireCommand::KeysOpen {} => Ok(UiCommand::Keys(KeyCommand::Open)),
         WireCommand::KeysClose {} => Ok(UiCommand::Keys(KeyCommand::Close)),
         WireCommand::KeySet { provider, key } => {
-            if key.trim().len() > ApiKey::MAX_LEN {
+            if ApiKey::exceeds_max(&key) {
                 return Err(UiMessageError::KeyTooLong);
             }
             Ok(UiCommand::Keys(KeyCommand::Set(
@@ -437,38 +437,53 @@ struct WireKeyRow {
 
 #[derive(Serialize)]
 struct WireKeys {
+    opening: u64,
     keychain: WireKeychain,
     rows: Vec<WireKeyRow>,
     notice: Option<WireKeyNotice>,
 }
 
-/// Produces the JavaScript call `vigie.renderKeys(<json>);`; `None` hides the view
-/// (`vigie.renderKeys(null);`). The wire structs have no field a key could go in.
+impl From<KeychainState> for WireKeychain {
+    fn from(state: KeychainState) -> Self {
+        match state {
+            KeychainState::Available => Self::Available,
+            KeychainState::Unavailable => Self::Unavailable,
+            KeychainState::AccessDenied => Self::AccessDenied,
+        }
+    }
+}
+
+impl From<KeyState> for WireKeyState {
+    fn from(state: KeyState) -> Self {
+        match state {
+            KeyState::Configured => Self::Configured,
+            KeyState::NotConfigured => Self::NotConfigured,
+            KeyState::NoKeyNeeded => Self::NoKeyNeeded,
+        }
+    }
+}
+
+/// Produces the JavaScript call `vigie.renderKeys(<json>);`. The wire structs have no field a
+/// key could go in. `opening` is the opening of the view the answer belongs to, counted from 1: the
+/// page drops a view that answers an earlier one.
 ///
 /// # Errors
 ///
 /// [`UiMessageError::Encode`] if serialisation fails.
-pub fn encode_keys(view: Option<&KeysView>) -> Result<String, UiMessageError> {
-    let wire = view.map(|view| WireKeys {
-        keychain: match view.keychain {
-            KeychainState::Available => WireKeychain::Available,
-            KeychainState::Unavailable => WireKeychain::Unavailable,
-            KeychainState::AccessDenied => WireKeychain::AccessDenied,
-        },
+pub fn encode_keys(view: &KeysView, opening: u64) -> Result<String, UiMessageError> {
+    let wire = WireKeys {
+        opening,
+        keychain: view.keychain.into(),
         rows: view
             .rows
             .iter()
             .map(|row| WireKeyRow {
                 provider: row.provider.into(),
-                state: match row.state {
-                    KeyState::Configured => WireKeyState::Configured,
-                    KeyState::NotConfigured => WireKeyState::NotConfigured,
-                    KeyState::NoKeyNeeded => WireKeyState::NoKeyNeeded,
-                },
+                state: row.state.into(),
             })
             .collect(),
         notice: view.notice.map(WireKeyNotice::from),
-    });
+    };
     let json = serde_json::to_string(&wire).map_err(|_| UiMessageError::Encode)?;
     Ok(format!("vigie.renderKeys({json});"))
 }
@@ -1229,8 +1244,46 @@ mod keys_tests {
     }
 
     #[test]
-    fn none_hides_the_view() {
-        assert_eq!(encode_keys(None).unwrap(), "vigie.renderKeys(null);");
+    fn wire_mappings_use_fixed_tokens() {
+        let keychain = WireKeychain::from(KeychainState::AccessDenied);
+        let state = WireKeyState::from(KeyState::NoKeyNeeded);
+        assert_eq!(
+            serde_json::to_string(&keychain).unwrap(),
+            r#""access_denied""#
+        );
+        assert_eq!(serde_json::to_string(&state).unwrap(), r#""no_key_needed""#);
+    }
+
+    #[test]
+    fn no_shape_of_the_view_carries_a_key() {
+        let p = ProviderKind::OpenAi;
+        let rejected = |e| Some(KeyNotice::Rejected(p, e));
+        let store = |e| Some(KeyNotice::Store(e));
+        let notices = [
+            None,
+            Some(KeyNotice::Saved(p)),
+            Some(KeyNotice::Removed(p)),
+            Some(KeyNotice::KeyNotRequired(p)),
+            rejected(ApiKeyError::Empty),
+            rejected(ApiKeyError::TooLong { max: 1 }),
+            rejected(ApiKeyError::ContainsWhitespace),
+            rejected(ApiKeyError::InvalidCharacter),
+            store(SecretStoreError::Unavailable),
+            store(SecretStoreError::AccessDenied),
+            store(SecretStoreError::Malformed),
+            store(SecretStoreError::Failed),
+        ];
+        for keychain in [
+            KeychainState::Available,
+            KeychainState::Unavailable,
+            KeychainState::AccessDenied,
+        ] {
+            for notice in &notices {
+                let js = encode_keys(&view(keychain, *notice), 0).unwrap();
+                assert!(!js.contains(WITNESS), "{js}");
+                assert!(!js.contains("sk-"), "{js}");
+            }
+        }
     }
 
     #[test]
@@ -1241,7 +1294,7 @@ mod keys_tests {
             (KeychainState::AccessDenied, "access_denied"),
         ];
         for (state, token) in cases {
-            let v = parse(&encode_keys(Some(&view(state, None))).unwrap());
+            let v = parse(&encode_keys(&view(state, None), 0).unwrap());
             assert_eq!(v.keychain, token);
             assert!(v.notice.is_none());
             let rows: Vec<_> = v
@@ -1300,7 +1353,7 @@ mod keys_tests {
             (KeychainState::AccessDenied, "access_denied"),
         ] {
             for (notice, kind, provider, error) in &cases {
-                let v = parse(&encode_keys(Some(&view(state, Some(*notice)))).unwrap());
+                let v = parse(&encode_keys(&view(state, Some(*notice)), 0).unwrap());
                 assert_eq!(v.keychain, token);
                 let n = v.notice.unwrap();
                 assert_eq!(n.kind, *kind);

@@ -62,6 +62,12 @@ impl ApiKey {
     /// Maximum length in bytes, after trimming.
     pub const MAX_LEN: usize = 1_024;
 
+    /// Whether `raw`, once trimmed, is longer than [`Self::MAX_LEN`] bytes.
+    #[must_use]
+    pub fn exceeds_max(raw: &str) -> bool {
+        raw.trim().len() > Self::MAX_LEN
+    }
+
     /// Parses user input (surrounding whitespace is ignored).
     ///
     /// # Errors
@@ -73,7 +79,7 @@ impl ApiKey {
         if trimmed.is_empty() {
             return Err(ApiKeyError::Empty);
         }
-        if trimmed.len() > Self::MAX_LEN {
+        if Self::exceeds_max(trimmed) {
             return Err(ApiKeyError::TooLong { max: Self::MAX_LEN });
         }
         if trimmed.chars().any(char::is_whitespace) {
@@ -156,6 +162,21 @@ mod tests {
                 proptest::prop_assert!(v.chars().all(|c| ('!'..='~').contains(&c)));
             }
         }
+    }
+
+    #[test]
+    fn exceeds_max_is_the_one_length_rule() {
+        let at = "a".repeat(ApiKey::MAX_LEN);
+        let over = "a".repeat(ApiKey::MAX_LEN + 1);
+        assert!(!ApiKey::exceeds_max(&format!(" {at} ")));
+        assert!(ApiKey::exceeds_max(&over));
+        assert!(ApiKey::parse(&at).is_ok());
+        assert_eq!(
+            ApiKey::parse(&over),
+            Err(ApiKeyError::TooLong {
+                max: ApiKey::MAX_LEN
+            })
+        );
     }
 
     #[test]

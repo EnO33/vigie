@@ -142,7 +142,9 @@ impl WryChrome {
                     webview.get().map(|w| w.evaluate_script(&script));
                 }
             })
-            .with_ipc_handler(move |request| sink(decode(request.body())))
+            .with_ipc_handler(move |request| {
+                sink(decode(request.body()));
+            })
             .with_bounds(bounds(Some(area)))
             .build_gtk(host.layout())
             .map_err(|e| build_error(&e))?;
@@ -188,14 +190,16 @@ impl WryChrome {
         self.send(Slot::History, encode_history(view)?)
     }
 
-    /// Shows the "AI keys" view, or hides it with `None`. Before the page has loaded, the last
-    /// view is kept and sent then, after the history panel.
+    /// Renders the "AI keys" view, which answers the `opening`-th opening of the view (counted
+    /// from 1, like the page does): the page drops it if it has been reopened since. The page ignores it unless the user has opened the view. Before
+    /// the page has loaded, the last view is kept and sent then, after the history panel; the
+    /// page then drops it, since the view starts closed.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
-    pub fn render_keys(&self, view: Option<&KeysView>) -> Result<(), ChromeError> {
-        self.send(Slot::Keys, encode_keys(view)?)
+    pub fn render_keys(&self, view: &KeysView, opening: u64) -> Result<(), ChromeError> {
+        self.send(Slot::Keys, encode_keys(view, opening)?)
     }
 
     fn send(&self, slot: Slot, script: String) -> Result<(), ChromeError> {

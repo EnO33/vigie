@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-31jmrR52JJlJ81B0y81KG70xj05iIKGv5W9in8JtDS4='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-zMn0v9YZl2jcoSQKgSgpzLbnfI5OgR2NEval1DG70CI='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -167,6 +167,7 @@ const post = (payload) => window.ipc.postMessage(JSON.stringify(payload));
 const keysPanel = document.getElementById("keys");
 const keysOpenButton = document.getElementById("keys-open");
 let keysShown = false;
+let keysOpening = 0;
 const layout = () => {
   const covered = !panel.hidden || keysShown;
   keysPanel.hidden = !keysShown;
@@ -339,8 +340,9 @@ const removeKey = (provider, b) => {
 };
 keysOpenButton.onclick = () => {
   keysShown = true;
+  keysOpening += 1;
   layout();
-  keysNotice.textContent = "";
+  keysNotice.textContent = KEY_WORKING;
   post({ cmd: "keys_open" });
   document.getElementById("keys-close").focus();
 };
@@ -355,19 +357,10 @@ document.getElementById("keys-close").onclick = () => {
   post({ cmd: "keys_close" });
 };
 window.vigie.renderKeys = (state) => {
-  if (!keysShown) return;
+  if (!keysShown || state.opening !== keysOpening) return;
   resetRemoval();
   keysRows.replaceChildren();
-  if (state == null) {
-    keysBanner.textContent = "";
-    keysNotice.textContent = "";
-    keysShown = false;
-    layout();
-    return;
-  }
-  keysShown = true;
-  layout();
-  const locked = state.keychain !== "available";
+  const locked = state.keychain !== "available" && state.keychain !== "access_denied";
   keysBanner.textContent = known(KEYCHAIN_BANNERS, state.keychain) ?? "";
   keysNotice.textContent = keyNoticeText(state.notice);
   for (const row of state.rows ?? []) {
@@ -391,7 +384,8 @@ window.vigie.renderKeys = (state) => {
       const save = button("Enregistrer", () => saveKey(row.provider, field), "save", "Enregistrer la clé " + name);
       save.disabled = locked;
       item.append(field, save);
-      if (row.state === "configured") {
+      // A vault that refused access cannot say which keys exist: offer Remove on every row.
+      if (row.state === "configured" || state.keychain === "access_denied") {
         const remove = button("Retirer", () => removeKey(row.provider, remove), "remove", "Retirer la clé " + name);
         remove.disabled = locked;
         item.appendChild(remove);

@@ -2058,13 +2058,18 @@ fn keys_view_of(keychain: KeychainState, openai: KeyState, notice: Option<KeyNot
     }
 }
 
-fn render_keys_wait(
-    ui: &Ui,
-    view: Option<&KeysView>,
-    js: &str,
-    expected: &str,
-) -> Result<(), String> {
-    ui.chrome.render_keys(view).map_err(|e| e.to_string())?;
+/// The opening the page is on: what the shell stamps on an answer to the current opening.
+fn page_opening(ui: &Ui) -> Result<u64, String> {
+    chrome_js(&ui.chrome, "String(keysOpening)")?
+        .trim_matches('"')
+        .parse()
+        .map_err(|_| "opening count unreadable".to_owned())
+}
+
+fn render_keys_wait(ui: &Ui, view: &KeysView, js: &str, expected: &str) -> Result<(), String> {
+    ui.chrome
+        .render_keys(view, page_opening(ui)?)
+        .map_err(|e| e.to_string())?;
     let start = Instant::now();
     while chrome_js(&ui.chrome, js)? != expected {
         check(start.elapsed() < TIMEOUT, "keys view not rendered")?;
@@ -2106,7 +2111,7 @@ fn keys_view(ui: &Ui) -> Result<(), String> {
     let view = keys_view_of(KeychainState::Available, KeyState::Configured, None);
     render_keys_wait(
         ui,
-        Some(&view),
+        &view,
         "String(document.querySelectorAll('#keys-rows li').length)",
         "\"4\"",
     )?;
@@ -2147,7 +2152,7 @@ fn keys_view(ui: &Ui) -> Result<(), String> {
 /// Key size: 1 025 bytes and 513 x é blocked, 1 024 sent.
 fn keys_size_limit(ui: &Ui, view: &KeysView) -> Result<(), String> {
     for long in ["a".repeat(1025), "é".repeat(513)] {
-        render_keys_wait(ui, Some(view), KEYS_NOTICE, "\"\"")?;
+        render_keys_wait(ui, view, KEYS_NOTICE, "\"\"")?;
         type_and_save(ui, &long)?;
         check(
             chrome_js(&ui.chrome, KEYS_NOTICE)? == "\"Clé trop longue (1 024 octets maximum).\"",
@@ -2159,7 +2164,7 @@ fn keys_size_limit(ui: &Ui, view: &KeysView) -> Result<(), String> {
             "long input emptied",
         )?;
     }
-    render_keys_wait(ui, Some(view), KEYS_NOTICE, "\"\"")?;
+    render_keys_wait(ui, view, KEYS_NOTICE, "\"\"")?;
     let edge = "a".repeat(1024);
     type_and_save(ui, &edge)?;
     expect_sent(
@@ -2173,7 +2178,7 @@ fn keys_size_limit(ui: &Ui, view: &KeysView) -> Result<(), String> {
 /// Remove: one click sends nothing and resets; two clicks send one message.
 fn keys_remove(ui: &Ui, view: &KeysView) -> Result<(), String> {
     // Remove: one click sends nothing and resets; two clicks send one message.
-    render_keys_wait(ui, Some(view), KEYS_NOTICE, "\"\"")?;
+    render_keys_wait(ui, view, KEYS_NOTICE, "\"\"")?;
     let remove = "document.querySelector('#keys-rows button.remove')";
     eval_ok(ui, &format!("{remove}.click(); 1"))?;
     check(
@@ -2210,7 +2215,7 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
     let down = keys_view_of(KeychainState::Unavailable, KeyState::NotConfigured, None);
     render_keys_wait(
         ui,
-        Some(&down),
+        &down,
         "document.getElementById('keys-banner').textContent.length > 0 ? 'banner' : ''",
         "\"banner\"",
     )?;
@@ -2227,12 +2232,7 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
         KeyState::Configured,
         Some(KeyNotice::Saved(ProviderKind::OpenAi)),
     );
-    render_keys_wait(
-        ui,
-        Some(&saved),
-        KEYS_NOTICE,
-        "\"Clé enregistrée (OpenAI).\"",
-    )?;
+    render_keys_wait(ui, &saved, KEYS_NOTICE, "\"Clé enregistrée (OpenAI).\"")?;
     check(
         chrome_js(
             &ui.chrome,
@@ -2261,7 +2261,7 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
     // A late answer queued before `keys_close` must not reopen the closed view.
     let late = keys_view_of(KeychainState::Available, KeyState::Configured, None);
     ui.chrome
-        .render_keys(Some(&late))
+        .render_keys(&late, page_opening(ui)?)
         .map_err(|e| e.to_string())?;
     pump(Duration::from_millis(300), || false);
     check(
@@ -2277,11 +2277,85 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
     )?;
     eval_ok(ui, "document.getElementById('keys-open').click(); 1")?;
     expect_sent(ui, &[Ok(UiCommand::Keys(KeyCommand::Open))], "keys_open")?;
+    // A reopened view shows progress until the answer arrives.
+    check(
+        chrome_js(&ui.chrome, KEYS_NOTICE)? == "\"En cours…\"",
+        "reopen shows progress",
+    )?;
+    // A render handed to the page before the Close, run after the new Open, shows nothing.
+    let opening = page_opening(ui)?;
+    ui.chrome
+        .render_keys(&late, opening.wrapping_sub(1))
+        .map_err(|e| e.to_string())?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        chrome_js(&ui.chrome, KEYS_NOTICE)? == "\"En cours…\"",
+        "stale render replaced the pending notice",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.querySelectorAll('#keys-rows input').length)",
+        )? == "\"0\"",
+        "stale render drew old rows",
+    )?;
+    keys_retry_after_denied(ui)
+}
+
+/// After a dismissed unlock prompt, the fields stay usable and a click sends the command again;
+/// with the keychain unavailable they stay disabled.
+fn keys_retry_after_denied(ui: &Ui) -> Result<(), String> {
+    // What `key_statuses` returns on denial: every keyed row reads "not configured".
+    let denied = keys_view_of(KeychainState::AccessDenied, KeyState::NotConfigured, None);
     render_keys_wait(
         ui,
-        None,
-        "String(document.getElementById('keys').hidden)",
-        "\"true\"",
+        &denied,
+        "String(document.querySelectorAll('#keys-rows input').length)",
+        "\"3\"",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String([...document.querySelectorAll('#keys-rows input, #keys-rows button')].some((c) => c.disabled))",
+        )? == "\"false\"",
+        "controls enabled after access denied",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.querySelectorAll('#keys-rows button.save, #keys-rows button.remove').length)",
+        )? == "\"6\"",
+        "save and remove on every keyed row after access denied",
+    )?;
+    type_and_save(ui, WITNESS)?;
+    expect_sent(
+        ui,
+        &[Ok(keys_set(ProviderKind::OpenAi, WITNESS))],
+        "retry key_set",
+    )?;
+    render_keys_wait(
+        ui,
+        &denied,
+        "String(document.querySelectorAll('#keys-rows button.remove').length)",
+        "\"3\"",
+    )?;
+    eval_ok(
+        ui,
+        "var r = document.querySelectorAll('#keys-rows button.remove')[1]; r.click(); r.click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Keys(KeyCommand::Remove(
+            ProviderKind::OpenAi,
+        )))],
+        "retry key_remove",
+    )?;
+    // Leave the view closed and empty: later scenarios count every `li`.
+    eval_ok(ui, "document.getElementById('keys-close').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Keys(KeyCommand::Close))],
+        "keys_close last",
     )
 }
 

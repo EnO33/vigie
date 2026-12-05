@@ -234,24 +234,25 @@ fn main() -> ExitCode {
                     match keys_step(&mut keys_gate, action) {
                         KeysStep::Send(generation, command) => {
                             if let Some(view) = dispatch(&mut keys, generation, command, report)
-                                && let Err(error) = chrome.render_keys(Some(&view))
+                                && let Err(error) = chrome.render_keys(&view, generation.opening())
                             {
                                 report(&error);
                             }
                         }
-                        KeysStep::Render(view) => {
-                            if let Err(error) = chrome.render_keys(Some(&view)) {
+                        KeysStep::Render(generation, view) => {
+                            if let Err(error) = chrome.render_keys(&view, generation.opening()) {
                                 report(&error);
                             }
                         }
-                        KeysStep::WorkerStopped { open } => {
+                        KeysStep::WorkerStopped { open, generation } => {
                             // Already dropped by a failed send: that path rendered its own view.
                             if keys.take().is_some() {
                                 report(&"keys: worker stopped");
                                 // Which command was lost is unknown: show the unavailable view.
                                 if open
                                     && let Some(view) = unavailable(KeyCommand::Open, &mut report)
-                                    && let Err(error) = chrome.render_keys(Some(&view))
+                                    && let Err(error) =
+                                        chrome.render_keys(&view, generation.opening())
                                 {
                                     report(&error);
                                 }
