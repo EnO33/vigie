@@ -2,6 +2,9 @@
 //!
 //! No `rusqlite` error leaves this crate: its `Display` can contain the path.
 
+mod recovery;
+pub use recovery::{SqliteRecovery, set_aside_name};
+
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};

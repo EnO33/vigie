@@ -1,0 +1,380 @@
+//! `HistoryRecovery` for SQLite (ADR-0008 §11): set the damaged file aside by hard link, never
+//! `std::fs::rename` (which silently replaces an existing target).
+
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use vigie_app::ports::{History, HistoryRecovery, RecoveryError};
+use vigie_domain::VisitTime;
+
+use crate::SqliteHistory;
+
+const MS_PER_DAY: u64 = 86_400_000;
+/// SQLite side files that belong to a database.
+const SIDE_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
+const MAX_NAMES: u8 = 99;
+
+/// Recovery of the history file at `path`.
+pub struct SqliteRecovery {
+    path: PathBuf,
+}
+
+impl SqliteRecovery {
+    /// Recovery for the history file at `path`.
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl fmt::Debug for SqliteRecovery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteRecovery").finish_non_exhaustive()
+    }
+}
+
+impl HistoryRecovery for SqliteRecovery {
+    fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Box<dyn History>, RecoveryError> {
+        set_aside(&self.path, at)?;
+        reopen(&self.path)
+    }
+}
+
+/// `history.sqlite.damaged-YYYY-MM-DD` for `n == 1`, with `.<n>` appended otherwise (UTC).
+#[must_use]
+pub fn set_aside_name(at: VisitTime, n: u8) -> String {
+    let (y, m, d) = civil_from_days(at.as_millis() / MS_PER_DAY);
+    let base = format!("history.sqlite.damaged-{y:04}-{m:02}-{d:02}");
+    if n <= 1 { base } else { format!("{base}.{n}") }
+}
+
+/// Days since 1970-01-01 to (year, month, day), proleptic Gregorian (Hinnant's algorithm, shifted
+/// to an unsigned era origin of 0000-03-01). Subtractions are non-negative by construction.
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let z = days.saturating_add(719_468);
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = doe
+        .saturating_sub(doe / 1_460)
+        .saturating_add(doe / 36_524)
+        .saturating_sub(doe / 146_096)
+        / 365;
+    let doy = doe.saturating_sub(
+        yoe.saturating_mul(365)
+            .saturating_add(yoe / 4)
+            .saturating_sub(yoe / 100),
+    );
+    let mp = doy.saturating_mul(5).saturating_add(2) / 153;
+    let d = doy
+        .saturating_sub(mp.saturating_mul(153).saturating_add(2) / 5)
+        .saturating_add(1);
+    let m = if mp < 10 {
+        mp.saturating_add(3)
+    } else {
+        mp.saturating_sub(9)
+    };
+    let y = yoe
+        .saturating_add(era.saturating_mul(400))
+        .saturating_add(u64::from(m <= 2));
+    (y, m, d)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s: OsString = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Links the database and its side files under a free name, then removes the originals.
+/// Fails before step 3 (removal) leave the originals in place and remove every link made here.
+fn set_aside(path: &Path, at: VisitTime) -> Result<(), RecoveryError> {
+    let dir = path.parent().ok_or(RecoveryError::SetAside)?;
+    let mut created: Vec<PathBuf> = Vec::new();
+    let result = link_all(path, dir, at, &mut created);
+    if result.is_err() {
+        for link in &created {
+            drop(fs::remove_file(link));
+        }
+        return result;
+    }
+    for suffix in SIDE_SUFFIXES {
+        let side = with_suffix(path, suffix);
+        if side.symlink_metadata().is_ok() {
+            fs::remove_file(&side).map_err(|_| RecoveryError::SetAside)?;
+        }
+    }
+    fs::remove_file(path).map_err(|_| RecoveryError::SetAside)
+}
+
+fn link_all(
+    path: &Path,
+    dir: &Path,
+    at: VisitTime,
+    created: &mut Vec<PathBuf>,
+) -> Result<(), RecoveryError> {
+    let mut chosen = None;
+    for n in 1..=MAX_NAMES {
+        let target = dir.join(set_aside_name(at, n));
+        match fs::hard_link(path, &target) {
+            Ok(()) => {
+                created.push(target.clone());
+                chosen = Some(target);
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(RecoveryError::SetAside),
+        }
+    }
+    let chosen = chosen.ok_or(RecoveryError::NamesExhausted)?;
+    for suffix in SIDE_SUFFIXES {
+        let side = with_suffix(path, suffix);
+        if side.symlink_metadata().is_err() {
+            continue;
+        }
+        let target = with_suffix(&chosen, suffix);
+        fs::hard_link(&side, &target).map_err(|_| RecoveryError::SetAside)?;
+        created.push(target);
+    }
+    Ok(())
+}
+
+fn reopen(path: &Path) -> Result<Box<dyn History>, RecoveryError> {
+    let history = SqliteHistory::open(path).map_err(RecoveryError::Reopen)?;
+    Ok(Box::new(history))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use vigie_app::ports::HistoryError;
+    use vigie_domain::{HistoryUrl, WebUrl};
+
+    use super::*;
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new() -> Self {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("vigie-rec-{}-{n}", std::process::id()));
+            drop(fs::remove_dir_all(&dir));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+        fn db(&self) -> PathBuf {
+            self.0.join("history.sqlite")
+        }
+        fn listing(&self) -> BTreeSet<String> {
+            fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect()
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            drop(fs::set_permissions(
+                &self.0,
+                fs::Permissions::from_mode(0o700),
+            ));
+            drop(fs::remove_dir_all(&self.0));
+        }
+    }
+
+    const DAY: VisitTime = VisitTime::from_millis(1_796_428_800_000); // 2026-12-05T00:00Z
+    const DAMAGED: &str = "history.sqlite.damaged-2026-12-05";
+
+    fn name(ms: u64, n: u8) -> String {
+        set_aside_name(VisitTime::from_millis(ms), n)
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(name(0, 1), "history.sqlite.damaged-1970-01-01");
+        assert_eq!(
+            name(951_782_400_000, 1),
+            "history.sqlite.damaged-2000-02-29"
+        );
+        assert_eq!(name(DAY.as_millis(), 1), DAMAGED);
+        assert_eq!(
+            name(4_107_542_400_000, 1),
+            "history.sqlite.damaged-2100-03-01"
+        );
+        assert_eq!(name(DAY.as_millis() + MS_PER_DAY - 1, 1), DAMAGED);
+        assert_eq!(name(0, 2), "history.sqlite.damaged-1970-01-01.2");
+        assert_eq!(name(0, 99), "history.sqlite.damaged-1970-01-01.99");
+    }
+
+    #[test]
+    fn every_day_matches_a_day_counter() {
+        let leap =
+            |y: u64| (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
+        let (mut y, mut m, mut d) = (1970_u64, 1_u64, 1_u64);
+        for days in 0..(430 * 366) {
+            assert_eq!(civil_from_days(days), (y, m, d), "day {days}");
+            let len = match m {
+                2 if leap(y) => 29,
+                2 => 28,
+                4 | 6 | 9 | 11 => 30,
+                _ => 31,
+            };
+            d += 1;
+            if d > len {
+                d = 1;
+                m += 1;
+            }
+            if m > 12 {
+                m = 1;
+                y += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn sets_garbage_aside_and_opens_new() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"garbage garbage garbage").unwrap();
+        fs::set_permissions(tmp.db(), fs::Permissions::from_mode(0o640)).unwrap();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        let mut history = rec.set_aside_and_open(DAY).unwrap();
+        let aside = tmp.0.join(DAMAGED);
+        assert_eq!(fs::read(&aside).unwrap(), b"garbage garbage garbage");
+        assert_eq!(fs::metadata(&aside).unwrap().mode() & 0o777, 0o640);
+        assert_eq!(fs::metadata(tmp.db()).unwrap().mode() & 0o777, 0o600);
+        let url =
+            HistoryUrl::from_web_url(&WebUrl::parse("https://example.com/").unwrap()).unwrap();
+        history.record_visit(&url, DAY).unwrap();
+    }
+
+    #[test]
+    fn taken_names_are_skipped_and_untouched() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"new").unwrap();
+        fs::write(tmp.0.join(DAMAGED), b"old1").unwrap();
+        fs::write(tmp.0.join(format!("{DAMAGED}.2")), b"old2").unwrap();
+        symlink("/nonexistent", tmp.0.join(format!("{DAMAGED}.3"))).unwrap();
+        fs::write(tmp.0.join(format!("{DAMAGED}.4")), b"old4").unwrap();
+        set_aside(&tmp.db(), DAY).unwrap();
+        assert_eq!(
+            fs::read(tmp.0.join(format!("{DAMAGED}.5"))).unwrap(),
+            b"new"
+        );
+        assert_eq!(fs::read(tmp.0.join(DAMAGED)).unwrap(), b"old1");
+        assert_eq!(
+            fs::read(tmp.0.join(format!("{DAMAGED}.2"))).unwrap(),
+            b"old2"
+        );
+        assert!(
+            tmp.0
+                .join(format!("{DAMAGED}.3"))
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(!tmp.db().exists());
+    }
+
+    #[test]
+    fn names_exhausted_changes_nothing() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        for n in 1..=99 {
+            fs::write(tmp.0.join(set_aside_name(DAY, n)), format!("f{n}")).unwrap();
+        }
+        let before = tmp.listing();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        assert!(matches!(
+            rec.set_aside_and_open(DAY),
+            Err(RecoveryError::NamesExhausted)
+        ));
+        assert_eq!(tmp.listing(), before);
+        assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
+        assert_eq!(
+            fs::read(tmp.0.join(set_aside_name(DAY, 99))).unwrap(),
+            b"f99"
+        );
+    }
+
+    #[test]
+    fn side_files_follow_the_database() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-wal"), b"wl").unwrap();
+        set_aside(&tmp.db(), DAY).unwrap();
+        assert_eq!(
+            fs::read(tmp.0.join(format!("{DAMAGED}-journal"))).unwrap(),
+            b"jr"
+        );
+        assert_eq!(
+            fs::read(tmp.0.join(format!("{DAMAGED}-wal"))).unwrap(),
+            b"wl"
+        );
+        assert_eq!(
+            tmp.listing(),
+            BTreeSet::from([
+                DAMAGED.to_owned(),
+                format!("{DAMAGED}-journal"),
+                format!("{DAMAGED}-wal")
+            ])
+        );
+    }
+
+    #[test]
+    fn failed_side_link_rolls_back() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+        fs::create_dir(tmp.0.join(format!("{DAMAGED}-journal"))).unwrap();
+        let before = tmp.listing();
+        assert_eq!(set_aside(&tmp.db(), DAY), Err(RecoveryError::SetAside));
+        assert_eq!(tmp.listing(), before);
+        assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
+        assert_eq!(fs::read(with_suffix(&tmp.db(), "-journal")).unwrap(), b"jr");
+    }
+
+    /// Makes the directory read-only; `false` if the process ignores modes (root).
+    fn lock(tmp: &Tmp) -> bool {
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o500)).unwrap();
+        fs::write(tmp.0.join("probe"), b"").is_err()
+    }
+
+    #[test]
+    fn read_only_directory_is_set_aside_error() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        if !lock(&tmp) {
+            return;
+        }
+        assert_eq!(set_aside(&tmp.db(), DAY), Err(RecoveryError::SetAside));
+        assert_eq!(tmp.listing(), BTreeSet::from(["history.sqlite".to_owned()]));
+    }
+
+    #[test]
+    fn reopen_failure_keeps_set_aside_file() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        set_aside(&tmp.db(), DAY).unwrap();
+        if !lock(&tmp) {
+            return;
+        }
+        assert!(matches!(
+            reopen(&tmp.db()),
+            Err(RecoveryError::Reopen(HistoryError::Unavailable))
+        ));
+        assert_eq!(fs::read(tmp.0.join(DAMAGED)).unwrap(), b"db");
+    }
+
+    #[test]
+    fn debug_hides_path() {
+        let shown = format!("{:?}", SqliteRecovery::new(PathBuf::from("/secret/x")));
+        assert!(!shown.contains("secret"));
+    }
+}
