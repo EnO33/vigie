@@ -21,7 +21,7 @@ pub struct HistoryLabel(String);
 // A page title comes from a site: it never reaches a log (ADR-0008 §9).
 impl fmt::Debug for HistoryLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("HistoryLabel(..)")
+        write!(f, "HistoryLabel(<{} bytes>)", self.0.len())
     }
 }
 
@@ -34,7 +34,7 @@ impl HistoryLabel {
 }
 
 /// One row of the history panel.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRow {
     /// Entry identifier.
     pub id: HistoryEntryId,
@@ -42,15 +42,6 @@ pub struct HistoryRow {
     pub url: AddressText,
     /// Title, else host.
     pub label: HistoryLabel,
-}
-
-impl fmt::Debug for HistoryRow {
-    // The address and the title are history content: never written to a log (ADR-0008 §9).
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HistoryRow")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
-    }
 }
 
 impl From<&HistoryEntry> for HistoryRow {
@@ -93,4 +84,28 @@ pub struct HistoryView {
     pub rows: Vec<HistoryRow>,
     /// Recovery button and message.
     pub recovery: RecoveryOffer,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_debug_is_length_only() {
+        assert_eq!(
+            format!("{:?}", HistoryLabel("hello".into())),
+            "HistoryLabel(<5 bytes>)"
+        );
+    }
+
+    #[test]
+    fn row_debug_hides_address_and_title() {
+        let row = HistoryRow {
+            id: HistoryEntryId::from_raw(1),
+            url: AddressText::from_url("https://witness-host.example/x", 1_024).0,
+            label: HistoryLabel("witness-title".into()),
+        };
+        let out = format!("{row:?}");
+        assert!(!out.contains("witness"));
+    }
 }
