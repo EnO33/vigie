@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-31jmrR52JJlJ81B0y81KG70xj05iIKGv5W9in8JtDS4='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-w+vYfVAklraRhbQyOvG2PPdg6ewCRO0twbeRKNBiEMU='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -340,7 +340,7 @@ const removeKey = (provider, b) => {
 keysOpenButton.onclick = () => {
   keysShown = true;
   layout();
-  keysNotice.textContent = "";
+  keysNotice.textContent = KEY_WORKING;
   post({ cmd: "keys_open" });
   document.getElementById("keys-close").focus();
 };
@@ -358,16 +358,7 @@ window.vigie.renderKeys = (state) => {
   if (!keysShown) return;
   resetRemoval();
   keysRows.replaceChildren();
-  if (state == null) {
-    keysBanner.textContent = "";
-    keysNotice.textContent = "";
-    keysShown = false;
-    layout();
-    return;
-  }
-  keysShown = true;
-  layout();
-  const locked = state.keychain !== "available";
+  const locked = state.keychain !== "available" && state.keychain !== "access_denied";
   keysBanner.textContent = known(KEYCHAIN_BANNERS, state.keychain) ?? "";
   keysNotice.textContent = keyNoticeText(state.notice);
   for (const row of state.rows ?? []) {

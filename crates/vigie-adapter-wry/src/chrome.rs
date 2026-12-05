@@ -188,13 +188,14 @@ impl WryChrome {
         self.send(Slot::History, encode_history(view)?)
     }
 
-    /// Shows the "AI keys" view, or hides it with `None`. Before the page has loaded, the last
-    /// view is kept and sent then, after the history panel.
+    /// Renders the "AI keys" view. The page ignores it unless the user has opened the view. Before
+    /// the page has loaded, the last view is kept and sent then, after the history panel; the
+    /// page then drops it, since the view starts closed.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
-    pub fn render_keys(&self, view: Option<&KeysView>) -> Result<(), ChromeError> {
+    pub fn render_keys(&self, view: &KeysView) -> Result<(), ChromeError> {
         self.send(Slot::Keys, encode_keys(view)?)
     }
 

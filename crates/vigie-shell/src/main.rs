@@ -234,13 +234,13 @@ fn main() -> ExitCode {
                     match keys_step(&mut keys_gate, action) {
                         KeysStep::Send(generation, command) => {
                             if let Some(view) = dispatch(&mut keys, generation, command, report)
-                                && let Err(error) = chrome.render_keys(Some(&view))
+                                && let Err(error) = chrome.render_keys(&view)
                             {
                                 report(&error);
                             }
                         }
                         KeysStep::Render(view) => {
-                            if let Err(error) = chrome.render_keys(Some(&view)) {
+                            if let Err(error) = chrome.render_keys(&view) {
                                 report(&error);
                             }
                         }
@@ -251,7 +251,7 @@ fn main() -> ExitCode {
                                 // Which command was lost is unknown: show the unavailable view.
                                 if open
                                     && let Some(view) = unavailable(KeyCommand::Open, &mut report)
-                                    && let Err(error) = chrome.render_keys(Some(&view))
+                                    && let Err(error) = chrome.render_keys(&view)
                                 {
                                     report(&error);
                                 }
