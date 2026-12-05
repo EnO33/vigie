@@ -130,7 +130,7 @@ pub trait Clock { fn now(&self) -> VisitTime; }
 - **Errors**: mapping by `ErrorCode` only (`NotADatabase`, `DatabaseCorrupt` → `Corrupt`;
   `ReadOnly`; `DatabaseBusy`, `DatabaseLocked` → `Busy`; `DiskFull`; the rest → `Unavailable`).
   The `rusqlite` message is never propagated or logged (H8).
-- **Damaged file** (PO decision 6): never recreated, renamed, truncated or deleted. Vigie starts
+- **Damaged file** (PO decision 6): never automatically recreated, renamed, truncated or deleted. Vigie starts
   without history and the interface shows « Historique indisponible : fichier endommagé ».
   The guided procedure (rename, start from scratch) is **not** delivered in this epic: the user
   moves the file themselves. It is decided in §11 (#170).
@@ -239,7 +239,7 @@ Additional facts (checked on 2026-12-05):
 
 | # | Fact | Proof |
 |---|---|---|
-| H15 | On Linux, `std::fs::rename` **replaces** an existing destination; `std::fs::hard_link` onto an existing name fails with `ErrorKind::AlreadyExists` and leaves the destination unchanged. | probe with rustc 1.100.1 on the container's ext4: `hard_link onto existing: Err(AlreadyExists)`, `rename onto existing: Ok(())` and the destination's content replaced |
+| H15 | On Linux, `std::fs::rename` **replaces** an existing destination; `std::fs::hard_link` onto an existing name fails with `ErrorKind::AlreadyExists` and leaves the destination unchanged. | probe with rustc 1.100.1 on overlayfs (not ext4): `hard_link onto existing: Err(AlreadyExists)`, `rename onto existing: Ok(())` and the destination's content replaced |
 | H16 | The rollback journal is `<database name>-journal` in the same directory. A hot journal is rolled back into the database file before any read. Renaming a database without its journal is listed as a cause of corruption. | https://www.sqlite.org/lockingv3.html §4.1 and §6.0 (read on 2026-12-05) |
 
 Not verified: `hard_link` on file systems without hard links (FAT, some FUSE mounts); the error
@@ -260,11 +260,15 @@ Decision:
 
   It is not a `History` method: when opening failed there is no `History` object to call. The
   shell builds the recovery object whenever history is enabled and `data_path` gives a path, and
-  hands it to `Browser` with a clock (`Browser::with_history_recovery`). `at` comes from the
-  `Clock` port, so the date in the name is testable.
+  hands it to `Browser` (`Browser::with_history_recovery`). `Browser` stores its `Clock` as its
+  own field, no longer inside the `history` tuple (`browse.rs:62`): the one clock serves both
+  recording and recovery, and dropping the `History` does not drop it. `at` comes from that
+  clock, so the date in the name is testable.
 
 - **When it is offered.** Only while `HistoryStatus` is `Unavailable(Corrupt)` or
-  `Unavailable(Incompatible)` and a recovery object exists. Never for `Busy`, `ReadOnly`,
+  `Unavailable(Incompatible)`, a recovery object exists and `RecoveryOffer` is not
+  `Failed(Reopen(_))` (that state takes precedence: the new file is the one that failed, see the
+  table). Never for `Busy`, `ReadOnly`,
   `DiskFull` or `Unavailable` (setting the file aside would not fix them), never when history is
   disabled. This holds whether the error came at startup or during browsing.
 
@@ -273,7 +277,10 @@ Decision:
   panel is refreshed (empty). §5's "no history until the next start" applies to automatic
   behaviour; an explicit, confirmed user action is not a retry loop. Before calling the port,
   `Browser` drops its current `History`, if any, so no connection of this process stays on the
-  old file.
+  old file. The consequence is accepted and written down: on `SetAside` or `NamesExhausted` that
+  `History` is already gone, so if the `Corrupt` came from a single query while the file was
+  still usable, recording stops for the rest of the session (the retry button stays, and the next
+  start reopens the file).
 
 - **No overwrite, by construction (H15).** `std::fs::rename` is not used. The adapter:
   1. computes `history.sqlite.damaged-YYYY-MM-DD` from `at` (UTC, proleptic Gregorian, pure
@@ -281,13 +288,21 @@ Decision:
   2. claims a name with `hard_link(current, candidate)`; `AlreadyExists` → next candidate; after
      `.99` → `NamesExhausted`; any other error → `SetAside`;
   3. links each side file that exists (`-journal`, `-wal`, `-shm`) to `<candidate>-journal`
-     etc., so the set-aside database keeps its journal (H16); an existing name → `SetAside`;
-  4. only then removes the original names, side files first, then the database. On a failure in
-     step 3, it removes the links **it created** (the originals still exist), and returns
-     `SetAside`: nothing has moved.
+     etc., so the set-aside database keeps its journal (H16). A side-file name that already
+     exists (a leftover of a deleted `.damaged` file) → the adapter removes the links **it
+     created** and tries the next candidate, as for step 2;
+  4. only then removes the original names, **the database first**, then the side files. A
+     failure removing the database → remove the links it created, `SetAside`: nothing has
+     moved. After the database is gone, a failure removing a side file is ignored: the content
+     is already linked under the candidate name, and SQLite treats an orphan journal of an empty
+     (0-page) database as not hot and deletes it (`sqlite3.c`, `hasHotJournal`: `nPage==0 &&
+     !jrnlOpen`). Not verified for `-wal` and `-shm`, which the default journal mode does not
+     create. A crash between the two removals therefore never leaves `history.sqlite` as a
+     second name of the set-aside inode;
   5. calls `SqliteHistory::open(path)`, which creates the new `0600` file (§5).
   The set-aside file keeps its inode, content and mode; it ends with a single name, so the
-  "do not link SQLite files" advice (H16) holds once the procedure ends.
+  "do not link SQLite files" advice (H16) holds once the procedure ends. Without a concurrent
+  instance, that is.
 
 - **Errors** (in `vigie-app`, `Copy`, no path, no name):
 
@@ -311,7 +326,10 @@ Decision:
   « Confirmer : mettre l'ancien fichier de côté » with a short explanation (the old file stays
   next to the new one, nothing is deleted); the core receives `HistoryRecover` only after the
   second click. `HistoryView` gains `recovery: RecoveryOffer` with
-  `RecoveryOffer { Hidden, Offered, Failed(RecoveryError) }`. What the panel shows:
+  `RecoveryOffer { Hidden, Offered, Failed(RecoveryError), Recovered }` (one enum for the
+  button, the failure and the one-time success message; no separate marker). `Failed` and
+  `Recovered` are cleared by the next command that changes the history (visit, search,
+  deletion) or by a new `HistoryRecover`. What the panel shows:
 
   | State | Message | Button |
   |---|---|---|
@@ -319,7 +337,7 @@ Decision:
   | `Failed(SetAside)` | « Impossible de mettre l'ancien historique de côté ; rien n'a été modifié. » | shown (retry) |
   | `Failed(NamesExhausted)` | « Trop d'anciens historiques mis de côté : déplacez-en puis réessayez. » | shown (retry) |
   | `Failed(Reopen(e))` | « Ancien historique mis de côté ; nouvel historique indisponible : » + `Display` of `e` | hidden |
-  | success | status `Enabled`, empty list, « Nouvel historique créé ; l'ancien fichier est conservé à côté. » once | hidden |
+  | `Recovered` | status `Enabled`, empty list, « Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin). » once | hidden |
 
   After `Reopen(e)` the status is `Unavailable(e)`; the button is hidden because a second
   recovery would set aside the new, empty file. The next start opens it normally.
@@ -327,11 +345,24 @@ Decision:
 - **Logging.** The shell logs one line per attempt: `history recovery: ok`, or the `Display` of
   `RecoveryError`; never the path or the chosen name.
 
-- **Concurrent instances (§5).** Another instance that has the old file open keeps writing to it
-  under its new name; it only does so if it found the file valid, which it would have written to
-  anyway. A second instance recovering at the same time cannot overwrite: `hard_link` claims a
-  name atomically, and the losing instance either takes the next counter or fails with
-  `SetAside` because the original name is gone or is now the new database. Accepted.
+- **Concurrent instances (§5): accepted, with a real risk.** SQLite builds the journal path once,
+  at open time, from the path it opened (`libsqlite3-sys-0.40.0/sqlite3/sqlite3.c:63924-63928`,
+  `pPager->zJournal` = path + `-journal`, the version in `Cargo.lock`). Another instance that had
+  the old file open therefore keeps using `history.sqlite-journal`, which after recovery is the
+  journal path of the **new** database. Consequences:
+  - if that instance crashes mid-transaction, its hot journal sits next to the new database and
+    is rolled back into it once it has pages: the new database is corrupted;
+  - a commit by either instance can delete the other's live journal (POSIX locks are on
+    different inodes and protect nothing);
+  - step 3 may link a live (not hot) journal of the other instance; after its commit, the
+    set-aside copy looks hot and a later open rolls stale pages over committed ones;
+  - two instances recovering at once: both can claim a name, and the second step 4 removes the
+    **first** one's new `history.sqlite`, losing that session's visits.
+  A mitigation (compare dev/ino before each `remove`, refuse while a non-hot `-journal` exists)
+  is not built: it follows the §5 choice of **no single-instance lock**. The recovery is an
+  explicit user action on an already damaged file, with a second Vigie running at the same
+  time; the worst outcome is a lost or corrupt history, never the browsing itself. Revisit if
+  §5 gains a lock.
 
 Rejected:
 - `rename` after an existence check: a race between the check and the rename can overwrite
@@ -353,5 +384,8 @@ Rejected:
   journal) may keep data on the physical disk, out of reach of an application (the OS disk
   encryption covers them, decision 7). The list has no pagination: beyond 200 results, the user
   refines the search.
+- Privacy: the `history.sqlite.damaged-*` files keep the full URLs and titles, and « Effacer
+  tout » (§8) does not touch them. The success message says so; deleting them stays the user's
+  action.
 - Follow-ups outside the epic: a guided procedure to recover a damaged file (decided in §11,
   #170); a write thread if the measurement exceeds 16 ms.
