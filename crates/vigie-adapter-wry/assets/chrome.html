@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-99jTR2Rp4VpjycjmGpwUuzVkZ+Y/a/RGRCIQJObqWjg='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-31jmrR52JJlJ81B0y81KG70xj05iIKGv5W9in8JtDS4='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -89,15 +89,17 @@ const NOTICES = {
 let lastAddress = "";
 let truncated = false;
 let sent = false;
+let sentText = "";
 let activeId = null;
 document.getElementById("bar").addEventListener("submit", (event) => {
   event.preventDefault();
   if (truncated && input.value === lastAddress) return;
   sent = true;
+  sentText = input.value;
   window.ipc.postMessage(JSON.stringify({ cmd: "go", text: input.value.toWellFormed() }));
 });
-// Typing after a submit starts a new draft: the submit no longer owns the field.
-input.addEventListener("input", () => { sent = false; });
+// Leaving the field abandons the submit: a go that triggers no render must not leave `sent` set.
+input.addEventListener("blur", () => { sent = false; });
 window.vigie = {
   render(state) {
     const address = state.address ?? "";
@@ -106,7 +108,7 @@ window.vigie = {
     activeId = active;
     const dirty = state.focused === true && document.activeElement === input && input.value !== lastAddress;
     // Brouillon gardé : frappe en cours, ou envoi refusé par une notice (à corriger).
-    if (tabChanged || (sent ? state.notice == null : !dirty)) input.value = address;
+    if (tabChanged || ((sent && input.value === sentText) ? state.notice == null : !dirty)) input.value = address;
     lastAddress = address;
     truncated = state.truncated === true;
     sent = false;
