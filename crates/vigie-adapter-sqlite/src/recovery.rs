@@ -130,7 +130,7 @@ fn set_aside_with(
         unlink_all(&linked.created);
         return Err(RecoveryError::SetAside);
     }
-    for suffix in present.into_iter().filter(|s| !s.is_empty()) {
+    for suffix in linked.sides {
         // The copy exists; a leftover original side file is harmless.
         drop(remove(&with_suffix(path, suffix)));
     }
@@ -157,6 +157,8 @@ fn name_taken(p: &Path) -> Result<bool, RecoveryError> {
 /// What `link_all` linked, and what it created (to roll back if removing the database fails).
 struct Linked {
     old_database: OldDatabase,
+    /// Side suffixes actually linked: only these originals may be removed.
+    sides: Vec<&'static str>,
     created: Vec<PathBuf>,
 }
 
@@ -164,7 +166,7 @@ struct Linked {
 /// is free only if none of its four names exists (ADR-0008 §11 step 2). A name that appears
 /// after that check makes this candidate's links be removed and the next one tried; this differs
 /// from ADR-0008 §11 step 3 (see #410 point 1).
-/// On error nothing is left behind.
+/// Best effort: on error the links made here are removed (removal errors are ignored).
 fn link_all(
     path: &Path,
     dir: &Path,
@@ -182,6 +184,7 @@ fn link_all(
         }
         let mut linked = Linked {
             old_database: OldDatabase::Missing,
+            sides: Vec::new(),
             created: Vec::new(),
         };
         for &suffix in present {
@@ -191,6 +194,8 @@ fn link_all(
                     linked.created.push(to);
                     if suffix.is_empty() {
                         linked.old_database = OldDatabase::SetAside;
+                    } else {
+                        linked.sides.push(suffix);
                     }
                 }
                 // The file vanished since the check: nothing left to set aside for it.
@@ -234,7 +239,7 @@ mod tests {
 
     /// SQLite side files that belong to a database.
     fn side_suffixes() -> impl Iterator<Item = &'static str> {
-        NAME_SUFFIXES.into_iter().skip(1)
+        NAME_SUFFIXES.into_iter().filter(|s| !s.is_empty())
     }
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -854,5 +859,25 @@ mod tests {
         let result = set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p));
         assert_eq!(result, Ok(OldDatabase::SetAside));
         assert_eq!(tmp.listing(), BTreeSet::from([DAMAGED.to_owned()]));
+    }
+
+    #[test]
+    fn side_file_recreated_after_a_failed_link_survives() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        let wal = with_suffix(&tmp.db(), "-wal");
+        fs::write(&wal, b"old").unwrap();
+        let link = |from: &Path, to: &Path| {
+            if from == wal {
+                fs::remove_file(from)?;
+                let err = fs::hard_link(from, to);
+                fs::write(from, b"new")?;
+                return err;
+            }
+            fs::hard_link(from, to)
+        };
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p));
+        assert_eq!(result, Ok(OldDatabase::SetAside));
+        assert_eq!(fs::read(&wal).unwrap(), b"new");
     }
 }
