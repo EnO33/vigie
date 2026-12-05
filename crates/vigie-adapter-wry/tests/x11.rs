@@ -1419,7 +1419,7 @@ fn draft(ui: &Ui, text: &str) -> Result<(), String> {
     chrome_js(
         &ui.chrome,
         &format!(
-            "{{ const i = document.getElementById('address'); i.focus(); i.value = {text:?}; }} 1"
+            "{{ const i = document.getElementById('address'); i.focus(); i.value = {text:?}; i.dispatchEvent(new Event('input')); }} 1"
         ),
     )
     .map(|_| ())
@@ -1452,7 +1452,10 @@ fn blur_field(ui: &Ui) -> Result<(), String> {
 }
 
 /// Après un envoi : sans notice le brouillon redevient propre (focus gardé), avec une notice il
-/// est gardé même sans focus. Chaque cas échoue si la règle `sent` de `chrome.html` saute.
+/// est gardé tant que le champ a le focus. Chaque cas échoue si la règle `sent` de `chrome.html`
+/// saute. (c): re-submitting the address already shown redraws nothing, and a draft typed
+/// afterwards survives a later render. (d): a resubmitted refused text abandoned by a blur is
+/// dropped. (e): editing the field back to the submitted text still lets the answer through.
 fn address_after_send(ui: &Ui) -> Result<(), String> {
     let state = |notice: &str| {
         format!(
@@ -1475,19 +1478,63 @@ fn address_after_send(ui: &Ui) -> Result<(), String> {
     focus_field(ui)?;
     xtest(&["type", "x"])?;
     press_enter()?;
+    check(
+        matches!(ui.received.borrow().as_slice(), [Ok(UiCommand::Go(_))]),
+        "a Go was sent before the answer render",
+    )?;
+    ui.received.borrow_mut().clear();
+    render_state(ui, &state("\"no_search_engine\""))?;
+    check(
+        address_value(ui)? != "\"https://a.test/\"",
+        "après envoi avec notice, brouillon perdu",
+    )?;
+    // Leaving the field drops the refused draft at the next render (#279, #313).
+    blur_field(ui)?;
+    render_state(ui, &state("\"no_search_engine\""))?;
+    check(
+        address_value(ui)? == "\"https://a.test/\"",
+        "refused draft kept after blur",
+    )?;
+    // (d) resubmitting the same refused text redraws nothing: `sent` must not outlive the blur.
+    render_state(ui, &state("null"))?;
+    focus_field(ui)?;
+    xtest(&["type", "x"])?;
+    press_enter()?;
+    render_state(ui, &state("\"no_search_engine\""))?;
+    press_enter()?;
     ui.received.borrow_mut().clear();
     blur_field(ui)?;
     render_state(ui, &state("\"no_search_engine\""))?;
     check(
-        address_value(ui)? != "\"https://a.test/\"",
-        "après envoi avec notice, brouillon perdu sans focus",
+        address_value(ui)? == "\"https://a.test/\"",
+        "abandoned resubmitted draft kept",
     )?;
+    // (e) type a character and delete it after a submit: the answer shows the new address.
+    render_state(ui, &state("null"))?;
+    focus_field(ui)?;
+    xtest(&["type", "x"])?;
+    press_enter()?;
     ui.received.borrow_mut().clear();
+    chrome_js(
+        &ui.chrome,
+        "{ const i = document.getElementById('address'); const t = i.value; \
+         i.value = t + 'y'; i.dispatchEvent(new Event('input')); \
+         i.value = t; i.dispatchEvent(new Event('input')); } 1",
+    )?;
+    render_state(ui, &state("null"))?;
+    check(
+        address_value(ui)? == "\"https://a.test/\"",
+        "submitted text restored by editing hides the new address",
+    )?;
     // (c) the address already shown is submitted (nothing redraws), then the user types:
     // a later render with no notice (a title change) keeps the new draft.
     render_state(ui, &state("null"))?;
     focus_field(ui)?;
     press_enter()?;
+    check(
+        matches!(ui.received.borrow().as_slice(), [Ok(UiCommand::Go(_))]),
+        "(c) no Go sent",
+    )?;
     ui.received.borrow_mut().clear();
     xtest(&["type", "xyz"])?;
     pump(Duration::from_millis(300), || false);
