@@ -8,7 +8,7 @@ use std::fmt;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use url::Host;
+use url::{Host, quirks};
 
 use crate::invisible::is_invisible;
 use crate::web_url::{WebUrl, WebUrlError};
@@ -161,7 +161,7 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     let host_colon = after_host.starts_with(':')
         && (reads_as_host(host) || (text.starts_with('/') && is_single_label(host)));
     let Ok(url) = WebUrl::parse(&format!("https://{bare}")) else {
-        // A typed IP literal, or a host followed by `:`, that fails to parse is a bad address, never a search.
+        // A typed IP literal, or a host `url` accepts followed by `:`, that fails to parse is a bad address, never a search.
         return if is_ip_literal(host) || host_colon {
             Err(AddressError::Malformed)
         } else {
@@ -359,7 +359,7 @@ fn is_ip_literal(host: &str) -> bool {
 /// `url` has already accepted the other characters.
 fn is_single_label(host: &str) -> bool {
     let label = host.strip_suffix('.').unwrap_or(host);
-    !label.contains('.') && label.starts_with(|c: char| c.is_ascii_alphabetic())
+    !label.contains('.') && starts_with_letter(label)
 }
 
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
@@ -371,9 +371,18 @@ fn reads_as_host(host: &str) -> bool {
     }
     let mut labels = host.split('.');
     let last = labels.next_back().unwrap_or_default();
-    host.contains('.')
-        && labels.all(|l| !l.is_empty())
-        && last.starts_with(|c: char| c.is_ascii_alphabetic())
+    host.contains('.') && labels.all(|l| !l.is_empty()) && starts_with_letter(last)
+}
+
+/// The label starts with a letter, tested on its Unicode form: punycode would turn every
+/// non-ASCII label into `xn--…`, hiding the emoji and the non-ASCII digits (`😀`, `१०`).
+fn starts_with_letter(label: &str) -> bool {
+    let unicode = if label.starts_with("xn--") {
+        quirks::domain_to_unicode(label)
+    } else {
+        label.to_owned()
+    };
+    unicode.chars().next().is_some_and(char::is_alphabetic)
 }
 
 #[cfg(test)]
@@ -572,6 +581,26 @@ mod tests {
             ("1.2.3.4..", Search),
             ("//1nas:abc", Search),
             ("//u@nas:abc", Search),
+            ("//😀:abc", Search),
+            ("foo.😀:abc", Search),
+            ("//१०:००", Search),
+            ("१०.१:x", Search),
+            ("//é:abc", Want::Err(m)),
+            ("//ünas:abc", Want::Err(m)),
+            ("//bücher:abc", Want::Err(m)),
+            ("//例え:abc", Want::Err(m)),
+            ("例え.jp:abc", Want::Err(m)),
+            ("example.com%:abc", Search),
+            ("example.com^:abc", Search),
+            ("u@example.com:abc", Search),
+            ("//u@example.com:abc", Search),
+            ("admin@router.local:8080x", Search),
+            ("//xn--nas:abc", Search),
+            ("//a!:abc", Want::Err(m)),
+            ("/a=b:c", Want::Err(m)),
+            ("//c++:abc", Want::Err(m)),
+            ("1%2E2%2E3%2E4:80", Page("https://1.2.3.4:80/")),
+            ("1%2E2%2E3%2E4", Page("https://1.2.3.4/")),
             ("nas:abc", Want::Err(f)),
             ("[::1%]:80", Want::Err(m)),
             ("[::1%]:abc", Want::Err(m)),
@@ -722,6 +751,12 @@ mod tests {
                 }
                 _ => {}
             }
+        }
+
+        #[test]
+        fn devanagari_digits_are_a_search(d in "[०-९]{1,4}") {
+            let input = AddressInput::new(&format!("//{d}:{d}")).unwrap();
+            prop_assert!(matches!(classify(&input), Ok(Destination::Search(_))));
         }
 
         #[test]
