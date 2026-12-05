@@ -72,10 +72,20 @@ enum Slot {
 /// Scripts requested before the page finished loading: wry drops the callbacks of queued
 /// scripts and replays them on `Committed`, before the page script has defined `window.vigie`.
 /// So the last script of each kind is kept and sent at `Finished`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Loading {
     loaded: Cell<bool>,
     pending: RefCell<BTreeMap<Slot, String>>,
+}
+
+// Pending scripts embed titles and addresses: show the slots only.
+impl std::fmt::Debug for Loading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Loading")
+            .field("loaded", &self.loaded.get())
+            .field("pending", &self.pending.borrow().keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl Loading {
@@ -260,6 +270,18 @@ fn build_error(e: &wry::Error) -> ChromeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_debug_shows_slots_not_scripts() {
+        let l = Loading::default();
+        assert_eq!(
+            l.submit(Slot::Render, "witness-title evil.example".into()),
+            None
+        );
+        let out = format!("{l:?}");
+        assert!(out.contains("loaded") && out.contains("Render"));
+        assert!(!out.contains("witness") && !out.contains("evil.example"));
+    }
 
     /// Les constructions de DOM interdites par ADR-0006 §3 et la story #94.
     const FORBIDDEN: [&str; 8] = [
