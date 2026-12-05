@@ -26,10 +26,12 @@ use vigie_adapter_wry::{
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::layout::layout;
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
-use vigie_app::ui_command::KeyCommand;
+use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::args::{ArgsError, parse_args};
-use crate::events::{KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step};
+use crate::events::{
+    KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step, recovery_line,
+};
 use crate::history::compose_history;
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
@@ -270,7 +272,15 @@ fn main() -> ExitCode {
                 // Un échec d'écriture sur stdout n'a nulle part où être signalé.
                 emit(&mut io::stdout()).ok();
             }
-            if let Err(error) = apply(&mut browser, &mut engine, event) {
+            let recovering = matches!(&event, ShellEvent::Ui(Ok(UiCommand::HistoryRecover)));
+            let applied = apply(&mut browser, &mut engine, event);
+            // A recovery's own line is the one for this attempt: no second one from the status.
+            if recovering {
+                shown.settle_history_status(&browser);
+            }
+            if let Some(line) = recovering.then(|| recovery_line(&applied)).flatten() {
+                report(&line);
+            } else if let Err(error) = applied {
                 report(&error);
             }
             if let Err(error) = shown.refresh(

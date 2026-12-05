@@ -147,6 +147,17 @@ pub(crate) fn apply(
     Ok(())
 }
 
+/// The single log line for a handled `HistoryRecover`: `ok` or the error's Display. `None` for
+/// any other failure (including `RecoveryNotOffered`), which the caller logs like any
+/// rejected command. Never carries a path or a file name.
+pub(crate) fn recovery_line(result: &Result<(), EventError>) -> Option<String> {
+    match result {
+        Ok(()) => Some("history recovery: ok".to_owned()),
+        Err(EventError::Browse(BrowseError::Recovery(e))) => Some(format!("history recovery: {e}")),
+        Err(_) => None,
+    }
+}
+
 /// Derniers onglets, dernière barre d'URL et dernier titre effectivement affichés.
 #[derive(Debug, Default)]
 pub(crate) struct Shown {
@@ -182,6 +193,12 @@ impl Shown {
             self.bar = Some(bar);
         }
         Ok(())
+    }
+
+    /// Records the browser's history status as already reported, so that `refresh_history` does
+    /// not log it again (a recovery attempt logs its own outcome).
+    pub(crate) fn settle_history_status(&mut self, browser: &Browser) {
+        self.status = browser.history_status();
     }
 
     /// Calls `render` only if the history panel changed (a failed render is retried), and
@@ -599,6 +616,16 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(reports.get(), 1);
+    }
+
+    #[test]
+    fn settled_status_is_not_reported_again() {
+        let mut shown = Shown::default();
+        let browser = Browser::new().with_history_unavailable(HistoryError::Corrupt);
+        shown.settle_history_status(&browser);
+        shown
+            .refresh_history(&browser, |_| Ok::<(), ()>(()), |_| panic!("reported twice"))
+            .unwrap();
     }
 
     #[test]
