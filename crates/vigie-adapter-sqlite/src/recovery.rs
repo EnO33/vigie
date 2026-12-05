@@ -105,7 +105,7 @@ fn set_aside_with(
 ) -> Result<(), RecoveryError> {
     let dir = path.parent().ok_or(RecoveryError::SetAside)?;
     let mut created: Vec<PathBuf> = Vec::new();
-    let linked = match link_all(path, dir, at, &mut created) {
+    let (db_linked, linked) = match link_all(path, dir, at, &mut created) {
         Ok(linked) => linked,
         Err(e) => {
             unlink_all(&created);
@@ -114,7 +114,8 @@ fn set_aside_with(
     };
     // Database first (ADR-0008 §11 step 4): a crash after this point leaves the journal under
     // its original name, never a live database sharing an inode with the set-aside copy.
-    if remove(path).is_err() {
+    // A missing database (the user already moved it away) has nothing to remove.
+    if db_linked && remove(path).is_err() {
         unlink_all(&created);
         return Err(RecoveryError::SetAside);
     }
@@ -140,14 +141,15 @@ fn exists(p: &Path) -> Result<bool, RecoveryError> {
     }
 }
 
-/// Returns the side-file suffixes that were linked.
+/// Returns whether the database was linked, and the side-file suffixes that were linked.
 fn link_all(
     path: &Path,
     dir: &Path,
     at: VisitTime,
     created: &mut Vec<PathBuf>,
-) -> Result<Vec<&'static str>, RecoveryError> {
+) -> Result<(bool, Vec<&'static str>), RecoveryError> {
     let mut chosen = None;
+    let mut db_linked = false;
     'names: for n in 1..=MAX_NAMES {
         let target = dir.join(set_aside_name(at, n));
         // A candidate is free only if none of its side-file names exists either (ADR-0008 §11).
@@ -156,9 +158,19 @@ fn link_all(
                 continue 'names;
             }
         }
+        // `linkat` reports a missing source before an existing target, so check the name first.
+        if exists(&target)? {
+            continue;
+        }
         match fs::hard_link(path, &target) {
             Ok(()) => {
                 created.push(target.clone());
+                chosen = Some(target);
+                db_linked = true;
+                break;
+            }
+            // No database to set aside (ADR-0008 §11 step 2): keep the name for side files only.
+            Err(e) if e.kind() == ErrorKind::NotFound => {
                 chosen = Some(target);
                 break;
             }
@@ -178,7 +190,7 @@ fn link_all(
         created.push(target);
         linked.push(suffix);
     }
-    Ok(linked)
+    Ok((db_linked, linked))
 }
 
 fn reopen(path: &Path) -> Result<Box<dyn History>, RecoveryError> {
@@ -512,6 +524,87 @@ mod tests {
             Err(RecoveryError::Reopen(HistoryError::Unavailable))
         ));
         assert_eq!(fs::read(tmp.0.join(DAMAGED)).unwrap(), b"db");
+    }
+
+    #[test]
+    fn missing_database_and_side_files_changes_nothing() {
+        let tmp = Tmp::new();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        let mut history = rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(tmp.listing(), BTreeSet::from(["history.sqlite".to_owned()]));
+        assert_eq!(fs::metadata(tmp.db()).unwrap().mode() & 0o777, 0o600);
+        let url =
+            HistoryUrl::from_web_url(&WebUrl::parse("https://example.com/").unwrap()).unwrap();
+        history.record_visit(&url, DAY).unwrap();
+    }
+
+    #[test]
+    fn orphan_journal_is_preserved_without_database() {
+        let tmp = Tmp::new();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        let mut history = rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(
+            fs::read(tmp.0.join(format!("{DAMAGED}-journal"))).unwrap(),
+            b"jr"
+        );
+        assert!(!tmp.0.join(DAMAGED).exists());
+        assert!(!with_suffix(&tmp.db(), "-journal").exists());
+        let url =
+            HistoryUrl::from_web_url(&WebUrl::parse("https://example.com/").unwrap()).unwrap();
+        history.record_visit(&url, DAY).unwrap();
+    }
+
+    #[test]
+    fn orphan_journal_skips_taken_names() {
+        for taken in [
+            DAMAGED.to_owned(),
+            format!("{DAMAGED}-journal"),
+            format!("{DAMAGED}-wal"),
+            format!("{DAMAGED}-shm"),
+        ] {
+            let tmp = Tmp::new();
+            fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+            fs::write(tmp.0.join(&taken), b"old").unwrap();
+            set_aside(&tmp.db(), DAY).unwrap();
+            assert_eq!(fs::read(tmp.0.join(&taken)).unwrap(), b"old");
+            assert_eq!(
+                fs::read(tmp.0.join(format!("{DAMAGED}.2-journal"))).unwrap(),
+                b"jr"
+            );
+            assert!(!tmp.0.join(format!("{DAMAGED}.2")).exists());
+        }
+    }
+
+    #[test]
+    fn symlinked_database_is_set_aside_as_a_symlink() {
+        let tmp = Tmp::new();
+        let target = tmp.0.join("target");
+        fs::write(&target, b"db").unwrap();
+        fs::write(with_suffix(&target, "-journal"), b"jr").unwrap();
+        symlink("target", tmp.db()).unwrap();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        rec.set_aside_and_open(DAY).unwrap();
+        let aside = tmp.0.join(DAMAGED);
+        assert_eq!(fs::read_link(&aside).unwrap(), PathBuf::from("target"));
+        assert_eq!(fs::read(&target).unwrap(), b"db");
+        assert_eq!(fs::read(with_suffix(&target, "-journal")).unwrap(), b"jr");
+        let meta = tmp.db().symlink_metadata().unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn dangling_symlink_database_is_set_aside_as_a_symlink() {
+        let tmp = Tmp::new();
+        symlink("/nonexistent", tmp.db()).unwrap();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(
+            fs::read_link(tmp.0.join(DAMAGED)).unwrap(),
+            PathBuf::from("/nonexistent")
+        );
+        assert!(tmp.db().symlink_metadata().unwrap().is_file());
     }
 
     #[test]
