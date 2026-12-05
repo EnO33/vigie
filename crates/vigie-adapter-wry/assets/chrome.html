@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-ielqssr9lwPzh87sd/hJJORoZxiJdvDJXPGpw6/W1Qo='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-HJyVkhaqQaXwIoqD/F1LZZWoyPUQN4Bh+4nVio1cGEw='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -210,12 +210,13 @@ const resetClear = () => {
   confirmTimer = undefined;
   clearButton.textContent = "Tout effacer";
 };
-// Recovery confirmation: "pending" after the first click, "sent" once posted, until the next render.
+// Recovery confirmation: "pending" after the first click, "sent" once posted. "sent" ends on a timer
+// or a render: the shell skips unchanged views, so a repeated failure never renders.
 let recoverState;
 let recoverTimer;
 const RECOVER_LABEL = "Repartir d'un historique vide";
-const resetRecover = (force) => {
-  if (recoverState === "sent" && force !== true) return;
+const SENT_MS = 2000;
+const resetRecover = () => {
   clearTimeout(recoverTimer);
   recoverTimer = undefined;
   recoverState = undefined;
@@ -231,6 +232,7 @@ recoverButton.onclick = () => {
   }
   clearTimeout(recoverTimer);
   recoverState = "sent";
+  recoverTimer = setTimeout(resetRecover, SENT_MS);
   post({ cmd: "history_recover" });
 };
 const RECOVERY_NOTES = {
@@ -250,9 +252,9 @@ const showRecovery = (recovery) => {
   } else if (recovery !== null && typeof recovery === "object") {
     if (recovery.failed === "reopen") {
       note = REOPEN_NOTE + (typeof recovery.reason === "string" ? recovery.reason : "");
-    } else if (Object.hasOwn(RECOVERY_NOTES, recovery.failed)) {
-      note = RECOVERY_NOTES[recovery.failed];
-      button = true;
+    } else {
+      note = known(RECOVERY_NOTES, recovery.failed) ?? "";
+      button = note !== "";
     }
   }
   recoveryNote.textContent = note;
@@ -278,7 +280,7 @@ openButton.onclick = () => {
 document.getElementById("history-close").onclick = () => {
   clearTimeout(debounce);
   resetClear();
-  resetRecover(true);
+  resetRecover();
   showPanel(false);
   post({ cmd: "history_close" });
 };
@@ -290,7 +292,7 @@ const entryCommand = (cmd, entry) => {
 };
 window.vigie.renderHistory = (state) => {
   rowsList.replaceChildren();
-  resetRecover(true);
+  resetRecover();
   if (state.open !== true) {
     clearTimeout(debounce);
     resetClear();

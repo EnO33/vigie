@@ -1017,7 +1017,7 @@ mod tests {
                 out.ends_with(&format!(r#","recovery":{expected}}});"#)),
                 "{out}"
             );
-            assert!(!expected.contains('/'));
+            assert!(!out.contains('/'), "{out}");
         }
     }
 

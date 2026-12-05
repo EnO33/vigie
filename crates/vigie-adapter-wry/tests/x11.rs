@@ -2032,8 +2032,72 @@ fn history_recovery_panel(ui: &Ui) -> Result<(), String> {
             "element built from a reason",
         )?;
     }
+    history_recovery_resets(ui)?;
+    ui.received.borrow_mut().clear();
     render("'hidden'")?;
     check(text("history-recovery-note")? == "\"\"", "note not cleared")
+}
+
+/// The "sent" latch ends on a timer, and any other panel action drops a pending confirmation.
+fn history_recovery_resets(ui: &Ui) -> Result<(), String> {
+    let render = |recovery: &str| {
+        eval_ok(
+            ui,
+            &format!(
+                "vigie.renderHistory({{open:true,status:'unavailable',reason:'corrupt',rows:[],recovery:{recovery}}}); 1"
+            ),
+        )
+    };
+    let text = |id: &str| {
+        chrome_js(
+            &ui.chrome,
+            &format!("document.getElementById('{id}').textContent"),
+        )
+    };
+    let button = "document.getElementById('history-recover')";
+    // "sent" must not outlive a repeated failure that the shell does not re-render.
+    render("{failed:'set_aside'}")?;
+    eval_ok(ui, &format!("{button}.click(); {button}.click(); 1"))?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryRecover)],
+        "recover before failure",
+    )?;
+    pump(Duration::from_millis(2500), || false);
+    check(
+        text("history-recover")? == "\"Repartir d'un historique vide\"",
+        "label back without a render",
+    )?;
+    eval_ok(ui, &format!("{button}.click(); {button}.click(); 1"))?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryRecover)],
+        "recover again without a render",
+    )?;
+    // Every other panel action drops a pending confirmation.
+    for action in [
+        "document.getElementById('history-close').click()",
+        "document.getElementById('history-clear').click()",
+        "entryCommand('history_remove', 1)",
+        "var q = document.getElementById('history-query'); q.value = 'a'; q.dispatchEvent(new Event('input'))",
+    ] {
+        render("'offered'")?;
+        eval_ok(ui, &format!("{button}.click(); 1"))?;
+        ui.received.borrow_mut().clear();
+        eval_ok(ui, &format!("{action}; 1"))?;
+        pump(Duration::from_millis(400), || false);
+        check(
+            text("history-recover")? == "\"Repartir d'un historique vide\"",
+            action,
+        )?;
+        check(
+            !ui.received
+                .borrow()
+                .contains(&Ok(UiCommand::HistoryRecover)),
+            "recover sent by another action",
+        )?;
+    }
+    Ok(())
 }
 
 /// The history panel of `chrome.html`: hostile content stays text, commands, confirmation, close.
