@@ -1,7 +1,7 @@
 # ADR-0008 — Local history: `History` port, SQLite adapter, real deletion
 
 - Status: proposed (accepted by the board on merge)
-- Date: 2026-12-01; amended 2026-12-02 (#189, decision 10); amended 2026-12-03 (#294, H11b); amended 2026-12-05 (#170, decision 11)
+- Date: 2026-12-01; amended 2026-12-02 (#189, decision 10); amended 2026-12-03 (#294, H11b); amended 2026-12-05 (#170, decision 11; #400, decision 11 follow-up)
 - Epic: #155. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0005 (`PageEngine`
   port), ADR-0006 (interface ↔ core protocol), ADR-0007 (local configuration, message limit).
 
@@ -241,6 +241,9 @@ Additional facts (checked on 2026-12-05):
 |---|---|---|
 | H15 | On Linux, `std::fs::rename` **replaces** an existing destination; `std::fs::hard_link` onto an existing name fails with `ErrorKind::AlreadyExists` and leaves the destination unchanged. | probe with rustc 1.100.1 on overlayfs (not ext4): `hard_link onto existing: Err(AlreadyExists)`, `rename onto existing: Ok(())` and the destination's content replaced |
 | H16 | The rollback journal is `<database name>-journal` in the same directory. A hot journal is rolled back into the database file before any read. Renaming a database without its journal is listed as a cause of corruption. | https://www.sqlite.org/lockingv3.html §4.1 and §6.0 (read on 2026-12-05) |
+| H17 | `std::fs::hard_link` calls `linkat(AT_FDCWD, src, AT_FDCWD, dst, 0)`: without `AT_SYMLINK_FOLLOW`, a symlink source is linked **as a symlink**, its target untouched. A missing source fails with `ErrorKind::NotFound` (`ENOENT`). | probe with rustc 1.100.1 under `strace` on overlayfs, kernel 6.6 (#400): `linkat(…, 0) = 0`, `aside is_symlink=true`; `linkat(…missing…) = -1 ENOENT`, `kind=NotFound` |
+| H18 | SQLite resolves symlinks in the database path before building the journal path, unless `SQLITE_OPEN_NOFOLLOW` is set; the adapter does not set it (`lib.rs:141`). The journal of a symlinked `history.sqlite` is `<target>-journal`, next to the target. | `libsqlite3-sys-0.40.0/sqlite3/sqlite3.c:47604-47633` (`appendOnePathElement`, `osReadlink`) and `:63807-63812` (`SQLITE_OK_SYMLINK`, `NOFOLLOW`) |
+| H19 | `renameat2(RENAME_NOREPLACE)` renames one name atomically and fails if the destination exists; it fails with `EINVAL` when "the filesystem does not support one of the flags". `rustix` 1.1.6 (in `Cargo.lock`, transitive through `async-io`/`zbus`) exposes it as `fs::renameat_with` + `RenameFlags::NOREPLACE`. | https://man7.org/linux/man-pages/man2/renameat2.2.html (read on 2026-12-05); `rustix-1.1.6/src/fs/at.rs:302`, `src/backend/linux_raw/fs/types.rs:316`; `cargo tree -i rustix@1.1.6` |
 
 Not verified: `hard_link` on file systems without hard links (FAT, some FUSE mounts); the error
 kind there. The adapter maps every failure to `SetAside`, so the outcome is safe either way.
@@ -285,24 +288,50 @@ Decision:
 - **No overwrite, by construction (H15).** `std::fs::rename` is not used. The adapter:
   1. computes `history.sqlite.damaged-YYYY-MM-DD` from `at` (UTC, proleptic Gregorian, pure
      function in the adapter, no new crate), then `….damaged-YYYY-MM-DD.2` up to `.99`;
-  2. claims a name with `hard_link(current, candidate)`; `AlreadyExists` → next candidate; after
-     `.99` → `NamesExhausted`; any other error → `SetAside`;
+  2. claims a name with `hard_link(current, candidate)`. A candidate is **free** only if none of
+     `<candidate>`, `<candidate>-journal`, `<candidate>-wal`, `<candidate>-shm` exists
+     (symlinks, dangling or not, count as existing), **whatever side files the source has**
+     (PO decision, #405): a leftover `-journal` next to a set-aside copy would be rolled into it
+     at its next open (H16). A taken candidate, or `AlreadyExists` from `hard_link` → next
+     candidate; after `.99` → `NamesExhausted`. `NotFound` for the database (H17: the user
+     already moved `history.sqlite` away, as §5 told them) → **nothing to set aside**: the
+     candidate is kept for the side files only, no database link is made, and the procedure
+     continues at step 3 (PO position, #400). Any other error → `SetAside`;
   3. links each side file that exists (`-journal`, `-wal`, `-shm`) to `<candidate>-journal`
-     etc., so the set-aside database keeps its journal (H16). A side-file name that already
-     exists (a leftover of a deleted `.damaged` file) → the adapter removes the links **it
-     created** and tries the next candidate, as for step 2;
+     etc., so the set-aside database keeps its journal (H16). When the database was missing,
+     this still preserves an orphan journal of the moved file: without it, the new, empty
+     database would delete it (step 4, `hasHotJournal`), and the user may need it to put the
+     moved file back. Any failure linking a side file (including a `<candidate>-journal`
+     created by someone else after the freeness check) → the adapter removes the links **it
+     created**, `SetAside`: nothing has moved, the retry picks a new candidate;
   4. only then removes the original names, **the database first**, then the side files. A
      failure removing the database → remove the links it created, `SetAside`: nothing has
-     moved. After the database is gone, a failure removing a side file is ignored: the content
-     is already linked under the candidate name, and SQLite treats an orphan journal of an empty
+     moved. When the database was missing (step 2), there is nothing to remove for it. After
+     the database is gone, a failure removing a side file is ignored: the content is already
+     linked under the candidate name, and SQLite treats an orphan journal of an empty
      (0-page) database as not hot and deletes it (`sqlite3.c`, `hasHotJournal`: `nPage==0 &&
      !jrnlOpen`). Not verified for `-wal` and `-shm`, which the default journal mode does not
      create. A crash between the two removals therefore never leaves `history.sqlite` as a
-     second name of the set-aside inode;
+     second name of the set-aside inode. A crash **between step 2 and the database removal of
+     step 4** does: `history.sqlite` and `….damaged-<date>` are then two names of one inode
+     (the H16 case). The next start opens `history.sqlite`, finds it damaged and offers the
+     recovery again; that recovery links the same inode to the next free name (`.2`) and
+     removes `history.sqlite`. The procedure then ends with **two** set-aside names for one
+     inode, and the same for its side files. Accepted: both are set-aside copies that Vigie
+     never opens, nothing is lost, the user may delete either. A dev/ino comparison against
+     existing `.damaged-*` files is not built (rare crash window, extra code for no data
+     gain);
   5. calls `SqliteHistory::open(path)`, which creates the new `0600` file (§5).
   The set-aside file keeps its inode, content and mode; it ends with a single name, so the
   "do not link SQLite files" advice (H16) holds once the procedure ends. Without a concurrent
-  instance, that is.
+  instance or a crash inside the procedure (step 4), that is.
+
+  **`history.sqlite` is a symlink.** Step 2 links the symlink itself (H17): the set-aside name
+  is a symlink to the same target, step 4 removes the symlink `history.sqlite`, step 5 creates
+  a regular `0600` file in its place. The target and its journal (next to the target, H18) are
+  neither moved nor modified; the set-aside symlink still resolves to them, and SQLite pairs
+  them again on open. Nothing is lost, nothing is overwritten. Accepted as is; no
+  `SQLITE_OPEN_NOFOLLOW` (it would turn a user's deliberate symlink into a startup failure).
 
 - **Errors** (in `vigie-app`, `Copy`, no path, no name):
 
@@ -327,9 +356,19 @@ Decision:
   next to the new one, nothing is deleted); the core receives `HistoryRecover` only after the
   second click. `HistoryView` gains `recovery: RecoveryOffer` with
   `RecoveryOffer { Hidden, Offered, Failed(RecoveryError), Recovered }` (one enum for the
-  button, the failure and the one-time success message; no separate marker). `Failed` and
-  `Recovered` are cleared by the next command that changes the history (visit, search,
-  deletion) or by a new `HistoryRecover`. What the panel shows:
+  button, the failure and the one-time success message; no separate marker). Clearing
+  (amended by #400):
+  - `Failed(SetAside)` and `Failed(NamesExhausted)` are cleared by the next command that
+    reaches the history (visit, search, title update, removal, clear) or by a new
+    `HistoryRecover`;
+  - `Recovered` is cleared only by a visit that reaches the history, a removal or a clear,
+    never by a search or a title update (PO decision, #402): the note that an old copy stays on disk must stay until
+    the user does something with the new history;
+  - `Failed(Reopen(_))` is **never** cleared by those commands: it lasts until the status
+    changes (next start), because it is what keeps the button hidden; `HistoryRecover` is
+    refused (`RecoveryNotOffered`) while it holds.
+
+  What the panel shows:
 
   | State | Message | Button |
   |---|---|---|
@@ -343,7 +382,9 @@ Decision:
   recovery would set aside the new, empty file. The next start opens it normally.
 
 - **Logging.** The shell logs one line per attempt: `history recovery: ok`, or the `Display` of
-  `RecoveryError`; never the path or the chosen name.
+  `RecoveryError`; never the path or the chosen name. After a successful recovery, the shell
+  also logs the `BroadPermissions::check` warning, as after the startup open (§5): the
+  directory may still be too broad (#400).
 
 - **Concurrent instances (§5): accepted, with a real risk.** SQLite builds the journal path once,
   at open time, from the path it opened (`libsqlite3-sys-0.40.0/sqlite3/sqlite3.c:63924-63928`,
@@ -372,6 +413,13 @@ Rejected:
 - Recovering only at the next start: the user would confirm, see nothing happen, and have to
   restart; the gain (no reopen code) is small, since `SqliteHistory::open` is reused as is.
 - A method on `History`: no object exists when opening failed.
+- `renameat2(RENAME_NOREPLACE)` through `rustix` (H19, #400). It is atomic for **one** name,
+  but the procedure moves up to four (database and side files): a crash between two renames
+  leaves the database moved and its journal under the old name, where the new, empty database
+  deletes it (step 4), which hard links avoid by creating every copy before removing any
+  original. It also fails with `EINVAL` on file systems without the flag, so a `hard_link`
+  fallback would be needed anyway (two code paths), and it would make `rustix` a direct
+  dependency for no gain in safety.
 
 ## Consequences
 
