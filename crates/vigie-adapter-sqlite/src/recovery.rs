@@ -43,6 +43,7 @@ impl HistoryRecovery for SqliteRecovery {
     }
 }
 
+/// The name always starts with `history.sqlite`, whatever the real file is called.
 /// `history.sqlite.damaged-YYYY-MM-DD` for `n == 1`, with `.<n>` appended otherwise (UTC).
 #[must_use]
 pub fn set_aside_name(at: VisitTime, n: u8) -> String {
@@ -138,6 +139,16 @@ fn link_all(
     let mut chosen = None;
     for n in 1..=MAX_NAMES {
         let target = dir.join(set_aside_name(at, n));
+        // A candidate is free only if none of its side-file names exists either (ADR-0008 §11).
+        if SIDE_SUFFIXES.iter().try_fold(false, |taken, suffix| {
+            match with_suffix(&target, suffix).symlink_metadata() {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(taken),
+                Err(_) => Err(RecoveryError::SetAside),
+            }
+        })? {
+            continue;
+        }
         match fs::hard_link(path, &target) {
             Ok(()) => {
                 created.push(target.clone());
@@ -355,13 +366,58 @@ mod tests {
     fn failed_side_link_rolls_back() {
         let tmp = Tmp::new();
         fs::write(tmp.db(), b"db").unwrap();
-        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
-        fs::create_dir(tmp.0.join(format!("{DAMAGED}-journal"))).unwrap();
+        // A directory cannot be hard-linked, so linking the side file fails after the database.
+        fs::create_dir(with_suffix(&tmp.db(), "-journal")).unwrap();
         let before = tmp.listing();
         assert_eq!(set_aside(&tmp.db(), DAY), Err(RecoveryError::SetAside));
         assert_eq!(tmp.listing(), before);
         assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
-        assert_eq!(fs::read(with_suffix(&tmp.db(), "-journal")).unwrap(), b"jr");
+    }
+
+    #[test]
+    fn leftover_side_file_moves_to_next_candidate() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+        let left = tmp.0.join(format!("{DAMAGED}-journal"));
+        fs::write(&left, b"stale").unwrap();
+        set_aside(&tmp.db(), DAY).unwrap();
+        assert_eq!(fs::read(&left).unwrap(), b"stale");
+        assert_eq!(fs::read(tmp.0.join(format!("{DAMAGED}.2"))).unwrap(), b"db");
+        assert_eq!(
+            fs::read(tmp.0.join(format!("{DAMAGED}.2-journal"))).unwrap(),
+            b"jr"
+        );
+        assert!(!tmp.0.join(DAMAGED).exists());
+    }
+
+    #[test]
+    fn leftover_side_file_without_source_side_file_is_avoided() {
+        for suffix in SIDE_SUFFIXES {
+            let tmp = Tmp::new();
+            fs::write(tmp.db(), b"db").unwrap();
+            let left = tmp.0.join(format!("{DAMAGED}{suffix}"));
+            fs::write(&left, b"stale").unwrap();
+            set_aside(&tmp.db(), DAY).unwrap();
+            assert_eq!(fs::read(&left).unwrap(), b"stale");
+            assert_eq!(fs::read(tmp.0.join(format!("{DAMAGED}.2"))).unwrap(), b"db");
+            assert!(!tmp.0.join(DAMAGED).exists());
+        }
+    }
+
+    #[test]
+    fn side_names_exhaust_candidates_without_leftover_links() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        for n in 1..=99 {
+            fs::write(tmp.0.join(format!("{}-shm", set_aside_name(DAY, n))), b"x").unwrap();
+        }
+        let before = tmp.listing();
+        assert_eq!(
+            set_aside(&tmp.db(), DAY),
+            Err(RecoveryError::NamesExhausted)
+        );
+        assert_eq!(tmp.listing(), before);
     }
 
     #[test]
