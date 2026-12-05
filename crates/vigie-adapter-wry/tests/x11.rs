@@ -859,37 +859,50 @@ fn download_refused(
     what: &str,
     trigger: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    // (started, destination at start, failure)
-    type Seen = (bool, Option<String>, Option<bool>);
+    #[derive(Default)]
+    struct Seen {
+        started: bool,
+        /// Destination read when the download failed, i.e. after `decide-destination`.
+        destination: Option<String>,
+        /// `(cancelled by the user, error text)`.
+        failure: Option<(bool, String)>,
+    }
     let seen: Rc<RefCell<Seen>> = Rc::default();
     let on_start = Rc::clone(&seen);
-    // Connected after wry's own handler, which has already called `cancel()` by then.
+    // Order in wry 0.58.2: download-started -> decide-destination (where it cancels) -> failed.
     let id = context.connect_download_started(move |_, download| {
-        {
-            let mut state = on_start.borrow_mut();
-            state.0 = true;
-            state.1 = download.destination().map(|d| d.to_string());
-        }
+        on_start.borrow_mut().started = true;
         let on_fail = Rc::clone(&on_start);
-        download.connect_failed(move |_, e| {
-            on_fail.borrow_mut().2 = Some(e.matches(webkit2gtk::DownloadError::CancelledByUser));
+        download.connect_failed(move |d, e| {
+            let mut state = on_fail.borrow_mut();
+            state.destination = d.destination().map(|p| p.to_string());
+            state.failure = Some((
+                e.matches(webkit2gtk::DownloadError::CancelledByUser),
+                e.to_string(),
+            ));
         });
     });
     let sent = trigger();
-    let reached = pump(TIMEOUT, || seen.borrow().2.is_some());
+    let reached = sent.is_ok() && pump(TIMEOUT, || seen.borrow().failure.is_some());
     context.disconnect(id);
     sent?;
-    let (started, destination, cancelled) = seen.borrow().clone();
-    check(started, &format!("{what}: download-started never fired"))?;
+    let state = seen.borrow();
     check(
-        destination.is_none(),
-        &format!("{what}: download got a destination {destination:?}"),
+        state.started,
+        &format!("{what}: download-started never fired"),
     )?;
     check(reached, &format!("{what}: download never failed"))?;
     check(
-        cancelled == Some(true),
-        &format!("{what}: download failed, but not as cancelled"),
-    )
+        state.destination.is_none(),
+        &format!("{what}: download got a destination {:?}", state.destination),
+    )?;
+    match &state.failure {
+        Some((true, _)) => Ok(()),
+        Some((false, error)) => Err(format!(
+            "{what}: download failed, but not as cancelled: {error}"
+        )),
+        None => Err(format!("{what}: download never failed")),
+    }
 }
 
 /// A `Content-Disposition: attachment` response starts a download that wry must cancel.
@@ -904,9 +917,9 @@ fn downloads_refused(fx: &mut Fx) -> Result<(), String> {
 /// navigation to an attachment, so the download is started through `download_uri`.
 fn interface_downloads_refused(wv: &webkit2gtk::WebView, port: u16) -> Result<(), String> {
     let context = wv.context().ok_or("view without a web context")?;
-    let target = format!("http://127.0.0.1:{port}/attach");
+    let target = url(port, "/attach")?;
     download_refused(&context, "interface view", || {
-        wv.download_uri(&target)
+        wv.download_uri(target.as_str())
             .map(drop)
             .ok_or_else(|| "download_uri returned no download".to_owned())
     })
