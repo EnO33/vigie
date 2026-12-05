@@ -331,7 +331,7 @@ fn is_bracketed_ipv6(raw: &str) -> bool {
 
 /// The raw host as `url` maps it (percent-decoding, IDNA/UTS 46). A bracketed host is returned unchanged.
 /// The `.a` label stops `url` from reading a number as an IPv4 and completing it (`3.14`).
-/// `None`: `url` refuses this host, so it does not read as a host.
+/// `None`: `url` refuses this host once `.a` is appended (`1.2.3.256` is `Some`: `.a` turns the IPv4 check off).
 fn host_text(raw: &str) -> Option<Cow<'_, str>> {
     if raw.starts_with('[') {
         return Some(Cow::Borrowed(raw));
@@ -718,11 +718,7 @@ mod tests {
                 Some(Host::Domain(d)) => { let t = host_text(&raw); prop_assert_eq!(t.as_deref(), Some(d.as_str())); }
                 Some(Host::Ipv4(ip)) => {
                     let t = host_text(&raw);
-                    prop_assert!(t.is_some());
-                    let t = t.unwrap_or_default();
-                    if let Ok(parsed) = t.parse::<Ipv4Addr>() {
-                        prop_assert_eq!(parsed, ip);
-                    }
+                    prop_assert_eq!(t.as_deref().map(Host::parse).and_then(Result::ok), Some(Host::Ipv4(ip)));
                 }
                 _ => {}
             }
