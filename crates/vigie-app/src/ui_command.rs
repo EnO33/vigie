@@ -26,6 +26,9 @@ pub enum UiCommand {
     HistoryRemove(HistoryEntryId),
     /// Delete the whole history; the interface has already confirmed.
     HistoryClear,
+    /// Set the damaged history file aside and start an empty one; the interface has already
+    /// confirmed (ADR-0008 §11).
+    HistoryRecover,
     /// An "AI keys" command; the shell runs it on the keychain worker, not on the browser.
     Keys(KeyCommand),
 }

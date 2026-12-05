@@ -6,6 +6,7 @@ use vigie_domain::{HistoryEntry, HistoryEntryId, PageTitle};
 
 use crate::address_bar::AddressText;
 use crate::browse::HistoryStatus;
+use crate::ports::RecoveryError;
 
 /// Maximum rows requested from the history port.
 pub(crate) const HISTORY_ROWS: usize = 200;
@@ -70,6 +71,19 @@ impl From<&HistoryEntry> for HistoryRow {
     }
 }
 
+/// Recovery button and message of the history panel (ADR-0008 §11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryOffer {
+    /// No recovery button.
+    Hidden,
+    /// Offer « start from an empty history ».
+    Offered,
+    /// The last attempt failed; the button is still offered unless it is `Reopen`.
+    Failed(RecoveryError),
+    /// The recovery just succeeded; shown until the next change of the history.
+    Recovered,
+}
+
 /// What the interface shows when the history panel is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryView {
@@ -77,4 +91,6 @@ pub struct HistoryView {
     pub status: HistoryStatus,
     /// Matches, most recent first.
     pub rows: Vec<HistoryRow>,
+    /// Recovery button and message.
+    pub recovery: RecoveryOffer,
 }

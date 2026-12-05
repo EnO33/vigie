@@ -10,10 +10,10 @@ use vigie_domain::{
 };
 
 use crate::address_bar::{AddressBar, AddressNotice, AddressText};
-use crate::history_view::{HISTORY_ROWS, HistoryRow, HistoryView};
+use crate::history_view::{HISTORY_ROWS, HistoryRow, HistoryView, RecoveryOffer};
 use crate::ports::{
-    Clock, History, HistoryError, HistoryStep, PageEngine, PageEngineError, PageEvent,
-    PageEventKind,
+    Clock, History, HistoryError, HistoryRecovery, HistoryStep, PageEngine, PageEngineError,
+    PageEvent, PageEventKind, RecoveryError,
 };
 use crate::tab_bar::{TabLabel, TabRow, page_label};
 #[cfg(test)]
@@ -35,6 +35,12 @@ pub enum BrowseError {
     /// The history port failed, or the entry is not in the displayed result.
     #[error(transparent)]
     History(#[from] HistoryError),
+    /// The history recovery failed.
+    #[error(transparent)]
+    Recovery(#[from] RecoveryError),
+    /// `HistoryRecover` arrived while the recovery is not offered: nothing was called.
+    #[error("history recovery is not offered")]
+    RecoveryNotOffered,
     /// A key command reached the browser: the shell routes those to the keychain worker.
     #[error("key commands are not browse commands")]
     NotABrowseCommand,
@@ -52,6 +58,13 @@ pub enum HistoryStatus {
     Unavailable(HistoryError),
 }
 
+/// Result of the last recovery attempt, kept for the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecoveryOutcome {
+    Failed(RecoveryError),
+    Recovered,
+}
+
 /// État de navigation : onglets et vues dont le rendu est perdu.
 #[derive(Default)]
 pub struct Browser {
@@ -59,7 +72,12 @@ pub struct Browser {
     renderer_lost: HashSet<TabId>,
     search: Option<SearchEngine>,
     notice: Option<AddressNotice>,
-    history: Option<(Box<dyn History>, Box<dyn Clock>)>,
+    history: Option<Box<dyn History>>,
+    /// Serves both visit recording and recovery; survives the drop of `history`.
+    clock: Option<Box<dyn Clock>>,
+    recovery: Option<Box<dyn HistoryRecovery>>,
+    /// Outcome of the last recovery attempt; `None` once the history changes again.
+    recovery_outcome: Option<RecoveryOutcome>,
     history_status: HistoryStatus,
     /// Last query and its result; `Some` while the history panel is open. The query is
     /// kept only here and never logged.
@@ -101,8 +119,22 @@ impl Browser {
     /// Enables visit recording.
     #[must_use]
     pub fn with_history(mut self, history: Box<dyn History>, clock: Box<dyn Clock>) -> Self {
-        self.history = Some((history, clock));
+        self.history = Some(history);
+        self.clock = Some(clock);
         self.history_status = HistoryStatus::Enabled;
+        self
+    }
+
+    /// Enables the guided recovery of a damaged history (ADR-0008 §11). The clock gives the
+    /// time handed to the port.
+    #[must_use]
+    pub fn with_history_recovery(
+        mut self,
+        recovery: Box<dyn HistoryRecovery>,
+        clock: Box<dyn Clock>,
+    ) -> Self {
+        self.recovery = Some(recovery);
+        self.clock = Some(clock);
         self
     }
 
@@ -411,6 +443,7 @@ impl Browser {
             UiCommand::HistoryOpen(id) => self.open_history_entry(engine, id),
             UiCommand::HistoryRemove(id) => self.remove_history_entry(id),
             UiCommand::HistoryClear => self.clear_history(),
+            UiCommand::HistoryRecover => self.recover_history(),
             UiCommand::Keys(_) => Err(BrowseError::NotABrowseCommand),
         }
     }
@@ -435,8 +468,9 @@ impl Browser {
     }
 
     fn remove_history_entry(&mut self, id: HistoryEntryId) -> Result<(), BrowseError> {
+        self.forget_stale_recovery();
         let url = self.displayed_entry(id)?.url.clone();
-        let Some((history, _)) = &mut self.history else {
+        let Some(history) = &mut self.history else {
             return Err(BrowseError::History(HistoryError::NotFound));
         };
         let result = history.remove(id, &url);
@@ -456,7 +490,8 @@ impl Browser {
     }
 
     fn clear_history(&mut self) -> Result<(), BrowseError> {
-        let Some((history, _)) = &mut self.history else {
+        self.forget_stale_recovery();
+        let Some(history) = &mut self.history else {
             return Err(BrowseError::History(match self.history_status {
                 HistoryStatus::Unavailable(error) => error,
                 HistoryStatus::Enabled | HistoryStatus::Disabled => HistoryError::Unavailable,
@@ -480,12 +515,77 @@ impl Browser {
         Some(HistoryView {
             status: self.history_status,
             rows: entries.iter().map(HistoryRow::from).collect(),
+            recovery: self.recovery_offer(),
         })
+    }
+
+    /// The history changes: a recovery success or retryable failure is no longer news. A failed
+    /// reopen stays, it is what keeps the button hidden.
+    fn forget_stale_recovery(&mut self) {
+        if !matches!(
+            self.recovery_outcome,
+            Some(RecoveryOutcome::Failed(RecoveryError::Reopen(_)))
+        ) {
+            self.recovery_outcome = None;
+        }
+    }
+
+    /// What the panel shows about the recovery. A failed reopen hides the button: a second
+    /// recovery would set aside the new, empty file.
+    fn recovery_offer(&self) -> RecoveryOffer {
+        match self.recovery_outcome {
+            Some(RecoveryOutcome::Recovered) => RecoveryOffer::Recovered,
+            Some(RecoveryOutcome::Failed(error)) => RecoveryOffer::Failed(error),
+            None if self.recovery_possible() => RecoveryOffer::Offered,
+            None => RecoveryOffer::Hidden,
+        }
+    }
+
+    /// Recovery object present and the status is a damaged file (`Corrupt`, `Incompatible`).
+    fn recovery_possible(&self) -> bool {
+        self.recovery.is_some()
+            && matches!(
+                self.history_status,
+                HistoryStatus::Unavailable(HistoryError::Corrupt | HistoryError::Incompatible)
+            )
+    }
+
+    fn recover_history(&mut self) -> Result<(), BrowseError> {
+        let offered = self.recovery_possible()
+            && !matches!(
+                self.recovery_outcome,
+                Some(RecoveryOutcome::Failed(RecoveryError::Reopen(_)))
+            );
+        let (true, Some(recovery), Some(clock)) = (offered, &mut self.recovery, &self.clock) else {
+            return Err(BrowseError::RecoveryNotOffered);
+        };
+        let at = clock.now();
+        // No connection of this process may stay on the old file during the rename.
+        self.history = None;
+        match recovery.set_aside_and_open(at) {
+            Ok(history) => {
+                self.history = Some(history);
+                self.history_status = HistoryStatus::Enabled;
+                self.recovery_outcome = Some(RecoveryOutcome::Recovered);
+                if let Some((_, entries)) = &mut self.history_panel {
+                    entries.clear();
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if let RecoveryError::Reopen(reason) = error {
+                    self.history_status = HistoryStatus::Unavailable(reason);
+                }
+                self.recovery_outcome = Some(RecoveryOutcome::Failed(error));
+                Err(error.into())
+            }
+        }
     }
 
     /// Opens the panel with the matches of `query`; a port failure is not fatal.
     fn search_history(&mut self, query: &HistoryQuery) {
-        let Some((history, _)) = &self.history else {
+        self.forget_stale_recovery();
+        let Some(history) = &self.history else {
             self.history_panel = Some((query.clone(), Vec::new()));
             return;
         };
@@ -510,10 +610,11 @@ impl Browser {
         &mut self,
         op: impl FnOnce(&mut dyn History, &dyn Clock) -> Option<Result<(), HistoryError>>,
     ) {
-        let Some((history, clock)) = &mut self.history else {
+        let (Some(history), Some(clock)) = (&mut self.history, &self.clock) else {
             return;
         };
         if let Some(result) = op(history.as_mut(), clock.as_ref()) {
+            self.forget_stale_recovery();
             self.history_status = match result {
                 Ok(()) => HistoryStatus::Enabled,
                 Err(error) => HistoryStatus::Unavailable(error),
@@ -1138,6 +1239,7 @@ mod tests {
                 | UiCommand::Keys(_)
                 | UiCommand::HistoryClose
                 | UiCommand::HistoryClear
+                | UiCommand::HistoryRecover
                 | UiCommand::HistoryOpen(_)
                 | UiCommand::HistoryRemove(_) => {
                     vec![]
@@ -1636,7 +1738,8 @@ mod tests {
                 b.history_view(),
                 Some(HistoryView {
                     status: HistoryStatus::Disabled,
-                    rows: vec![]
+                    rows: vec![],
+                    recovery: RecoveryOffer::Hidden,
                 })
             );
         }
@@ -1926,6 +2029,237 @@ mod tests {
             assert!(shown.contains("history_status: Enabled"));
             assert!(!shown.contains("a.test") && !shown.contains("secret"));
             assert!(!shown.contains("FakeHistory") && !shown.contains("RefCell"));
+        }
+
+        mod recovery {
+            use std::cell::Cell;
+
+            use super::*;
+            use crate::history_view::RecoveryOffer;
+            use crate::ports::RecoveryError;
+            use crate::ports::fake_history_recovery::FakeHistoryRecovery;
+
+            type Rec = Rc<RefCell<FakeHistoryRecovery>>;
+
+            fn fresh() -> (Rc<RefCell<FakeHistory>>, Box<dyn History>) {
+                let h = Rc::new(RefCell::new(FakeHistory::new()));
+                (Rc::clone(&h), Box::new(h))
+            }
+
+            fn rec_ok() -> (Rec, Rc<RefCell<FakeHistory>>) {
+                let (new, boxed) = fresh();
+                (
+                    Rc::new(RefCell::new(FakeHistoryRecovery::succeeding(boxed))),
+                    new,
+                )
+            }
+
+            fn unavailable(error: HistoryError, rec: &Rec) -> Browser {
+                Browser::new()
+                    .with_history_unavailable(error)
+                    .with_history_recovery(Box::new(Rc::clone(rec)), Box::new(FakeClock::at(7_000)))
+            }
+
+            fn offer(b: &mut Browser) -> RecoveryOffer {
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                b.history_view().unwrap().recovery
+            }
+
+            #[test]
+            fn offered_for_corrupt_and_incompatible() {
+                for error in [HistoryError::Corrupt, HistoryError::Incompatible] {
+                    let (rec, _) = rec_ok();
+                    let mut b = unavailable(error, &rec);
+                    assert_eq!(offer(&mut b), RecoveryOffer::Offered);
+                }
+            }
+
+            #[test]
+            fn hidden_otherwise_and_command_refused_without_call() {
+                let (rec, _) = rec_ok();
+                let mut e = FakePageEngine::default();
+                let mut cases = vec![];
+                for error in [
+                    HistoryError::Busy,
+                    HistoryError::ReadOnly,
+                    HistoryError::DiskFull,
+                    HistoryError::Unavailable,
+                    HistoryError::NotFound,
+                ] {
+                    cases.push(unavailable(error, &rec));
+                }
+                // Disabled, with a recovery object.
+                cases.push(
+                    Browser::new().with_history_recovery(
+                        Box::new(Rc::clone(&rec)),
+                        Box::new(FakeClock::at(1)),
+                    ),
+                );
+                // Corrupt but no recovery object.
+                cases.push(Browser::new().with_history_unavailable(HistoryError::Corrupt));
+                for mut b in cases {
+                    assert_eq!(offer(&mut b), RecoveryOffer::Hidden);
+                    assert_eq!(
+                        b.handle(&mut e, UiCommand::HistoryRecover),
+                        Err(BrowseError::RecoveryNotOffered)
+                    );
+                }
+                assert_eq!(rec.borrow().calls(), []);
+            }
+
+            #[test]
+            fn success_installs_the_new_history_and_marks_once() {
+                let (rec, new) = rec_ok();
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
+                assert_eq!(rec.borrow().calls(), [VisitTime::from_millis(7_000)]);
+                assert_eq!(b.history_status(), HistoryStatus::Enabled);
+                let view = b.history_view().unwrap();
+                assert_eq!(view.rows, vec![]);
+                assert_eq!(view.recovery, RecoveryOffer::Recovered);
+                // Gone with the next change of the history.
+                b.handle(&mut e, q("")).unwrap();
+                assert_eq!(b.history_view().unwrap().recovery, RecoveryOffer::Hidden);
+                assert!(new.borrow().calls().contains(&HistoryCall::Search));
+                // Second command: not offered, no second port call.
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryRecover),
+                    Err(BrowseError::RecoveryNotOffered)
+                );
+                assert_eq!(rec.borrow().calls().len(), 1);
+            }
+
+            #[test]
+            fn closed_panel_stays_closed() {
+                let (rec, _) = rec_ok();
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
+                assert_eq!(b.history_view(), None);
+                assert_eq!(b.history_status(), HistoryStatus::Enabled);
+            }
+
+            #[test]
+            fn old_history_is_dropped_before_the_port_call() {
+                let dropped = Rc::new(Cell::new(false));
+                let old = FakeHistory::new().with_drop_flag(Rc::clone(&dropped));
+                let (_, boxed) = fresh();
+                let rec = Rc::new(RefCell::new(
+                    FakeHistoryRecovery::succeeding(boxed).watching(Rc::clone(&dropped)),
+                ));
+                let mut b = Browser::new()
+                    .with_history(Box::new(old), Box::new(FakeClock::at(1)))
+                    .with_history_recovery(Box::new(Rc::clone(&rec)), Box::new(FakeClock::at(2)));
+                let mut e = FakePageEngine::default();
+                // As after a query that reported `Corrupt` while the old history is still installed.
+                b.history_status = HistoryStatus::Unavailable(HistoryError::Corrupt);
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
+                assert_eq!(rec.borrow().watched_at_call(), Some(true));
+            }
+
+            #[test]
+            fn failure_before_reopen_keeps_status_and_stays_offered() {
+                for error in [RecoveryError::SetAside, RecoveryError::NamesExhausted] {
+                    let (rec, _) = rec_ok();
+                    rec.borrow_mut().script(Err(error));
+                    let mut b = unavailable(HistoryError::Incompatible, &rec);
+                    let mut e = FakePageEngine::default();
+                    b.handle(&mut e, q("")).unwrap();
+                    assert_eq!(
+                        b.handle(&mut e, UiCommand::HistoryRecover),
+                        Err(BrowseError::Recovery(error))
+                    );
+                    assert_eq!(
+                        b.history_status(),
+                        HistoryStatus::Unavailable(HistoryError::Incompatible)
+                    );
+                    assert_eq!(
+                        b.history_view().unwrap().recovery,
+                        RecoveryOffer::Failed(error)
+                    );
+                    // Still callable.
+                    let (_, boxed) = fresh();
+                    rec.borrow_mut().script(Ok(boxed));
+                    assert_eq!(b.handle(&mut e, UiCommand::HistoryRecover), Ok(()));
+                }
+            }
+
+            #[test]
+            fn failed_reopen_sets_status_and_hides_the_button() {
+                let (rec, _) = rec_ok();
+                let error = RecoveryError::Reopen(HistoryError::DiskFull);
+                rec.borrow_mut().script(Err(error));
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryRecover),
+                    Err(BrowseError::Recovery(error))
+                );
+                assert_eq!(
+                    b.history_status(),
+                    HistoryStatus::Unavailable(HistoryError::DiskFull)
+                );
+                assert_eq!(
+                    b.history_view().unwrap().recovery,
+                    RecoveryOffer::Failed(error)
+                );
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryRecover),
+                    Err(BrowseError::RecoveryNotOffered)
+                );
+                assert_eq!(rec.borrow().calls().len(), 1);
+            }
+
+            #[test]
+            fn failed_reopen_with_a_damaged_status_is_not_offered_again() {
+                let (rec, _) = rec_ok();
+                let error = RecoveryError::Reopen(HistoryError::Corrupt);
+                rec.borrow_mut().script(Err(error));
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap_err();
+                // A search does not clear the failure: the button stays hidden.
+                b.handle(&mut e, q("")).unwrap();
+                assert_eq!(
+                    b.history_view().unwrap().recovery,
+                    RecoveryOffer::Failed(error)
+                );
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryRecover),
+                    Err(BrowseError::RecoveryNotOffered)
+                );
+            }
+
+            #[test]
+            fn later_visits_use_the_new_history() {
+                let (rec, new) = rec_ok();
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                let t = b.open_blank(&mut e).unwrap();
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
+                send(
+                    &mut b,
+                    &mut e,
+                    t,
+                    PageEventKind::UrlChanged(url("https://after.test/")),
+                );
+                assert_eq!(urls(&new), vec!["https://after.test/".to_owned()]);
+            }
+
+            #[test]
+            fn debug_shows_no_path() {
+                let (rec, _) = rec_ok();
+                let b = unavailable(HistoryError::Corrupt, &rec);
+                let shown = format!("{b:?}");
+                assert!(
+                    !shown.contains('/') && !shown.contains("damaged"),
+                    "{shown}"
+                );
+            }
         }
     }
 }

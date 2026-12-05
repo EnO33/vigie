@@ -939,6 +939,7 @@ mod tests {
         HistoryView {
             status,
             rows: entries.iter().map(HistoryRow::from).collect(),
+            recovery: vigie_app::history_view::RecoveryOffer::Hidden,
         }
     }
 

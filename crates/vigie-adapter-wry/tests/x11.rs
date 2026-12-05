@@ -2019,6 +2019,7 @@ fn history_rendering(ui: &Ui) -> Result<(), String> {
     let open = HistoryView {
         status: HistoryStatus::Disabled,
         rows: Vec::new(),
+        recovery: vigie_app::history_view::RecoveryOffer::Hidden,
     };
     for (view, js, expected) in [
         (

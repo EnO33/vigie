@@ -51,6 +51,8 @@ pub(crate) mod fake_clock;
 #[cfg(test)]
 pub(crate) mod fake_history;
 #[cfg(test)]
+pub(crate) mod fake_history_recovery;
+#[cfg(test)]
 pub(crate) mod fake_llm;
 #[cfg(test)]
 pub(crate) mod fake_page_engine;
@@ -61,6 +63,7 @@ pub(crate) mod fake_settings;
 pub mod history;
 pub mod llm;
 pub mod page_engine;
+pub mod recovery;
 pub mod settings;
 
 pub use clock::Clock;
@@ -69,4 +72,5 @@ pub use llm::{LlmError, LlmProvider, LlmRequest, StreamEnd};
 pub use page_engine::{
     HistoryStep, PageArea, PageAreaError, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
+pub use recovery::{HistoryRecovery, RecoveryError};
 pub use settings::{Settings, SettingsError};
