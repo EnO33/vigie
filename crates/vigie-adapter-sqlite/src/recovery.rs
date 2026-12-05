@@ -89,32 +89,52 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Links the database and its side files under a free name, then removes the originals.
-/// Fails before step 3 (removal) leave the originals in place and remove every link made here.
+/// Any failure up to and including the database removal leaves the originals in place and
+/// removes every link made here.
 fn set_aside(path: &Path, at: VisitTime) -> Result<(), RecoveryError> {
-    let dir = path.parent().ok_or(RecoveryError::SetAside)?;
-    let mut created: Vec<PathBuf> = Vec::new();
-    let result = link_all(path, dir, at, &mut created);
-    if result.is_err() {
-        for link in &created {
-            drop(fs::remove_file(link));
-        }
-        return result;
-    }
-    for suffix in SIDE_SUFFIXES {
-        let side = with_suffix(path, suffix);
-        if side.symlink_metadata().is_ok() {
-            fs::remove_file(&side).map_err(|_| RecoveryError::SetAside)?;
-        }
-    }
-    fs::remove_file(path).map_err(|_| RecoveryError::SetAside)
+    set_aside_with(path, at, |p| fs::remove_file(p))
 }
 
+fn set_aside_with(
+    path: &Path,
+    at: VisitTime,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<(), RecoveryError> {
+    let dir = path.parent().ok_or(RecoveryError::SetAside)?;
+    let mut created: Vec<PathBuf> = Vec::new();
+    let linked = match link_all(path, dir, at, &mut created) {
+        Ok(linked) => linked,
+        Err(e) => {
+            unlink_all(&created);
+            return Err(e);
+        }
+    };
+    // Database first (ADR-0008 §11 step 4): a crash after this point leaves the journal under
+    // its original name, never a live database sharing an inode with the set-aside copy.
+    if remove(path).is_err() {
+        unlink_all(&created);
+        return Err(RecoveryError::SetAside);
+    }
+    for suffix in linked {
+        // The copy exists; a leftover original side file is harmless.
+        drop(remove(&with_suffix(path, suffix)));
+    }
+    Ok(())
+}
+
+fn unlink_all(links: &[PathBuf]) {
+    for link in links {
+        drop(fs::remove_file(link));
+    }
+}
+
+/// Returns the side-file suffixes that were linked.
 fn link_all(
     path: &Path,
     dir: &Path,
     at: VisitTime,
     created: &mut Vec<PathBuf>,
-) -> Result<(), RecoveryError> {
+) -> Result<Vec<&'static str>, RecoveryError> {
     let mut chosen = None;
     for n in 1..=MAX_NAMES {
         let target = dir.join(set_aside_name(at, n));
@@ -129,16 +149,20 @@ fn link_all(
         }
     }
     let chosen = chosen.ok_or(RecoveryError::NamesExhausted)?;
+    let mut linked = Vec::new();
     for suffix in SIDE_SUFFIXES {
         let side = with_suffix(path, suffix);
-        if side.symlink_metadata().is_err() {
-            continue;
+        match side.symlink_metadata() {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return Err(RecoveryError::SetAside),
         }
         let target = with_suffix(&chosen, suffix);
         fs::hard_link(&side, &target).map_err(|_| RecoveryError::SetAside)?;
         created.push(target);
+        linked.push(suffix);
     }
-    Ok(())
+    Ok(linked)
 }
 
 fn reopen(path: &Path) -> Result<Box<dyn History>, RecoveryError> {
@@ -335,6 +359,52 @@ mod tests {
         fs::create_dir(tmp.0.join(format!("{DAMAGED}-journal"))).unwrap();
         let before = tmp.listing();
         assert_eq!(set_aside(&tmp.db(), DAY), Err(RecoveryError::SetAside));
+        assert_eq!(tmp.listing(), before);
+        assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
+        assert_eq!(fs::read(with_suffix(&tmp.db(), "-journal")).unwrap(), b"jr");
+    }
+
+    #[test]
+    fn gap_in_taken_names_is_filled() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"new").unwrap();
+        for n in [1, 2, 4] {
+            fs::write(tmp.0.join(set_aside_name(DAY, n)), b"old").unwrap();
+        }
+        set_aside(&tmp.db(), DAY).unwrap();
+        assert_eq!(
+            fs::read(tmp.0.join(set_aside_name(DAY, 3))).unwrap(),
+            b"new"
+        );
+    }
+
+    #[test]
+    fn database_is_removed_before_side_files() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+        let order = std::cell::RefCell::new(Vec::new());
+        set_aside_with(&tmp.db(), DAY, |p| {
+            order.borrow_mut().push(p.to_path_buf());
+            fs::remove_file(p)
+        })
+        .unwrap();
+        assert_eq!(
+            *order.borrow(),
+            vec![tmp.db(), with_suffix(&tmp.db(), "-journal")]
+        );
+    }
+
+    #[test]
+    fn failed_database_removal_rolls_back() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+        let before = tmp.listing();
+        let result = set_aside_with(&tmp.db(), DAY, |_| {
+            Err(std::io::Error::from(ErrorKind::PermissionDenied))
+        });
+        assert_eq!(result, Err(RecoveryError::SetAside));
         assert_eq!(tmp.listing(), before);
         assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
         assert_eq!(fs::read(with_suffix(&tmp.db(), "-journal")).unwrap(), b"jr");
