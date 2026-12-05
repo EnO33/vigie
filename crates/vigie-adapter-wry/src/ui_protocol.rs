@@ -312,12 +312,10 @@ impl From<RecoveryOffer> for WireRecovery {
         match offer {
             RecoveryOffer::Hidden => Self::Code(WireRecoveryCode::Hidden),
             RecoveryOffer::Offered => Self::Code(WireRecoveryCode::Offered),
-            RecoveryOffer::Recovered(OldDatabase::SetAside) => {
-                Self::Code(WireRecoveryCode::Recovered)
-            }
-            RecoveryOffer::Recovered(OldDatabase::Missing) => {
-                Self::Code(WireRecoveryCode::RecoveredNew)
-            }
+            RecoveryOffer::Recovered(old_database) => Self::Code(match old_database {
+                OldDatabase::SetAside => WireRecoveryCode::Recovered,
+                OldDatabase::Missing => WireRecoveryCode::RecoveredNew,
+            }),
             RecoveryOffer::Failed(RecoveryError::SetAside) => {
                 failed(WireRecoveryCode::SetAside, None)
             }
@@ -326,12 +324,14 @@ impl From<RecoveryOffer> for WireRecovery {
             }
             RecoveryOffer::Failed(RecoveryError::Reopen {
                 reason,
-                old_database: OldDatabase::SetAside,
-            }) => failed(WireRecoveryCode::Reopen, Some(reason.to_string())),
-            RecoveryOffer::Failed(RecoveryError::Reopen {
-                reason,
-                old_database: OldDatabase::Missing,
-            }) => failed(WireRecoveryCode::ReopenNew, Some(reason.to_string())),
+                old_database,
+            }) => {
+                let code = match old_database {
+                    OldDatabase::SetAside => WireRecoveryCode::Reopen,
+                    OldDatabase::Missing => WireRecoveryCode::ReopenNew,
+                };
+                failed(code, Some(reason.to_string()))
+            }
         }
     }
 }

@@ -526,16 +526,18 @@ impl Browser {
         })
     }
 
-    /// The history changes: a recovery success or retryable failure is no longer news. A failed
-    /// reopen stays, it is what keeps the button hidden.
+    /// The history changes: a recovery success or retryable failure is no longer news. Only a
+    /// failed reopen after the old database was set aside (`Reopen { SetAside }`) stays, it is
+    /// what keeps the button hidden.
     fn forget_stale_recovery(&mut self) {
         if !self.reopen_failed() {
             self.recovery_outcome = None;
         }
     }
 
-    /// Like `forget_stale_recovery`, but keeps the success marker: a title update or a search
-    /// must not hide the note that an old copy of the history stays on disk.
+    /// Like `forget_stale_recovery`, but keeps the success marker and every failed reopen
+    /// (`Reopen { SetAside }` and `Reopen { Missing }`): a title update or a search must not hide
+    /// the note that an old copy of the history stays on disk, nor the reopen failure.
     fn forget_retryable_failure(&mut self) {
         if matches!(self.recovery_outcome, Some(RecoveryOutcome::Failed(_)))
             && self.failed_reopen().is_none()

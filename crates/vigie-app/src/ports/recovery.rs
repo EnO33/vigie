@@ -29,7 +29,7 @@ pub enum OldDatabase {
     /// The old database was set aside under a free name and is still there.
     SetAside,
     /// There was no database to set aside (the user already moved it away). Orphan side files
-    /// may still have been set aside (ADR-0008 §11 step 3), but no old history was kept.
+    /// may still have been set aside (ADR-0008 §11 step 3), but no old database was kept.
     Missing,
 }
 
