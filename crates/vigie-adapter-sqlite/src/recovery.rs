@@ -410,6 +410,17 @@ mod tests {
         assert_eq!(fs::read(with_suffix(&tmp.db(), "-journal")).unwrap(), b"jr");
     }
 
+    #[test]
+    fn unreadable_side_file_stat_is_set_aside_error() {
+        let tmp = Tmp::new();
+        // `<name>-journal` exceeds NAME_MAX, so stat fails with something other than NotFound.
+        let db = tmp.0.join("d".repeat(250));
+        fs::write(&db, b"db").unwrap();
+        let before = tmp.listing();
+        assert_eq!(set_aside(&db, DAY), Err(RecoveryError::SetAside));
+        assert_eq!(tmp.listing(), before);
+    }
+
     /// Makes the directory read-only; `false` if the process ignores modes (root).
     fn lock(tmp: &Tmp) -> bool {
         fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o500)).unwrap();
@@ -446,5 +457,6 @@ mod tests {
     fn debug_hides_path() {
         let shown = format!("{:?}", SqliteRecovery::new(PathBuf::from("/secret/x")));
         assert!(!shown.contains("secret"));
+        assert!(shown.contains("SqliteRecovery"));
     }
 }
