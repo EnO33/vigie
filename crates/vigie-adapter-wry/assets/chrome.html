@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-v3LvqR3CA+4hYl9BZ4GuAx/Phg+lrQ0DR7Dzo5oBhe8='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-19jwQTMECCVvL8UT48jDbA/Nj6XWi9UwLLn6cZJynVY='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -82,6 +82,7 @@ const button = (text, onclick, className, name) => {
 };
 const input = document.getElementById("address");
 const noticeLine = document.getElementById("notice");
+const known = (table, code) => typeof code === "string" && Object.hasOwn(table, code) ? table[code] : undefined;
 const NOTICES = {
   empty: "Saisissez une adresse ou une recherche.",
   forbidden_scheme: "Adresse refusée : seuls http et https sont admis.",
@@ -115,7 +116,7 @@ window.vigie = {
     lastAddress = address;
     truncated = state.truncated === true;
     sent = false;
-    const notice = typeof state.notice === "string" && Object.hasOwn(NOTICES, state.notice) ? NOTICES[state.notice] : "";
+    const notice = known(NOTICES, state.notice) ?? "";
     if (noticeLine.textContent !== notice) noticeLine.textContent = notice;
     const list = document.getElementById("tabs");
     list.replaceChildren();
@@ -153,6 +154,27 @@ const newButton = document.getElementById("new");
 const MAX_QUERY_BYTES = 512;
 const DEBOUNCE_MS = 120;
 const CONFIRM_MS = 5000;
+// Two-step confirm: the first click arms `button` (label `armedText`) for CONFIRM_MS, the second acts.
+const twoStep = (idleText) => {
+  let current;
+  const reset = () => {
+    if (current === undefined) return;
+    clearTimeout(current.timer);
+    current.button.textContent = idleText;
+    current = undefined;
+  };
+  return {
+    reset,
+    armed: (id) => current?.id === id,
+    arm: (id, target, armedText) => {
+      reset();
+      target.textContent = armedText;
+      current = { id, button: target, timer: setTimeout(reset, CONFIRM_MS) };
+    },
+  };
+};
+// After a panel closes: back to its opener if visible, else to the close button of the panel still shown.
+const refocus = (opener, otherClose) => (opener.hidden ? otherClose : opener).focus();
 // Fixed texts chosen from closed codes; an unknown code gets the generic text, never the raw code.
 const REASONS = {
   unavailable: "Historique indisponible",
@@ -166,7 +188,7 @@ const REASONS = {
 const statusText = (state) => {
   if (state.status === "disabled") return "Historique désactivé";
   if (state.status !== "unavailable") return "";
-  return typeof state.reason === "string" && Object.hasOwn(REASONS, state.reason) ? REASONS[state.reason] : REASONS.unavailable;
+  return known(REASONS, state.reason) ?? REASONS.unavailable;
 };
 const post = (payload) => window.ipc.postMessage(JSON.stringify(payload));
 const keysPanel = document.getElementById("keys");
@@ -186,7 +208,7 @@ const showPanel = (open) => {
   panel.hidden = !open;
   layout();
   // The focused element was just hidden: give focus back to the button that opened the panel.
-  if (!open && wasOpen) openButton.focus();
+  if (!open && wasOpen) refocus(openButton, document.getElementById("keys-close"));
 };
 // Last status written by renderHistory: the shell skips unchanged views, so restore it ourselves.
 let shownStatus = "";
@@ -204,12 +226,8 @@ query.addEventListener("input", () => {
   clearTimeout(debounce);
   debounce = setTimeout(sendSearch, DEBOUNCE_MS);
 });
-let confirmTimer;
-const resetClear = () => {
-  clearTimeout(confirmTimer);
-  confirmTimer = undefined;
-  clearButton.textContent = "Tout effacer";
-};
+const clearConfirm = twoStep("Tout effacer");
+const resetClear = clearConfirm.reset;
 // Recovery confirmation: "pending" after the first click, "sent" once posted. "sent" ends on a timer
 // or a render: the shell skips unchanged views, so a repeated failure never renders.
 let recoverState;
@@ -275,9 +293,8 @@ const showRecovery = (recovery) => {
 };
 clearButton.onclick = () => {
   resetRecover();
-  if (confirmTimer === undefined) {
-    clearButton.textContent = "Confirmer l'effacement";
-    confirmTimer = setTimeout(resetClear, CONFIRM_MS);
+  if (!clearConfirm.armed("clear")) {
+    clearConfirm.arm("clear", clearButton, "Confirmer l'effacement");
     return;
   }
   resetClear();
@@ -362,7 +379,6 @@ const KEY_ERRORS = {
 };
 const KEY_TOO_LONG = "Clé trop longue (1 024 octets maximum).";
 const KEY_WORKING = "En cours…";
-const known = (table, code) => typeof code === "string" && Object.hasOwn(table, code) ? table[code] : undefined;
 const keyNoticeText = (notice) => {
   if (notice == null) return "";
   const name = known(PROVIDERS, notice.provider) ?? "";
@@ -379,13 +395,8 @@ const keyNoticeText = (notice) => {
 const keysBanner = document.getElementById("keys-banner");
 const keysNotice = document.getElementById("keys-notice");
 const keysRows = document.getElementById("keys-rows");
-let removal;
-const resetRemoval = () => {
-  if (removal === undefined) return;
-  clearTimeout(removal.timer);
-  removal.button.textContent = "Retirer";
-  removal = undefined;
-};
+const removal = twoStep("Retirer");
+const resetRemoval = removal.reset;
 // Between sending and the next `renderKeys` (the worker may wait on an unlock prompt).
 const keysWorking = () => {
   resetRemoval();
@@ -403,15 +414,13 @@ const saveKey = (provider, field) => {
   keysWorking();
 };
 const removeKey = (provider, b) => {
-  if (removal?.provider === provider) {
+  if (removal.armed(provider)) {
     resetRemoval();
     post({ cmd: "key_remove", provider });
     keysWorking();
     return;
   }
-  resetRemoval();
-  b.textContent = "Confirmer le retrait";
-  removal = { provider, button: b, timer: setTimeout(resetRemoval, CONFIRM_MS) };
+  removal.arm(provider, b, "Confirmer le retrait");
 };
 keysOpenButton.onclick = () => {
   keysShown = true;
@@ -428,7 +437,7 @@ document.getElementById("keys-close").onclick = () => {
   keysNotice.textContent = "";
   keysShown = false;
   layout();
-  keysOpenButton.focus();
+  refocus(keysOpenButton, document.getElementById("history-close"));
   post({ cmd: "keys_close" });
 };
 window.vigie.renderKeys = (state) => {
