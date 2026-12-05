@@ -14,7 +14,7 @@ use crate::{AddressInput, PageTitle, WebUrl};
 /// La requête est conservée. [`HistoryUrl::from_web_url`] garde aussi le fragment (lecture des
 /// lignes déjà stockées) ; [`HistoryUrl::for_visit`] le retire : une visite enregistrée n'a
 /// pas de fragment (décision PO, #172), car il porte souvent un secret.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HistoryUrl(WebUrl);
 
 /// Raisons pour lesquelles une [`WebUrl`] n'est pas une [`HistoryUrl`] (sans contenu).
@@ -75,12 +75,6 @@ impl HistoryUrl {
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         self.0.host()
-    }
-}
-
-impl fmt::Debug for HistoryUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "HistoryUrl(<{} octets>)", self.as_str().len())
     }
 }
 
@@ -204,11 +198,22 @@ mod tests {
 
     #[test]
     fn as_web_url_debug_hides_the_address() {
-        let h = hu("https://bank.test/cb?token=SECRETWITNESS#frag");
-        let out = format!("{:?}", h.as_web_url());
-        for witness in ["SECRETWITNESS", "bank.test", "frag"] {
-            assert!(!out.contains(witness), "{witness} in {out}");
+        let h = hu("https://user:pw@bank.test/cb?token=SECRETWITNESS#frag");
+        for out in [
+            format!("{:?}", h.as_web_url()),
+            format!("{:#?}", h.as_web_url()),
+        ] {
+            for witness in ["SECRETWITNESS", "bank.test", "user", "pw", "frag"] {
+                assert!(!out.contains(witness), "{witness} in {out}");
+            }
         }
+    }
+
+    #[test]
+    fn history_url_debug_is_the_web_url_mask() {
+        let h = hu("https://bank.test/cb?token=SECRETWITNESS");
+        let mask = format!("{:?}", h.as_web_url());
+        assert_eq!(format!("{h:?}"), format!("HistoryUrl({mask})"));
     }
 
     fn hu(input: &str) -> HistoryUrl {
@@ -371,7 +376,7 @@ mod tests {
         assert!(shown.contains("id: "), "{shown}");
         assert_eq!(
             format!("{url:?}"),
-            format!("HistoryUrl(<{} octets>)", url.as_str().len())
+            format!("HistoryUrl(WebUrl(<{} bytes>))", url.as_str().len())
         );
     }
 

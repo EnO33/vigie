@@ -1,5 +1,7 @@
 //! Projection de la barre d'URL pour l'interface (ADR-0007 §4).
 
+use std::fmt;
+
 use vigie_domain::AddressError;
 
 /// Raison pour laquelle une saisie n'a rien chargé ; liste fermée (ADR-0007 §5).
@@ -28,8 +30,15 @@ impl From<AddressError> for AddressNotice {
 }
 
 /// Displayable address: at most the caller's byte bound, plus `…` when cut.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AddressText(String);
+
+/// Length only: an address is browsing data, and `Debug` ends up in logs.
+impl fmt::Debug for AddressText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AddressText(<{} bytes>)", self.0.len())
+    }
+}
 
 impl AddressText {
     /// Cuts `url` to `max` bytes, on a character boundary.
@@ -70,6 +79,27 @@ mod tests {
     use crate::ports::fake_page_engine::{EngineCall, FakePageEngine};
     use crate::ports::{PageEvent, PageEventKind};
     use crate::ui_command::UiCommand;
+
+    #[test]
+    fn debug_hides_the_address() {
+        let (text, _) = AddressText::from_url("https://bank.test/cb?t=SECRETWITNESS", 1000);
+        let bar = AddressBar {
+            text: Some(text.clone()),
+            truncated: false,
+            notice: None,
+        };
+        for out in [
+            format!("{text:?}"),
+            format!("{text:#?}"),
+            format!("{bar:?}"),
+            format!("{bar:#?}"),
+        ] {
+            for witness in ["SECRETWITNESS", "bank", "test"] {
+                assert!(!out.contains(witness), "{witness} in {out}");
+            }
+            assert!(out.contains("36 bytes"), "{out}");
+        }
+    }
 
     fn input(s: &str) -> AddressInput {
         AddressInput::new(s).unwrap()

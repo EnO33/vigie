@@ -21,8 +21,15 @@ use crate::invisible::is_invisible;
 ///   following visible character, never repeated.
 ///
 /// Residual risk: `Pay\u{200D}Pal` still displays as "`PayPal`" (needed for Persian and emoji).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PageTitle(String);
+
+/// Length only: a title is browsing data, and `Debug` ends up in logs.
+impl fmt::Debug for PageTitle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PageTitle(<{} bytes>)", self.0.len())
+    }
+}
 
 /// Reasons why an input is not a [`PageTitle`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -118,6 +125,15 @@ impl fmt::Display for PageTitle {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn debug_hides_the_title() {
+        let t = PageTitle::parse("SECRETWITNESS").unwrap();
+        for out in [format!("{t:?}"), format!("{t:#?}")] {
+            assert!(!out.contains("SECRETWITNESS"), "{out}");
+            assert!(out.contains("13 bytes"), "{out}");
+        }
+    }
 
     #[test]
     fn cleans_controls_and_spaces() {
