@@ -538,33 +538,26 @@ impl Browser {
     /// must not hide the note that an old copy of the history stays on disk.
     fn forget_retryable_failure(&mut self) {
         if matches!(self.recovery_outcome, Some(RecoveryOutcome::Failed(_)))
-            && !self.reopen_failed()
+            && self.failed_reopen().is_none()
         {
             self.recovery_outcome = None;
+        }
+    }
+
+    /// What the last failed reopen did with the old database, if the last recovery ended so.
+    const fn failed_reopen(&self) -> Option<OldDatabase> {
+        match self.recovery_outcome {
+            Some(RecoveryOutcome::Failed(RecoveryError::Reopen { old_database, .. })) => {
+                Some(old_database)
+            }
+            _ => None,
         }
     }
 
     /// The new history failed to open after the old one was set aside: a second recovery would
     /// set aside the new, empty file.
     fn reopen_failed(&self) -> bool {
-        matches!(
-            self.recovery_outcome,
-            Some(RecoveryOutcome::Failed(RecoveryError::Reopen {
-                old_database: OldDatabase::SetAside,
-                ..
-            }))
-        )
-    }
-
-    /// The new history failed to open and nothing had been set aside: a retry risks no user data.
-    fn reopen_failed_without_old(&self) -> bool {
-        matches!(
-            self.recovery_outcome,
-            Some(RecoveryOutcome::Failed(RecoveryError::Reopen {
-                old_database: OldDatabase::Missing,
-                ..
-            }))
-        )
+        self.failed_reopen() == Some(OldDatabase::SetAside)
     }
 
     /// Empties the rows of an open panel, keeping the panel open.
@@ -592,7 +585,7 @@ impl Browser {
             && (matches!(
                 self.history_status,
                 HistoryStatus::Unavailable(HistoryError::Corrupt | HistoryError::Incompatible)
-            ) || self.reopen_failed_without_old())
+            ) || self.failed_reopen() == Some(OldDatabase::Missing))
     }
 
     fn recover_history(&mut self) -> Result<(), BrowseError> {
@@ -2383,6 +2376,8 @@ mod tests {
                     b.handle(&mut e, UiCommand::HistoryRecover),
                     Err(BrowseError::Recovery(error))
                 );
+                // Typing in the panel query box must not lose the retry.
+                b.handle(&mut e, q("x")).unwrap();
                 assert_eq!(
                     b.history_status(),
                     HistoryStatus::Unavailable(HistoryError::ReadOnly)

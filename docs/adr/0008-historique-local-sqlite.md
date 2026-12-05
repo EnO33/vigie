@@ -286,9 +286,9 @@ Decision:
   `Failed(Reopen { old_database: SetAside, .. })` (that state takes precedence: the new file is
   the one that failed, see the table). **Exception (#417):** after
   `Failed(Reopen { old_database: Missing, .. })` nothing was set aside, so a retry puts no user
-  data at risk and is offered whatever the status (for example `ReadOnly`). Never for `Busy`, `ReadOnly`,
-  `DiskFull` or `Unavailable` (setting the file aside would not fix them), never when history is
-  disabled. This holds whether the error came at startup or during browsing.
+  data at risk and is offered whatever the status (for example `ReadOnly`). Otherwise never for
+  `Busy`, `ReadOnly`, `DiskFull` or `Unavailable` (setting the file aside would not fix them),
+  never when history is disabled. This holds whether the error came at startup or during browsing.
 
 - **Running session.** The recovery opens the new database **in the running session**: on
   success, `Browser` installs the returned `History`, the status becomes `Enabled` and the open
@@ -356,10 +356,15 @@ Decision:
       SetAside,
       /// `.damaged-<date>` up to `.99` all exist.
       NamesExhausted,
-      /// The old file is set aside, but the new database could not be opened.
-      Reopen(HistoryError),
+      /// The new database could not be opened; `old_database` says whether the old file was
+      /// set aside (#417).
+      Reopen { reason: HistoryError, old_database: OldDatabase },
   }
+
+  pub enum OldDatabase { SetAside, Missing }
   ```
+
+  `set_aside_and_open` returns `Recovered { history, old_database }` on success.
 
   `BrowseError` gains `Recovery(#[from] RecoveryError)` and `RecoveryNotOffered` (command
   received while not offered: no port call, nothing changes).
@@ -370,7 +375,7 @@ Decision:
   « Confirmer : mettre l'ancien fichier de côté » with a short explanation (the old file stays
   next to the new one, nothing is deleted); the core receives `HistoryRecover` only after the
   second click. `HistoryView` gains `recovery: RecoveryOffer` with
-  `RecoveryOffer { Hidden, Offered, Failed(RecoveryError), Recovered }` (one enum for the
+  `RecoveryOffer { Hidden, Offered, Failed(RecoveryError), Recovered(OldDatabase) }` (one enum for the
   button, the failure and the one-time success message; no separate marker). Clearing
   (amended by #400):
   - `Failed(SetAside)` and `Failed(NamesExhausted)` are cleared by the next command that
@@ -379,9 +384,11 @@ Decision:
   - `Recovered` is cleared only by a visit that reaches the history, a removal or a clear,
     never by a search or a title update (PO decision, #402): the note that an old copy stays on disk must stay until
     the user does something with the new history;
-  - `Failed(Reopen(_))` is **never** cleared by those commands: it lasts until the status
-    changes (next start), because it is what keeps the button hidden; `HistoryRecover` is
-    refused (`RecoveryNotOffered`) while it holds.
+  - `Failed(Reopen { old_database: SetAside, .. })` is **never** cleared by those commands: it
+    lasts until the status changes (next start), because it is what keeps the button hidden;
+    `HistoryRecover` is refused (`RecoveryNotOffered`) while it holds;
+  - `Failed(Reopen { old_database: Missing, .. })` also survives a search (the panel sends one
+    per keystroke) so the retry stays offered; `HistoryRecover` calls the port again.
 
   What the panel shows:
 
@@ -390,10 +397,12 @@ Decision:
   | `Offered` | the existing unavailable message | « Repartir d'un historique vide » |
   | `Failed(SetAside)` | « Impossible de mettre l'ancien historique de côté ; rien n'a été modifié. » | shown (retry) |
   | `Failed(NamesExhausted)` | « Trop d'anciens historiques mis de côté : déplacez-en puis réessayez. » | shown (retry) |
-  | `Failed(Reopen(e))` | « Ancien historique mis de côté ; nouvel historique indisponible : » + `Display` of `e` | hidden |
-  | `Recovered` | status `Enabled`, empty list, « Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin). » once | hidden |
+  | `Failed(Reopen { SetAside, e })` (wire `reopen`) | « Ancien historique mis de côté ; nouvel historique indisponible : » + `Display` of `e` | hidden |
+  | `Failed(Reopen { Missing, e })` (wire `reopen_new`) | « Nouvel historique indisponible : » + `Display` of `e` | shown (retry) |
+  | `Recovered(Missing)` (wire `recovered_new`) | « Nouvel historique créé. » (says nothing about a kept file) | hidden |
+  | `Recovered(SetAside)` (wire `recovered`) | status `Enabled`, empty list, « Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin). » once | hidden |
 
-  After `Reopen(e)` the status is `Unavailable(e)`; the button is hidden because a second
+  After `Reopen { reason, .. }` the status is `Unavailable(reason)`; after `SetAside` the button is hidden because a second
   recovery would set aside the new, empty file. The next start opens it normally.
 
 - **Logging.** The shell logs one line per attempt: `history recovery: ok`, or the `Display` of

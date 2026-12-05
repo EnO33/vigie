@@ -2052,11 +2052,7 @@ const RECOVERY_NOTES: [(&str, &str, bool); 6] = [
         "Nouvel historique indisponible : <b>disque plein</b>",
         true,
     ),
-    (
-        "'recovered_new'",
-        "Nouvel historique créé ; aucun ancien historique n'a été conservé.",
-        false,
-    ),
+    ("'recovered_new'", "Nouvel historique créé.", false),
     (
         "'recovered'",
         "Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin).",
