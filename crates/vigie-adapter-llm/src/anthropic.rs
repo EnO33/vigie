@@ -1,31 +1,18 @@
 //! Anthropic Messages API, streamed (ADR-0010 §2, §6; wire facts A1-A6).
 //! Nothing from the request or the answer is ever logged or put in an error.
 
-use serde::{Deserialize, Serialize};
-use vigie_app::ai::{AnswerChunk, CancelToken, Role};
+use serde::Deserialize;
+use vigie_app::ai::{AnswerChunk, CancelToken};
 use vigie_app::ports::{LlmError, LlmRequest, StreamEnd};
 
 use crate::http::{after_send, map_status};
 use crate::line_reader::{Line, LineReader};
+use crate::wire::body;
 
 /// Value from `docs/knowledge/llm/wire-facts.md` A1.
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// Upper bound on the answer length, in tokens.
 const MAX_TOKENS: u32 = 4_096;
-
-#[derive(Serialize)]
-struct Body<'a> {
-    model: &'a str,
-    max_tokens: u32,
-    stream: bool,
-    messages: Vec<WireMessage<'a>>,
-}
-
-#[derive(Serialize)]
-struct WireMessage<'a> {
-    role: &'static str,
-    content: &'a str,
-}
 
 #[derive(Deserialize)]
 struct DeltaEvent {
@@ -71,28 +58,6 @@ struct ErrorDetail {
     kind: String,
 }
 
-fn body(request: &LlmRequest<'_>) -> Result<Vec<u8>, LlmError> {
-    let messages = request
-        .conversation
-        .messages()
-        .iter()
-        .map(|m| WireMessage {
-            role: match m.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-            },
-            content: m.text.as_str(),
-        })
-        .collect();
-    serde_json::to_vec(&Body {
-        model: request.model.as_str(),
-        max_tokens: MAX_TOKENS,
-        stream: true,
-        messages,
-    })
-    .map_err(|_| LlmError::Rejected)
-}
-
 /// Streams one answer from `base` (`https://api.anthropic.com` in production).
 pub(crate) fn stream(
     agent: &ureq::Agent,
@@ -102,7 +67,7 @@ pub(crate) fn stream(
     on_chunk: &mut dyn FnMut(AnswerChunk),
 ) -> Result<StreamEnd, LlmError> {
     let key = request.key.ok_or(LlmError::InvalidKey)?;
-    let payload = body(request)?;
+    let payload = body(request, request.model.as_str(), Some(MAX_TOKENS))?;
     let response = agent
         .post(format!("{base}/v1/messages"))
         .header("x-api-key", key.expose())
@@ -179,10 +144,12 @@ fn stream_error(data: &str) -> LlmError {
 mod tests {
     use super::*;
     use crate::HttpLlm;
-    use crate::fake_server::{Mode, Script, serve};
+    use crate::fake_server::{Mode, Script, closed_url, serve, watchdog};
     use proptest::prelude::*;
     use std::time::{Duration, Instant};
-    use vigie_app::ai::{ApiKey, Conversation, Message, MessageText, ModelName, ProviderKind};
+    use vigie_app::ai::{
+        ApiKey, Conversation, Message, MessageText, ModelName, ProviderKind, Role,
+    };
     use vigie_app::ports::LlmProvider;
 
     const WITNESS: &str = "sk-vigie-witness-0123456789abcdef";
@@ -193,6 +160,23 @@ mod tests {
         include_str!("../../../docs/knowledge/llm/fixtures/anthropic-stream-refusal.sse");
     const ERR: &str =
         include_str!("../../../docs/knowledge/llm/fixtures/anthropic-stream-error-event.sse");
+
+    fn request_with<T>(model: &str, key: Option<&str>, f: impl FnOnce(&LlmRequest<'_>) -> T) -> T {
+        let model = ModelName::parse_for(ProviderKind::Anthropic, model).unwrap();
+        let key = key.map(|k| ApiKey::parse(k).unwrap());
+        let conv = Conversation::new(vec![Message {
+            role: Role::User,
+            text: MessageText::parse("Say OK").unwrap(),
+        }])
+        .unwrap();
+        f(&LlmRequest {
+            provider: ProviderKind::Anthropic,
+            model: &model,
+            key: key.as_ref(),
+            conversation: &conv,
+            ollama_endpoint: None,
+        })
+    }
 
     fn run(
         script: Script,
@@ -205,22 +189,10 @@ mod tests {
         let server = serve(script);
         let base = server.url("");
         let llm = HttpLlm::for_test(base);
-        let model = ModelName::parse_for(ProviderKind::Anthropic, "claude-test").unwrap();
-        let key = ApiKey::parse(WITNESS).unwrap();
-        let conv = Conversation::new(vec![Message {
-            role: Role::User,
-            text: MessageText::parse("Say OK").unwrap(),
-        }])
-        .unwrap();
-        let req = LlmRequest {
-            provider: ProviderKind::Anthropic,
-            model: &model,
-            key: Some(&key),
-            conversation: &conv,
-            ollama_endpoint: None,
-        };
         let mut chunks = Vec::new();
-        let res = llm.stream(&req, cancel, &mut |c| chunks.push(c.as_str().to_owned()));
+        let res = request_with("claude-test", Some(WITNESS), |req| {
+            llm.stream(req, cancel, &mut |c| chunks.push(c.as_str().to_owned()))
+        });
         (res, chunks, server)
     }
 
@@ -430,31 +402,15 @@ mod tests {
         let script = Script::chunked(200, vec![(Duration::ZERO, chunk)], Mode::Endless);
         let server = serve(script);
         let llm = HttpLlm::for_test(server.url(""));
-        let model = ModelName::parse_for(ProviderKind::Anthropic, "m").unwrap();
-        let key = ApiKey::parse(WITNESS).unwrap();
-        let conv = Conversation::new(vec![Message {
-            role: Role::User,
-            text: MessageText::parse("hi").unwrap(),
-        }])
-        .unwrap();
-        let req = LlmRequest {
-            provider: ProviderKind::Anthropic,
-            model: &model,
-            key: Some(&key),
-            conversation: &conv,
-            ollama_endpoint: None,
-        };
         let cancel = CancelToken::default();
         let mut at = None;
         // Watchdog: if no chunk is ever delivered the stream is endless; cancel so the test fails fast.
-        let res = std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                cancel.cancel();
-            });
-            let res = llm.stream(&req, &cancel, &mut |_| {
-                cancel.cancel();
-                at = Some(Instant::now());
+        let res = watchdog(&cancel, || {
+            let res = request_with("m", Some(WITNESS), |req| {
+                llm.stream(req, &cancel, &mut |_| {
+                    cancel.cancel();
+                    at = Some(Instant::now());
+                })
             });
             // Measured before the scope joins the watchdog.
             let took = at.map(|t| t.elapsed());
@@ -467,21 +423,10 @@ mod tests {
 
     #[test]
     fn missing_key_is_invalid_key() {
-        let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
-        let model = ModelName::parse_for(ProviderKind::Anthropic, "m").unwrap();
-        let conv = Conversation::new(vec![Message {
-            role: Role::User,
-            text: MessageText::parse("hi").unwrap(),
-        }])
-        .unwrap();
-        let req = LlmRequest {
-            provider: ProviderKind::Anthropic,
-            model: &model,
-            key: None,
-            conversation: &conv,
-            ollama_endpoint: None,
-        };
-        let res = llm.stream(&req, &CancelToken::default(), &mut |_| {});
+        let llm = HttpLlm::for_test(closed_url());
+        let res = request_with("m", None, |req| {
+            llm.stream(req, &CancelToken::default(), &mut |_| {})
+        });
         assert_eq!(res, Err(LlmError::InvalidKey));
     }
 
