@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::ai::{ApiKey, ApiKeyError, ProviderKind};
 use vigie_app::browse::HistoryStatus;
-use vigie_app::history_view::HistoryView;
+use vigie_app::history_view::{HistoryView, RecoveryOffer};
 use vigie_app::keys_view::{KeyNotice, KeyState, KeychainState, KeysView};
-use vigie_app::ports::HistoryError;
 use vigie_app::ports::SecretStoreError;
+use vigie_app::ports::{HistoryError, RecoveryError};
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::{ApiKeyInput, KeyCommand, UiCommand};
 use vigie_domain::{
@@ -76,6 +76,7 @@ enum WireCommand {
     },
     HistoryClear {},
     HistoryClose {},
+    HistoryRecover {},
     KeysOpen {},
     KeysClose {},
     KeySet {
@@ -195,6 +196,7 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         }
         WireCommand::HistoryClear {} => Ok(UiCommand::HistoryClear),
         WireCommand::HistoryClose {} => Ok(UiCommand::HistoryClose),
+        WireCommand::HistoryRecover {} => Ok(UiCommand::HistoryRecover),
         WireCommand::KeysOpen {} => Ok(UiCommand::Keys(KeyCommand::Open)),
         WireCommand::KeysClose {} => Ok(UiCommand::Keys(KeyCommand::Close)),
         WireCommand::KeySet { provider, key } => {
@@ -279,11 +281,56 @@ impl From<HistoryError> for WireReason {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireRecoveryCode {
+    Hidden,
+    Offered,
+    Recovered,
+    SetAside,
+    NamesExhausted,
+    Reopen,
+}
+
+/// Plain code, or `{"failed":<code>}` with the `Display` of the reopen error as `reason`.
+/// No path, no file name: `RecoveryError` carries none.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireRecovery {
+    Code(WireRecoveryCode),
+    Failed {
+        failed: WireRecoveryCode,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+impl From<RecoveryOffer> for WireRecovery {
+    fn from(offer: RecoveryOffer) -> Self {
+        let failed = |failed, reason| Self::Failed { failed, reason };
+        match offer {
+            RecoveryOffer::Hidden => Self::Code(WireRecoveryCode::Hidden),
+            RecoveryOffer::Offered => Self::Code(WireRecoveryCode::Offered),
+            RecoveryOffer::Recovered => Self::Code(WireRecoveryCode::Recovered),
+            RecoveryOffer::Failed(RecoveryError::SetAside) => {
+                failed(WireRecoveryCode::SetAside, None)
+            }
+            RecoveryOffer::Failed(RecoveryError::NamesExhausted) => {
+                failed(WireRecoveryCode::NamesExhausted, None)
+            }
+            RecoveryOffer::Failed(RecoveryError::Reopen(e)) => {
+                failed(WireRecoveryCode::Reopen, Some(e.to_string()))
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct WireHistory<'a> {
     open: bool,
     status: Option<WireHistoryStatus>,
     reason: Option<WireReason>,
     rows: Vec<WireHistoryRow<'a>>,
+    recovery: WireRecovery,
 }
 
 #[derive(Serialize)]
@@ -313,6 +360,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
             status: None,
             reason: None,
             rows: Vec::new(),
+            recovery: WireRecovery::Code(WireRecoveryCode::Hidden),
         },
         Some(view) => {
             let (status, reason) = match view.status {
@@ -335,6 +383,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
                         label: row.label.as_str(),
                     })
                     .collect(),
+                recovery: view.recovery.into(),
             }
         }
     };
@@ -853,6 +902,7 @@ mod tests {
             ),
             (r#"{"cmd":"history_clear"}"#, UiCommand::HistoryClear),
             (r#"{"cmd":"history_close"}"#, UiCommand::HistoryClose),
+            (r#"{"cmd":"history_recover"}"#, UiCommand::HistoryRecover),
         ];
         for (raw, expected) in cases {
             assert_eq!(decode(raw), Ok(expected), "{raw}");
@@ -876,6 +926,7 @@ mod tests {
             r#"{"cmd":"history_search","query":"a","x":1}"#,
             r#"{"cmd":"history_clear","confirm":true}"#,
             r#"{"cmd":"history_close","x":1}"#,
+            r#"{"cmd":"history_recover","confirm":true}"#,
         ] {
             assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
         }
@@ -939,7 +990,34 @@ mod tests {
         HistoryView {
             status,
             rows: entries.iter().map(HistoryRow::from).collect(),
-            recovery: vigie_app::history_view::RecoveryOffer::Hidden,
+            recovery: RecoveryOffer::Hidden,
+        }
+    }
+
+    #[test]
+    fn recovery_encodes_fixed_strings() {
+        use RecoveryOffer::*;
+        use vigie_app::ports::RecoveryError as R;
+        let cases = [
+            (Hidden, r#""hidden""#),
+            (Offered, r#""offered""#),
+            (Recovered, r#""recovered""#),
+            (Failed(R::SetAside), r#"{"failed":"set_aside"}"#),
+            (Failed(R::NamesExhausted), r#"{"failed":"names_exhausted"}"#),
+            (
+                Failed(R::Reopen(HistoryError::DiskFull)),
+                r#"{"failed":"reopen","reason":"disque plein : historique non enregistré"}"#,
+            ),
+        ];
+        for (recovery, expected) in cases {
+            let mut v = view(HistoryStatus::Unavailable(HistoryError::Corrupt), &[]);
+            v.recovery = recovery;
+            let out = encode_history(Some(&v)).unwrap();
+            assert!(
+                out.ends_with(&format!(r#","recovery":{expected}}});"#)),
+                "{out}"
+            );
+            assert!(!out.contains('/'), "{out}");
         }
     }
 
@@ -947,7 +1025,9 @@ mod tests {
     fn closed_panel_encodes_empty() {
         assert_eq!(
             encode_history(None).as_deref(),
-            Ok(r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[]});"#)
+            Ok(
+                r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[],"recovery":"hidden"});"#
+            )
         );
     }
 
@@ -1055,7 +1135,7 @@ mod tests {
         let entries: Vec<_> = (0..200).map(|n| entry(n, &url, Some(&title))).collect();
         let out = encode_history(Some(&view(HistoryStatus::Enabled, &entries))).unwrap();
         // Recorded size: 200 rows of ~1 KiB address and a title of the maximum length.
-        assert_eq!(out.len(), 413_967);
+        assert_eq!(out.len(), 413_987);
         assert!(out.len() < 1 << 20, "{}", out.len());
     }
 
@@ -1073,7 +1153,7 @@ mod tests {
         fn decode_never_panics_on_json_shaped_input(
             cmd in proptest::prop_oneof![
                 "go", "history_search", "history_open", "history_remove", "history_clear",
-                "history_close", "new_tab", "close_tab", ".{0,16}",
+                "history_close", "history_recover", "new_tab", "close_tab", ".{0,16}",
             ],
             value in proptest::prop_oneof![
                 proptest::prelude::any::<i64>().prop_map(|n| n.to_string()),
