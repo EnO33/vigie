@@ -3,6 +3,7 @@
 //! An input is an address, a search or a refusal. No I/O, no network.
 //! Errors and `Debug` output never contain the input: it may carry a token.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -115,7 +116,9 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     }
     // 3
     let bare = text.trim_start_matches('/');
-    if let Some(host) = host_port_host(bare, blank) {
+    if let Some(raw) = host_port_host(bare, blank) {
+        let host = host_text(raw);
+        let host = host.as_deref().unwrap_or_default();
         let url = WebUrl::parse(&format!("https://{bare}")).map_err(|_| AddressError::Malformed)?;
         // Host check first: `10:00` is a time (`url` reads port 0), not an address.
         return if !host_acceptable(&url, host, true) {
@@ -152,12 +155,14 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     }
     // 7
     let (raw_host, after_host) = split_host(bare);
+    let host = host_text(raw_host);
+    let host = host.as_deref().unwrap_or_default();
     // A host followed by `:` reads as an address; after a slash, so does one bare label (`//nas:abc`).
     let host_colon = after_host.starts_with(':')
-        && (reads_as_host(raw_host) || (text.starts_with('/') && is_single_label(raw_host)));
+        && (reads_as_host(host) || (text.starts_with('/') && is_single_label(host)));
     let Ok(url) = WebUrl::parse(&format!("https://{bare}")) else {
         // A typed IP literal, or a host followed by `:`, that fails to parse is a bad address, never a search.
-        return if is_ip_literal(raw_host) || host_colon {
+        return if is_ip_literal(host) || host_colon {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -168,11 +173,10 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
         Err(AddressError::Malformed)
     } else if has_username(&url) {
         Ok(search(text))
-    } else if !host_acceptable(&url, raw_host, false) {
+    } else if !host_acceptable(&url, host, false) {
         // An IPv4 with one trailing dot (`1.2.3.4.`) reads as an address; a dotted name stays a query.
-        let host = dotted(raw_host);
         // `//a:000000` parses (port 0) but reads as an address too.
-        if host_colon || is_ip_literal(host.strip_suffix('.').unwrap_or(&host)) {
+        if host_colon || is_ip_literal(host.strip_suffix('.').unwrap_or(host)) {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -305,7 +309,7 @@ fn host_port_host(text: &str, blank: bool) -> Option<&str> {
 }
 
 /// Host check shared by rules 3 and 7.
-fn host_acceptable(url: &WebUrl, raw: &str, explicit_port: bool) -> bool {
+fn host_acceptable(url: &WebUrl, host: &str, explicit_port: bool) -> bool {
     match url.as_url().host() {
         Some(Host::Domain(d)) => {
             d == "localhost"
@@ -313,7 +317,7 @@ fn host_acceptable(url: &WebUrl, raw: &str, explicit_port: bool) -> bool {
         }
         Some(Host::Ipv6(_)) => true,
         // `url` completes `3.14` to `3.0.0.14` and reads `0127` as octal: only four decimal numbers pass.
-        Some(Host::Ipv4(_)) => dotted(raw).parse::<Ipv4Addr>().is_ok(),
+        Some(Host::Ipv4(_)) => host.parse::<Ipv4Addr>().is_ok(),
         None => false,
     }
 }
@@ -325,17 +329,24 @@ fn is_bracketed_ipv6(raw: &str) -> bool {
         .is_some_and(|inner| inner.parse::<Ipv6Addr>().is_ok())
 }
 
-/// The raw host with the dots `url` (IDNA) also reads as `.`: U+3002, U+FF0E and U+FF61.
-fn dotted(raw: &str) -> String {
-    raw.replace(['\u{3002}', '\u{FF0E}', '\u{FF61}'], ".")
+/// The raw host as `url` maps it (percent-decoding, IDNA/UTS 46). A bracketed host is returned unchanged.
+/// The `.a` label stops `url` from reading a number as an IPv4 and completing it (`3.14`).
+/// `None`: `url` refuses this host once `.a` is appended (`1.2.3.256` is `Some`: `.a` turns the IPv4 check off).
+fn host_text(raw: &str) -> Option<Cow<'_, str>> {
+    if raw.starts_with('[') {
+        return Some(Cow::Borrowed(raw));
+    }
+    match Host::parse(&format!("{raw}.a")) {
+        Ok(Host::Domain(d)) => d.strip_suffix(".a").map(|h| Cow::Owned(h.to_owned())),
+        _ => None,
+    }
 }
 
-/// Raw host that is a decimal IPv4 (octets 0 to 255) or a bracketed IPv6, any zone id included (empty too).
-/// Rule 7 calls it after a failed parse: nothing has range-checked the octets yet.
-fn is_ip_literal(raw: &str) -> bool {
-    let raw = dotted(raw);
-    raw.parse::<Ipv4Addr>().is_ok()
-        || raw
+/// Mapped host that is a decimal IPv4 (octets 0 to 255) or a bracketed IPv6, any zone id included (empty too).
+/// Called from `reads_as_host` and from both rule 7 branches: nothing has range-checked the octets yet.
+fn is_ip_literal(host: &str) -> bool {
+    host.parse::<Ipv4Addr>().is_ok()
+        || host
             .strip_prefix('[')
             .and_then(|r| r.strip_suffix(']'))
             .is_some_and(|inner| {
@@ -344,18 +355,17 @@ fn is_ip_literal(raw: &str) -> bool {
             })
 }
 
-/// One label (one trailing `.` ignored) that starts with a letter: `nas`, `a-b`; not `10`, `1nas`.
-fn is_single_label(raw: &str) -> bool {
-    let label = raw.strip_suffix('.').unwrap_or(raw);
-    label.chars().next().is_some_and(char::is_alphabetic)
-        && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+/// One label (one trailing `.` ignored) that starts with a letter: `nas`, `a_b`; not `10`, `1nas`.
+/// `url` has already accepted the other characters.
+fn is_single_label(host: &str) -> bool {
+    let label = host.strip_suffix('.').unwrap_or(host);
+    !label.contains('.') && label.starts_with(|c: char| c.is_ascii_alphabetic())
 }
 
-/// Raw host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
+/// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
 /// starts with a letter (versions and times end in a number). One trailing dot is ignored.
-fn reads_as_host(raw: &str) -> bool {
-    let raw = dotted(raw);
-    let host = raw.strip_suffix('.').unwrap_or(&raw);
+fn reads_as_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
     if is_ip_literal(host) || host.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -363,7 +373,7 @@ fn reads_as_host(raw: &str) -> bool {
     let last = labels.next_back().unwrap_or_default();
     host.contains('.')
         && labels.all(|l| !l.is_empty())
-        && last.chars().next().is_some_and(char::is_alphabetic)
+        && last.starts_with(|c: char| c.is_ascii_alphabetic())
 }
 
 #[cfg(test)]
@@ -542,6 +552,24 @@ mod tests {
             ("//nas.:abc", Want::Err(m)),
             ("/tmp:abc", Want::Err(m)),
             ("//a-b:abc", Want::Err(m)),
+            ("//nas。:abc", Want::Err(m)),
+            ("//nas．:abc", Want::Err(m)),
+            ("１.２.３.４", Page("https://1.2.3.4/")),
+            ("１.２.３.４:80", Page("https://1.2.3.4:80/")),
+            ("１.２.３.４:abc", Want::Err(m)),
+            ("１.２.３.４.", Want::Err(m)),
+            ("//my_nas:abc", Want::Err(m)),
+            ("//a_b:abc", Want::Err(m)),
+            ("//1%2E2%2E3%2E4:abc", Want::Err(m)),
+            ("1%2E2%2E3%2E4:abc", Want::Err(m)),
+            ("//_nas:abc", Search),
+            ("//10:00", Search),
+            ("//１０:００", Search),
+            ("１０:００", Search),
+            ("10:30am", Search),
+            ("120.0.6099.109", Search),
+            ("300.1.1.1:abc", Search),
+            ("1.2.3.4..", Search),
             ("//1nas:abc", Search),
             ("//u@nas:abc", Search),
             ("nas:abc", Want::Err(f)),
@@ -682,6 +710,20 @@ mod tests {
     }
 
     proptest! {
+        // `host_text` (the `.a` trick) agrees with `url` on every host `split_host` could return.
+        // Whitespace is excluded: `Url::parse` strips tab and newline, and a blank never reaches `host_text`.
+        #[test]
+        fn host_text_agrees_with_url(raw in "[^:/?#@\\t\\n\\r\\\\\\[\\]]{1,12}") {
+            match Url::parse(&format!("https://{raw}/")).ok().and_then(|u| u.host().map(|h| h.to_owned())) {
+                Some(Host::Domain(d)) => { let t = host_text(&raw); prop_assert_eq!(t.as_deref(), Some(d.as_str())); }
+                Some(Host::Ipv4(ip)) => {
+                    let t = host_text(&raw);
+                    prop_assert_eq!(t.as_deref().map(Host::parse).and_then(Result::ok), Some(Host::Ipv4(ip)));
+                }
+                _ => {}
+            }
+        }
+
         #[test]
         fn leading_slashes_do_not_change_host_port_class(s in "([a-z0-9.]{1,8}|\\[::1\\]):[0-9]{1,5}") {
             let kind = |t: &str| match classify(&AddressInput::new(t).unwrap()) {
