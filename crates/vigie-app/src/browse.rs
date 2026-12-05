@@ -468,7 +468,6 @@ impl Browser {
     }
 
     fn remove_history_entry(&mut self, id: HistoryEntryId) -> Result<(), BrowseError> {
-        self.forget_stale_recovery();
         let url = self.displayed_entry(id)?.url.clone();
         let Some(history) = &mut self.history else {
             return Err(BrowseError::History(HistoryError::NotFound));
@@ -483,6 +482,7 @@ impl Browser {
             // A refresh failing after a removal that worked only sets the status.
             _ => {}
         }
+        self.forget_stale_recovery();
         if let Some((query, _)) = self.history_panel.take() {
             self.search_history(&query);
         }
@@ -490,7 +490,6 @@ impl Browser {
     }
 
     fn clear_history(&mut self) -> Result<(), BrowseError> {
-        self.forget_stale_recovery();
         let Some(history) = &mut self.history else {
             return Err(BrowseError::History(match self.history_status {
                 HistoryStatus::Unavailable(error) => error,
@@ -501,6 +500,7 @@ impl Browser {
             self.history_status = HistoryStatus::Unavailable(error);
             return Err(error.into());
         }
+        self.forget_stale_recovery();
         self.history_status = HistoryStatus::Enabled;
         if let Some((_, entries)) = &mut self.history_panel {
             entries.clear();
@@ -2130,6 +2130,33 @@ mod tests {
                     Err(BrowseError::RecoveryNotOffered)
                 );
                 assert_eq!(rec.borrow().calls().len(), 1);
+            }
+
+            #[test]
+            fn success_empties_rows_shown_from_the_old_history() {
+                let old = Rc::new(RefCell::new(FakeHistory::new()));
+                visit(&old, "https://a.test/", 1);
+                let (rec, _) = rec_ok();
+                let mut b = Browser::new()
+                    .with_history(Box::new(Rc::clone(&old)), Box::new(FakeClock::at(1)))
+                    .with_history_recovery(Box::new(Rc::clone(&rec)), Box::new(FakeClock::at(2)));
+                let mut e = FakePageEngine::default();
+                let tab = b.open_blank(&mut e).unwrap();
+                b.handle(&mut e, q("")).unwrap();
+                assert_eq!(b.history_view().unwrap().rows.len(), 1);
+                // A failing write degrades the status but keeps the rows on screen.
+                old.borrow().fail_next(HistoryError::Corrupt);
+                send(
+                    &mut b,
+                    &mut e,
+                    tab,
+                    PageEventKind::UrlChanged(url("https://b.test/")),
+                );
+                let view = b.history_view().unwrap();
+                assert_eq!(view.recovery, RecoveryOffer::Offered);
+                assert_eq!(view.rows.len(), 1);
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
+                assert_eq!(b.history_view().unwrap().rows, vec![]);
             }
 
             #[test]
