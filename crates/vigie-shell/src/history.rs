@@ -67,7 +67,11 @@ mod tests {
     use vigie_app::ui_command::UiCommand;
     use vigie_domain::{HistoryQuery, TabId, WebUrl};
 
-    use crate::events::{ShellEvent, apply, recovery_line};
+    use vigie_adapter_sqlite::set_aside_name;
+    use vigie_app::browse::BrowseError;
+    use vigie_app::ports::Clock;
+
+    use crate::events::{EventError, ShellEvent, apply, recovery_line};
 
     use super::*;
 
@@ -194,7 +198,11 @@ mod tests {
             &mut log,
         );
         let recover = ShellEvent::Ui(Ok(UiCommand::HistoryRecover));
-        assert!(apply(&mut browser, &mut NoEngine, recover).is_err());
+        assert!(matches!(
+            apply(&mut browser, &mut NoEngine, recover),
+            Err(EventError::Browse(BrowseError::RecoveryNotOffered))
+        ));
+        assert_eq!(offer(&mut browser), RecoveryOffer::Hidden);
         assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
     }
 
@@ -304,11 +312,13 @@ mod tests {
         let original = fs::read(&file).unwrap();
         let mut log = Vec::new();
         let mut browser = compose(&TomlSettings::at(data.0.join("none.toml")), &data, &mut log);
+        let before = SystemClock.now();
         let result = apply(
             &mut browser,
             &mut NoEngine,
             ShellEvent::Ui(Ok(UiCommand::HistoryRecover)),
         );
+        let after = SystemClock.now();
         let line = recovery_line(&result).unwrap();
         assert_eq!(line, "history recovery: ok");
         assert_eq!(browser.history_status(), HistoryStatus::Enabled);
@@ -317,7 +327,9 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with("history.sqlite.damaged-"))
             .collect::<Vec<_>>();
+        // Either name, in case UTC midnight passed during the call.
         assert_eq!(aside.len(), 1);
+        assert!(aside[0] == set_aside_name(before, 1) || aside[0] == set_aside_name(after, 1));
         assert_eq!(fs::read(file.with_file_name(&aside[0])).unwrap(), original);
         assert!(!line.contains('/') && !line.contains(&aside[0]));
     }

@@ -26,7 +26,7 @@ use vigie_adapter_wry::{
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::layout::layout;
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
-use vigie_app::ui_command::KeyCommand;
+use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::args::{ArgsError, parse_args};
 use crate::events::{
@@ -36,7 +36,6 @@ use crate::history::compose_history;
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
 use crate::signals::{SignalsError, spawn_signal_watcher};
-use vigie_app::ui_command::UiCommand;
 
 /// Erreur racine : une variante par code de sortie.
 #[derive(Debug, thiserror::Error)]
@@ -275,13 +274,14 @@ fn main() -> ExitCode {
             }
             let recovering = matches!(&event, ShellEvent::Ui(Ok(UiCommand::HistoryRecover)));
             let applied = apply(&mut browser, &mut engine, event);
-            match (
-                recovering.then(|| recovery_line(&applied)).flatten(),
-                applied,
-            ) {
-                (Some(line), _) => report(&line),
-                (None, Err(error)) => report(&error),
-                (None, Ok(())) => {}
+            // A recovery's own line is the one for this attempt: no second one from the status.
+            if recovering {
+                shown.settle_history_status(&browser);
+            }
+            if let Some(line) = recovering.then(|| recovery_line(&applied)).flatten() {
+                report(&line);
+            } else if let Err(error) = applied {
+                report(&error);
             }
             if let Err(error) = shown.refresh(
                 &browser,
