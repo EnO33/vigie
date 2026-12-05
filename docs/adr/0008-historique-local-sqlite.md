@@ -1,7 +1,7 @@
 # ADR-0008 — Local history: `History` port, SQLite adapter, real deletion
 
 - Status: proposed (accepted by the board on merge)
-- Date: 2026-12-01; amended 2026-12-02 (#189, decision 10); amended 2026-12-03 (#294, H11b)
+- Date: 2026-12-01; amended 2026-12-02 (#189, decision 10); amended 2026-12-03 (#294, H11b); amended 2026-12-05 (#170, decision 11)
 - Epic: #155. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0005 (`PageEngine`
   port), ADR-0006 (interface ↔ core protocol), ADR-0007 (local configuration, message limit).
 
@@ -133,7 +133,7 @@ pub trait Clock { fn now(&self) -> VisitTime; }
 - **Damaged file** (PO decision 6): never recreated, renamed, truncated or deleted. Vigie starts
   without history and the interface shows « Historique indisponible : fichier endommagé ».
   The guided procedure (rename, start from scratch) is **not** delivered in this epic: the user
-  moves the file themselves. A follow-up issue will carry it.
+  moves the file themselves. It is decided in §11 (#170).
 - **Concurrent instances**: no single-instance lock. SQLite's locking and `busy_timeout` are
   enough; beyond that, `Busy`, the visit is lost, browsing continues.
 
@@ -226,6 +226,122 @@ Additional facts (read on 2026-12-02):
 
 Not verified: reuse on the bundled SQLite 3.54.1; the adapter test of the story establishes it.
 
+### 11. Guided recovery from a damaged file (amendment, #170)
+
+Context: §5 never touches a damaged file, and leaves the user to move it by hand. The PO decided
+on 2026-12-04 (#170): when history is unavailable because the file is damaged, from another
+application or of an unknown version, the panel offers « Repartir d'un historique vide ». After an
+explicit confirmation, Vigie renames the file to `history.sqlite.damaged-<UTC date>` (a counter
+if that name exists), then creates a new database. Vigie never deletes or overwrites the old
+file, and nothing happens without the confirmation.
+
+Additional facts (checked on 2026-12-05):
+
+| # | Fact | Proof |
+|---|---|---|
+| H15 | On Linux, `std::fs::rename` **replaces** an existing destination; `std::fs::hard_link` onto an existing name fails with `ErrorKind::AlreadyExists` and leaves the destination unchanged. | probe with rustc 1.100.1 on the container's ext4: `hard_link onto existing: Err(AlreadyExists)`, `rename onto existing: Ok(())` and the destination's content replaced |
+| H16 | The rollback journal is `<database name>-journal` in the same directory. A hot journal is rolled back into the database file before any read. Renaming a database without its journal is listed as a cause of corruption. | https://www.sqlite.org/lockingv3.html §4.1 and §6.0 (read on 2026-12-05) |
+
+Not verified: `hard_link` on file systems without hard links (FAT, some FUSE mounts); the error
+kind there. The adapter maps every failure to `SetAside`, so the outcome is safe either way.
+
+Decision:
+
+- **Where.** The file operation belongs to the SQLite adapter: only it knows the path, the file
+  name and the side files. The **decision** (when to offer, when to call, what to show) is an
+  app use case. New port in `vigie-app`, next to `History`:
+
+  ```rust
+  pub trait HistoryRecovery {
+      /// Sets the current file aside under a free name, then opens a new, empty history.
+      fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Box<dyn History>, RecoveryError>;
+  }
+  ```
+
+  It is not a `History` method: when opening failed there is no `History` object to call. The
+  shell builds the recovery object whenever history is enabled and `data_path` gives a path, and
+  hands it to `Browser` with a clock (`Browser::with_history_recovery`). `at` comes from the
+  `Clock` port, so the date in the name is testable.
+
+- **When it is offered.** Only while `HistoryStatus` is `Unavailable(Corrupt)` or
+  `Unavailable(Incompatible)` and a recovery object exists. Never for `Busy`, `ReadOnly`,
+  `DiskFull` or `Unavailable` (setting the file aside would not fix them), never when history is
+  disabled. This holds whether the error came at startup or during browsing.
+
+- **Running session.** The recovery opens the new database **in the running session**: on
+  success, `Browser` installs the returned `History`, the status becomes `Enabled` and the open
+  panel is refreshed (empty). §5's "no history until the next start" applies to automatic
+  behaviour; an explicit, confirmed user action is not a retry loop. Before calling the port,
+  `Browser` drops its current `History`, if any, so no connection of this process stays on the
+  old file.
+
+- **No overwrite, by construction (H15).** `std::fs::rename` is not used. The adapter:
+  1. computes `history.sqlite.damaged-YYYY-MM-DD` from `at` (UTC, proleptic Gregorian, pure
+     function in the adapter, no new crate), then `….damaged-YYYY-MM-DD.2` up to `.99`;
+  2. claims a name with `hard_link(current, candidate)`; `AlreadyExists` → next candidate; after
+     `.99` → `NamesExhausted`; any other error → `SetAside`;
+  3. links each side file that exists (`-journal`, `-wal`, `-shm`) to `<candidate>-journal`
+     etc., so the set-aside database keeps its journal (H16); an existing name → `SetAside`;
+  4. only then removes the original names, side files first, then the database. On a failure in
+     step 3, it removes the links **it created** (the originals still exist), and returns
+     `SetAside`: nothing has moved.
+  5. calls `SqliteHistory::open(path)`, which creates the new `0600` file (§5).
+  The set-aside file keeps its inode, content and mode; it ends with a single name, so the
+  "do not link SQLite files" advice (H16) holds once the procedure ends.
+
+- **Errors** (in `vigie-app`, `Copy`, no path, no name):
+
+  ```rust
+  pub enum RecoveryError {
+      /// The file could not be set aside; nothing was moved.
+      SetAside,
+      /// `.damaged-<date>` up to `.99` all exist.
+      NamesExhausted,
+      /// The old file is set aside, but the new database could not be opened.
+      Reopen(HistoryError),
+  }
+  ```
+
+  `BrowseError` gains `Recovery(#[from] RecoveryError)` and `RecoveryNotOffered` (command
+  received while not offered: no port call, nothing changes).
+
+- **Interface and protocol** (amends §8). New `UiCommand::HistoryRecover`, wire
+  `{"cmd":"history_recover"}`, no field (`deny_unknown_fields`). The confirmation is in the
+  interface, like "clear all": a first click on « Repartir d'un historique vide » shows
+  « Confirmer : mettre l'ancien fichier de côté » with a short explanation (the old file stays
+  next to the new one, nothing is deleted); the core receives `HistoryRecover` only after the
+  second click. `HistoryView` gains `recovery: RecoveryOffer` with
+  `RecoveryOffer { Hidden, Offered, Failed(RecoveryError) }`. What the panel shows:
+
+  | State | Message | Button |
+  |---|---|---|
+  | `Offered` | the existing unavailable message | « Repartir d'un historique vide » |
+  | `Failed(SetAside)` | « Impossible de mettre l'ancien historique de côté ; rien n'a été modifié. » | shown (retry) |
+  | `Failed(NamesExhausted)` | « Trop d'anciens historiques mis de côté : déplacez-en puis réessayez. » | shown (retry) |
+  | `Failed(Reopen(e))` | « Ancien historique mis de côté ; nouvel historique indisponible : » + `Display` of `e` | hidden |
+  | success | status `Enabled`, empty list, « Nouvel historique créé ; l'ancien fichier est conservé à côté. » once | hidden |
+
+  After `Reopen(e)` the status is `Unavailable(e)`; the button is hidden because a second
+  recovery would set aside the new, empty file. The next start opens it normally.
+
+- **Logging.** The shell logs one line per attempt: `history recovery: ok`, or the `Display` of
+  `RecoveryError`; never the path or the chosen name.
+
+- **Concurrent instances (§5).** Another instance that has the old file open keeps writing to it
+  under its new name; it only does so if it found the file valid, which it would have written to
+  anyway. A second instance recovering at the same time cannot overwrite: `hard_link` claims a
+  name atomically, and the losing instance either takes the next counter or fails with
+  `SetAside` because the original name is gone or is now the new database. Accepted.
+
+Rejected:
+- `rename` after an existence check: a race between the check and the rename can overwrite
+  (H15).
+- Renaming the database alone: a hot journal would be rolled back into the **new** database or
+  lost for the old one (H16).
+- Recovering only at the next start: the user would confirm, see nothing happen, and have to
+  restart; the gain (no reopen code) is small, since `SqliteHistory::open` is reused as is.
+- A method on `History`: no object exists when opening failed.
+
 ## Consequences
 
 - New crate `vigie-adapter-sqlite` (depends on `vigie-app` and `vigie-domain`, allowed for an
@@ -237,5 +353,5 @@ Not verified: reuse on the bundled SQLite 3.54.1; the adapter test of the story 
   journal) may keep data on the physical disk, out of reach of an application (the OS disk
   encryption covers them, decision 7). The list has no pagination: beyond 200 results, the user
   refines the search.
-- Follow-ups outside the epic: a guided procedure to recover a damaged file; a write thread if the
-  measurement exceeds 16 ms.
+- Follow-ups outside the epic: a guided procedure to recover a damaged file (decided in §11,
+  #170); a write thread if the measurement exceeds 16 ms.
