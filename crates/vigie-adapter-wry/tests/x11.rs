@@ -1941,6 +1941,101 @@ fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
     Ok(())
 }
 
+/// Recovery button: two-step confirmation, one message, reset on render, and the per-state texts.
+fn history_recovery_panel(ui: &Ui) -> Result<(), String> {
+    let render = |recovery: &str| {
+        eval_ok(
+            ui,
+            &format!(
+                "vigie.renderHistory({{open:true,status:'unavailable',reason:'corrupt',rows:[],recovery:{recovery}}}); 1"
+            ),
+        )
+    };
+    let text = |id: &str| {
+        chrome_js(
+            &ui.chrome,
+            &format!("document.getElementById('{id}').textContent"),
+        )
+    };
+    let button = "document.getElementById('history-recover')";
+    let hidden = || chrome_js(&ui.chrome, &format!("String({button}.hidden)"));
+    ui.received.borrow_mut().clear();
+    render("'hidden'")?;
+    check(
+        hidden()? == "\"true\"",
+        "recovery button shown while hidden",
+    )?;
+    render("'offered'")?;
+    check(
+        hidden()? == "\"false\"",
+        "recovery button missing when offered",
+    )?;
+    eval_ok(ui, &format!("{button}.click(); 1"))?;
+    check(
+        ui.received.borrow().is_empty(),
+        "recover sent on first click",
+    )?;
+    check(
+        text("history-recover")? == "\"Confirmer : mettre l'ancien fichier de côté\"",
+        "confirmation label",
+    )?;
+    // A new render resets a pending confirmation.
+    render("'offered'")?;
+    check(
+        text("history-recover")? == "\"Repartir d'un historique vide\"",
+        "reset by render",
+    )?;
+    // The third click does not post again.
+    eval_ok(
+        ui,
+        &format!("{button}.click(); {button}.click(); {button}.click(); 1"),
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryRecover)],
+        "single history_recover",
+    )?;
+    render("'offered'")?;
+    eval_ok(ui, &format!("{button}.click(); {button}.click(); 1"))?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryRecover)],
+        "history_recover again after a render",
+    )?;
+    for (recovery, note, shown) in [
+        (
+            "{failed:'set_aside'}",
+            "Impossible de mettre l'ancien historique de côté ; rien n'a été modifié.",
+            true,
+        ),
+        (
+            "{failed:'names_exhausted'}",
+            "Trop d'anciens historiques mis de côté : déplacez-en puis réessayez.",
+            true,
+        ),
+        (
+            "{failed:'reopen',reason:'<b>disque plein</b>'}",
+            "Ancien historique mis de côté ; nouvel historique indisponible : <b>disque plein</b>",
+            false,
+        ),
+        (
+            "'recovered'",
+            "Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin).",
+            false,
+        ),
+    ] {
+        render(recovery)?;
+        check(text("history-recovery-note")? == format!("{note:?}"), note)?;
+        check(hidden()? == format!("\"{}\"", !shown), "button visibility")?;
+        check(
+            dom_count(ui, "#history-recovery-note b")? == "0",
+            "element built from a reason",
+        )?;
+    }
+    render("'hidden'")?;
+    check(text("history-recovery-note")? == "\"\"", "note not cleared")
+}
+
 /// The history panel of `chrome.html`: hostile content stays text, commands, confirmation, close.
 fn history_panel(ui: &Ui) -> Result<(), String> {
     ui.received.borrow_mut().clear();
@@ -1999,6 +2094,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
     )?;
     history_long_query(ui)?;
     history_clear_and_statuses(ui)?;
+    history_recovery_panel(ui)?;
     eval_ok(ui, "document.getElementById('history-close').click(); 1")?;
     expect_sent(ui, &[Ok(UiCommand::HistoryClose)], "history_close")?;
     check(

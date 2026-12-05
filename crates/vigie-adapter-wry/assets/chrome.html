@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-zMn0v9YZl2jcoSQKgSgpzLbnfI5OgR2NEval1DG70CI='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-ielqssr9lwPzh87sd/hJJORoZxiJdvDJXPGpw6/W1Qo='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -28,7 +28,8 @@
   button.entry span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button.entry .addr { font-size: 12px; color: #4a4a4a; }
   button:focus-visible, #history-query:focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
-  #history-clear { margin: 4px 0; width: 100%; }
+  #history-clear, #history-recover { margin: 4px 0; width: 100%; }
+  #history-recovery-note { margin: 0; padding: 2px 4px; font-size: 13px; }
   #keys { padding: 0 4px 4px; }
   #keys-head { display: flex; justify-content: flex-end; padding: 4px 0; }
   #keys-banner, #keys-notice { margin: 0; padding: 2px 4px; min-height: 1.2em; font-size: 13px; color: #8a1c1c; }
@@ -56,6 +57,8 @@
 <button id="history-close" type="button">Fermer</button>
 </div>
 <p id="history-status" role="status"></p>
+<p id="history-recovery-note" role="status"></p>
+<button id="history-recover" type="button" hidden>Repartir d'un historique vide</button>
 <ul id="history-rows"></ul>
 <button id="history-clear" type="button">Tout effacer</button>
 </section>
@@ -142,6 +145,8 @@ const query = document.getElementById("history-query");
 const statusLine = document.getElementById("history-status");
 const rowsList = document.getElementById("history-rows");
 const clearButton = document.getElementById("history-clear");
+const recoverButton = document.getElementById("history-recover");
+const recoveryNote = document.getElementById("history-recovery-note");
 const openButton = document.getElementById("history-open");
 const tabsList = document.getElementById("tabs");
 const newButton = document.getElementById("new");
@@ -191,6 +196,7 @@ const sendSearch = () => {
     return;
   }
   statusLine.textContent = shownStatus;
+  resetRecover();
   post({ cmd: "history_search", query: query.value });
 };
 let debounce;
@@ -204,7 +210,56 @@ const resetClear = () => {
   confirmTimer = undefined;
   clearButton.textContent = "Tout effacer";
 };
+// Recovery confirmation: "pending" after the first click, "sent" once posted, until the next render.
+let recoverState;
+let recoverTimer;
+const RECOVER_LABEL = "Repartir d'un historique vide";
+const resetRecover = (force) => {
+  if (recoverState === "sent" && force !== true) return;
+  clearTimeout(recoverTimer);
+  recoverTimer = undefined;
+  recoverState = undefined;
+  recoverButton.textContent = RECOVER_LABEL;
+};
+recoverButton.onclick = () => {
+  if (recoverState === "sent") return;
+  if (recoverState === undefined) {
+    recoverButton.textContent = "Confirmer : mettre l'ancien fichier de côté";
+    recoverState = "pending";
+    recoverTimer = setTimeout(resetRecover, CONFIRM_MS);
+    return;
+  }
+  clearTimeout(recoverTimer);
+  recoverState = "sent";
+  post({ cmd: "history_recover" });
+};
+const RECOVERY_NOTES = {
+  set_aside: "Impossible de mettre l'ancien historique de côté ; rien n'a été modifié.",
+  names_exhausted: "Trop d'anciens historiques mis de côté : déplacez-en puis réessayez.",
+};
+const REOPEN_NOTE = "Ancien historique mis de côté ; nouvel historique indisponible : ";
+const RECOVERED_NOTE = "Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin).";
+// Message and button for the `recovery` field; an unknown value shows nothing.
+const showRecovery = (recovery) => {
+  let note = "";
+  let button = false;
+  if (recovery === "offered") {
+    button = true;
+  } else if (recovery === "recovered") {
+    note = RECOVERED_NOTE;
+  } else if (recovery !== null && typeof recovery === "object") {
+    if (recovery.failed === "reopen") {
+      note = REOPEN_NOTE + (typeof recovery.reason === "string" ? recovery.reason : "");
+    } else if (Object.hasOwn(RECOVERY_NOTES, recovery.failed)) {
+      note = RECOVERY_NOTES[recovery.failed];
+      button = true;
+    }
+  }
+  recoveryNote.textContent = note;
+  recoverButton.hidden = !button;
+};
 clearButton.onclick = () => {
+  resetRecover();
   if (confirmTimer === undefined) {
     clearButton.textContent = "Confirmer l'effacement";
     confirmTimer = setTimeout(resetClear, CONFIRM_MS);
@@ -223,19 +278,23 @@ openButton.onclick = () => {
 document.getElementById("history-close").onclick = () => {
   clearTimeout(debounce);
   resetClear();
+  resetRecover(true);
   showPanel(false);
   post({ cmd: "history_close" });
 };
 // A pending search must not fire after an entry command: it would reopen the panel.
 const entryCommand = (cmd, entry) => {
   clearTimeout(debounce);
+  resetRecover();
   post({ cmd, entry });
 };
 window.vigie.renderHistory = (state) => {
   rowsList.replaceChildren();
+  resetRecover(true);
   if (state.open !== true) {
     clearTimeout(debounce);
     resetClear();
+    showRecovery(null);
     shownStatus = "";
     statusLine.textContent = "";
     showPanel(false);
@@ -244,6 +303,7 @@ window.vigie.renderHistory = (state) => {
   showPanel(true);
   shownStatus = statusText(state);
   statusLine.textContent = shownStatus;
+  showRecovery(state.recovery);
   // Rows only under a working history: a failed write keeps old entries in the view.
   if (state.status !== "enabled") return;
   for (const row of state.rows ?? []) {
