@@ -13,8 +13,8 @@ use vigie_domain::VisitTime;
 use crate::SqliteHistory;
 
 const MS_PER_DAY: u64 = 86_400_000;
-/// SQLite side files that belong to a database.
-const SIDE_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
+/// The database (`""`) and its side files: the four names of one set-aside unit.
+const NAME_SUFFIXES: [&str; 4] = ["", "-journal", "-wal", "-shm"];
 const MAX_NAMES: u8 = 99;
 
 /// Recovery of the history file at `path`.
@@ -92,42 +92,47 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Links the database and its side files under a free name, then removes the originals.
-/// Any failure up to and including the database removal leaves the originals in place and
-/// removes every link made here. `OldDatabase::SetAside` only if this call linked the database.
+/// With no database and no side file there is nothing to protect: no name is searched and the
+/// result is `OldDatabase::Missing`. Otherwise any failure up to and including the database
+/// removal leaves the originals in place and removes every link made here.
+/// `OldDatabase::SetAside` only if this call linked the database.
 fn set_aside(path: &Path, at: VisitTime) -> Result<OldDatabase, RecoveryError> {
-    set_aside_with(path, at, |p| fs::remove_file(p))
+    set_aside_with(
+        path,
+        at,
+        |from, to| fs::hard_link(from, to),
+        |p| fs::remove_file(p),
+    )
 }
 
 fn set_aside_with(
     path: &Path,
     at: VisitTime,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
     remove: impl Fn(&Path) -> std::io::Result<()>,
 ) -> Result<OldDatabase, RecoveryError> {
     let dir = path.parent().ok_or(RecoveryError::SetAside)?;
-    let mut created: Vec<PathBuf> = Vec::new();
-    let (db_linked, linked) = match link_all(path, dir, at, &mut created) {
-        Ok(linked) => linked,
-        Err(e) => {
-            unlink_all(&created);
-            return Err(e);
+    let mut present = Vec::new();
+    for suffix in NAME_SUFFIXES {
+        if name_taken(&with_suffix(path, suffix))? {
+            present.push(suffix);
         }
-    };
+    }
+    if present.is_empty() {
+        return Ok(OldDatabase::Missing);
+    }
+    let linked = link_all(path, dir, at, &present, link)?;
     // Database first (ADR-0008 §11 step 4): a crash after this point leaves the journal under
     // its original name, never a live database sharing an inode with the set-aside copy.
-    // A missing database (the user already moved it away) has nothing to remove.
-    if db_linked && remove(path).is_err() {
-        unlink_all(&created);
+    if linked.old_database == OldDatabase::SetAside && remove(path).is_err() {
+        unlink_all(&linked.created);
         return Err(RecoveryError::SetAside);
     }
-    for suffix in linked {
+    for suffix in linked.sides {
         // The copy exists; a leftover original side file is harmless.
         drop(remove(&with_suffix(path, suffix)));
     }
-    Ok(if db_linked {
-        OldDatabase::SetAside
-    } else {
-        OldDatabase::Missing
-    })
+    Ok(linked.old_database)
 }
 
 fn unlink_all(links: &[PathBuf]) {
@@ -136,8 +141,10 @@ fn unlink_all(links: &[PathBuf]) {
     }
 }
 
-/// Whether `p` exists, symlinks (dangling included) counting as existing.
-fn exists(p: &Path) -> Result<bool, RecoveryError> {
+/// Whether `p` is taken, symlinks (dangling included) counting as taken: unlike `Path::exists`,
+/// this does not follow them. A stat error other than `NotFound` aborts: the name may be free or
+/// not, and Vigie cannot tell.
+fn name_taken(p: &Path) -> Result<bool, RecoveryError> {
     match p.symlink_metadata() {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
@@ -145,56 +152,62 @@ fn exists(p: &Path) -> Result<bool, RecoveryError> {
     }
 }
 
-/// Returns whether the database was linked, and the side-file suffixes that were linked.
+/// What `link_all` linked, and what it created (to roll back if removing the database fails).
+struct Linked {
+    old_database: OldDatabase,
+    sides: Vec<&'static str>,
+    created: Vec<PathBuf>,
+}
+
+/// Links the `present` names (`""` is the database) under the first free candidate. A candidate
+/// is free only if none of its four names exists (ADR-0008 §11 step 2). A name that appears
+/// after that check makes this candidate's links be removed and the next one tried (step 3).
+/// On error nothing is left behind.
 fn link_all(
     path: &Path,
     dir: &Path,
     at: VisitTime,
-    created: &mut Vec<PathBuf>,
-) -> Result<(bool, Vec<&'static str>), RecoveryError> {
-    let mut chosen = None;
-    let mut db_linked = false;
+    present: &[&'static str],
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Linked, RecoveryError> {
     'names: for n in 1..=MAX_NAMES {
         let target = dir.join(set_aside_name(at, n));
-        // A candidate is free only if none of its side-file names exists either (ADR-0008 §11).
-        for suffix in SIDE_SUFFIXES {
-            if exists(&with_suffix(&target, suffix))? {
+        for suffix in NAME_SUFFIXES {
+            if name_taken(&with_suffix(&target, suffix))? {
                 continue 'names;
             }
         }
-        // `linkat` reports a missing source before an existing target, so check the name first.
-        if exists(&target)? {
-            continue;
-        }
-        match fs::hard_link(path, &target) {
-            Ok(()) => {
-                created.push(target.clone());
-                chosen = Some(target);
-                db_linked = true;
-                break;
+        let mut linked = Linked {
+            old_database: OldDatabase::Missing,
+            sides: Vec::new(),
+            created: Vec::new(),
+        };
+        for &suffix in present {
+            let to = with_suffix(&target, suffix);
+            match link(&with_suffix(path, suffix), &to) {
+                Ok(()) => {
+                    linked.created.push(to);
+                    if suffix.is_empty() {
+                        linked.old_database = OldDatabase::SetAside;
+                    } else {
+                        linked.sides.push(suffix);
+                    }
+                }
+                // The database vanished since the check: nothing to set aside for it.
+                Err(e) if suffix.is_empty() && e.kind() == ErrorKind::NotFound => {}
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    unlink_all(&linked.created);
+                    continue 'names;
+                }
+                Err(_) => {
+                    unlink_all(&linked.created);
+                    return Err(RecoveryError::SetAside);
+                }
             }
-            // No database to set aside (ADR-0008 §11 step 2): keep the name for side files only.
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                chosen = Some(target);
-                break;
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(_) => return Err(RecoveryError::SetAside),
         }
+        return Ok(linked);
     }
-    let chosen = chosen.ok_or(RecoveryError::NamesExhausted)?;
-    let mut linked = Vec::new();
-    for suffix in SIDE_SUFFIXES {
-        let side = with_suffix(path, suffix);
-        if !exists(&side)? {
-            continue;
-        }
-        let target = with_suffix(&chosen, suffix);
-        fs::hard_link(&side, &target).map_err(|_| RecoveryError::SetAside)?;
-        created.push(target);
-        linked.push(suffix);
-    }
-    Ok((db_linked, linked))
+    Err(RecoveryError::NamesExhausted)
 }
 
 fn reopen(path: &Path, old_database: OldDatabase) -> Result<Recovered, RecoveryError> {
@@ -218,6 +231,9 @@ mod tests {
     use vigie_domain::{HistoryUrl, WebUrl};
 
     use super::*;
+
+    /// SQLite side files that belong to a database.
+    const SIDE_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -252,6 +268,12 @@ mod tests {
 
     const DAY: VisitTime = VisitTime::from_millis(1_796_428_800_000); // 2026-12-05T00:00Z
     const DAMAGED: &str = "history.sqlite.damaged-2026-12-05";
+
+    fn record_a_visit(history: &mut dyn vigie_app::ports::History) {
+        let url =
+            HistoryUrl::from_web_url(&WebUrl::parse("https://example.com/").unwrap()).unwrap();
+        history.record_visit(&url, DAY).unwrap();
+    }
 
     fn name(ms: u64, n: u8) -> String {
         set_aside_name(VisitTime::from_millis(ms), n)
@@ -314,9 +336,7 @@ mod tests {
         assert_eq!(fs::read(&aside).unwrap(), b"garbage garbage garbage");
         assert_eq!(fs::metadata(&aside).unwrap().mode() & 0o777, 0o640);
         assert_eq!(fs::metadata(tmp.db()).unwrap().mode() & 0o777, 0o600);
-        let url =
-            HistoryUrl::from_web_url(&WebUrl::parse("https://example.com/").unwrap()).unwrap();
-        history.record_visit(&url, DAY).unwrap();
+        record_a_visit(&mut *history);
     }
 
     #[test]
@@ -351,7 +371,7 @@ mod tests {
     fn names_exhausted_changes_nothing() {
         let tmp = Tmp::new();
         fs::write(tmp.db(), b"db").unwrap();
-        for n in 1..=99 {
+        for n in 1..=MAX_NAMES {
             fs::write(tmp.0.join(set_aside_name(DAY, n)), format!("f{n}")).unwrap();
         }
         let before = tmp.listing();
@@ -440,7 +460,7 @@ mod tests {
     fn side_names_exhaust_candidates_without_leftover_links() {
         let tmp = Tmp::new();
         fs::write(tmp.db(), b"db").unwrap();
-        for n in 1..=99 {
+        for n in 1..=MAX_NAMES {
             fs::write(tmp.0.join(format!("{}-shm", set_aside_name(DAY, n))), b"x").unwrap();
         }
         let before = tmp.listing();
@@ -471,10 +491,15 @@ mod tests {
         fs::write(tmp.db(), b"db").unwrap();
         fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
         let order = std::cell::RefCell::new(Vec::new());
-        set_aside_with(&tmp.db(), DAY, |p| {
-            order.borrow_mut().push(p.to_path_buf());
-            fs::remove_file(p)
-        })
+        set_aside_with(
+            &tmp.db(),
+            DAY,
+            |f, t| fs::hard_link(f, t),
+            |p| {
+                order.borrow_mut().push(p.to_path_buf());
+                fs::remove_file(p)
+            },
+        )
         .unwrap();
         assert_eq!(
             *order.borrow(),
@@ -488,9 +513,12 @@ mod tests {
         fs::write(tmp.db(), b"db").unwrap();
         fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
         let before = tmp.listing();
-        let result = set_aside_with(&tmp.db(), DAY, |_| {
-            Err(std::io::Error::from(ErrorKind::PermissionDenied))
-        });
+        let result = set_aside_with(
+            &tmp.db(),
+            DAY,
+            |f, t| fs::hard_link(f, t),
+            |_| Err(std::io::Error::from(ErrorKind::PermissionDenied)),
+        );
         assert_eq!(result, Err(RecoveryError::SetAside));
         assert_eq!(tmp.listing(), before);
         assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
@@ -554,30 +582,28 @@ mod tests {
         assert_eq!(old_database, OldDatabase::Missing);
         assert_eq!(tmp.listing(), BTreeSet::from(["history.sqlite".to_owned()]));
         assert_eq!(fs::metadata(tmp.db()).unwrap().mode() & 0o777, 0o600);
-        let url =
-            HistoryUrl::from_web_url(&WebUrl::parse("https://example.com/").unwrap()).unwrap();
-        history.record_visit(&url, DAY).unwrap();
+        record_a_visit(&mut *history);
     }
 
     #[test]
-    fn orphan_journal_is_preserved_without_database() {
-        let tmp = Tmp::new();
-        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
-        let mut rec = SqliteRecovery::new(tmp.db());
-        let Recovered {
-            mut history,
-            old_database,
-        } = rec.set_aside_and_open(DAY).unwrap();
-        assert_eq!(old_database, OldDatabase::Missing);
-        assert_eq!(
-            fs::read(tmp.0.join(format!("{DAMAGED}-journal"))).unwrap(),
-            b"jr"
-        );
-        assert!(!tmp.0.join(DAMAGED).exists());
-        assert!(!with_suffix(&tmp.db(), "-journal").exists());
-        let url =
-            HistoryUrl::from_web_url(&WebUrl::parse("https://example.com/").unwrap()).unwrap();
-        history.record_visit(&url, DAY).unwrap();
+    fn orphan_side_file_is_preserved_without_database() {
+        for suffix in SIDE_SUFFIXES {
+            let tmp = Tmp::new();
+            fs::write(with_suffix(&tmp.db(), suffix), b"orphan").unwrap();
+            let mut rec = SqliteRecovery::new(tmp.db());
+            let Recovered {
+                mut history,
+                old_database,
+            } = rec.set_aside_and_open(DAY).unwrap();
+            assert_eq!(old_database, OldDatabase::Missing);
+            assert_eq!(
+                fs::read(tmp.0.join(format!("{DAMAGED}{suffix}"))).unwrap(),
+                b"orphan"
+            );
+            assert!(!tmp.0.join(DAMAGED).exists());
+            assert!(!with_suffix(&tmp.db(), suffix).exists());
+            record_a_visit(&mut *history);
+        }
     }
 
     #[test]
@@ -653,5 +679,112 @@ mod tests {
         let shown = format!("{:?}", SqliteRecovery::new(PathBuf::from("/secret/x")));
         assert!(!shown.contains("secret"));
         assert!(shown.contains("SqliteRecovery"));
+    }
+
+    #[test]
+    fn side_name_appearing_after_the_check_moves_to_next_candidate() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-wal"), b"wl").unwrap();
+        let racer = tmp.0.join(format!("{DAMAGED}-wal"));
+        // The name appears between the freeness check and the side link.
+        let link = |from: &Path, to: &Path| {
+            if to == racer {
+                fs::write(&racer, b"racer")?;
+            }
+            fs::hard_link(from, to)
+        };
+        set_aside_with(&tmp.db(), DAY, link, |p| fs::remove_file(p)).unwrap();
+        assert_eq!(fs::read(&racer).unwrap(), b"racer");
+        assert_eq!(fs::read(tmp.0.join(format!("{DAMAGED}.2"))).unwrap(), b"db");
+        assert_eq!(
+            fs::read(tmp.0.join(format!("{DAMAGED}.2-wal"))).unwrap(),
+            b"wl"
+        );
+        assert_eq!(
+            tmp.listing(),
+            BTreeSet::from([
+                format!("{DAMAGED}-wal"),
+                format!("{DAMAGED}.2"),
+                format!("{DAMAGED}.2-journal"),
+                format!("{DAMAGED}.2-wal"),
+            ])
+        );
+    }
+
+    #[test]
+    fn failed_side_link_keeps_real_source_files() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-wal"), b"wl").unwrap();
+        let before = tmp.listing();
+        let link = |from: &Path, to: &Path| {
+            if to.to_string_lossy().ends_with("-wal") {
+                return Err(std::io::Error::from(ErrorKind::PermissionDenied));
+            }
+            fs::hard_link(from, to)
+        };
+        let result = set_aside_with(&tmp.db(), DAY, link, |p| fs::remove_file(p));
+        assert_eq!(result, Err(RecoveryError::SetAside));
+        assert_eq!(tmp.listing(), before);
+        assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
+        assert_eq!(fs::read(with_suffix(&tmp.db(), "-journal")).unwrap(), b"jr");
+        assert_eq!(fs::read(with_suffix(&tmp.db(), "-wal")).unwrap(), b"wl");
+    }
+
+    #[test]
+    fn symlink_at_a_side_name_makes_the_candidate_taken() {
+        for suffix in SIDE_SUFFIXES {
+            for dest in ["/nonexistent", "/etc/hostname"] {
+                let tmp = Tmp::new();
+                fs::write(tmp.db(), b"db").unwrap();
+                let taken = tmp.0.join(format!("{DAMAGED}{suffix}"));
+                symlink(dest, &taken).unwrap();
+                set_aside(&tmp.db(), DAY).unwrap();
+                assert_eq!(fs::read_link(&taken).unwrap(), PathBuf::from(dest));
+                assert_eq!(fs::read(tmp.0.join(format!("{DAMAGED}.2"))).unwrap(), b"db");
+            }
+        }
+    }
+
+    #[test]
+    fn set_aside_files_are_the_original_inodes() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        for suffix in SIDE_SUFFIXES {
+            fs::write(with_suffix(&tmp.db(), suffix), b"s").unwrap();
+        }
+        let inodes: Vec<u64> = NAME_SUFFIXES
+            .iter()
+            .map(|s| fs::metadata(with_suffix(&tmp.db(), s)).unwrap().ino())
+            .collect();
+        set_aside(&tmp.db(), DAY).unwrap();
+        for (suffix, ino) in NAME_SUFFIXES.into_iter().zip(inodes) {
+            let aside = tmp.0.join(format!("{DAMAGED}{suffix}"));
+            assert_eq!(fs::metadata(aside).unwrap().ino(), ino, "{suffix:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_to_set_aside_needs_no_free_name() {
+        let tmp = Tmp::new();
+        for n in 1..=MAX_NAMES {
+            fs::write(tmp.0.join(set_aside_name(DAY, n)), format!("f{n}")).unwrap();
+        }
+        let before = tmp.listing();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        let Recovered {
+            mut history,
+            old_database,
+        } = rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(old_database, OldDatabase::Missing);
+        assert_eq!(fs::metadata(tmp.db()).unwrap().mode() & 0o777, 0o600);
+        let mut expected = before;
+        expected.insert("history.sqlite".to_owned());
+        assert_eq!(tmp.listing(), expected);
+        assert_eq!(fs::read(tmp.0.join(DAMAGED)).unwrap(), b"f1");
+        record_a_visit(&mut *history);
     }
 }
