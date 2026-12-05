@@ -101,6 +101,7 @@ fn set_aside(path: &Path, at: VisitTime) -> Result<OldDatabase, RecoveryError> {
         path,
         at,
         name_taken,
+        empty_file,
         |from, to| fs::hard_link(from, to),
         |p| fs::remove_file(p),
     )
@@ -110,13 +111,16 @@ fn set_aside_with(
     path: &Path,
     at: VisitTime,
     taken: impl Fn(&Path) -> Result<bool, RecoveryError>,
+    empty_file: impl Fn(&Path) -> Result<bool, RecoveryError>,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
     remove: impl Fn(&Path) -> std::io::Result<()>,
 ) -> Result<OldDatabase, RecoveryError> {
     let dir = path.parent().ok_or(RecoveryError::SetAside)?;
     let mut present = Vec::new();
     for suffix in NAME_SUFFIXES {
-        if taken(&with_suffix(path, suffix))? {
+        let name = with_suffix(path, suffix);
+        // A zero-length database holds no history (ADR-0008 §11 step 2, #425): not set aside.
+        if taken(&name)? && !(suffix.is_empty() && empty_file(&name)?) {
             present.push(suffix);
         }
     }
@@ -149,6 +153,16 @@ fn unlink_all(links: &[PathBuf]) {
 fn name_taken(p: &Path) -> Result<bool, RecoveryError> {
     match p.symlink_metadata() {
         Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(RecoveryError::SetAside),
+    }
+}
+
+/// Whether `p` is a regular file of length 0. A symlink is not (H17); a stat error other than
+/// `NotFound` aborts, as in `name_taken`.
+fn empty_file(p: &Path) -> Result<bool, RecoveryError> {
+    match p.symlink_metadata() {
+        Ok(m) => Ok(m.is_file() && m.len() == 0),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(_) => Err(RecoveryError::SetAside),
     }
@@ -505,6 +519,7 @@ mod tests {
             &tmp.db(),
             DAY,
             name_taken,
+            empty_file,
             |f, t| fs::hard_link(f, t),
             |p| {
                 order.borrow_mut().push(p.to_path_buf());
@@ -528,6 +543,7 @@ mod tests {
             &tmp.db(),
             DAY,
             name_taken,
+            empty_file,
             |f, t| fs::hard_link(f, t),
             |_| Err(std::io::Error::from(ErrorKind::PermissionDenied)),
         );
@@ -707,7 +723,10 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p)).unwrap();
+        set_aside_with(&tmp.db(), DAY, name_taken, empty_file, link, |p| {
+            fs::remove_file(p)
+        })
+        .unwrap();
         assert_eq!(fs::read(&racer).unwrap(), b"racer");
         assert_eq!(fs::read(tmp.0.join(format!("{DAMAGED}.2"))).unwrap(), b"db");
         assert_eq!(
@@ -738,7 +757,9 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p));
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, empty_file, link, |p| {
+            fs::remove_file(p)
+        });
         assert_eq!(result, Err(RecoveryError::SetAside));
         assert_eq!(tmp.listing(), before);
         assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
@@ -817,6 +838,7 @@ mod tests {
             &tmp.db(),
             DAY,
             taken,
+            empty_file,
             |f, t| fs::hard_link(f, t),
             |p| fs::remove_file(p),
         );
@@ -836,7 +858,9 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p));
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, empty_file, link, |p| {
+            fs::remove_file(p)
+        });
         assert_eq!(result, Ok(OldDatabase::Missing));
         assert_eq!(
             tmp.listing(),
@@ -856,7 +880,9 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p));
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, empty_file, link, |p| {
+            fs::remove_file(p)
+        });
         assert_eq!(result, Ok(OldDatabase::SetAside));
         assert_eq!(tmp.listing(), BTreeSet::from([DAMAGED.to_owned()]));
     }
@@ -876,8 +902,120 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p));
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, empty_file, link, |p| {
+            fs::remove_file(p)
+        });
         assert_eq!(result, Ok(OldDatabase::SetAside));
         assert_eq!(fs::read(&wal).unwrap(), b"new");
+    }
+
+    fn no_damaged_name(tmp: &Tmp) -> bool {
+        tmp.listing().iter().all(|n| !n.contains(".damaged-"))
+    }
+
+    #[test]
+    fn zero_length_database_is_not_set_aside() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"").unwrap();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        let Recovered {
+            mut history,
+            old_database,
+        } = rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(old_database, OldDatabase::Missing);
+        assert!(no_damaged_name(&tmp));
+        record_a_visit(&mut *history);
+    }
+
+    #[test]
+    fn zero_length_database_still_sets_side_files_aside() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"").unwrap();
+        fs::set_permissions(tmp.db(), fs::Permissions::from_mode(0o644)).unwrap();
+        let sides: Vec<_> = side_suffixes().collect();
+        for suffix in &sides {
+            fs::write(with_suffix(&tmp.db(), suffix), suffix.as_bytes()).unwrap();
+        }
+        let result = set_aside(&tmp.db(), DAY);
+        assert_eq!(result, Ok(OldDatabase::Missing));
+        assert!(!tmp.0.join(DAMAGED).exists());
+        for suffix in sides {
+            let aside = with_suffix(&tmp.0.join(DAMAGED), suffix);
+            assert_eq!(fs::read(aside).unwrap(), suffix.as_bytes());
+        }
+    }
+
+    #[test]
+    fn zero_length_database_with_journal_links_only_the_journal() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"").unwrap();
+        let journal = with_suffix(&tmp.db(), "-journal");
+        fs::write(&journal, b"jr").unwrap();
+        let ino = fs::metadata(&journal).unwrap().ino();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        let recovered = rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(recovered.old_database, OldDatabase::Missing);
+        let aside = tmp.0.join(format!("{DAMAGED}-journal"));
+        assert_eq!(fs::read(&aside).unwrap(), b"jr");
+        assert_eq!(fs::metadata(&aside).unwrap().ino(), ino);
+        assert!(!tmp.0.join(DAMAGED).exists());
+    }
+
+    #[test]
+    fn one_byte_database_is_set_aside() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"x").unwrap();
+        let ino = fs::metadata(tmp.db()).unwrap().ino();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(fs::metadata(tmp.0.join(DAMAGED)).unwrap().ino(), ino);
+    }
+
+    #[test]
+    fn symlink_to_zero_length_file_is_set_aside_as_a_symlink() {
+        let tmp = Tmp::new();
+        let target = tmp.0.join("target");
+        fs::write(&target, b"").unwrap();
+        symlink("target", tmp.db()).unwrap();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        let recovered = rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(recovered.old_database, OldDatabase::SetAside);
+        assert_eq!(
+            fs::read_link(tmp.0.join(DAMAGED)).unwrap(),
+            PathBuf::from("target")
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"");
+    }
+
+    #[test]
+    fn repeated_recovery_of_an_empty_file_uses_no_name() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"").unwrap();
+        let mut rec = SqliteRecovery::new(tmp.db());
+        // Re-empty the file between calls, as a failed first open would leave it.
+        for _ in 0..2 {
+            fs::write(tmp.db(), b"").unwrap();
+            let recovered = rec.set_aside_and_open(DAY).unwrap();
+            assert_eq!(recovered.old_database, OldDatabase::Missing);
+            drop(recovered);
+            assert!(no_damaged_name(&tmp));
+        }
+    }
+
+    #[test]
+    fn database_stat_error_is_set_aside_error() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"").unwrap();
+        let before = tmp.listing();
+        let result = set_aside_with(
+            &tmp.db(),
+            DAY,
+            name_taken,
+            |_: &Path| Err(RecoveryError::SetAside),
+            |f, t| fs::hard_link(f, t),
+            |p| fs::remove_file(p),
+        );
+        assert_eq!(result, Err(RecoveryError::SetAside));
+        assert_eq!(tmp.listing(), before);
     }
 }
