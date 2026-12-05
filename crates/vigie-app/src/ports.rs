@@ -72,5 +72,5 @@ pub use llm::{LlmError, LlmProvider, LlmRequest, StreamEnd};
 pub use page_engine::{
     HistoryStep, PageArea, PageAreaError, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
-pub use recovery::{HistoryRecovery, RecoveryError};
+pub use recovery::{HistoryRecovery, OldDatabase, Recovered, RecoveryError};
 pub use settings::{Settings, SettingsError};

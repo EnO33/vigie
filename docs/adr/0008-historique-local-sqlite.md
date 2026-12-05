@@ -257,9 +257,22 @@ Decision:
   ```rust
   pub trait HistoryRecovery {
       /// Sets the current file aside under a free name, then opens a new, empty history.
-      fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Box<dyn History>, RecoveryError>;
+      fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Recovered, RecoveryError>;
   }
+
+  /// What recovery did with the old database file (`history.sqlite`).
+  pub enum OldDatabase { SetAside, Missing }
+
+  /// Successful recovery: the new, empty history and what happened to the old database.
+  pub struct Recovered { pub history: Box<dyn History>, pub old_database: OldDatabase }
+
+  // RecoveryError::Reopen { reason: HistoryError, old_database: OldDatabase }
   ```
+
+  `OldDatabase::SetAside` if and only if the adapter made the database hard link (step 2). The
+  `NotFound` arm gives `Missing`. On `SetAside` and `NamesExhausted` nothing was moved; on
+  `Reopen`, `old_database` says whether the old file was set aside (#417). `Browser` uses it
+  to keep the notes true: `Missing` never claims a kept file (#417).
 
   It is not a `History` method: when opening failed there is no `History` object to call. The
   shell builds the recovery object whenever history is enabled and `data_path` gives a path, and
@@ -270,8 +283,10 @@ Decision:
 
 - **When it is offered.** Only while `HistoryStatus` is `Unavailable(Corrupt)` or
   `Unavailable(Incompatible)`, a recovery object exists and `RecoveryOffer` is not
-  `Failed(Reopen(_))` (that state takes precedence: the new file is the one that failed, see the
-  table). Never for `Busy`, `ReadOnly`,
+  `Failed(Reopen { old_database: SetAside, .. })` (that state takes precedence: the new file is
+  the one that failed, see the table). **Exception (#417):** after
+  `Failed(Reopen { old_database: Missing, .. })` nothing was set aside, so a retry puts no user
+  data at risk and is offered whatever the status (for example `ReadOnly`). Never for `Busy`, `ReadOnly`,
   `DiskFull` or `Unavailable` (setting the file aside would not fix them), never when history is
   disabled. This holds whether the error came at startup or during browsing.
 
@@ -295,8 +310,8 @@ Decision:
      at its next open (H16). A taken candidate, or `AlreadyExists` from `hard_link` → next
      candidate; after `.99` → `NamesExhausted`. `NotFound` for the database (H17: the user
      already moved `history.sqlite` away, as §5 told them) → **nothing to set aside**: the
-     candidate is kept for the side files only, no database link is made, and the procedure
-     continues at step 3 (PO position, #400). Any other error → `SetAside`;
+     candidate is kept for the side files only, no database link is made, `OldDatabase::Missing`
+     is reported, and the procedure continues at step 3 (PO position, #400). Any other error → `SetAside`;
   3. links each side file that exists (`-journal`, `-wal`, `-shm`) to `<candidate>-journal`
      etc., so the set-aside database keeps its journal (H16). When the database was missing,
      this still preserves an orphan journal of the moved file: without it, the new, empty
