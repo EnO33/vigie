@@ -23,7 +23,8 @@ pub struct SqliteRecovery {
 }
 
 impl SqliteRecovery {
-    /// Recovery for the history file at `path`.
+    /// Recovery for the history file at `path`. Set-aside names always start with
+    /// `history.sqlite`, whatever the real file is called.
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
         Self { path }
@@ -43,8 +44,9 @@ impl HistoryRecovery for SqliteRecovery {
     }
 }
 
-/// The name always starts with `history.sqlite`, whatever the real file is called.
 /// `history.sqlite.damaged-YYYY-MM-DD` for `n == 1`, with `.<n>` appended otherwise (UTC).
+///
+/// The name always starts with `history.sqlite`, whatever the real file is called.
 #[must_use]
 pub fn set_aside_name(at: VisitTime, n: u8) -> String {
     let (y, m, d) = civil_from_days(at.as_millis() / MS_PER_DAY);
@@ -129,6 +131,15 @@ fn unlink_all(links: &[PathBuf]) {
     }
 }
 
+/// Whether `p` exists, symlinks (dangling included) counting as existing.
+fn exists(p: &Path) -> Result<bool, RecoveryError> {
+    match p.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(RecoveryError::SetAside),
+    }
+}
+
 /// Returns the side-file suffixes that were linked.
 fn link_all(
     path: &Path,
@@ -137,17 +148,13 @@ fn link_all(
     created: &mut Vec<PathBuf>,
 ) -> Result<Vec<&'static str>, RecoveryError> {
     let mut chosen = None;
-    for n in 1..=MAX_NAMES {
+    'names: for n in 1..=MAX_NAMES {
         let target = dir.join(set_aside_name(at, n));
         // A candidate is free only if none of its side-file names exists either (ADR-0008 §11).
-        if SIDE_SUFFIXES.iter().try_fold(false, |taken, suffix| {
-            match with_suffix(&target, suffix).symlink_metadata() {
-                Ok(_) => Ok(true),
-                Err(e) if e.kind() == ErrorKind::NotFound => Ok(taken),
-                Err(_) => Err(RecoveryError::SetAside),
+        for suffix in SIDE_SUFFIXES {
+            if exists(&with_suffix(&target, suffix))? {
+                continue 'names;
             }
-        })? {
-            continue;
         }
         match fs::hard_link(path, &target) {
             Ok(()) => {
@@ -163,10 +170,8 @@ fn link_all(
     let mut linked = Vec::new();
     for suffix in SIDE_SUFFIXES {
         let side = with_suffix(path, suffix);
-        match side.symlink_metadata() {
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(_) => return Err(RecoveryError::SetAside),
+        if !exists(&side)? {
+            continue;
         }
         let target = with_suffix(&chosen, suffix);
         fs::hard_link(&side, &target).map_err(|_| RecoveryError::SetAside)?;
