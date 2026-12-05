@@ -1982,14 +1982,10 @@ fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
         )? == "\"Confirmer l'effacement\"",
         "confirmation asked",
     )?;
-    check(
-        pump(Duration::from_millis(7000), || {
-            chrome_js(
-                &ui.chrome,
-                "document.getElementById('history-clear').textContent",
-            )
-            .is_ok_and(|t| t == "\"Tout effacer\"")
-        }),
+    wait_js(
+        ui,
+        "document.getElementById('history-clear').textContent",
+        "\"Tout effacer\"",
         "button back to initial state",
     )?;
     check(
@@ -2401,7 +2397,32 @@ fn focus_with_both_panels(ui: &Ui) -> Result<(), String> {
         ui,
         &[Ok(UiCommand::Keys(KeyCommand::Close))],
         "keys_close last",
-    )
+    )?;
+    // A single panel shown: focus goes back to its own opener.
+    eval_ok(ui, "document.getElementById('keys-open').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Keys(KeyCommand::Open))],
+        "keys_open single",
+    )?;
+    eval_ok(ui, "document.getElementById('keys-close').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Keys(KeyCommand::Close))],
+        "keys_close single",
+    )?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"keys-open\"",
+        "focus on keys opener",
+    )?;
+    eval_ok(ui, "document.getElementById('history-open').click(); 1")?;
+    eval_ok(ui, "document.getElementById('history-close').click(); 1")?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"history-open\"",
+        "focus on history opener",
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(())
 }
 
 fn keys_set(provider: ProviderKind, key: &str) -> UiCommand {
@@ -2486,11 +2507,10 @@ fn keys_remove(ui: &Ui, view: &KeysView) -> Result<(), String> {
         chrome_js(&ui.chrome, &format!("{remove}.textContent"))? == "\"Confirmer le retrait\"",
         "confirmation asked",
     )?;
-    check(
-        pump(Duration::from_millis(7000), || {
-            chrome_js(&ui.chrome, &format!("{remove}.textContent"))
-                .is_ok_and(|t| t == "\"Retirer\"")
-        }),
+    wait_js(
+        ui,
+        &format!("{remove}.textContent"),
+        "\"Retirer\"",
         "remove button reset",
     )?;
     check(

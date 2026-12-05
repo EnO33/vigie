@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-F5kfUZlGgzQPi7f8q9O4+SC448C4J99ueGy2wVk3xxc='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-19jwQTMECCVvL8UT48jDbA/Nj6XWi9UwLLn6cZJynVY='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -166,10 +166,10 @@ const twoStep = (idleText) => {
   return {
     reset,
     armed: (id) => current?.id === id,
-    arm: (id, button, armedText) => {
+    arm: (id, target, armedText) => {
       reset();
-      button.textContent = armedText;
-      current = { id, button, timer: setTimeout(reset, CONFIRM_MS) };
+      target.textContent = armedText;
+      current = { id, button: target, timer: setTimeout(reset, CONFIRM_MS) };
     },
   };
 };
