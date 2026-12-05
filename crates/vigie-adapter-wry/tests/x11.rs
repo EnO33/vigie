@@ -2030,6 +2030,36 @@ fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
     Ok(())
 }
 
+/// Panel `recovery` value, its note, and whether the button shows.
+const RECOVERY_NOTES: [(&str, &str, bool); 6] = [
+    (
+        "{failed:'set_aside'}",
+        "Impossible de mettre l'ancien historique de côté ; rien n'a été modifié.",
+        true,
+    ),
+    (
+        "{failed:'names_exhausted'}",
+        "Trop d'anciens historiques mis de côté : déplacez-en puis réessayez.",
+        true,
+    ),
+    (
+        "{failed:'reopen',reason:'<b>disque plein</b>'}",
+        "Ancien historique mis de côté ; nouvel historique indisponible : <b>disque plein</b>",
+        false,
+    ),
+    (
+        "{failed:'reopen_new',reason:'<b>disque plein</b>'}",
+        "Nouvel historique indisponible : <b>disque plein</b>",
+        true,
+    ),
+    ("'recovered_new'", "Nouvel historique créé.", false),
+    (
+        "'recovered'",
+        "Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin).",
+        false,
+    ),
+];
+
 /// Recovery button: two-step confirmation, one message, reset on render, and the per-state texts.
 fn history_recovery_panel(ui: &Ui) -> Result<(), String> {
     let render = |recovery: &str| {
@@ -2091,28 +2121,7 @@ fn history_recovery_panel(ui: &Ui) -> Result<(), String> {
         &[Ok(UiCommand::HistoryRecover)],
         "history_recover again after a render",
     )?;
-    for (recovery, note, shown) in [
-        (
-            "{failed:'set_aside'}",
-            "Impossible de mettre l'ancien historique de côté ; rien n'a été modifié.",
-            true,
-        ),
-        (
-            "{failed:'names_exhausted'}",
-            "Trop d'anciens historiques mis de côté : déplacez-en puis réessayez.",
-            true,
-        ),
-        (
-            "{failed:'reopen',reason:'<b>disque plein</b>'}",
-            "Ancien historique mis de côté ; nouvel historique indisponible : <b>disque plein</b>",
-            false,
-        ),
-        (
-            "'recovered'",
-            "Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin).",
-            false,
-        ),
-    ] {
+    for (recovery, note, shown) in RECOVERY_NOTES {
         render(recovery)?;
         check(text("history-recovery-note")? == format!("{note:?}"), note)?;
         check(hidden()? == format!("\"{}\"", !shown), "button visibility")?;

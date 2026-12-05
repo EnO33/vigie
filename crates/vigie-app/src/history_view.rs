@@ -6,7 +6,7 @@ use vigie_domain::{HistoryEntry, HistoryEntryId, PageTitle};
 
 use crate::address_bar::AddressText;
 use crate::browse::HistoryStatus;
-use crate::ports::RecoveryError;
+use crate::ports::{OldDatabase, RecoveryError};
 
 /// Maximum rows requested from the history port.
 pub(crate) const HISTORY_ROWS: usize = 200;
@@ -69,10 +69,12 @@ pub enum RecoveryOffer {
     Hidden,
     /// Offer « start from an empty history ».
     Offered,
-    /// The last attempt failed; the button is still offered unless it is `Reopen`.
+    /// The last attempt failed; the button is still offered unless it is a `Reopen` that
+    /// followed a set-aside old database.
     Failed(RecoveryError),
-    /// The recovery just succeeded; shown until the next change of the history.
-    Recovered,
+    /// The recovery just succeeded; shown until the next change of the history. The note tells
+    /// whether an old database was kept.
+    Recovered(OldDatabase),
 }
 
 /// What the interface shows when the history panel is open.

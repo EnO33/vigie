@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-HJyVkhaqQaXwIoqD/F1LZZWoyPUQN4Bh+4nVio1cGEw='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-YP5UqTYavWFTVcSKK1j21NyF6q/EjlEt5S0I0JkhjZ8='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -240,6 +240,8 @@ const RECOVERY_NOTES = {
   names_exhausted: "Trop d'anciens historiques mis de côté : déplacez-en puis réessayez.",
 };
 const REOPEN_NOTE = "Ancien historique mis de côté ; nouvel historique indisponible : ";
+const REOPEN_NEW_NOTE = "Nouvel historique indisponible : ";
+const RECOVERED_NEW_NOTE = "Nouvel historique créé.";
 const RECOVERED_NOTE = "Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin).";
 // Message and button for the `recovery` field; an unknown value shows nothing.
 const showRecovery = (recovery) => {
@@ -249,9 +251,14 @@ const showRecovery = (recovery) => {
     button = true;
   } else if (recovery === "recovered") {
     note = RECOVERED_NOTE;
+  } else if (recovery === "recovered_new") {
+    note = RECOVERED_NEW_NOTE;
   } else if (recovery !== null && typeof recovery === "object") {
     if (recovery.failed === "reopen") {
       note = REOPEN_NOTE + (typeof recovery.reason === "string" ? recovery.reason : "");
+    } else if (recovery.failed === "reopen_new") {
+      note = REOPEN_NEW_NOTE + (typeof recovery.reason === "string" ? recovery.reason : "");
+      button = true;
     } else {
       note = known(RECOVERY_NOTES, recovery.failed) ?? "";
       button = note !== "";

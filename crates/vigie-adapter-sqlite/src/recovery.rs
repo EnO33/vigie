@@ -7,7 +7,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use vigie_app::ports::{History, HistoryRecovery, RecoveryError};
+use vigie_app::ports::{HistoryRecovery, OldDatabase, Recovered, RecoveryError};
 use vigie_domain::VisitTime;
 
 use crate::SqliteHistory;
@@ -38,9 +38,9 @@ impl fmt::Debug for SqliteRecovery {
 }
 
 impl HistoryRecovery for SqliteRecovery {
-    fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Box<dyn History>, RecoveryError> {
-        set_aside(&self.path, at)?;
-        reopen(&self.path)
+    fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Recovered, RecoveryError> {
+        let old_database = set_aside(&self.path, at)?;
+        reopen(&self.path, old_database)
     }
 }
 
@@ -93,8 +93,8 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Links the database and its side files under a free name, then removes the originals.
 /// Any failure up to and including the database removal leaves the originals in place and
-/// removes every link made here.
-fn set_aside(path: &Path, at: VisitTime) -> Result<(), RecoveryError> {
+/// removes every link made here. `OldDatabase::SetAside` only if this call linked the database.
+fn set_aside(path: &Path, at: VisitTime) -> Result<OldDatabase, RecoveryError> {
     set_aside_with(path, at, |p| fs::remove_file(p))
 }
 
@@ -102,7 +102,7 @@ fn set_aside_with(
     path: &Path,
     at: VisitTime,
     remove: impl Fn(&Path) -> std::io::Result<()>,
-) -> Result<(), RecoveryError> {
+) -> Result<OldDatabase, RecoveryError> {
     let dir = path.parent().ok_or(RecoveryError::SetAside)?;
     let mut created: Vec<PathBuf> = Vec::new();
     let (db_linked, linked) = match link_all(path, dir, at, &mut created) {
@@ -123,7 +123,11 @@ fn set_aside_with(
         // The copy exists; a leftover original side file is harmless.
         drop(remove(&with_suffix(path, suffix)));
     }
-    Ok(())
+    Ok(if db_linked {
+        OldDatabase::SetAside
+    } else {
+        OldDatabase::Missing
+    })
 }
 
 fn unlink_all(links: &[PathBuf]) {
@@ -193,9 +197,15 @@ fn link_all(
     Ok((db_linked, linked))
 }
 
-fn reopen(path: &Path) -> Result<Box<dyn History>, RecoveryError> {
-    let history = SqliteHistory::open(path).map_err(RecoveryError::Reopen)?;
-    Ok(Box::new(history))
+fn reopen(path: &Path, old_database: OldDatabase) -> Result<Recovered, RecoveryError> {
+    let history = SqliteHistory::open(path).map_err(|reason| RecoveryError::Reopen {
+        reason,
+        old_database,
+    })?;
+    Ok(Recovered {
+        history: Box::new(history),
+        old_database,
+    })
 }
 
 #[cfg(test)]
@@ -295,7 +305,11 @@ mod tests {
         fs::write(tmp.db(), b"garbage garbage garbage").unwrap();
         fs::set_permissions(tmp.db(), fs::Permissions::from_mode(0o640)).unwrap();
         let mut rec = SqliteRecovery::new(tmp.db());
-        let mut history = rec.set_aside_and_open(DAY).unwrap();
+        let Recovered {
+            mut history,
+            old_database,
+        } = rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(old_database, OldDatabase::SetAside);
         let aside = tmp.0.join(DAMAGED);
         assert_eq!(fs::read(&aside).unwrap(), b"garbage garbage garbage");
         assert_eq!(fs::metadata(&aside).unwrap().mode() & 0o777, 0o640);
@@ -520,8 +534,11 @@ mod tests {
             return;
         }
         assert!(matches!(
-            reopen(&tmp.db()),
-            Err(RecoveryError::Reopen(HistoryError::Unavailable))
+            reopen(&tmp.db(), OldDatabase::SetAside),
+            Err(RecoveryError::Reopen {
+                reason: HistoryError::Unavailable,
+                old_database: OldDatabase::SetAside
+            })
         ));
         assert_eq!(fs::read(tmp.0.join(DAMAGED)).unwrap(), b"db");
     }
@@ -530,7 +547,11 @@ mod tests {
     fn missing_database_and_side_files_changes_nothing() {
         let tmp = Tmp::new();
         let mut rec = SqliteRecovery::new(tmp.db());
-        let mut history = rec.set_aside_and_open(DAY).unwrap();
+        let Recovered {
+            mut history,
+            old_database,
+        } = rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(old_database, OldDatabase::Missing);
         assert_eq!(tmp.listing(), BTreeSet::from(["history.sqlite".to_owned()]));
         assert_eq!(fs::metadata(tmp.db()).unwrap().mode() & 0o777, 0o600);
         let url =
@@ -543,7 +564,11 @@ mod tests {
         let tmp = Tmp::new();
         fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
         let mut rec = SqliteRecovery::new(tmp.db());
-        let mut history = rec.set_aside_and_open(DAY).unwrap();
+        let Recovered {
+            mut history,
+            old_database,
+        } = rec.set_aside_and_open(DAY).unwrap();
+        assert_eq!(old_database, OldDatabase::Missing);
         assert_eq!(
             fs::read(tmp.0.join(format!("{DAMAGED}-journal"))).unwrap(),
             b"jr"
@@ -605,6 +630,22 @@ mod tests {
             PathBuf::from("/nonexistent")
         );
         assert!(tmp.db().symlink_metadata().unwrap().is_file());
+    }
+
+    #[test]
+    fn missing_database_in_unwritable_directory_reports_missing_on_reopen() {
+        let tmp = Tmp::new();
+        if !lock(&tmp) {
+            return;
+        }
+        let mut rec = SqliteRecovery::new(tmp.db());
+        assert!(matches!(
+            rec.set_aside_and_open(DAY),
+            Err(RecoveryError::Reopen {
+                old_database: OldDatabase::Missing,
+                ..
+            })
+        ));
     }
 
     #[test]

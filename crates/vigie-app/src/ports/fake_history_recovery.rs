@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use vigie_domain::VisitTime;
 
-use super::{History, HistoryRecovery, RecoveryError};
+use super::{History, HistoryRecovery, OldDatabase, Recovered, RecoveryError};
 
 pub(crate) struct FakeHistoryRecovery {
-    outcome: Option<Result<Box<dyn History>, RecoveryError>>,
+    outcome: Option<Result<Recovered, RecoveryError>>,
     calls: Vec<VisitTime>,
     watched: Option<Rc<Cell<bool>>>,
     watched_at_call: Option<bool>,
@@ -17,10 +17,21 @@ pub(crate) struct FakeHistoryRecovery {
 impl FakeHistoryRecovery {
     /// The next call succeeds with `history`.
     pub(crate) fn succeeding(history: Box<dyn History>) -> Self {
-        Self::scripted(Ok(history))
+        Self::scripted(Ok(Recovered {
+            history,
+            old_database: OldDatabase::SetAside,
+        }))
     }
 
-    fn scripted(outcome: Result<Box<dyn History>, RecoveryError>) -> Self {
+    /// The next call succeeds with `history`; there was no old database to set aside.
+    pub(crate) fn succeeding_without_old(history: Box<dyn History>) -> Self {
+        Self::scripted(Ok(Recovered {
+            history,
+            old_database: OldDatabase::Missing,
+        }))
+    }
+
+    fn scripted(outcome: Result<Recovered, RecoveryError>) -> Self {
         Self {
             outcome: Some(outcome),
             calls: Vec::new(),
@@ -36,7 +47,7 @@ impl FakeHistoryRecovery {
     }
 
     /// Script the following call.
-    pub(crate) fn script(&mut self, outcome: Result<Box<dyn History>, RecoveryError>) {
+    pub(crate) fn script(&mut self, outcome: Result<Recovered, RecoveryError>) {
         self.outcome = Some(outcome);
     }
 
@@ -52,7 +63,7 @@ impl FakeHistoryRecovery {
 }
 
 impl HistoryRecovery for FakeHistoryRecovery {
-    fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Box<dyn History>, RecoveryError> {
+    fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Recovered, RecoveryError> {
         self.calls.push(at);
         self.watched_at_call = self.watched.as_ref().map(|flag| flag.get());
         self.outcome.take().unwrap_or(Err(RecoveryError::SetAside))
@@ -61,7 +72,7 @@ impl HistoryRecovery for FakeHistoryRecovery {
 
 /// Lets a test keep a handle after boxing the fake into a `Browser`.
 impl HistoryRecovery for Rc<RefCell<FakeHistoryRecovery>> {
-    fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Box<dyn History>, RecoveryError> {
+    fn set_aside_and_open(&mut self, at: VisitTime) -> Result<Recovered, RecoveryError> {
         self.borrow_mut().set_aside_and_open(at)
     }
 }

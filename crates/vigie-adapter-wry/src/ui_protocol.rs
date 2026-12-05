@@ -9,7 +9,7 @@ use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::{HistoryView, RecoveryOffer};
 use vigie_app::keys_view::{KeyNotice, KeyState, KeychainState, KeysView};
 use vigie_app::ports::SecretStoreError;
-use vigie_app::ports::{HistoryError, RecoveryError};
+use vigie_app::ports::{HistoryError, OldDatabase, RecoveryError};
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::{ApiKeyInput, KeyCommand, UiCommand};
 use vigie_domain::{
@@ -286,9 +286,11 @@ enum WireRecoveryCode {
     Hidden,
     Offered,
     Recovered,
+    RecoveredNew,
     SetAside,
     NamesExhausted,
     Reopen,
+    ReopenNew,
 }
 
 /// Plain code, or `{"failed":<code>}` with the `Display` of the reopen error as `reason`.
@@ -310,16 +312,26 @@ impl From<RecoveryOffer> for WireRecovery {
         match offer {
             RecoveryOffer::Hidden => Self::Code(WireRecoveryCode::Hidden),
             RecoveryOffer::Offered => Self::Code(WireRecoveryCode::Offered),
-            RecoveryOffer::Recovered => Self::Code(WireRecoveryCode::Recovered),
+            RecoveryOffer::Recovered(OldDatabase::SetAside) => {
+                Self::Code(WireRecoveryCode::Recovered)
+            }
+            RecoveryOffer::Recovered(OldDatabase::Missing) => {
+                Self::Code(WireRecoveryCode::RecoveredNew)
+            }
             RecoveryOffer::Failed(RecoveryError::SetAside) => {
                 failed(WireRecoveryCode::SetAside, None)
             }
             RecoveryOffer::Failed(RecoveryError::NamesExhausted) => {
                 failed(WireRecoveryCode::NamesExhausted, None)
             }
-            RecoveryOffer::Failed(RecoveryError::Reopen(e)) => {
-                failed(WireRecoveryCode::Reopen, Some(e.to_string()))
-            }
+            RecoveryOffer::Failed(RecoveryError::Reopen {
+                reason,
+                old_database: OldDatabase::SetAside,
+            }) => failed(WireRecoveryCode::Reopen, Some(reason.to_string())),
+            RecoveryOffer::Failed(RecoveryError::Reopen {
+                reason,
+                old_database: OldDatabase::Missing,
+            }) => failed(WireRecoveryCode::ReopenNew, Some(reason.to_string())),
         }
     }
 }
@@ -1001,12 +1013,23 @@ mod tests {
         let cases = [
             (Hidden, r#""hidden""#),
             (Offered, r#""offered""#),
-            (Recovered, r#""recovered""#),
+            (Recovered(OldDatabase::SetAside), r#""recovered""#),
+            (Recovered(OldDatabase::Missing), r#""recovered_new""#),
             (Failed(R::SetAside), r#"{"failed":"set_aside"}"#),
             (Failed(R::NamesExhausted), r#"{"failed":"names_exhausted"}"#),
             (
-                Failed(R::Reopen(HistoryError::DiskFull)),
+                Failed(R::Reopen {
+                    reason: HistoryError::DiskFull,
+                    old_database: OldDatabase::SetAside,
+                }),
                 r#"{"failed":"reopen","reason":"disque plein : historique non enregistré"}"#,
+            ),
+            (
+                Failed(R::Reopen {
+                    reason: HistoryError::DiskFull,
+                    old_database: OldDatabase::Missing,
+                }),
+                r#"{"failed":"reopen_new","reason":"disque plein : historique non enregistré"}"#,
             ),
         ];
         for (recovery, expected) in cases {

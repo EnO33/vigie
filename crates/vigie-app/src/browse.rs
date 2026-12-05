@@ -12,8 +12,8 @@ use vigie_domain::{
 use crate::address_bar::{AddressBar, AddressNotice, AddressText};
 use crate::history_view::{HISTORY_ROWS, HistoryRow, HistoryView, RecoveryOffer};
 use crate::ports::{
-    Clock, History, HistoryError, HistoryRecovery, HistoryStep, PageEngine, PageEngineError,
-    PageEvent, PageEventKind, RecoveryError,
+    Clock, History, HistoryError, HistoryRecovery, HistoryStep, OldDatabase, PageEngine,
+    PageEngineError, PageEvent, PageEventKind, Recovered, RecoveryError,
 };
 use crate::tab_bar::{TabLabel, TabRow, page_label};
 #[cfg(test)]
@@ -62,7 +62,7 @@ pub enum HistoryStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecoveryOutcome {
     Failed(RecoveryError),
-    Recovered,
+    Recovered(OldDatabase),
 }
 
 /// État de navigation : onglets et vues dont le rendu est perdu.
@@ -538,17 +538,26 @@ impl Browser {
     /// must not hide the note that an old copy of the history stays on disk.
     fn forget_retryable_failure(&mut self) {
         if matches!(self.recovery_outcome, Some(RecoveryOutcome::Failed(_)))
-            && !self.reopen_failed()
+            && self.failed_reopen().is_none()
         {
             self.recovery_outcome = None;
         }
     }
 
+    /// What the last failed reopen did with the old database, if the last recovery ended so.
+    const fn failed_reopen(&self) -> Option<OldDatabase> {
+        match self.recovery_outcome {
+            Some(RecoveryOutcome::Failed(RecoveryError::Reopen { old_database, .. })) => {
+                Some(old_database)
+            }
+            _ => None,
+        }
+    }
+
+    /// The new history failed to open after the old one was set aside: a second recovery would
+    /// set aside the new, empty file.
     fn reopen_failed(&self) -> bool {
-        matches!(
-            self.recovery_outcome,
-            Some(RecoveryOutcome::Failed(RecoveryError::Reopen(_)))
-        )
+        self.failed_reopen() == Some(OldDatabase::SetAside)
     }
 
     /// Empties the rows of an open panel, keeping the panel open.
@@ -558,24 +567,25 @@ impl Browser {
         }
     }
 
-    /// What the panel shows about the recovery. A failed reopen hides the button: a second
-    /// recovery would set aside the new, empty file.
+    /// What the panel shows about the recovery. A failed reopen after the old database was set
+    /// aside hides the button: a second recovery would set aside the new, empty file.
     fn recovery_offer(&self) -> RecoveryOffer {
         match self.recovery_outcome {
-            Some(RecoveryOutcome::Recovered) => RecoveryOffer::Recovered,
+            Some(RecoveryOutcome::Recovered(old)) => RecoveryOffer::Recovered(old),
             Some(RecoveryOutcome::Failed(error)) => RecoveryOffer::Failed(error),
             None if self.recovery_possible() => RecoveryOffer::Offered,
             None => RecoveryOffer::Hidden,
         }
     }
 
-    /// Recovery object present and the status is a damaged file (`Corrupt`, `Incompatible`).
+    /// Recovery object present, and either the status is a damaged file (`Corrupt`,
+    /// `Incompatible`) or the last reopen failed with no old database moved (retry is safe).
     fn recovery_possible(&self) -> bool {
         self.recovery.is_some()
-            && matches!(
+            && (matches!(
                 self.history_status,
                 HistoryStatus::Unavailable(HistoryError::Corrupt | HistoryError::Incompatible)
-            )
+            ) || self.failed_reopen() == Some(OldDatabase::Missing))
     }
 
     fn recover_history(&mut self) -> Result<(), BrowseError> {
@@ -590,14 +600,17 @@ impl Browser {
         // The old rows belong to a history that is gone, whatever the outcome.
         self.empty_panel();
         match result {
-            Ok(history) => {
+            Ok(Recovered {
+                history,
+                old_database,
+            }) => {
                 self.history = Some(history);
                 self.history_status = HistoryStatus::Enabled;
-                self.recovery_outcome = Some(RecoveryOutcome::Recovered);
+                self.recovery_outcome = Some(RecoveryOutcome::Recovered(old_database));
                 Ok(())
             }
             Err(error) => {
-                if let RecoveryError::Reopen(reason) = error {
+                if let RecoveryError::Reopen { reason, .. } = error {
                     self.history_status = HistoryStatus::Unavailable(reason);
                 }
                 self.recovery_outcome = Some(RecoveryOutcome::Failed(error));
@@ -2062,8 +2075,8 @@ mod tests {
 
             use super::*;
             use crate::history_view::RecoveryOffer;
-            use crate::ports::RecoveryError;
             use crate::ports::fake_history_recovery::FakeHistoryRecovery;
+            use crate::ports::{OldDatabase, Recovered, RecoveryError};
 
             type Rec = Rc<RefCell<FakeHistoryRecovery>>;
 
@@ -2084,6 +2097,13 @@ mod tests {
                 Browser::new()
                     .with_history_unavailable(error)
                     .with_history_recovery(Box::new(Rc::clone(rec)), Box::new(FakeClock::at(7_000)))
+            }
+
+            const fn reopen(reason: HistoryError, old_database: OldDatabase) -> RecoveryError {
+                RecoveryError::Reopen {
+                    reason,
+                    old_database,
+                }
             }
 
             fn offer(b: &mut Browser) -> RecoveryOffer {
@@ -2145,10 +2165,16 @@ mod tests {
                 assert_eq!(b.history_status(), HistoryStatus::Enabled);
                 let view = b.history_view().unwrap();
                 assert_eq!(view.rows, vec![]);
-                assert_eq!(view.recovery, RecoveryOffer::Recovered);
+                assert_eq!(
+                    view.recovery,
+                    RecoveryOffer::Recovered(OldDatabase::SetAside)
+                );
                 // A search does not clear it: the privacy note must be seen.
                 b.handle(&mut e, q("")).unwrap();
-                assert_eq!(b.history_view().unwrap().recovery, RecoveryOffer::Recovered);
+                assert_eq!(
+                    b.history_view().unwrap().recovery,
+                    RecoveryOffer::Recovered(OldDatabase::SetAside)
+                );
                 assert!(new.borrow().calls().contains(&HistoryCall::Search));
                 // Second command: not offered, no second port call.
                 assert_eq!(
@@ -2269,7 +2295,10 @@ mod tests {
                     );
                     // Still callable.
                     let (_, boxed) = fresh();
-                    rec.borrow_mut().script(Ok(boxed));
+                    rec.borrow_mut().script(Ok(Recovered {
+                        history: boxed,
+                        old_database: OldDatabase::SetAside,
+                    }));
                     assert_eq!(b.handle(&mut e, UiCommand::HistoryRecover), Ok(()));
                 }
             }
@@ -2295,7 +2324,7 @@ mod tests {
             #[test]
             fn failed_reopen_sets_status_and_hides_the_button() {
                 let (rec, _) = rec_ok();
-                let error = RecoveryError::Reopen(HistoryError::DiskFull);
+                let error = reopen(HistoryError::DiskFull, OldDatabase::SetAside);
                 rec.borrow_mut().script(Err(error));
                 let mut b = unavailable(HistoryError::Corrupt, &rec);
                 let mut e = FakePageEngine::default();
@@ -2320,9 +2349,57 @@ mod tests {
             }
 
             #[test]
+            fn success_without_old_database_says_so() {
+                let (_, boxed) = fresh();
+                let rec = Rc::new(RefCell::new(FakeHistoryRecovery::succeeding_without_old(
+                    boxed,
+                )));
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
+                assert_eq!(
+                    b.history_view().unwrap().recovery,
+                    RecoveryOffer::Recovered(OldDatabase::Missing)
+                );
+            }
+
+            #[test]
+            fn failed_reopen_without_old_database_stays_retryable() {
+                let (rec, _) = rec_ok();
+                let error = reopen(HistoryError::ReadOnly, OldDatabase::Missing);
+                rec.borrow_mut().script(Err(error));
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryRecover),
+                    Err(BrowseError::Recovery(error))
+                );
+                // Typing in the panel query box must not lose the retry.
+                b.handle(&mut e, q("x")).unwrap();
+                assert_eq!(
+                    b.history_status(),
+                    HistoryStatus::Unavailable(HistoryError::ReadOnly)
+                );
+                assert_eq!(
+                    b.history_view().unwrap().recovery,
+                    RecoveryOffer::Failed(error)
+                );
+                // The port is called again.
+                let (_, boxed) = fresh();
+                rec.borrow_mut().script(Ok(Recovered {
+                    history: boxed,
+                    old_database: OldDatabase::Missing,
+                }));
+                assert_eq!(b.handle(&mut e, UiCommand::HistoryRecover), Ok(()));
+                assert_eq!(rec.borrow().calls().len(), 2);
+            }
+
+            #[test]
             fn failed_reopen_with_a_damaged_status_is_not_offered_again() {
                 let (rec, _) = rec_ok();
-                let error = RecoveryError::Reopen(HistoryError::Corrupt);
+                let error = reopen(HistoryError::Corrupt, OldDatabase::SetAside);
                 rec.borrow_mut().script(Err(error));
                 let mut b = unavailable(HistoryError::Corrupt, &rec);
                 let mut e = FakePageEngine::default();
@@ -2385,7 +2462,10 @@ mod tests {
                     tab,
                     PageEventKind::TitleChanged(PageTitle::parse("t").unwrap()),
                 );
-                assert_eq!(recovery_of(&b), RecoveryOffer::Recovered);
+                assert_eq!(
+                    recovery_of(&b),
+                    RecoveryOffer::Recovered(OldDatabase::SetAside)
+                );
             }
 
             #[test]
@@ -2393,7 +2473,10 @@ mod tests {
                 let (mut b, mut e, _) = recovered_with_tab();
                 b.handle(&mut e, q("")).unwrap();
                 b.handle(&mut e, q("x")).unwrap();
-                assert_eq!(recovery_of(&b), RecoveryOffer::Recovered);
+                assert_eq!(
+                    recovery_of(&b),
+                    RecoveryOffer::Recovered(OldDatabase::SetAside)
+                );
             }
 
             #[test]
@@ -2427,7 +2510,7 @@ mod tests {
                 b.handle(&mut e, q("")).unwrap();
                 let id = b.history_view().unwrap().rows[0].id;
                 // The visit dropped the marker; put it back to isolate the removal.
-                b.recovery_outcome = Some(RecoveryOutcome::Recovered);
+                b.recovery_outcome = Some(RecoveryOutcome::Recovered(OldDatabase::SetAside));
                 b.handle(&mut e, UiCommand::HistoryRemove(id)).unwrap();
                 assert_eq!(recovery_of(&b), RecoveryOffer::Hidden);
             }
@@ -2437,7 +2520,8 @@ mod tests {
                 for error in [
                     RecoveryError::SetAside,
                     RecoveryError::NamesExhausted,
-                    RecoveryError::Reopen(HistoryError::DiskFull),
+                    reopen(HistoryError::DiskFull, OldDatabase::SetAside),
+                    reopen(HistoryError::DiskFull, OldDatabase::Missing),
                 ] {
                     let old = Rc::new(RefCell::new(FakeHistory::new()));
                     visit(&old, "https://a.test/", 1);
