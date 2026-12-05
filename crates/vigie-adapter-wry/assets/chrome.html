@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-YP5UqTYavWFTVcSKK1j21NyF6q/EjlEt5S0I0JkhjZ8='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-v3LvqR3CA+4hYl9BZ4GuAx/Phg+lrQ0DR7Dzo5oBhe8='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -215,6 +215,9 @@ const resetClear = () => {
 let recoverState;
 let recoverTimer;
 const RECOVER_LABEL = "Repartir d'un historique vide";
+const CONFIRM_SET_ASIDE = "Confirmer : mettre l'ancien fichier de côté";
+const CONFIRM_NEW = "Confirmer : ouvrir un nouvel historique";
+let confirmLabel = CONFIRM_SET_ASIDE;
 const SENT_MS = 2000;
 const resetRecover = () => {
   clearTimeout(recoverTimer);
@@ -225,7 +228,7 @@ const resetRecover = () => {
 recoverButton.onclick = () => {
   if (recoverState === "sent") return;
   if (recoverState === undefined) {
-    recoverButton.textContent = "Confirmer : mettre l'ancien fichier de côté";
+    recoverButton.textContent = confirmLabel;
     recoverState = "pending";
     recoverTimer = setTimeout(resetRecover, CONFIRM_MS);
     return;
@@ -247,6 +250,7 @@ const RECOVERED_NOTE = "Nouvel historique créé ; l'ancien fichier est conserv�
 const showRecovery = (recovery) => {
   let note = "";
   let button = false;
+  confirmLabel = CONFIRM_SET_ASIDE;
   if (recovery === "offered") {
     button = true;
   } else if (recovery === "recovered") {
@@ -254,11 +258,13 @@ const showRecovery = (recovery) => {
   } else if (recovery === "recovered_new") {
     note = RECOVERED_NEW_NOTE;
   } else if (recovery !== null && typeof recovery === "object") {
+    const reason = typeof recovery.reason === "string" ? recovery.reason : "";
     if (recovery.failed === "reopen") {
-      note = REOPEN_NOTE + (typeof recovery.reason === "string" ? recovery.reason : "");
+      note = REOPEN_NOTE + reason;
     } else if (recovery.failed === "reopen_new") {
-      note = REOPEN_NEW_NOTE + (typeof recovery.reason === "string" ? recovery.reason : "");
+      note = REOPEN_NEW_NOTE + reason;
       button = true;
+      confirmLabel = CONFIRM_NEW;
     } else {
       note = known(RECOVERY_NOTES, recovery.failed) ?? "";
       button = note !== "";

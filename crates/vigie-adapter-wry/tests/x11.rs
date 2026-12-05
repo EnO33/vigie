@@ -2104,6 +2104,20 @@ fn history_recovery_panel(ui: &Ui) -> Result<(), String> {
         text("history-recover")? == "\"Repartir d'un historique vide\"",
         "reset by render",
     )?;
+    // Without an old file, the confirmation does not claim to set one aside.
+    render("{failed:'reopen_new',reason:'x'}")?;
+    eval_ok(ui, &format!("{button}.click(); 1"))?;
+    check(
+        text("history-recover")? == "\"Confirmer : ouvrir un nouvel historique\"",
+        "reopen_new confirmation label",
+    )?;
+    render("'offered'")?;
+    eval_ok(ui, &format!("{button}.click(); 1"))?;
+    check(
+        text("history-recover")? == "\"Confirmer : mettre l'ancien fichier de côté\"",
+        "label back to the default after reopen_new",
+    )?;
+    render("'offered'")?;
     // The third click does not post again.
     eval_ok(
         ui,
