@@ -2270,13 +2270,33 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
         chrome_js(&ui.chrome, KEYS_NOTICE)? == "\"En cours…\"",
         "reopen shows progress",
     )?;
+    // A render handed to the page before the Close, run after the new Open, shows nothing.
+    let opening: u64 = chrome_js(&ui.chrome, "String(keysOpening)")?
+        .trim_matches('"')
+        .parse()
+        .map_err(|_| "opening count unreadable".to_owned())?;
+    let stale = vigie_adapter_wry::encode_keys(&late, opening.wrapping_sub(1))
+        .map_err(|e| e.to_string())?;
+    eval_ok(ui, &format!("{stale} 1"))?;
+    check(
+        chrome_js(&ui.chrome, KEYS_NOTICE)? == "\"En cours…\"",
+        "stale render replaced the pending notice",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.querySelectorAll('#keys-rows input').length)",
+        )? == "\"0\"",
+        "stale render drew old rows",
+    )?;
     keys_retry_after_denied(ui)
 }
 
 /// After a dismissed unlock prompt, the fields stay usable and a click sends the command again;
 /// with the keychain unavailable they stay disabled.
 fn keys_retry_after_denied(ui: &Ui) -> Result<(), String> {
-    let denied = keys_view_of(KeychainState::AccessDenied, KeyState::Configured, None);
+    // What `key_statuses` returns on denial: every keyed row reads "not configured".
+    let denied = keys_view_of(KeychainState::AccessDenied, KeyState::NotConfigured, None);
     render_keys_wait(
         ui,
         &denied,
@@ -2290,11 +2310,35 @@ fn keys_retry_after_denied(ui: &Ui) -> Result<(), String> {
         )? == "\"false\"",
         "controls enabled after access denied",
     )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.querySelectorAll('#keys-rows button.save, #keys-rows button.remove').length)",
+        )? == "\"6\"",
+        "save and remove on every keyed row after access denied",
+    )?;
     type_and_save(ui, WITNESS)?;
     expect_sent(
         ui,
         &[Ok(keys_set(ProviderKind::OpenAi, WITNESS))],
         "retry key_set",
+    )?;
+    render_keys_wait(
+        ui,
+        &denied,
+        "String(document.querySelectorAll('#keys-rows button.remove').length)",
+        "\"3\"",
+    )?;
+    eval_ok(
+        ui,
+        "var r = document.querySelectorAll('#keys-rows button.remove')[1]; r.click(); r.click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Keys(KeyCommand::Remove(
+            ProviderKind::OpenAi,
+        )))],
+        "retry key_remove",
     )?;
     // Leave the view closed and empty: later scenarios count every `li`.
     eval_ok(ui, "document.getElementById('keys-close').click(); 1")?;

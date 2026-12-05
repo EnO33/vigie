@@ -14,7 +14,7 @@ use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
 use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
-use vigie_app::ui_command::UiCommand;
+use vigie_app::ui_command::{KeyCommand, UiCommand};
 use webkit2gtk::{SettingsExt, WebViewExt};
 use wry::{
     NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtUnix,
@@ -103,6 +103,9 @@ impl Loading {
 pub struct WryChrome {
     view: Rc<OnceCell<WebView>>,
     loading: Rc<Loading>,
+    /// `keys_open` messages received so far; the page counts its own and drops a view that
+    /// answers an earlier opening.
+    openings: Rc<Cell<u64>>,
     host: ViewHost,
 }
 
@@ -122,6 +125,8 @@ impl WryChrome {
         let first_load = InitialLoadOnly::default();
         let loading = Rc::new(Loading::default());
         let view: Rc<OnceCell<WebView>> = Rc::default();
+        let openings = Rc::new(Cell::new(0_u64));
+        let on_message = Rc::clone(&openings);
         let (on_load, on_load_view) = (Rc::clone(&loading), Rc::downgrade(&view));
         let webview = WebViewBuilder::new()
             .with_html(CHROME_HTML)
@@ -142,7 +147,13 @@ impl WryChrome {
                     webview.get().map(|w| w.evaluate_script(&script));
                 }
             })
-            .with_ipc_handler(move |request| sink(decode(request.body())))
+            .with_ipc_handler(move |request| {
+                let message = decode(request.body());
+                if matches!(message, Ok(UiCommand::Keys(KeyCommand::Open))) {
+                    on_message.set(on_message.get().wrapping_add(1));
+                }
+                sink(message);
+            })
             .with_bounds(bounds(Some(area)))
             .build_gtk(host.layout())
             .map_err(|e| build_error(&e))?;
@@ -156,6 +167,7 @@ impl WryChrome {
         Ok(Self {
             view,
             loading,
+            openings,
             host,
         })
     }
@@ -196,7 +208,7 @@ impl WryChrome {
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
     pub fn render_keys(&self, view: &KeysView) -> Result<(), ChromeError> {
-        self.send(Slot::Keys, encode_keys(view)?)
+        self.send(Slot::Keys, encode_keys(view, self.openings.get())?)
     }
 
     fn send(&self, slot: Slot, script: String) -> Result<(), ChromeError> {
