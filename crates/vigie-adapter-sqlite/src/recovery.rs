@@ -100,6 +100,7 @@ fn set_aside(path: &Path, at: VisitTime) -> Result<OldDatabase, RecoveryError> {
     set_aside_with(
         path,
         at,
+        name_taken,
         |from, to| fs::hard_link(from, to),
         |p| fs::remove_file(p),
     )
@@ -108,27 +109,28 @@ fn set_aside(path: &Path, at: VisitTime) -> Result<OldDatabase, RecoveryError> {
 fn set_aside_with(
     path: &Path,
     at: VisitTime,
+    taken: impl Fn(&Path) -> Result<bool, RecoveryError>,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
     remove: impl Fn(&Path) -> std::io::Result<()>,
 ) -> Result<OldDatabase, RecoveryError> {
     let dir = path.parent().ok_or(RecoveryError::SetAside)?;
     let mut present = Vec::new();
     for suffix in NAME_SUFFIXES {
-        if name_taken(&with_suffix(path, suffix))? {
+        if taken(&with_suffix(path, suffix))? {
             present.push(suffix);
         }
     }
     if present.is_empty() {
         return Ok(OldDatabase::Missing);
     }
-    let linked = link_all(path, dir, at, &present, link)?;
+    let linked = link_all(path, dir, at, &present, taken, link)?;
     // Database first (ADR-0008 §11 step 4): a crash after this point leaves the journal under
     // its original name, never a live database sharing an inode with the set-aside copy.
     if linked.old_database == OldDatabase::SetAside && remove(path).is_err() {
         unlink_all(&linked.created);
         return Err(RecoveryError::SetAside);
     }
-    for suffix in linked.sides {
+    for suffix in present.into_iter().filter(|s| !s.is_empty()) {
         // The copy exists; a leftover original side file is harmless.
         drop(remove(&with_suffix(path, suffix)));
     }
@@ -155,31 +157,31 @@ fn name_taken(p: &Path) -> Result<bool, RecoveryError> {
 /// What `link_all` linked, and what it created (to roll back if removing the database fails).
 struct Linked {
     old_database: OldDatabase,
-    sides: Vec<&'static str>,
     created: Vec<PathBuf>,
 }
 
 /// Links the `present` names (`""` is the database) under the first free candidate. A candidate
 /// is free only if none of its four names exists (ADR-0008 §11 step 2). A name that appears
-/// after that check makes this candidate's links be removed and the next one tried (step 3).
+/// after that check makes this candidate's links be removed and the next one tried; this differs
+/// from ADR-0008 §11 step 3 (see #410 point 1).
 /// On error nothing is left behind.
 fn link_all(
     path: &Path,
     dir: &Path,
     at: VisitTime,
     present: &[&'static str],
+    taken: impl Fn(&Path) -> Result<bool, RecoveryError>,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<Linked, RecoveryError> {
     'names: for n in 1..=MAX_NAMES {
         let target = dir.join(set_aside_name(at, n));
         for suffix in NAME_SUFFIXES {
-            if name_taken(&with_suffix(&target, suffix))? {
+            if taken(&with_suffix(&target, suffix))? {
                 continue 'names;
             }
         }
         let mut linked = Linked {
             old_database: OldDatabase::Missing,
-            sides: Vec::new(),
             created: Vec::new(),
         };
         for &suffix in present {
@@ -189,12 +191,10 @@ fn link_all(
                     linked.created.push(to);
                     if suffix.is_empty() {
                         linked.old_database = OldDatabase::SetAside;
-                    } else {
-                        linked.sides.push(suffix);
                     }
                 }
-                // The database vanished since the check: nothing to set aside for it.
-                Err(e) if suffix.is_empty() && e.kind() == ErrorKind::NotFound => {}
+                // The file vanished since the check: nothing left to set aside for it.
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     unlink_all(&linked.created);
                     continue 'names;
@@ -233,7 +233,9 @@ mod tests {
     use super::*;
 
     /// SQLite side files that belong to a database.
-    const SIDE_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
+    fn side_suffixes() -> impl Iterator<Item = &'static str> {
+        NAME_SUFFIXES.into_iter().skip(1)
+    }
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -444,15 +446,18 @@ mod tests {
 
     #[test]
     fn leftover_side_file_without_source_side_file_is_avoided() {
-        for suffix in SIDE_SUFFIXES {
+        for suffix in side_suffixes() {
             let tmp = Tmp::new();
             fs::write(tmp.db(), b"db").unwrap();
             let left = tmp.0.join(format!("{DAMAGED}{suffix}"));
             fs::write(&left, b"stale").unwrap();
             set_aside(&tmp.db(), DAY).unwrap();
             assert_eq!(fs::read(&left).unwrap(), b"stale");
+            assert_eq!(
+                tmp.listing(),
+                BTreeSet::from([format!("{DAMAGED}{suffix}"), format!("{DAMAGED}.2"),])
+            );
             assert_eq!(fs::read(tmp.0.join(format!("{DAMAGED}.2"))).unwrap(), b"db");
-            assert!(!tmp.0.join(DAMAGED).exists());
         }
     }
 
@@ -494,6 +499,7 @@ mod tests {
         set_aside_with(
             &tmp.db(),
             DAY,
+            name_taken,
             |f, t| fs::hard_link(f, t),
             |p| {
                 order.borrow_mut().push(p.to_path_buf());
@@ -516,6 +522,7 @@ mod tests {
         let result = set_aside_with(
             &tmp.db(),
             DAY,
+            name_taken,
             |f, t| fs::hard_link(f, t),
             |_| Err(std::io::Error::from(ErrorKind::PermissionDenied)),
         );
@@ -587,7 +594,7 @@ mod tests {
 
     #[test]
     fn orphan_side_file_is_preserved_without_database() {
-        for suffix in SIDE_SUFFIXES {
+        for suffix in side_suffixes() {
             let tmp = Tmp::new();
             fs::write(with_suffix(&tmp.db(), suffix), b"orphan").unwrap();
             let mut rec = SqliteRecovery::new(tmp.db());
@@ -695,7 +702,7 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        set_aside_with(&tmp.db(), DAY, link, |p| fs::remove_file(p)).unwrap();
+        set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p)).unwrap();
         assert_eq!(fs::read(&racer).unwrap(), b"racer");
         assert_eq!(fs::read(tmp.0.join(format!("{DAMAGED}.2"))).unwrap(), b"db");
         assert_eq!(
@@ -726,7 +733,7 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&tmp.db(), DAY, link, |p| fs::remove_file(p));
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p));
         assert_eq!(result, Err(RecoveryError::SetAside));
         assert_eq!(tmp.listing(), before);
         assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
@@ -736,9 +743,10 @@ mod tests {
 
     #[test]
     fn symlink_at_a_side_name_makes_the_candidate_taken() {
-        for suffix in SIDE_SUFFIXES {
-            for dest in ["/nonexistent", "/etc/hostname"] {
+        for suffix in side_suffixes() {
+            for dest in ["/nonexistent", "target"] {
                 let tmp = Tmp::new();
+                fs::write(tmp.0.join("target"), b"t").unwrap();
                 fs::write(tmp.db(), b"db").unwrap();
                 let taken = tmp.0.join(format!("{DAMAGED}{suffix}"));
                 symlink(dest, &taken).unwrap();
@@ -753,7 +761,7 @@ mod tests {
     fn set_aside_files_are_the_original_inodes() {
         let tmp = Tmp::new();
         fs::write(tmp.db(), b"db").unwrap();
-        for suffix in SIDE_SUFFIXES {
+        for suffix in side_suffixes() {
             fs::write(with_suffix(&tmp.db(), suffix), b"s").unwrap();
         }
         let inodes: Vec<u64> = NAME_SUFFIXES
@@ -786,5 +794,65 @@ mod tests {
         assert_eq!(tmp.listing(), expected);
         assert_eq!(fs::read(tmp.0.join(DAMAGED)).unwrap(), b"f1");
         record_a_visit(&mut *history);
+    }
+
+    #[test]
+    fn candidate_stat_error_is_set_aside_error() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        let before = tmp.listing();
+        // Sources stat fine; only a candidate name fails to stat.
+        let taken = |p: &Path| {
+            if p.to_string_lossy().contains(".damaged-") {
+                return Err(RecoveryError::SetAside);
+            }
+            name_taken(p)
+        };
+        let result = set_aside_with(
+            &tmp.db(),
+            DAY,
+            taken,
+            |f, t| fs::hard_link(f, t),
+            |p| fs::remove_file(p),
+        );
+        assert_eq!(result, Err(RecoveryError::SetAside));
+        assert_eq!(tmp.listing(), before);
+    }
+
+    #[test]
+    fn database_vanishing_before_link_sets_side_files_aside() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+        let db = tmp.db();
+        let link = |from: &Path, to: &Path| {
+            if from == db {
+                fs::remove_file(from)?;
+            }
+            fs::hard_link(from, to)
+        };
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p));
+        assert_eq!(result, Ok(OldDatabase::Missing));
+        assert_eq!(
+            tmp.listing(),
+            BTreeSet::from([format!("{DAMAGED}-journal")])
+        );
+    }
+
+    #[test]
+    fn side_file_vanishing_before_link_is_skipped() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-wal"), b"wl").unwrap();
+        let wal = with_suffix(&tmp.db(), "-wal");
+        let link = |from: &Path, to: &Path| {
+            if from == wal {
+                fs::remove_file(from)?;
+            }
+            fs::hard_link(from, to)
+        };
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, link, |p| fs::remove_file(p));
+        assert_eq!(result, Ok(OldDatabase::SetAside));
+        assert_eq!(tmp.listing(), BTreeSet::from([DAMAGED.to_owned()]));
     }
 }
