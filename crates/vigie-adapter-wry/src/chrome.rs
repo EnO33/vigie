@@ -14,7 +14,7 @@ use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
 use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
-use vigie_app::ui_command::{KeyCommand, UiCommand};
+use vigie_app::ui_command::UiCommand;
 use webkit2gtk::{SettingsExt, WebViewExt};
 use wry::{
     NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtUnix,
@@ -103,9 +103,6 @@ impl Loading {
 pub struct WryChrome {
     view: Rc<OnceCell<WebView>>,
     loading: Rc<Loading>,
-    /// `keys_open` messages received so far; the page counts its own and drops a view that
-    /// answers an earlier opening.
-    openings: Rc<Cell<u64>>,
     host: ViewHost,
 }
 
@@ -125,8 +122,6 @@ impl WryChrome {
         let first_load = InitialLoadOnly::default();
         let loading = Rc::new(Loading::default());
         let view: Rc<OnceCell<WebView>> = Rc::default();
-        let openings = Rc::new(Cell::new(0_u64));
-        let on_message = Rc::clone(&openings);
         let (on_load, on_load_view) = (Rc::clone(&loading), Rc::downgrade(&view));
         let webview = WebViewBuilder::new()
             .with_html(CHROME_HTML)
@@ -148,11 +143,7 @@ impl WryChrome {
                 }
             })
             .with_ipc_handler(move |request| {
-                let message = decode(request.body());
-                if matches!(message, Ok(UiCommand::Keys(KeyCommand::Open))) {
-                    on_message.set(on_message.get().wrapping_add(1));
-                }
-                sink(message);
+                sink(decode(request.body()));
             })
             .with_bounds(bounds(Some(area)))
             .build_gtk(host.layout())
@@ -167,7 +158,6 @@ impl WryChrome {
         Ok(Self {
             view,
             loading,
-            openings,
             host,
         })
     }
@@ -200,15 +190,16 @@ impl WryChrome {
         self.send(Slot::History, encode_history(view)?)
     }
 
-    /// Renders the "AI keys" view. The page ignores it unless the user has opened the view. Before
+    /// Renders the "AI keys" view, which answers the `opening`-th opening of the view (counted
+    /// from 1, like the page does): the page drops it if it has been reopened since. The page ignores it unless the user has opened the view. Before
     /// the page has loaded, the last view is kept and sent then, after the history panel; the
     /// page then drops it, since the view starts closed.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
-    pub fn render_keys(&self, view: &KeysView) -> Result<(), ChromeError> {
-        self.send(Slot::Keys, encode_keys(view, self.openings.get())?)
+    pub fn render_keys(&self, view: &KeysView, opening: u64) -> Result<(), ChromeError> {
+        self.send(Slot::Keys, encode_keys(view, opening)?)
     }
 
     fn send(&self, slot: Slot, script: String) -> Result<(), ChromeError> {

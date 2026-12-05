@@ -464,8 +464,8 @@ impl From<KeyState> for WireKeyState {
 }
 
 /// Produces the JavaScript call `vigie.renderKeys(<json>);`. The wire structs have no field a
-/// key could go in. `opening` is the count of `keys_open` received: the page drops a view that
-/// answers an earlier opening.
+/// key could go in. `opening` is the opening of the view the answer belongs to, counted from 1: the
+/// page drops a view that answers an earlier one.
 ///
 /// # Errors
 ///

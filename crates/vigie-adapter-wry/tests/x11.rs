@@ -2058,8 +2058,18 @@ fn keys_view_of(keychain: KeychainState, openai: KeyState, notice: Option<KeyNot
     }
 }
 
+/// The opening the page is on: what the shell stamps on an answer to the current opening.
+fn page_opening(ui: &Ui) -> Result<u64, String> {
+    chrome_js(&ui.chrome, "String(keysOpening)")?
+        .trim_matches('"')
+        .parse()
+        .map_err(|_| "opening count unreadable".to_owned())
+}
+
 fn render_keys_wait(ui: &Ui, view: &KeysView, js: &str, expected: &str) -> Result<(), String> {
-    ui.chrome.render_keys(view).map_err(|e| e.to_string())?;
+    ui.chrome
+        .render_keys(view, page_opening(ui)?)
+        .map_err(|e| e.to_string())?;
     let start = Instant::now();
     while chrome_js(&ui.chrome, js)? != expected {
         check(start.elapsed() < TIMEOUT, "keys view not rendered")?;
@@ -2250,7 +2260,9 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
     expect_sent(ui, &[Ok(UiCommand::Keys(KeyCommand::Close))], "keys_close")?;
     // A late answer queued before `keys_close` must not reopen the closed view.
     let late = keys_view_of(KeychainState::Available, KeyState::Configured, None);
-    ui.chrome.render_keys(&late).map_err(|e| e.to_string())?;
+    ui.chrome
+        .render_keys(&late, page_opening(ui)?)
+        .map_err(|e| e.to_string())?;
     pump(Duration::from_millis(300), || false);
     check(
         chrome_js(&ui.chrome, "String(document.getElementById('keys').hidden)")? == "\"true\"",
@@ -2271,13 +2283,11 @@ fn keys_banner_and_witness(ui: &Ui) -> Result<(), String> {
         "reopen shows progress",
     )?;
     // A render handed to the page before the Close, run after the new Open, shows nothing.
-    let opening: u64 = chrome_js(&ui.chrome, "String(keysOpening)")?
-        .trim_matches('"')
-        .parse()
-        .map_err(|_| "opening count unreadable".to_owned())?;
-    let stale = vigie_adapter_wry::encode_keys(&late, opening.wrapping_sub(1))
+    let opening = page_opening(ui)?;
+    ui.chrome
+        .render_keys(&late, opening.wrapping_sub(1))
         .map_err(|e| e.to_string())?;
-    eval_ok(ui, &format!("{stale} 1"))?;
+    pump(Duration::from_millis(300), || false);
     check(
         chrome_js(&ui.chrome, KEYS_NOTICE)? == "\"En cours…\"",
         "stale render replaced the pending notice",
