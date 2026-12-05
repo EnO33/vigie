@@ -20,6 +20,7 @@ use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_config::TomlSettings;
 use vigie_adapter_keyring::KeyringStore;
+use vigie_adapter_sqlite::data_path;
 use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
 };
@@ -30,7 +31,8 @@ use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::args::{ArgsError, parse_args};
 use crate::events::{
-    KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step, recovery_line,
+    EventError, KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step,
+    recovery_lines,
 };
 use crate::history::compose_history;
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
@@ -200,6 +202,32 @@ fn start() -> Result<Shell, ShellError> {
     })
 }
 
+/// Where the history file lives, from the environment (as `compose_history` is given it).
+fn history_path() -> Option<std::path::PathBuf> {
+    data_path(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// Logs the outcome of `apply`: a recovery's own lines, or the error of any other event.
+fn report_applied(recovering: bool, applied: Result<(), EventError>) {
+    let lines = if recovering {
+        recovery_lines(&applied, history_path().as_deref())
+    } else {
+        Vec::new()
+    };
+    if lines.is_empty() {
+        if let Err(error) = applied {
+            report(&error);
+        }
+    } else {
+        for line in &lines {
+            report(line);
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let Shell {
         event_loop,
@@ -278,11 +306,7 @@ fn main() -> ExitCode {
             if recovering {
                 shown.settle_history_status(&browser);
             }
-            if let Some(line) = recovering.then(|| recovery_line(&applied)).flatten() {
-                report(&line);
-            } else if let Err(error) = applied {
-                report(&error);
-            }
+            report_applied(recovering, applied);
             if let Err(error) = shown.refresh(
                 &browser,
                 |rows, bar| chrome.render(rows, bar),

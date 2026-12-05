@@ -2,12 +2,19 @@
 
 use std::ffi::OsStr;
 use std::fmt::Display;
+use std::path::Path;
 
 use vigie_adapter_sqlite::{BroadPermissions, SqliteHistory, SqliteRecovery, data_path};
 use vigie_app::browse::Browser;
 use vigie_app::ports::{HistoryError, Settings};
 
 use crate::clock::SystemClock;
+
+/// The log line for a history file or directory open to other users; `None` if both are
+/// private. Never carries a path.
+pub(crate) fn permissions_warning(path: &Path) -> Option<String> {
+    BroadPermissions::check(path).map(|broad| format!("history warning: {broad}"))
+}
 
 /// Gives `browser` its history. Disabled: nothing is opened, no directory or file is created.
 /// A failure never stops the shell: the browser is told, and `log` gets one line with no path
@@ -33,8 +40,8 @@ pub(crate) fn compose_history(
         .ok_or(HistoryError::Unavailable)
         .and_then(|path| {
             let history = SqliteHistory::open(path)?;
-            if let Some(broad) = BroadPermissions::check(path) {
-                log(&format!("history warning: {broad}"));
+            if let Some(warning) = permissions_warning(path) {
+                log(&warning);
             }
             Ok(history)
         });
@@ -71,7 +78,7 @@ mod tests {
     use vigie_app::browse::BrowseError;
     use vigie_app::ports::Clock;
 
-    use crate::events::{EventError, ShellEvent, apply, recovery_line};
+    use crate::events::{EventError, ShellEvent, apply, recovery_line, recovery_lines};
 
     use super::*;
 
@@ -332,6 +339,69 @@ mod tests {
         assert!(aside[0] == set_aside_name(before, 1) || aside[0] == set_aside_name(after, 1));
         assert_eq!(fs::read(file.with_file_name(&aside[0])).unwrap(), original);
         assert!(!line.contains('/') && !line.contains(&aside[0]));
+    }
+
+    /// True if the process ignores modes (root): the permission assertions would mean nothing.
+    fn ignores_modes() -> bool {
+        let data = Dir::new();
+        fs::set_permissions(&data.0, fs::Permissions::from_mode(0o500)).unwrap();
+        let ignored = fs::write(data.0.join("probe"), "").is_ok();
+        fs::set_permissions(&data.0, fs::Permissions::from_mode(0o700)).unwrap();
+        ignored
+    }
+
+    /// Runs the recovery of a corrupt file in a data directory of mode `mode`; the log lines.
+    fn recovery_log(mode: u32, broken: bool) -> Vec<String> {
+        let data = Dir::new();
+        let file = garbage(&data);
+        let dir = file.parent().unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        let mut log = Vec::new();
+        let mut browser = compose(&TomlSettings::at(data.0.join("none.toml")), &data, &mut log);
+        if broken {
+            // No write access to the directory: the set-aside fails.
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        let result = apply(
+            &mut browser,
+            &mut NoEngine,
+            ShellEvent::Ui(Ok(UiCommand::HistoryRecover)),
+        );
+        let path = data_path(Some(data.0.as_os_str()), None);
+        let lines = recovery_lines(&result, path.as_deref());
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        lines
+    }
+
+    #[test]
+    fn successful_recovery_in_a_broad_directory_logs_the_warning() {
+        if ignores_modes() {
+            return;
+        }
+        let lines = recovery_log(0o755, false);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "history recovery: ok");
+        assert!(lines[1].starts_with("history warning: "));
+        assert!(!lines.concat().contains('/') && !lines.concat().contains("damaged"));
+    }
+
+    #[test]
+    fn successful_recovery_in_a_private_directory_logs_only_ok() {
+        if ignores_modes() {
+            return;
+        }
+        let lines = recovery_log(0o700, false);
+        assert_eq!(lines, ["history recovery: ok"]);
+    }
+
+    #[test]
+    fn failed_recovery_logs_no_permissions_warning() {
+        if ignores_modes() {
+            return;
+        }
+        let lines = recovery_log(0o755, true);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("history recovery: ") && lines[0] != "history recovery: ok");
     }
 
     #[test]

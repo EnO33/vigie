@@ -1,5 +1,7 @@
 //! Événements de la boucle et projection affichée : logique pure, testable sans display.
 
+use std::path::Path;
+
 use vigie_adapter_wry::UiMessageError;
 use vigie_app::address_bar::AddressBar;
 use vigie_app::browse::{BrowseError, Browser, HistoryStatus};
@@ -8,6 +10,8 @@ use vigie_app::keys_view::KeysView;
 use vigie_app::ports::{HistoryError, PageEngine, PageEvent};
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::{KeyCommand, UiCommand};
+
+use crate::history::permissions_warning;
 
 /// Ce qui réveille la boucle : le moteur de pages ou l'interface.
 #[derive(Debug)]
@@ -156,6 +160,16 @@ pub(crate) fn recovery_line(result: &Result<(), EventError>) -> Option<String> {
         Err(EventError::Browse(BrowseError::Recovery(e))) => Some(format!("history recovery: {e}")),
         Err(_) => None,
     }
+}
+
+/// All the log lines for a handled `HistoryRecover`: [`recovery_line`], then, after a success,
+/// the permissions warning for the new history file at `path` (as the startup open logs it).
+pub(crate) fn recovery_lines(result: &Result<(), EventError>, path: Option<&Path>) -> Vec<String> {
+    let warning = result
+        .is_ok()
+        .then(|| path.and_then(permissions_warning))
+        .flatten();
+    recovery_line(result).into_iter().chain(warning).collect()
 }
 
 /// Derniers onglets, dernière barre d'URL et dernier titre effectivement affichés.
