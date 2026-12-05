@@ -76,7 +76,9 @@ pub struct Browser {
     /// Serves both visit recording and recovery; survives the drop of `history`.
     clock: Option<Box<dyn Clock>>,
     recovery: Option<Box<dyn HistoryRecovery>>,
-    /// Outcome of the last recovery attempt; `None` once the history changes again.
+    /// Outcome of the last recovery attempt. `Recovered` is cleared by a visit, a removal or a
+    /// clear (even when the port call fails: the call reached the port); a retryable failure by
+    /// any history change.
     recovery_outcome: Option<RecoveryOutcome>,
     history_status: HistoryStatus,
     /// Last query and its result; `Some` while the history panel is open. The query is
@@ -535,8 +537,10 @@ impl Browser {
     /// Like `forget_stale_recovery`, but keeps the success marker: a title update or a search
     /// must not hide the note that an old copy of the history stays on disk.
     fn forget_retryable_failure(&mut self) {
-        if matches!(self.recovery_outcome, Some(RecoveryOutcome::Failed(_))) {
-            self.forget_stale_recovery();
+        if matches!(self.recovery_outcome, Some(RecoveryOutcome::Failed(_)))
+            && !self.reopen_failed()
+        {
+            self.recovery_outcome = None;
         }
     }
 
@@ -2267,6 +2271,24 @@ mod tests {
                     let (_, boxed) = fresh();
                     rec.borrow_mut().script(Ok(boxed));
                     assert_eq!(b.handle(&mut e, UiCommand::HistoryRecover), Ok(()));
+                }
+            }
+
+            #[test]
+            fn a_search_clears_a_retryable_failure() {
+                for error in [RecoveryError::SetAside, RecoveryError::NamesExhausted] {
+                    let (rec, _) = rec_ok();
+                    rec.borrow_mut().script(Err(error));
+                    let mut b = unavailable(HistoryError::Corrupt, &rec);
+                    let mut e = FakePageEngine::default();
+                    b.handle(&mut e, q("")).unwrap();
+                    b.handle(&mut e, UiCommand::HistoryRecover).unwrap_err();
+                    assert_eq!(
+                        b.history_view().unwrap().recovery,
+                        RecoveryOffer::Failed(error)
+                    );
+                    b.handle(&mut e, q("")).unwrap();
+                    assert_eq!(b.history_view().unwrap().recovery, RecoveryOffer::Offered);
                 }
             }
 
