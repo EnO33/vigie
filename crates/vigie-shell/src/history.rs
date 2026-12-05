@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fmt::Display;
 
-use vigie_adapter_sqlite::{BroadPermissions, SqliteHistory, data_path};
+use vigie_adapter_sqlite::{BroadPermissions, SqliteHistory, SqliteRecovery, data_path};
 use vigie_app::browse::Browser;
 use vigie_app::ports::{HistoryError, Settings};
 
@@ -27,15 +27,23 @@ pub(crate) fn compose_history(
     if !enabled {
         return browser;
     }
-    let opened = data_path(xdg, home)
+    let path = data_path(xdg, home);
+    let opened = path
+        .as_deref()
         .ok_or(HistoryError::Unavailable)
         .and_then(|path| {
-            let history = SqliteHistory::open(&path)?;
-            if let Some(broad) = BroadPermissions::check(&path) {
+            let history = SqliteHistory::open(path)?;
+            if let Some(broad) = BroadPermissions::check(path) {
                 log(&format!("history warning: {broad}"));
             }
             Ok(history)
         });
+    // Offered whether opening succeeded or failed: the browser decides from the status.
+    let browser = match path {
+        Some(path) => browser
+            .with_history_recovery(Box::new(SqliteRecovery::new(path)), Box::new(SystemClock)),
+        None => browser,
+    };
     match opened {
         Ok(history) => browser.with_history(Box::new(history), Box::new(SystemClock)),
         Err(error) => {
@@ -54,6 +62,12 @@ mod tests {
 
     use vigie_adapter_config::TomlSettings;
     use vigie_app::browse::HistoryStatus;
+    use vigie_app::history_view::RecoveryOffer;
+    use vigie_app::ports::{HistoryStep, PageArea, PageEngine, PageEngineError};
+    use vigie_app::ui_command::UiCommand;
+    use vigie_domain::{HistoryQuery, TabId, WebUrl};
+
+    use crate::events::{ShellEvent, apply, recovery_line};
 
     use super::*;
 
@@ -77,6 +91,59 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).ok();
         }
+    }
+
+    fn garbage(data: &Dir) -> PathBuf {
+        let file = data.0.join("vigie").join("history.sqlite");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "https://secret.example/ not a database ".repeat(20)).unwrap();
+        file
+    }
+
+    fn compose(settings: &TomlSettings, data: &Dir, log: &mut Vec<String>) -> Browser {
+        compose_history(
+            Browser::new(),
+            settings,
+            Some(data.0.as_os_str()),
+            None,
+            |m| log.push(m.to_string()),
+        )
+    }
+
+    struct NoEngine;
+
+    impl PageEngine for NoEngine {
+        fn create_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn load(&mut self, _: TabId, _: &WebUrl) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn history(&mut self, _: TabId, _: HistoryStep) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn reload(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn close_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn show_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn hide_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+        fn set_page_area(&mut self, _: PageArea) -> Result<(), PageEngineError> {
+            Ok(())
+        }
+    }
+
+    /// Opens the panel, then reads what the recovery button shows.
+    fn offer(browser: &mut Browser) -> RecoveryOffer {
+        let search = UiCommand::HistorySearch(HistoryQuery::new("").unwrap());
+        browser.handle(&mut NoEngine, search).unwrap();
+        browser.history_view().unwrap().recovery
     }
 
     fn run(settings: &TomlSettings, data: &Dir) -> (HistoryStatus, Vec<String>) {
@@ -119,6 +186,15 @@ mod tests {
         let (status, lines) = run(&settings(&cfg, "[history]\nenabled = false\n"), &data);
         assert_eq!(status, HistoryStatus::Disabled);
         assert_eq!(lines.len(), 0);
+        assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
+        let mut log = Vec::new();
+        let mut browser = compose(
+            &settings(&cfg, "[history]\nenabled = false\n"),
+            &data,
+            &mut log,
+        );
+        let recover = ShellEvent::Ui(Ok(UiCommand::HistoryRecover));
+        assert!(apply(&mut browser, &mut NoEngine, recover).is_err());
         assert_eq!(fs::read_dir(&data.0).unwrap().count(), 0);
     }
 
@@ -198,5 +274,66 @@ mod tests {
             browser.history_status(),
             HistoryStatus::Unavailable(HistoryError::Unavailable)
         );
+    }
+
+    #[test]
+    fn corrupt_file_offers_recovery() {
+        let data = Dir::new();
+        garbage(&data);
+        let mut log = Vec::new();
+        let mut browser = compose(&TomlSettings::at(data.0.join("none.toml")), &data, &mut log);
+        assert_eq!(
+            browser.history_status(),
+            HistoryStatus::Unavailable(HistoryError::Corrupt)
+        );
+        assert_eq!(offer(&mut browser), RecoveryOffer::Offered);
+    }
+
+    #[test]
+    fn valid_database_hides_recovery() {
+        let data = Dir::new();
+        let mut log = Vec::new();
+        let mut browser = compose(&TomlSettings::at(data.0.join("none.toml")), &data, &mut log);
+        assert_eq!(offer(&mut browser), RecoveryOffer::Hidden);
+    }
+
+    #[test]
+    fn recovering_a_corrupt_file_keeps_the_bytes_and_logs_one_clean_line() {
+        let data = Dir::new();
+        let file = garbage(&data);
+        let original = fs::read(&file).unwrap();
+        let mut log = Vec::new();
+        let mut browser = compose(&TomlSettings::at(data.0.join("none.toml")), &data, &mut log);
+        let result = apply(
+            &mut browser,
+            &mut NoEngine,
+            ShellEvent::Ui(Ok(UiCommand::HistoryRecover)),
+        );
+        let line = recovery_line(&result).unwrap();
+        assert_eq!(line, "history recovery: ok");
+        assert_eq!(browser.history_status(), HistoryStatus::Enabled);
+        let aside = fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("history.sqlite.damaged-"))
+            .collect::<Vec<_>>();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(fs::read(file.with_file_name(&aside[0])).unwrap(), original);
+        assert!(!line.contains('/') && !line.contains(&aside[0]));
+    }
+
+    #[test]
+    fn relative_home_and_no_xdg_offer_no_recovery() {
+        let mut browser = compose_history(
+            Browser::new(),
+            &TomlSettings::at("/nonexistent/config.toml"),
+            None,
+            Some(OsStr::new("relative")),
+            |_| {},
+        );
+        let recover = ShellEvent::Ui(Ok(UiCommand::HistoryRecover));
+        let result = apply(&mut browser, &mut NoEngine, recover);
+        assert_eq!(recovery_line(&result), None);
+        assert_eq!(offer(&mut browser), RecoveryOffer::Hidden);
     }
 }

@@ -147,6 +147,17 @@ pub(crate) fn apply(
     Ok(())
 }
 
+/// The single log line for a handled `HistoryRecover`: `ok` or the error's Display. `None` for
+/// any other failure (including `RecoveryNotOffered`), which the caller logs like any
+/// rejected command. Never carries a path or a file name.
+pub(crate) fn recovery_line(result: &Result<(), EventError>) -> Option<String> {
+    match result {
+        Ok(()) => Some("history recovery: ok".to_owned()),
+        Err(EventError::Browse(BrowseError::Recovery(e))) => Some(format!("history recovery: {e}")),
+        Err(_) => None,
+    }
+}
+
 /// Derniers onglets, dernière barre d'URL et dernier titre effectivement affichés.
 #[derive(Debug, Default)]
 pub(crate) struct Shown {

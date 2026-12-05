@@ -29,11 +29,14 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 use vigie_app::ui_command::KeyCommand;
 
 use crate::args::{ArgsError, parse_args};
-use crate::events::{KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step};
+use crate::events::{
+    KeysGate, KeysStep, ShellEvent, Shown, apply, keys_action, keys_step, recovery_line,
+};
 use crate::history::compose_history;
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
 use crate::signals::{SignalsError, spawn_signal_watcher};
+use vigie_app::ui_command::UiCommand;
 
 /// Erreur racine : une variante par code de sortie.
 #[derive(Debug, thiserror::Error)]
@@ -270,8 +273,15 @@ fn main() -> ExitCode {
                 // Un échec d'écriture sur stdout n'a nulle part où être signalé.
                 emit(&mut io::stdout()).ok();
             }
-            if let Err(error) = apply(&mut browser, &mut engine, event) {
-                report(&error);
+            let recovering = matches!(&event, ShellEvent::Ui(Ok(UiCommand::HistoryRecover)));
+            let applied = apply(&mut browser, &mut engine, event);
+            match (
+                recovering.then(|| recovery_line(&applied)).flatten(),
+                applied,
+            ) {
+                (Some(line), _) => report(&line),
+                (None, Err(error)) => report(&error),
+                (None, Ok(())) => {}
             }
             if let Err(error) = shown.refresh(
                 &browser,
