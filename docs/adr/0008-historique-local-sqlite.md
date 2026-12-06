@@ -270,7 +270,7 @@ Decision:
   ```
 
   `OldDatabase::SetAside` if and only if the adapter made the database hard link (step 2). The
-  `NotFound` arm gives `Missing`. On `SetAside` and `NamesExhausted` nothing was moved; on
+  `NotFound` arm, and the reuse of a fresh empty file (step 2), give `Missing`. On `SetAside` and `NamesExhausted` nothing was moved; on
   `Reopen`, `old_database` says whether the old file was set aside (#417). `Browser` uses it
   to keep the notes true: `Missing` never claims a kept file (#417).
 
@@ -315,21 +315,33 @@ Decision:
      candidate; after `.99` → `NamesExhausted`. `NotFound` for the database (H17: the user
      already moved `history.sqlite` away, as §5 told them) → **nothing to set aside**: the
      candidate is kept for the side files only, no database link is made, `OldDatabase::Missing`
-     is reported, and the procedure continues at step 3 (PO position, #400). A **regular file of
-        length 0** under the database name is treated like `NotFound` (#425): it holds no history
-        (`sqlite3.c` `hasHotJournal`, `nPage==0`; `pagerOpenWalIfPresent` deletes a WAL next to a
-        0-page database), typically the empty file a failed `SqliteHistory::open` left behind. It
-        is not linked, it uses no `.damaged` name, the result is `OldDatabase::Missing`, and step
-        5 reuses it. A symlink is never treated so (H17). Side files are still set aside.
-        Rejected: removing the file in `SqliteHistory::open` after a failed open, because a second
-        instance may have opened and initialised it in the meantime. Any other error → `SetAside`;
+     is reported, and the procedure continues at step 3 (PO position, #400). A **fresh empty
+     file** under the database name is treated like `NotFound` (#425, #433): it holds no history
+     (`sqlite3.c` `hasHotJournal`, `nPage==0`; `pagerOpenWalIfPresent` deletes a WAL next to a
+     0-page database), typically the empty file a failed `SqliteHistory::open` left behind. It
+     is fresh only if one `symlink_metadata` call shows all of: a regular file (a symlink never
+     qualifies, H17), length 0, `nlink == 1` (the new history is never visible under a second
+     name, for example after an H16 crash), and mode exactly `0600`, which is what
+     `SqliteHistory::open` creates (no broad or read-only file is reused, and there is no chmod
+     on user data, §5). A fresh empty file is not linked, it uses no `.damaged` name, the result
+     is `OldDatabase::Missing`, and step 5 reuses it. Any other zero-length file is set aside
+     like a non-empty one. Side files are still set aside. Accepted limits: a file owned by
+     another user (`protected_hardlinks`) or immutable cannot be linked, so the result is
+     `SetAside`; and a race with another instance's first initialisation (the file is still
+     empty when checked, its in-progress `-journal` is set aside, and a crash before commit can
+     leave a Corrupt file at the next start; no visit is lost). Rejected: removing the file in
+     `SqliteHistory::open` after a failed open, because a second instance may have opened and
+     initialised it in the meantime. When no database and no side file exist, or only a fresh
+     empty database, the result is `Missing` without searching for a name. Any other error →
+     `SetAside`;
   3. links each side file that exists (`-journal`, `-wal`, `-shm`) to `<candidate>-journal`
      etc., so the set-aside database keeps its journal (H16). When the database was missing,
      this still preserves an orphan journal of the moved file: without it, the new, empty
      database would delete it (step 4, `hasHotJournal`), and the user may need it to put the
-     moved file back. Any failure linking a side file (including a `<candidate>-journal`
-     created by someone else after the freeness check) → the adapter removes the links **it
-     created**, `SetAside`: nothing has moved, the retry picks a new candidate;
+     moved file back. A name that appears after the freeness check (including a
+     `<candidate>-journal` created by someone else) → the adapter removes **this candidate's**
+     links and tries the next candidate (#410, #430). Any other link failure → the adapter
+     removes the links **it created**, `SetAside`: nothing has moved;
   4. only then removes the original names, **the database first**, then the side files. A
      failure removing the database → remove the links it created, `SetAside`: nothing has
      moved. When the database was missing (step 2), there is nothing to remove for it. After
@@ -347,7 +359,7 @@ Decision:
      never opens, nothing is lost, the user may delete either. A dev/ino comparison against
      existing `.damaged-*` files is not built (rare crash window, extra code for no data
      gain);
-  5. calls `SqliteHistory::open(path)`, which creates the new `0600` file (§5).
+  5. calls `SqliteHistory::open(path)`, which creates the new `0600` file, or reuses the fresh empty one (step 2) (§5).
   The set-aside file keeps its inode, content and mode; it ends with a single name, so the
   "do not link SQLite files" advice (H16) holds once the procedure ends. Without a concurrent
   instance or a crash inside the procedure (step 4), that is.
@@ -383,7 +395,8 @@ Decision:
 - **Interface and protocol** (amends §8). New `UiCommand::HistoryRecover`, wire
   `{"cmd":"history_recover"}`, no field (`deny_unknown_fields`). The confirmation is in the
   interface, like "clear all": a first click on « Repartir d'un historique vide » shows
-  « Confirmer : mettre l'ancien fichier de côté » with a short explanation (the old file stays
+  « Confirmer : mettre l'ancien fichier de côté » (or « Confirmer : ouvrir un nouvel historique » in
+  the `reopen_new` state, PO decision #424) with a short explanation (the old file stays
   next to the new one, nothing is deleted); the core receives `HistoryRecover` only after the
   second click. `HistoryView` gains `recovery: RecoveryOffer` with
   `RecoveryOffer { Hidden, Offered, Failed(RecoveryError), Recovered(OldDatabase) }` (one enum for the

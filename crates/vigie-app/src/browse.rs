@@ -560,8 +560,8 @@ impl Browser {
         }
     }
 
-    /// The new history failed to open after the old one was set aside: a second recovery would
-    /// set aside the new, empty file.
+    /// The new history failed to open after the old one was set aside: the old data is already
+    /// safe, and another recovery cannot fix the new file's failure (ADR-0008 §5).
     fn reopen_failed(&self) -> bool {
         self.failed_reopen() == Some(OldDatabase::SetAside)
     }
@@ -579,8 +579,8 @@ impl Browser {
     /// With no outcome to report, the button is offered when a recovery port exists and either
     /// the status is a damaged file (`Corrupt`, `Incompatible`) or `retry_safe` holds: the last
     /// reopen failed with no old database moved, so a retry sets nothing aside. A failed reopen
-    /// after the old database was set aside never offers it: a second recovery would set aside
-    /// the new, empty file. A kept success note refuses the command, even after a new `Corrupt`.
+    /// after the old database was set aside never offers it: the old data is already safe and
+    /// another recovery cannot fix the new file's failure. A kept success note refuses the command, even after a new `Corrupt`.
     fn recovery_offer(&self) -> RecoveryOffer {
         match self.recovery_outcome {
             Some(RecoveryOutcome::Recovered(old)) => RecoveryOffer::Recovered(old),
