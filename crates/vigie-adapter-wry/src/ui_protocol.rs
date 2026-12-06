@@ -1322,9 +1322,12 @@ mod tests {
         tags.sort_unstable();
         tags.dedup();
         // `Unknown` is the `#[serde(other)]` catch-all, not a command.
+        let commands = enum_variants("WireCommand")
+            .into_iter()
+            .filter(|name| *name != "Unknown");
         assert_eq!(
             tags.len(),
-            enum_variants("WireCommand").len() - 1,
+            commands.count(),
             "KNOWN lacks a WireCommand variant"
         );
     }
@@ -1346,7 +1349,7 @@ mod tests {
     #[test]
     fn enum_variants_reads_the_source() {
         assert!(enum_variants("WireCommand").contains(&"KeyRemove"));
-        assert_eq!(enum_variants("WireProvider").len(), providers().len());
+        assert!(providers().contains(&"openai".to_owned()));
     }
 
     /// Wire names of every `WireProvider` variant (all single lowercase words).
@@ -1355,6 +1358,11 @@ mod tests {
             .into_iter()
             .map(str::to_lowercase)
             .collect()
+    }
+
+    /// Most fields any `KNOWN` entry has: the fuzzer generates one value per field.
+    fn max_fields() -> usize {
+        KNOWN.iter().map(|(_, f)| f.len()).max().unwrap_or_default()
     }
 
     /// Every field name used by `KNOWN`, plus one that no command has.
@@ -1376,8 +1384,8 @@ mod tests {
                 .prop_map(|s| serde_json::to_string(&s).unwrap_or_default()),
             // Long strings reach the query (512) and key (1024) limits.
             (0..4096usize).prop_map(|n| format!("\"{}\"", "k".repeat(n))),
-            // Beyond `AddressInput::MAX_LEN` (8192) yet within `MAX_MESSAGE_LEN`.
-            (AddressInput::MAX_LEN..MAX_MESSAGE_LEN - 64)
+            // Over `AddressInput::MAX_LEN` (8192) yet within `MAX_MESSAGE_LEN`.
+            (AddressInput::MAX_LEN + 1..MAX_MESSAGE_LEN - 64)
                 .prop_map(|n| format!("\"{}\"", "k".repeat(n))),
             proptest::sample::select(
                 providers()
@@ -1402,13 +1410,13 @@ mod tests {
         #[test]
         fn decode_never_panics_on_json_shaped_input(
             index in 0..KNOWN.len(),
-            values in proptest::collection::vec(json_value(), 8),
+            values in proptest::collection::vec(json_value(), max_fields()),
             wrong in proptest::sample::select(field_names()),
             arbitrary_tag in proptest::prelude::any::<String>(),
             mode in 0..10u8,
         ) {
             let (tag, fields) = KNOWN.get(index).copied().unwrap_or_default();
-            let first = values.first().cloned().unwrap_or_default();
+            let first = values.first().map_or("", String::as_str);
             let raw = match mode {
                 // Real field set, arbitrary values (4 in 10).
                 0..=3 => {
@@ -1422,7 +1430,7 @@ mod tests {
                 // Real field set, valid values (2 in 10).
                 4 | 5 => message(tag, fields),
                 // Known tag, one possibly wrong field.
-                6..=8 => message(tag, &[(wrong, first.as_str())]),
+                6..=8 => message(tag, &[(wrong, first)]),
                 // Arbitrary tag.
                 _ => {
                     let quoted = serde_json::to_string(&arbitrary_tag).unwrap_or_default();
