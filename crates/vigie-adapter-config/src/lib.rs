@@ -60,10 +60,11 @@ impl TomlSettings {
     /// Contenu du fichier, `None` s'il n'existe pas.
     fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
         // Single, non-blocking open: a FIFO swapped in for the file does not block `open`,
-        // and the checks below act on the descriptor (no race).
+        // and the checks below act on the descriptor (no race). `O_NOCTTY`: a tty swapped in
+        // for the file never becomes the controlling terminal.
         let file = match OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(path)
         {
             Ok(file) => file,
