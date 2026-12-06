@@ -26,6 +26,7 @@ pub(crate) struct FakePageEngine {
     pub(crate) area: Option<PageArea>,
     pub(crate) calls: Vec<EngineCall>,
     forced: BTreeMap<usize, PageEngineError>,
+    refuse_history: bool,
 }
 
 impl FakePageEngine {
@@ -42,6 +43,11 @@ impl FakePageEngine {
                 reason: reason.to_owned(),
             },
         );
+    }
+
+    /// Makes the next call, which must be a history step, fail with `NoHistoryEntry`.
+    pub(crate) fn refuse_next_history(&mut self) {
+        self.refuse_history = true;
     }
 
     fn record(&mut self, call: EngineCall) -> Result<(), PageEngineError> {
@@ -76,6 +82,10 @@ impl PageEngine for FakePageEngine {
 
     fn history(&mut self, tab: TabId, step: HistoryStep) -> Result<(), PageEngineError> {
         self.require(tab)?;
+        if std::mem::take(&mut self.refuse_history) {
+            self.forced
+                .insert(self.calls.len(), PageEngineError::NoHistoryEntry(tab, step));
+        }
         self.record(EngineCall::History(tab, step))
     }
 
