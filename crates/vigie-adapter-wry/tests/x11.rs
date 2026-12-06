@@ -2316,17 +2316,20 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
     )
 }
 
+/// `renderHistory` script for `n` rows (ids 1..=n).
+fn history_rows(n: u32) -> String {
+    let items: Vec<String> = (1..=n)
+        .map(|i| format!("{{id:{i},url:'https://a.example/{i}',label:'r{i}'}}"))
+        .collect();
+    format!(
+        "vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[{}]}}); 1",
+        items.join(",")
+    )
+}
+
 /// Mouse double click, held key, failed open, IME Escape (issue #451).
 fn history_gesture_guards(ui: &Ui) -> Result<(), String> {
-    let rows = |n: u32| {
-        let items: Vec<String> = (1..=n)
-            .map(|i| format!("{{id:{i},url:'https://a.example/{i}',label:'r{i}'}}"))
-            .collect();
-        format!(
-            "vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[{}]}}); 1",
-            items.join(",")
-        )
-    };
+    let rows = history_rows;
     // Issue #451: a real double click (detail 2) after the render must not hit the next row.
     eval_ok(ui, &rows(3))?;
     eval_ok(
@@ -2347,6 +2350,12 @@ fn history_gesture_guards(ui: &Ui) -> Result<(), String> {
     check(
         chrome_js(&ui.chrome, "String(window.heldPrevented)")? == "\"true,true,true\"",
         "repeated keydown suppressed",
+    )?;
+    // Held navigation keys keep their default (focus move, scroll).
+    let nav = "var e = new KeyboardEvent('keydown', {key: 'Tab', repeat: true, bubbles: true, cancelable: true}); document.querySelector('#history-rows button.remove').dispatchEvent(e); String(e.defaultPrevented)";
+    check(
+        chrome_js(&ui.chrome, nav)? == "\"false\"",
+        "repeated Tab keydown not suppressed",
     )?;
     let fresh = "var e = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}); document.querySelector('#history-rows button.remove').dispatchEvent(e); String(e.defaultPrevented)";
     check(
@@ -2395,15 +2404,7 @@ fn history_gesture_guards(ui: &Ui) -> Result<(), String> {
 
 /// Double clicks, focus after a removal, Escape (issue #445).
 fn history_entry_guards(ui: &Ui) -> Result<(), String> {
-    let rows = |n: u32| {
-        let items: Vec<String> = (1..=n)
-            .map(|i| format!("{{id:{i},url:'https://a.example/{i}',label:'r{i}'}}"))
-            .collect();
-        format!(
-            "vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[{}]}}); 1",
-            items.join(",")
-        )
-    };
+    let rows = history_rows;
     let active = "document.activeElement.id + '|' + document.activeElement.className + '|' + \
                   (document.activeElement.closest('li') ? [...document.querySelectorAll('#history-rows li')].indexOf(document.activeElement.closest('li')) : '')";
     eval_ok(ui, &rows(3))?;

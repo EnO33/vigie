@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-ctSfYXzutt3Kh6nxJdibI6mpsnXa5QgBM5bRcgUnciw='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-l4brUoEQwkxRXC+1QRPmwGL0057TkHzTqvu4eSQAke8='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -331,7 +331,7 @@ const entryCommand = (cmd, entry, event) => {
   post({ cmd, entry });
 };
 rowsList.addEventListener("keydown", (event) => {
-  if (event.repeat) event.preventDefault();
+  if (event.repeat && event.key === "Enter") event.preventDefault();
 });
 // Focus on a row control survives the rebuild: same kind, same position, else the last one.
 const focusedRowControl = () => {
