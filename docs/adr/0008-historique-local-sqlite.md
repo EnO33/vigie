@@ -284,9 +284,13 @@ Decision:
 - **When it is offered.** Only while `HistoryStatus` is `Unavailable(Corrupt)` or
   `Unavailable(Incompatible)`, a recovery object exists and `RecoveryOffer` is not
   `Failed(Reopen { old_database: SetAside, .. })` (that state takes precedence: the new file is
-  the one that failed, see the table). **Exception (#417):** after
+  the one that failed, see the table). **Exception (#417, #425):** after
   `Failed(Reopen { old_database: Missing, .. })` nothing was set aside, so a retry puts no user
-  data at risk and is offered whatever the status (for example `ReadOnly`). Otherwise never for
+  data at risk and is offered whatever the status (for example `ReadOnly`). This stays true
+  through later `Failed(SetAside)` and `Failed(NamesExhausted)`, which change nothing on disk,
+  until a recovery succeeds or a reopen fails after setting the old file aside. The button's
+  visibility (`RecoveryOffer::button_shown`) and the acceptance of `HistoryRecover` come from
+  the same predicate (PO rule R2). Otherwise never for
   `Busy`, `ReadOnly`, `DiskFull` or `Unavailable` (setting the file aside would not fix them),
   never when history is disabled. This holds whether the error came at startup or during browsing.
 

@@ -80,6 +80,10 @@ pub struct Browser {
     /// clear (even when the port call fails: the call reached the port); a retryable failure by
     /// any history change.
     recovery_outcome: Option<RecoveryOutcome>,
+    /// A retry puts no user data at risk: nothing was set aside since the last
+    /// `Reopen { Missing }`. Survives `Failed(SetAside | NamesExhausted)`, which change nothing
+    /// on disk, and the forgetting of the outcome.
+    retry_safe: bool,
     history_status: HistoryStatus,
     /// Last query and its result; `Some` while the history panel is open. The query is
     /// kept only here and never logged.
@@ -584,14 +588,15 @@ impl Browser {
     /// `Incompatible`) or the last reopen failed with no old database moved (retry is safe).
     fn recovery_possible(&self) -> bool {
         self.recovery.is_some()
+            && !self.reopen_failed()
             && (matches!(
                 self.history_status,
                 HistoryStatus::Unavailable(HistoryError::Corrupt | HistoryError::Incompatible)
-            ) || self.failed_reopen() == Some(OldDatabase::Missing))
+            ) || self.retry_safe)
     }
 
     fn recover_history(&mut self) -> Result<(), BrowseError> {
-        let offered = self.recovery_possible() && !self.reopen_failed();
+        let offered = self.recovery_possible();
         let (true, Some(recovery), Some(clock)) = (offered, &mut self.recovery, &self.clock) else {
             return Err(BrowseError::RecoveryNotOffered);
         };
@@ -609,11 +614,17 @@ impl Browser {
                 self.history = Some(history);
                 self.history_status = HistoryStatus::Enabled;
                 self.recovery_outcome = Some(RecoveryOutcome::Recovered(old_database));
+                self.retry_safe = false;
                 Ok(())
             }
             Err(error) => {
-                if let RecoveryError::Reopen { reason, .. } = error {
+                if let RecoveryError::Reopen {
+                    reason,
+                    old_database,
+                } = error
+                {
                     self.history_status = HistoryStatus::Unavailable(reason);
+                    self.retry_safe = old_database == OldDatabase::Missing;
                 }
                 self.recovery_outcome = Some(RecoveryOutcome::Failed(error));
                 Err(error.into())
@@ -2245,6 +2256,162 @@ mod tests {
                 let id = HistoryEntryId::from_raw(9);
                 assert!(b.handle(&mut e, UiCommand::HistoryRemove(id)).is_err());
                 assert_eq!(b.history_view().unwrap().recovery, failed);
+            }
+
+            fn chained(second: RecoveryError) -> (Browser, Rec, FakePageEngine) {
+                let (rec, _) = rec_ok();
+                rec.borrow_mut()
+                    .script(Err(reopen(HistoryError::DiskFull, OldDatabase::Missing)));
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                assert!(b.handle(&mut e, UiCommand::HistoryRecover).is_err());
+                rec.borrow_mut().script(Err(second));
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryRecover),
+                    Err(BrowseError::Recovery(second))
+                );
+                (b, rec, e)
+            }
+
+            #[test]
+            fn retry_survives_a_chained_failure_that_changes_nothing() {
+                for second in [RecoveryError::SetAside, RecoveryError::NamesExhausted] {
+                    let (mut b, rec, mut e) = chained(second);
+                    assert_eq!(
+                        b.history_status(),
+                        HistoryStatus::Unavailable(HistoryError::DiskFull)
+                    );
+                    assert_eq!(
+                        b.history_view().unwrap().recovery,
+                        RecoveryOffer::Failed(second)
+                    );
+                    // Third call reaches the port.
+                    assert_eq!(
+                        b.handle(&mut e, UiCommand::HistoryRecover),
+                        Err(BrowseError::Recovery(RecoveryError::SetAside))
+                    );
+                    assert_eq!(rec.borrow().calls().len(), 3);
+                }
+            }
+
+            #[test]
+            fn retry_survives_a_search_after_a_chained_failure() {
+                for second in [RecoveryError::SetAside, RecoveryError::NamesExhausted] {
+                    let (mut b, _, mut e) = chained(second);
+                    b.handle(&mut e, q("x")).unwrap();
+                    assert_eq!(b.history_view().unwrap().recovery, RecoveryOffer::Offered);
+                    assert!(!matches!(
+                        b.handle(&mut e, UiCommand::HistoryRecover),
+                        Err(BrowseError::RecoveryNotOffered)
+                    ));
+                }
+            }
+
+            #[test]
+            fn reopen_after_set_aside_ends_the_retry() {
+                let (rec, _) = rec_ok();
+                rec.borrow_mut()
+                    .script(Err(reopen(HistoryError::DiskFull, OldDatabase::Missing)));
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                assert!(b.handle(&mut e, UiCommand::HistoryRecover).is_err());
+                rec.borrow_mut()
+                    .script(Err(reopen(HistoryError::DiskFull, OldDatabase::SetAside)));
+                assert!(b.handle(&mut e, UiCommand::HistoryRecover).is_err());
+                assert!(!b.history_view().unwrap().recovery.button_shown());
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryRecover),
+                    Err(BrowseError::RecoveryNotOffered)
+                );
+            }
+
+            #[test]
+            fn success_after_a_missing_reopen_clears_the_retry() {
+                let (rec, _) = rec_ok();
+                rec.borrow_mut()
+                    .script(Err(reopen(HistoryError::ReadOnly, OldDatabase::Missing)));
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                assert!(b.handle(&mut e, UiCommand::HistoryRecover).is_err());
+                let (_, boxed) = fresh();
+                rec.borrow_mut().script(Ok(Recovered {
+                    history: boxed,
+                    old_database: OldDatabase::Missing,
+                }));
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
+                b.handle(&mut e, UiCommand::HistoryClear).unwrap();
+                assert_eq!(b.history_status(), HistoryStatus::Enabled);
+                assert_eq!(b.history_view().unwrap().recovery, RecoveryOffer::Hidden);
+            }
+
+            #[test]
+            fn disk_full_without_earlier_recovery_is_not_offered() {
+                let (rec, _) = rec_ok();
+                let mut b = unavailable(HistoryError::DiskFull, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                assert_eq!(b.history_view().unwrap().recovery, RecoveryOffer::Hidden);
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryRecover),
+                    Err(BrowseError::RecoveryNotOffered)
+                );
+            }
+
+            #[test]
+            fn button_matches_acceptance_along_scripted_sequences() {
+                let outcomes = [
+                    Err(RecoveryError::SetAside),
+                    Err(RecoveryError::NamesExhausted),
+                    Err(reopen(HistoryError::DiskFull, OldDatabase::Missing)),
+                    Err(reopen(HistoryError::DiskFull, OldDatabase::SetAside)),
+                    Ok(OldDatabase::Missing),
+                    Ok(OldDatabase::SetAside),
+                ];
+                let starts = [
+                    HistoryError::Corrupt,
+                    HistoryError::Incompatible,
+                    HistoryError::ReadOnly,
+                    HistoryError::DiskFull,
+                ];
+                for start in starts {
+                    for first in outcomes {
+                        for second in outcomes {
+                            for search in [false, true] {
+                                // Rebuild per prefix: the acceptance probe is the last step.
+                                for len in 0..=2 {
+                                    let steps = [first, second];
+                                    let (rec, _) = rec_ok();
+                                    let mut b = unavailable(start, &rec);
+                                    let mut e = FakePageEngine::default();
+                                    b.handle(&mut e, q("")).unwrap();
+                                    for step in steps.iter().take(len) {
+                                        let scripted = step.map(|old_database| Recovered {
+                                            history: fresh().1,
+                                            old_database,
+                                        });
+                                        rec.borrow_mut().script(scripted);
+                                        drop(b.handle(&mut e, UiCommand::HistoryRecover));
+                                        if search {
+                                            b.handle(&mut e, q("x")).unwrap();
+                                        }
+                                    }
+                                    let shown = b.history_view().unwrap().recovery.button_shown();
+                                    let accepted = !matches!(
+                                        b.handle(&mut e, UiCommand::HistoryRecover),
+                                        Err(BrowseError::RecoveryNotOffered)
+                                    );
+                                    assert_eq!(
+                                        shown, accepted,
+                                        "{start:?} {first:?} {second:?} search={search} len={len}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             #[test]
