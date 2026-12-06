@@ -30,9 +30,7 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::args::{ArgsError, parse_args};
-use crate::events::{
-    KeysGate, KeysStep, ShellEvent, Shown, applied_lines, apply, keys_action, keys_step,
-};
+use crate::events::{KeysGate, KeysStep, ShellEvent, Shown, applied_lines, apply, keys_step};
 use crate::history::compose_history;
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
@@ -232,9 +230,9 @@ fn main() -> ExitCode {
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
             *flow = ControlFlow::Exit;
         } else if let Event::UserEvent(event) = event {
-            let event = match keys_action(event) {
-                Ok(action) => {
-                    match keys_step(&mut keys_gate, action) {
+            let event = match keys_step(&mut keys_gate, event) {
+                Ok(step) => {
+                    match step {
                         KeysStep::Send(generation, command) => {
                             if let Some(view) = dispatch(&mut keys, generation, command, report)
                                 && let Err(error) = chrome.render_keys(&view, generation.opening())

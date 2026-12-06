@@ -28,31 +28,6 @@ pub(crate) enum ShellEvent {
     Shutdown,
 }
 
-/// What the UI thread does with an "AI keys" event.
-#[derive(Debug)]
-pub(crate) enum KeysAction {
-    /// Hand the command to the keychain worker.
-    Send(KeyCommand),
-    /// Hide the view.
-    Hide,
-    /// Show the worker's answer.
-    Show(KeysGeneration, KeysView),
-    /// The worker is gone.
-    Stopped,
-}
-
-/// Splits the "AI keys" events off; anything else comes back for [`apply`]. `Close` never
-/// reaches the worker: the view script hides and empties itself.
-pub(crate) fn keys_action(event: ShellEvent) -> Result<KeysAction, ShellEvent> {
-    match event {
-        ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Close))) => Ok(KeysAction::Hide),
-        ShellEvent::Ui(Ok(UiCommand::Keys(command))) => Ok(KeysAction::Send(command)),
-        ShellEvent::Keys(generation, view) => Ok(KeysAction::Show(generation, view)),
-        ShellEvent::KeysStopped => Ok(KeysAction::Stopped),
-        other @ (ShellEvent::Page(_) | ShellEvent::Ui(_) | ShellEvent::Shutdown) => Err(other),
-    }
-}
-
 /// Which opening of the "AI keys" view a command belongs to: a Close starts a new one, so an
 /// answer to an earlier opening can be told apart and dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,7 +52,7 @@ pub(crate) struct KeysGate {
     generation: KeysGeneration,
 }
 
-/// What the loop does after [`keys_action`], given the state of the view.
+/// What the loop does with an "AI keys" event, given the state of the view.
 #[derive(Debug)]
 pub(crate) enum KeysStep {
     /// Queue the command, tagged with the opening, on the worker.
@@ -93,29 +68,34 @@ pub(crate) enum KeysStep {
     Ignore,
 }
 
+/// Splits the "AI keys" events off and decides them; anything else comes back for [`apply`].
 /// Tracks the opening of the view, so a late worker answer cannot reopen a closed view or
-/// overwrite a newer one.
-pub(crate) fn keys_step(gate: &mut KeysGate, action: KeysAction) -> KeysStep {
-    match action {
-        KeysAction::Send(command) => {
-            gate.open = true;
-            KeysStep::Send(gate.generation, command)
-        }
-        KeysAction::Hide => {
+/// overwrite a newer one. `Close` never reaches the worker: the view script hides and empties
+/// itself.
+pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysStep, ShellEvent> {
+    Ok(match event {
+        ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Close))) => {
             gate.open = false;
             gate.generation = gate.generation.next();
             // The view empties and hides itself on click: nothing to echo back.
             KeysStep::Ignore
         }
-        KeysAction::Show(generation, view) if gate.open && generation == gate.generation => {
+        ShellEvent::Ui(Ok(UiCommand::Keys(command))) => {
+            gate.open = true;
+            KeysStep::Send(gate.generation, command)
+        }
+        ShellEvent::Keys(generation, view) if gate.open && generation == gate.generation => {
             KeysStep::Render(generation, view)
         }
-        KeysAction::Show(..) => KeysStep::Ignore,
-        KeysAction::Stopped => KeysStep::WorkerStopped {
+        ShellEvent::Keys(..) => KeysStep::Ignore,
+        ShellEvent::KeysStopped => KeysStep::WorkerStopped {
             open: gate.open,
             generation: gate.generation,
         },
-    }
+        other @ (ShellEvent::Page(_) | ShellEvent::Ui(_) | ShellEvent::Shutdown) => {
+            return Err(other);
+        }
+    })
 }
 
 /// Échec du traitement d'un événement ; la boucle le journalise et continue.
@@ -144,7 +124,7 @@ pub(crate) fn apply(
         // Saisie refusée : une notice dans la barre, pas une erreur (ADR-0007 §4).
         ShellEvent::Ui(Err(UiMessageError::InputTooLong)) => browser.input_too_long(),
         ShellEvent::Ui(command) => browser.handle(engine, command?)?,
-        // `Keys` is routed by `keys_action` before `apply`, `Shutdown` is handled by the loop
+        // `Keys` is routed by `keys_step` before `apply`, `Shutdown` is handled by the loop
         // itself; nothing for the browser.
         ShellEvent::Keys(..) | ShellEvent::KeysStopped | ShellEvent::Shutdown => {}
     }
@@ -496,18 +476,25 @@ mod tests {
     #[test]
     fn keys_events_are_routed_and_close_stays_on_the_ui_thread() {
         use vigie_app::ai::ProviderKind;
-        let routed = |c| keys_action(ShellEvent::Ui(Ok(UiCommand::Keys(c))));
-        assert!(matches!(routed(KeyCommand::Close), Ok(KeysAction::Hide)));
+        let mut gate = KeysGate::default();
+        let mut routed = |c| keys_step(&mut gate, ShellEvent::Ui(Ok(UiCommand::Keys(c))));
+        assert!(matches!(routed(KeyCommand::Close), Ok(KeysStep::Ignore)));
         assert!(matches!(
             routed(KeyCommand::Open),
-            Ok(KeysAction::Send(KeyCommand::Open))
+            Ok(KeysStep::Send(_, KeyCommand::Open))
         ));
         assert!(matches!(
             routed(KeyCommand::Remove(ProviderKind::OpenAi)),
-            Ok(KeysAction::Send(KeyCommand::Remove(_)))
+            Ok(KeysStep::Send(_, KeyCommand::Remove(_)))
         ));
-        assert!(keys_action(ShellEvent::Ui(Ok(UiCommand::NewTab))).is_err());
-        assert!(keys_action(ShellEvent::Ui(Err(UiMessageError::Malformed))).is_err());
+        let mut other = KeysGate::default();
+        assert!(keys_step(&mut other, ShellEvent::Ui(Ok(UiCommand::NewTab))).is_err());
+        let malformed = ShellEvent::Ui(Err(UiMessageError::Malformed));
+        assert!(keys_step(&mut other, malformed).is_err());
+    }
+
+    fn step(gate: &mut KeysGate, event: ShellEvent) -> KeysStep {
+        keys_step(gate, event).unwrap()
     }
 
     fn empty_view() -> KeysView {
@@ -524,23 +511,26 @@ mod tests {
         let mut gate = KeysGate::default();
         let g0 = KeysGeneration::default();
         assert!(matches!(
-            keys_step(&mut gate, KeysAction::Show(g0, empty_view())),
+            step(&mut gate, ShellEvent::Keys(g0, empty_view())),
             KeysStep::Ignore
         ));
         assert!(matches!(
-            keys_step(&mut gate, KeysAction::Send(KeyCommand::Open)),
+            step(&mut gate, ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Open)))),
             KeysStep::Send(g, _) if g == g0
         ));
         assert!(matches!(
-            keys_step(&mut gate, KeysAction::Show(g0, empty_view())),
+            step(&mut gate, ShellEvent::Keys(g0, empty_view())),
             KeysStep::Render(..)
         ));
         assert!(matches!(
-            keys_step(&mut gate, KeysAction::Hide),
+            step(
+                &mut gate,
+                ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Close)))
+            ),
             KeysStep::Ignore
         ));
         assert!(matches!(
-            keys_step(&mut gate, KeysAction::Show(g0, empty_view())),
+            step(&mut gate, ShellEvent::Keys(g0, empty_view())),
             KeysStep::Ignore
         ));
     }
@@ -548,24 +538,31 @@ mod tests {
     #[test]
     fn an_answer_from_an_earlier_opening_is_ignored_after_a_reopen() {
         let mut gate = KeysGate::default();
-        let KeysStep::Send(first, _) = keys_step(&mut gate, KeysAction::Send(KeyCommand::Open))
-        else {
+        let KeysStep::Send(first, _) = step(
+            &mut gate,
+            ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Open))),
+        ) else {
             panic!("expected a send");
         };
-        keys_step(&mut gate, KeysAction::Hide);
-        let KeysStep::Send(second, _) = keys_step(&mut gate, KeysAction::Send(KeyCommand::Open))
-        else {
+        step(
+            &mut gate,
+            ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Close))),
+        );
+        let KeysStep::Send(second, _) = step(
+            &mut gate,
+            ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Open))),
+        ) else {
             panic!("expected a send");
         };
         assert_ne!(first, second);
         assert!(matches!(
-            keys_step(&mut gate, KeysAction::Show(first, empty_view())),
+            step(&mut gate, ShellEvent::Keys(first, empty_view())),
             KeysStep::Ignore
         ));
         // The stamp the page compares with its own count: 1 for the first opening, 2 for the next.
         assert_eq!((first.opening(), second.opening()), (1, 2));
         assert!(matches!(
-            keys_step(&mut gate, KeysAction::Show(second, empty_view())),
+            step(&mut gate, ShellEvent::Keys(second, empty_view())),
             KeysStep::Render(g, _) if g == second
         ));
     }
@@ -574,12 +571,15 @@ mod tests {
     fn a_stopped_worker_reports_whether_the_view_is_open() {
         let mut gate = KeysGate::default();
         assert!(matches!(
-            keys_step(&mut gate, KeysAction::Stopped),
+            step(&mut gate, ShellEvent::KeysStopped),
             KeysStep::WorkerStopped { open: false, .. }
         ));
-        keys_step(&mut gate, KeysAction::Send(KeyCommand::Open));
+        step(
+            &mut gate,
+            ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Open))),
+        );
         assert!(matches!(
-            keys_step(&mut gate, KeysAction::Stopped),
+            step(&mut gate, ShellEvent::KeysStopped),
             KeysStep::WorkerStopped { open: true, .. }
         ));
     }
@@ -598,7 +598,7 @@ mod tests {
             // What the loop reports: `report(&error)` writes the `Display` text.
             let event = ShellEvent::Ui(decode(&raw));
             let debug = format!("{event:?}");
-            let shown = match keys_action(event) {
+            let shown = match keys_step(&mut KeysGate::default(), event) {
                 Ok(_) => debug.clone(),
                 Err(event) => match apply(&mut Browser::new(), &mut Fake, event) {
                     Err(error) => format!("{error} {error:?} {debug}"),
