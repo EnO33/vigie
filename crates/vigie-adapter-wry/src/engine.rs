@@ -361,6 +361,19 @@ impl PageEngine for WryPageEngine {
 
     fn history(&mut self, tab: TabId, step: HistoryStep) -> Result<(), PageEngineError> {
         self.forget_self_closed();
+        // wry's `go_back`/`go_forward` return `Ok` even with no entry (wry 0.58.2, webkitgtk/mod.rs),
+        // so ask first; before `host_navigation`, which marks the document unvalidated.
+        let probe = self.view(tab)?;
+        let has_entry = match step {
+            HistoryStep::Back => probe.can_go_back(),
+            HistoryStep::Forward => probe.can_go_forward(),
+        }
+        .map_err(|e| engine_error(&e))?;
+        if !has_entry {
+            return Err(PageEngineError::Engine {
+                reason: "no history entry in that direction".to_owned(),
+            });
+        }
         let view = self.host_navigation(tab)?;
         match step {
             HistoryStep::Back => view.go_back(),

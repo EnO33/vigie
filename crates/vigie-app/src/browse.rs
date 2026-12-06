@@ -327,8 +327,8 @@ impl Browser {
         self.remove(engine, tab)
     }
 
-    /// Navigue d'un pas dans l'historique de l'onglet ; efface l'état « rendu perdu » en cas
-    /// de succès.
+    /// Navigue d'un pas dans l'historique de l'onglet ; clears the "renderer lost" state on
+    /// success.
     ///
     /// # Errors
     ///
@@ -345,7 +345,7 @@ impl Browser {
         Ok(())
     }
 
-    /// Recharge l'onglet ; efface l'état « rendu perdu » en cas de succès.
+    /// Recharge l'onglet ; clears the "renderer lost" state on success.
     ///
     /// # Errors
     ///
@@ -992,6 +992,10 @@ mod tests {
             .on_page_event(&mut fake, event(t, PageEventKind::RendererLost))
             .unwrap();
         browser.navigate(&mut fake, t, HistoryStep::Back).unwrap();
+        assert_eq!(
+            fake.calls.last(),
+            Some(&EngineCall::History(t, HistoryStep::Back))
+        );
         assert!(!browser.renderer_lost(t));
     }
 
@@ -1310,7 +1314,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_bar_renderer_lost_until_successful_load() {
+    fn tab_bar_renderer_lost_until_reload() {
         let (mut browser, mut fake, [_, b, _]) = three();
         browser
             .on_page_event(&mut fake, event(b, PageEventKind::RendererLost))
