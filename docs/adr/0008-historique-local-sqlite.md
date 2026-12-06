@@ -270,7 +270,7 @@ Decision:
   ```
 
   `OldDatabase::SetAside` if and only if the adapter made the database hard link (step 2). The
-  `NotFound` arm, and the reuse of a fresh empty file (step 2), give `Missing`. On `SetAside` and `NamesExhausted` no original name was removed; on
+  `NotFound` arm, and a zero-length database (step 2), give `Missing`. On `SetAside` and `NamesExhausted` no original name was removed; on
   `Reopen`, `old_database` says whether the old file was set aside (#417). `Browser` uses it
   to keep the notes true: `Missing` never claims a kept file (#417).
 
@@ -315,27 +315,25 @@ Decision:
      candidate; after `.99` → `NamesExhausted`. `NotFound` for the database (H17: the user
      already moved `history.sqlite` away, as §5 told them) → **nothing to set aside**: the
      candidate is kept for the side files only, no database link is made, `OldDatabase::Missing`
-     is reported, and the procedure continues at step 3 (PO position, #400). A **fresh empty
-     file** under the database name is treated like `NotFound` (#425, #433): it holds no history
-     (`sqlite3.c` `hasHotJournal`, `nPage==0`; `pagerOpenWalIfPresent` deletes a WAL next to a
-     0-page database), typically the empty file a failed `SqliteHistory::open` left behind. It
-     is fresh only if one `symlink_metadata` call shows all of: a regular file (a symlink never
-     qualifies, H17), length 0, `nlink == 1` (the new history is never visible under a second
-     name, for example after an H16 crash), and mode exactly `0600`, which is what
-     `SqliteHistory::open` creates (no broad or read-only file is reused, and there is no chmod
-     on user data, §5). A fresh empty file is not linked, it uses no `.damaged` name, the result
-     is `OldDatabase::Missing`, and step 5 reuses it. Any other zero-length file is set aside
-     like a non-empty one. Side files are still set aside. Accepted limits: a non-empty or
-     otherwise non-reusable file owned by another user (`protected_hardlinks`) or immutable
-     cannot be linked, so the result is `SetAside`; an empty 0600 single-name file owned by
-     another user or immutable passes the check (it tests type, length, link count and mode, not
-     owner or writability), so the reopen fails with `Missing` and the retry stays offered;
-     and a race with another instance's first initialisation (the file is still
-     empty when checked, its in-progress `-journal` is set aside, and a crash before commit can
-     leave a Corrupt file at the next start; no visit is lost). Rejected: removing the file in
-     `SqliteHistory::open` after a failed open, because a second instance may have opened and
-     initialised it in the meantime. When no database and no side file exist, or only a fresh
-     empty database, the result is `Missing` without searching for a name. Any other error →
+     is reported, and the procedure continues at step 3 (PO position, #400). A **zero-length
+     regular file** under the database name (#443) holds no history (`sqlite3.c`
+     `hasHotJournal`, `nPage==0`; `pagerOpenWalIfPresent` deletes a WAL next to a 0-page
+     database), typically the empty file a failed `SqliteHistory::open` left behind. One
+     `symlink_metadata` call decides: a regular file (a symlink never qualifies, H17) of length 0,
+     whatever its mode or link count. It is not linked, it uses no `.damaged` name, the result is
+     `OldDatabase::Missing`, and step 4 removes it. Privacy: such a file is never reused in
+     place, so the new history is always a new inode, `0600` (umask aside), with one name; another
+     hard link to the empty inode keeps it, nothing is lost. This also covers filesystems without
+     Unix modes (vfat, drvfs) and a umask-reduced leftover (it is removed, no name is used). A
+     symlink, a directory or a FIFO is set aside as before. Side files are still set aside under
+     a candidate (step 3). Accepted limits: a non-empty file owned by another user
+     (`protected_hardlinks`) or immutable cannot be linked, so the result is `SetAside`; and a
+     race between the stat and the removal with another instance's first initialisation (its
+     visits go to an unlinked inode for that session; the "Concurrent instances" class, no
+     visit of a previous session is lost). Rejected: removing the file in `SqliteHistory::open`
+     after a failed open, because that is automatic and frequent, and a second instance may have
+     initialised the file meanwhile. When no database and no side file exist, the result is
+     `Missing` without searching for a name. Any other error →
      `SetAside`;
   3. links each side file that exists (`-journal`, `-wal`, `-shm`) to `<candidate>-journal`
      etc., so the set-aside database keeps its journal (H16). When the database was missing,
@@ -351,7 +349,9 @@ Decision:
      under the rollback guard, `Err(SetAside)`. `NotFound` here counts as success (#430): every
      present name is already linked under the candidate, so step 4 goes on and the result is
      `Ok(OldDatabase::SetAside)`. When the database was missing (step 2),
-     there is nothing to remove for it. After
+     there is nothing to remove for it. A zero-length database (step 2) is removed here, before
+     the side files; a failure other than `NotFound` → remove the side links made here (not
+     guarded: nothing links the database), `Err(SetAside)`, and the originals stay in place. After
      the database is gone, a failure removing a side file is ignored: the content is already
      linked under the candidate name, and SQLite treats an orphan journal of an empty
      (0-page) database as not hot and deletes it (`sqlite3.c`, `hasHotJournal`: `nPage==0 &&
@@ -366,7 +366,7 @@ Decision:
      never opens, nothing is lost, the user may delete either. A dev/ino comparison against
      existing `.damaged-*` files is not built (rare crash window, extra code for no data
      gain);
-  5. calls `SqliteHistory::open(path)`, which creates the new `0600` file, or reuses the fresh empty one (step 2) (§5).
+  5. calls `SqliteHistory::open(path)`, which creates the new `0600` file with a single name (§5).
   The set-aside file keeps its inode, content and mode; it ends with a single name, so the
   "do not link SQLite files" advice (H16) holds once the procedure ends. Without a concurrent
   instance or a crash inside the procedure (step 4), that is.
@@ -397,9 +397,8 @@ Decision:
   - **Retry, `history.sqlite` replaced** by another file B. The retry takes B as the database
     and `link_all` pairs it with the old database's remaining side files (for example the
     original `-journal`) under the next candidate, then step 4 removes the originals. Opening
-    that copy rolls the old journal into B (H16): a corrupt copy. If B is a fresh empty 0600
-    file, step 2 reuses it (`Missing`) and the old journal, left next to a 0-page database, is
-    deleted. This is the "Concurrent instances" class; the guard protects the old database,
+    that copy rolls the old journal into B (H16): a corrupt copy. If B is a zero-length
+    file, step 2 removes it (`Missing`) and the old journal is linked under the candidate. This is the "Concurrent instances" class; the guard protects the old database,
     not the units around it.
   - **Restart instead of retry** (not verified end to end; the deletion rule is read in
     SQLite). With `history.sqlite` missing, an original `history.sqlite-journal` stays under
@@ -486,14 +485,19 @@ Decision:
   | `Recovered(Missing)` (wire `recovered_new`) | « Nouvel historique créé. » (says nothing about a kept file) | hidden |
   | `Recovered(SetAside)` (wire `recovered`) | status `Enabled`, empty list, « Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin). » once | hidden |
 
-  After `Reopen { reason, .. }` the status is `Unavailable(reason)`; after `SetAside` the button is hidden because a second
-  recovery would set aside the new, empty file. The next start opens it normally.
+  After `Reopen { reason, .. }` the status is `Unavailable(reason)`; after `SetAside` the button is hidden: the old data is
+  already safe, a retry would only show « Nouvel historique créé. » without the note about the
+  kept file, and the next start opens the new file normally (accepted limit, #443).
 
 - **Logging.** The shell logs one line per attempt: `history recovery: ok`, or the `Display` of
   `RecoveryError`; never the path or the chosen name. After a successful recovery, the shell
   also logs the `BroadPermissions::check` warning, as after the startup open (§5): the
   directory may still be too broad (#400).
 
+- **Parent directory renamed during recovery** (#443): `NotFound` on the database removal counts as
+  success; the renamed directory holds both `history.sqlite` and the `.damaged` link (two names of
+  one inode), nothing is lost, `SqliteHistory::open` recreates the directory. The note « conservé
+  à côté » is wrong only in place. Accepted.
 - **Concurrent instances (§5): accepted, with a real risk.** SQLite builds the journal path once,
   at open time, from the path it opened (`libsqlite3-sys-0.40.0/sqlite3/sqlite3.c:63924-63928`,
   `pPager->zJournal` = path + `-journal`, the version in `Cargo.lock`). Another instance that had
