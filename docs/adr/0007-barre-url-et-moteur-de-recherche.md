@@ -49,7 +49,7 @@ The `vigie_domain::address` module carries three types:
 - `classify(&AddressInput) -> Result<Destination, AddressError>`, with
   `Destination { Page(WebUrl), Search(SearchQuery) }`.
 
-Rules applied in order, on the input without its leading whitespace and invisible characters and without its trailing whitespace (`AddressInput::new` trims the start of both kinds, so a pasted BOM or zero-width space cannot hide a credential URL from rules 2 to 7; the end keeps invisible characters, so a search query keeps an emoji variation selector or tag characters). The first one that
+Rules applied in order, on the input without its leading and trailing whitespace and invisible characters (`AddressInput::new` trims the start of both kinds, so a pasted BOM or zero-width space cannot hide a credential URL from rules 2 to 7; it keeps trailing invisible characters only so a `Search` can carry an emoji variation selector or tag characters, see Amendment (#466)). The first one that
 applies wins:
 
 1. Empty or invisible input: `Err(AddressError::Empty)`. It applies when every character of the

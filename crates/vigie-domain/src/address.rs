@@ -805,7 +805,7 @@ mod tests {
             text in "[a-z.:/@ \u{200B}\u{FE0F}\u{200E}\u{E007F}\u{2764}]{0,12}",
         ) {
             let got = run(&text);
-            let core = classify_core(text.trim_start_matches(edge).trim_end_matches(edge));
+            let core = classify_core(text.trim_matches(edge));
             match (&got, &core) {
                 (Ok(Destination::Search(q)), Ok(Destination::Search(_))) => {
                     prop_assert_eq!(q.as_str(), trim(&text));
