@@ -77,6 +77,26 @@ pub enum RecoveryOffer {
     Recovered(OldDatabase),
 }
 
+impl RecoveryOffer {
+    /// Whether the panel shows the recovery button (ADR-0008 §11). Mirrors the acceptance of
+    /// `HistoryRecover`: the panel never offers an action the command refuses.
+    #[must_use]
+    pub const fn button_shown(self) -> bool {
+        matches!(
+            self,
+            Self::Offered
+                | Self::Failed(
+                    RecoveryError::SetAside
+                        | RecoveryError::NamesExhausted
+                        | RecoveryError::Reopen {
+                            old_database: OldDatabase::Missing,
+                            ..
+                        }
+                )
+        )
+    }
+}
+
 /// What the interface shows when the history panel is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryView {
@@ -91,6 +111,24 @@ pub struct HistoryView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn button_shown_follows_the_adr_table() {
+        let reopen = |old_database| {
+            RecoveryOffer::Failed(RecoveryError::Reopen {
+                reason: crate::ports::HistoryError::DiskFull,
+                old_database,
+            })
+        };
+        assert!(RecoveryOffer::Offered.button_shown());
+        assert!(RecoveryOffer::Failed(RecoveryError::SetAside).button_shown());
+        assert!(RecoveryOffer::Failed(RecoveryError::NamesExhausted).button_shown());
+        assert!(reopen(OldDatabase::Missing).button_shown());
+        assert!(!reopen(OldDatabase::SetAside).button_shown());
+        assert!(!RecoveryOffer::Hidden.button_shown());
+        assert!(!RecoveryOffer::Recovered(OldDatabase::SetAside).button_shown());
+        assert!(!RecoveryOffer::Recovered(OldDatabase::Missing).button_shown());
+    }
 
     #[test]
     fn label_debug_is_length_only() {
