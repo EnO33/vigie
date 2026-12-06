@@ -97,6 +97,8 @@ fn page(path: &str) -> &'static str {
             "setTimeout(() => window.stop(), 300);",
             "setTimeout(() => history.pushState({}, \"\", \"/route2\"), 600)</script>"
         ),
+        // #138: a committed page that itself starts a navigation to the slow `/slow`.
+        "/goslow" => "<title>g</title><script>location = \"/slow\"</script>",
         "/hang-page" => concat!(
             "<img src=/hang><script>",
             "setTimeout(() => history.pushState({}, \"\", \"/route3\"), 1500)</script>"
@@ -240,6 +242,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     history_and_reload(&mut fx)?;
     url_changes(&mut fx)?;
     push_state_while_loading(&mut fx)?;
+    page_navigation_never_shows_early(&mut fx)?;
     if std::env::var_os("VIGIE_MEASURE_282").is_some() {
         measure_282(&mut fx)?;
     }
@@ -410,6 +413,26 @@ fn log_events(what: &str, events: &Events) {
     .ok();
 }
 
+/// Timestamped event dump on stderr.
+fn log(what: &str, start: Instant, events: &Events) {
+    writeln!(
+        std::io::stderr(),
+        "{:>5}ms {what}: {:?}",
+        start.elapsed().as_millis(),
+        events
+            .borrow()
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect::<Vec<_>>()
+    )
+    .ok();
+}
+
+/// Address of `path` on the local test server.
+fn at(port: u16, path: &str) -> String {
+    format!("http://127.0.0.1:{port}{path}")
+}
+
 fn url_changed(events: &Events) -> Vec<String> {
     events
         .borrow()
@@ -439,45 +462,38 @@ fn url_changes(fx: &mut Fx) -> Result<(), String> {
         ..
     } = fx;
     let t = *t;
-    let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
+    let port = *port;
     let start = Instant::now();
-    let log = |what: &str, evs: &Events| {
-        writeln!(
-            std::io::stderr(),
-            "{:>5}ms {what}: {:?}",
-            start.elapsed().as_millis(),
-            evs.borrow()
-                .iter()
-                .map(|e| e.kind.clone())
-                .collect::<Vec<_>>()
-        )
-        .ok();
-    };
     events.borrow_mut().clear();
-    ok(engine.load(t, &url(*port, "/a")?))?;
+    ok(engine.load(t, &url(port, "/a")?))?;
     check(
         pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
         "/a",
     )?;
     // Cas 1 : chargement hôte, même page, autre fragment.
     events.borrow_mut().clear();
-    ok(engine.load(t, &url(*port, "/a#f")?))?;
+    ok(engine.load(t, &url(port, "/a#f")?))?;
     check(
-        pump(TIMEOUT, || url_changed(events) == [at("/a#f")]),
+        pump(TIMEOUT, || url_changed(events) == [at(port, "/a#f")]),
         "fragment hôte",
     )
-    .inspect_err(|_| log("échec fragment hôte", events))?;
-    log("fragment hôte", events);
+    .inspect_err(|_| log("échec fragment hôte", start, events))?;
+    log("fragment hôte", start, events);
     // pushState, fragment, back par la page ; une seule notification par URI.
     events.borrow_mut().clear();
-    ok(engine.load(t, &url(*port, "/nav")?))?;
-    let expected = [at("/nav"), at("/b"), at("/b#x"), at("/b")];
+    ok(engine.load(t, &url(port, "/nav")?))?;
+    let expected = [
+        at(port, "/nav"),
+        at(port, "/b"),
+        at(port, "/b#x"),
+        at(port, "/b"),
+    ];
     check(
         pump(TIMEOUT, || url_changed(events).len() >= expected.len()),
         "pushState/fragment/back",
     )?;
     pump(Duration::from_millis(500), || false);
-    log("nav", events);
+    log("nav", start, events);
     check(
         url_changed(events) == expected,
         "UrlChanged en double ou manquant",
@@ -485,13 +501,18 @@ fn url_changes(fx: &mut Fx) -> Result<(), String> {
     // Cas 2 : historique hôte, même document puis entre documents (entrées créées par l'hôte :
     // WebKit saute les entrées `pushState` sans geste utilisateur).
     events.borrow_mut().clear();
-    ok(engine.load(t, &url(*port, "/a")?))?;
+    ok(engine.load(t, &url(port, "/a")?))?;
     check(
         pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
         "/a",
     )?;
-    let same_doc = [at("/a"), at("/a#g"), at("/a"), at("/a#g")];
-    ok(engine.load(t, &url(*port, "/a#g")?))?;
+    let same_doc = [
+        at(port, "/a"),
+        at(port, "/a#g"),
+        at(port, "/a"),
+        at(port, "/a#g"),
+    ];
+    ok(engine.load(t, &url(port, "/a#g")?))?;
     for step in [None, Some(HistoryStep::Back), Some(HistoryStep::Forward)] {
         let seen = url_changed(events).len();
         if let Some(step) = step {
@@ -501,20 +522,25 @@ fn url_changes(fx: &mut Fx) -> Result<(), String> {
             pump(TIMEOUT, || url_changed(events).len() > seen),
             "historique même document",
         )
-        .inspect_err(|_| log("échec historique même document", events))?;
+        .inspect_err(|_| log("échec historique même document", start, events))?;
     }
     check(url_changed(events) == same_doc, "historique même document")?;
     events.borrow_mut().clear();
-    ok(engine.load(t, &url(*port, "/c")?))?;
-    check(pump(TIMEOUT, || url_changed(events) == [at("/c")]), "/c")?;
+    ok(engine.load(t, &url(port, "/c")?))?;
+    check(
+        pump(TIMEOUT, || url_changed(events) == [at(port, "/c")]),
+        "/c",
+    )?;
     ok(engine.history(t, HistoryStep::Back))?;
     check(
-        pump(TIMEOUT, || url_changed(events) == [at("/c"), at("/a#g")]),
+        pump(TIMEOUT, || {
+            url_changed(events) == [at(port, "/c"), at(port, "/a#g")]
+        }),
         "Back entre documents",
     )
-    .inspect_err(|_| log("échec Back entre documents", events))?;
+    .inspect_err(|_| log("échec Back entre documents", start, events))?;
     pump(Duration::from_millis(500), || false);
-    log("historique hôte", events);
+    log("historique hôte", start, events);
     check(url_changed(events).len() == 2, "doublon à l'historique")?;
     url_changes_slow(fx, start)
 }
@@ -529,47 +555,35 @@ fn url_changes_slow(fx: &mut Fx, start: Instant) -> Result<(), String> {
         ..
     } = fx;
     let t = *t;
-    let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
-    let log = |what: &str, evs: &Events| {
-        writeln!(
-            std::io::stderr(),
-            "{:>5}ms {what}: {:?}",
-            start.elapsed().as_millis(),
-            evs.borrow()
-                .iter()
-                .map(|e| e.kind.clone())
-                .collect::<Vec<_>>()
-        )
-        .ok();
-    };
+    let port = *port;
     // Chargement hôte lent : rien avant Committed.
     events.borrow_mut().clear();
-    ok(engine.load(t, &url(*port, "/slow")?))?;
+    ok(engine.load(t, &url(port, "/slow")?))?;
     pump(Duration::from_millis(1500), || false);
-    log("slow à 1,5 s", events);
+    log("slow à 1,5 s", start, events);
     check(url_changed(events).is_empty(), "UrlChanged avant Committed")?;
     check(
-        pump(TIMEOUT, || url_changed(events) == [at("/slow")]),
+        pump(TIMEOUT, || url_changed(events) == [at(port, "/slow")]),
         "UrlChanged après Committed",
     )?;
     pump(Duration::from_millis(500), || false);
     check(
-        url_changed(events) == [at("/slow")],
+        url_changed(events) == [at(port, "/slow")],
         "doublon après Committed",
     )?;
-    log("slow committed", events);
+    log("slow committed", start, events);
     // about:blank commits with no web address: `UrlCleared`, never `UrlChanged` (#292).
     events.borrow_mut().clear();
-    ok(engine.load(t, &url(*port, "/blank")?))?;
+    ok(engine.load(t, &url(port, "/blank")?))?;
     // 2e LoadFinished : la page a bien navigué vers about:blank.
     check(
         pump(TIMEOUT, || count(events, &PageEventKind::LoadFinished) >= 2),
         "navigation vers about:blank",
     )?;
     pump(Duration::from_millis(500), || false);
-    log("about:blank", events);
+    log("about:blank", start, events);
     check(
-        url_changed(events) == [at("/blank")],
+        url_changed(events) == [at(port, "/blank")],
         "UrlChanged pour about:blank",
     )?;
     check(
@@ -589,27 +603,15 @@ fn push_state_while_loading(fx: &mut Fx) -> Result<(), String> {
         ..
     } = fx;
     let t = *t;
-    let at = |p: &str| format!("http://127.0.0.1:{port}{p}");
+    let port = *port;
     let other = |p: &str| format!("http://localhost:{port}{p}");
-    let log = |what: &str, start: Instant, evs: &Events| {
-        writeln!(
-            std::io::stderr(),
-            "{:>5}ms {what}: {:?}",
-            start.elapsed().as_millis(),
-            evs.borrow()
-                .iter()
-                .map(|e| e.kind.clone())
-                .collect::<Vec<_>>()
-        )
-        .ok();
-    };
     // AC1: pushState at 300 ms, sub-resource until 2 s: shown before LoadFinished, within 1 s.
     events.borrow_mut().clear();
     let mut start = Instant::now();
-    ok(engine.load(t, &url(*port, "/spa")?))?;
+    ok(engine.load(t, &url(port, "/spa")?))?;
     check(
         pump(Duration::from_millis(1300), || {
-            url_changed(events).contains(&at("/route2"))
+            url_changed(events).contains(&at(port, "/route2"))
         }),
         "pushState not shown during sub-resource load",
     )
@@ -621,11 +623,11 @@ fn push_state_while_loading(fx: &mut Fx) -> Result<(), String> {
     )?;
     // AC2: host loads during the sub-resource load; `/slow` answers after 2 s.
     for (what, target) in [
-        ("same origin", at("/slow")),
+        ("same origin", at(port, "/slow")),
         ("other origin", other("/slow")),
     ] {
         events.borrow_mut().clear();
-        ok(engine.load(t, &url(*port, "/spa")?))?;
+        ok(engine.load(t, &url(port, "/spa")?))?;
         pump(Duration::from_millis(500), || false);
         let before = url_changed(events);
         let target_url = WebUrl::parse(&target).map_err(|e| e.to_string())?;
@@ -650,9 +652,9 @@ fn push_state_while_loading(fx: &mut Fx) -> Result<(), String> {
     // Residual limit (#137): host same-document Back while the sub-resource still loads. Logged,
     // not asserted: `HostNavigation` hides the notification until `is-loading` turns false.
     events.borrow_mut().clear();
-    ok(engine.load(t, &url(*port, "/spa")?))?;
+    ok(engine.load(t, &url(port, "/spa")?))?;
     pump(Duration::from_millis(500), || false);
-    ok(engine.load(t, &url(*port, "/spa#x")?))?;
+    ok(engine.load(t, &url(port, "/spa#x")?))?;
     pump(Duration::from_millis(300), || false);
     events.borrow_mut().clear();
     start = Instant::now();
@@ -662,6 +664,42 @@ fn push_state_while_loading(fx: &mut Fx) -> Result<(), String> {
     });
     log("host Back during sub-resource load", start, events);
     Ok(())
+}
+
+/// #138: a page-initiated navigation (`location = "/slow"`) never shows its address before the
+/// engine commits it; the bar keeps the committed page's address meanwhile.
+fn page_navigation_never_shows_early(fx: &mut Fx) -> Result<(), String> {
+    let Fx {
+        engine,
+        events,
+        port,
+        t,
+        ..
+    } = fx;
+    let (t, port) = (*t, *port);
+    events.borrow_mut().clear();
+    let start = Instant::now();
+    ok(engine.load(t, &url(port, "/goslow")?))?;
+    check(
+        pump(TIMEOUT, || url_changed(events) == [at(port, "/goslow")]),
+        "/goslow not committed",
+    )?;
+    // `/slow` answers 2 s after the request: still pending here.
+    pump(Duration::from_millis(1200), || false);
+    log("page navigation at 1,2 s", start, events);
+    check(
+        url_changed(events) == [at(port, "/goslow")],
+        "UrlChanged before Committed for a page-initiated navigation",
+    )?;
+    check(
+        pump(TIMEOUT, || url_changed(events).contains(&at(port, "/slow"))),
+        "UrlChanged after Committed for a page-initiated navigation",
+    )?;
+    log("page navigation committed", start, events);
+    check(
+        url_changed(events) == [at(port, "/goslow"), at(port, "/slow")],
+        "unexpected UrlChanged sequence",
+    )
 }
 
 /// `file:` refusé, titre hostile nettoyé.
