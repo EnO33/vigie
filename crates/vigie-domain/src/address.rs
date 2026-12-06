@@ -13,7 +13,8 @@ use url::{Host, quirks};
 use crate::invisible::is_invisible;
 use crate::web_url::{WebUrl, WebUrlError};
 
-/// Raw URL bar input, bounded, edge whitespace removed.
+/// Raw URL bar input, bounded. Leading whitespace and invisible characters are removed, trailing
+/// whitespace is removed, trailing invisible characters are kept for the search query.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AddressInput(String);
 
@@ -59,7 +60,8 @@ impl AddressInput {
     /// Maximum input size, in bytes, measured before trimming.
     pub const MAX_LEN: usize = 8192;
 
-    /// Bounds the input then trims its edge whitespace and invisible characters.
+    /// Bounds the input, then trims whitespace and invisible characters at the start and only
+    /// whitespace at the end: a trailing emoji variation selector or tag character is part of the query.
     ///
     /// # Errors
     ///
@@ -69,11 +71,15 @@ impl AddressInput {
         if len > Self::MAX_LEN {
             return Err(AddressInputError::TooLong { len });
         }
-        Ok(Self(text.trim_matches(edge).to_owned()))
+        Ok(Self(
+            text.trim_start_matches(edge)
+                .trim_end_matches(char::is_whitespace)
+                .to_owned(),
+        ))
     }
 }
 
-/// Edge character dropped from the input: whitespace or invisible (a pasted BOM hides a credential URL).
+/// Leading character dropped from the input: whitespace or invisible (a pasted BOM hides a credential URL).
 fn edge(c: char) -> bool {
     c.is_whitespace() || is_invisible(c)
 }
@@ -100,11 +106,21 @@ impl fmt::Debug for SearchQuery {
 
 /// Classifies the input by rules 1 to 7 of ADR-0007 §1, in order.
 ///
+/// The rules decide on the text without its trailing invisible characters (the `url` crate
+/// refuses some of them in a host, which would turn an address into a search); a `Search`
+/// still carries the input as stored, trailing invisibles kept.
+///
 /// # Errors
 ///
 /// [`AddressError::Empty`], [`AddressError::ForbiddenScheme`], or [`AddressError::Malformed`].
 pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
-    let text = input.0.as_str();
+    match classify_core(input.0.trim_end_matches(edge))? {
+        Destination::Search(_) => Ok(search(&input.0)),
+        page @ Destination::Page(_) => Ok(page),
+    }
+}
+
+fn classify_core(text: &str) -> Result<Destination, AddressError> {
     // 1
     if text.chars().all(edge) {
         return Err(AddressError::Empty);
@@ -499,13 +515,18 @@ mod tests {
         check(table);
     }
 
+    fn trim(text: &str) -> &str {
+        text.trim_start_matches(edge)
+            .trim_end_matches(char::is_whitespace)
+    }
+
     fn check(table: Vec<(&str, Want)>) {
         for (text, want) in table {
             let got = run(text);
             match (&want, &got) {
                 (Page(url), Ok(Destination::Page(p))) => assert_eq!(p.as_str(), *url, "{text}"),
                 (Search, Ok(Destination::Search(q))) => {
-                    assert_eq!(q.as_str(), text.trim_matches(edge), "{text}");
+                    assert_eq!(q.as_str(), trim(text), "{text}");
                 }
                 (Want::Err(e), Err(g)) => assert_eq!(e, g, "{text}"),
                 _ => panic!("{text:?}: attendu {want:?}, obtenu {got:?}"),
@@ -709,6 +730,45 @@ mod tests {
     }
 
     #[test]
+    fn trailing_invisible_never_turns_an_address_into_a_search() {
+        for c in [
+            '\u{200B}',
+            '\u{FEFF}',
+            '\u{FE0F}',
+            '\u{E007F}',
+            '\u{200E}',
+            '\u{202E}',
+        ] {
+            let text = format!("example.com{c}");
+            match run(&text) {
+                Ok(Destination::Page(p)) => {
+                    assert_eq!(p.as_str(), "https://example.com/", "{text:?}");
+                }
+                got => panic!("{text:?}: expected a page, got {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn trailing_emoji_modifiers_stay_in_a_search() {
+        let flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}";
+        let table: Vec<(&str, Want)> = vec![
+            ("I \u{2764}\u{FE0F}", Search),
+            (flag, Search),
+            ("I \u{2764}\u{FE0F}  ", Search),
+        ];
+        check(table);
+        assert_eq!(search_text("I \u{2764}\u{FE0F}  "), "I \u{2764}\u{FE0F}");
+    }
+
+    fn search_text(text: &str) -> String {
+        match run(text) {
+            Ok(Destination::Search(q)) => q.as_str().to_owned(),
+            got => panic!("{text:?}: expected a search, got {got:?}"),
+        }
+    }
+
+    #[test]
     fn length_bound() {
         assert!(AddressInput::new(&"a".repeat(8192)).is_ok());
         assert_eq!(
@@ -739,6 +799,23 @@ mod tests {
     }
 
     proptest! {
+        // Rules decide on the text without trailing invisibles; only a search keeps them.
+        #[test]
+        fn trailing_invisibles_never_change_the_decision(
+            text in "[a-z.:/@ \u{200B}\u{FE0F}\u{200E}\u{E007F}\u{2764}]{0,12}",
+        ) {
+            let got = run(&text);
+            let core = classify_core(text.trim_start_matches(edge).trim_end_matches(edge));
+            match (&got, &core) {
+                (Ok(Destination::Search(q)), Ok(Destination::Search(_))) => {
+                    prop_assert_eq!(q.as_str(), trim(&text));
+                }
+                (Ok(Destination::Page(a)), Ok(Destination::Page(b))) => prop_assert_eq!(a, b),
+                (Err(a), Err(b)) => prop_assert_eq!(a, b),
+                _ => prop_assert!(false, "{:?} vs {:?}", got, core),
+            }
+        }
+
         // `host_text` (the `.a` trick) agrees with `url` on every host `split_host` could return.
         // Whitespace is excluded: `Url::parse` strips tab and newline, and a blank never reaches `host_text`.
         #[test]
