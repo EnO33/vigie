@@ -149,8 +149,8 @@ impl WryChrome {
                 };
                 for script in on_load.finish() {
                     // First load: the view shows only the bare chrome HTML, no earlier state. A
-                    // failure is dropped, nothing retries it: the view stays bare until the next
-                    // call of the same kind (render, history or keys).
+                    // failure is dropped, nothing retries it: that kind's part stays unrendered
+                    // until the next call of the same kind (render, history or keys).
                     webview.get().map(|w| w.evaluate_script(&script));
                 }
             })
