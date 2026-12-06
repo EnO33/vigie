@@ -3,6 +3,7 @@
 //! Every message coming from the interface is hostile until it is decoded.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::ai::{ApiKey, ApiKeyError, ProviderKind};
 use vigie_app::browse::HistoryStatus;
@@ -241,8 +242,7 @@ pub fn encode_render(
         notice: bar.notice.map(WireNotice::from),
         focused,
     };
-    let json = serde_json::to_string(&wire).map_err(|_| UiMessageError::Encode)?;
-    Ok(format!("vigie.render({json});"))
+    encode_call("render", &wire)
 }
 
 #[derive(Serialize)]
@@ -356,9 +356,27 @@ struct WireHistoryRow<'a> {
 
 /// `serde_json` leaves U+2028/U+2029 raw; they only occur inside JSON strings, so replacing them
 /// with their escapes keeps the JSON valid and the script free of line terminators.
-fn escape_line_separators(json: &str) -> String {
-    json.replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
+/// Borrows the input when there is nothing to escape; otherwise one pass, one copy.
+fn escape_line_separators(json: &str) -> Cow<'_, str> {
+    if !json.contains(['\u{2028}', '\u{2029}']) {
+        return Cow::Borrowed(json);
+    }
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        match c {
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// The single path to the interface view: serialises `wire`, escapes line separators and formats
+/// `vigie.<name>(<json>);`. Every encoder, present and future (model output included), uses it.
+fn encode_call(name: &str, wire: &impl Serialize) -> Result<String, UiMessageError> {
+    let json = serde_json::to_string(wire).map_err(|_| UiMessageError::Encode)?;
+    Ok(format!("vigie.{name}({});", escape_line_separators(&json)))
 }
 
 /// Produces the JavaScript call `vigie.renderHistory(<json>);`; the JSON comes from `serde_json`.
@@ -403,9 +421,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
             }
         }
     };
-    let json = serde_json::to_string(&wire).map_err(|_| UiMessageError::Encode)?;
-    let json = escape_line_separators(&json);
-    Ok(format!("vigie.renderHistory({json});"))
+    encode_call("renderHistory", &wire)
 }
 
 #[derive(Serialize)]
@@ -549,8 +565,7 @@ pub fn encode_keys(view: &KeysView, opening: u64) -> Result<String, UiMessageErr
             .collect(),
         notice: view.notice.map(WireKeyNotice::from),
     };
-    let json = serde_json::to_string(&wire).map_err(|_| UiMessageError::Encode)?;
-    Ok(format!("vigie.renderKeys({json});"))
+    encode_call("renderKeys", &wire)
 }
 
 #[cfg(test)]
@@ -848,10 +863,11 @@ mod tests {
 
     #[test]
     fn render_maps_fields() {
-        let out = encode_render(&[row("Hello", true, false)], &bar(None), true).unwrap();
+        let tab = row("Hello", true, false);
+        let out = encode_render(std::slice::from_ref(&tab), &bar(None), true).unwrap();
         let expected = format!(
             r#"vigie.render({{"tabs":[{{"id":{},"label":"Hello","active":true,"lost":false}}],"address":null,"truncated":false,"notice":null,"focused":true}});"#,
-            id(0).get()
+            tab.id.get()
         );
         assert_eq!(out, expected);
     }
@@ -1153,10 +1169,43 @@ mod tests {
         let raw = serde_json::to_string("a\u{2028}b\u{2029}").unwrap();
         let escaped = escape_line_separators(&raw);
         assert_eq!(escaped, r#""a\u2028b\u2029""#);
+        assert!(matches!(escaped, Cow::Owned(_)));
         assert_eq!(
             serde_json::from_str::<String>(&escaped).unwrap(),
             "a\u{2028}b\u{2029}"
         );
+    }
+
+    #[test]
+    fn json_without_separators_is_not_copied() {
+        let json = r#"{"a":"b\u2028"}"#;
+        assert!(matches!(escape_line_separators(json), Cow::Borrowed(j) if j == json));
+    }
+
+    // `TabLabel` and `HistoryLabel` cannot hold a raw separator from outside `vigie-app`
+    // (`PageTitle` normalises them), so the shared path is tested with a raw wire value.
+    #[test]
+    fn encode_call_escapes_line_separators() {
+        #[derive(Serialize)]
+        struct Raw<'a> {
+            label: &'a str,
+        }
+        let raw = Raw {
+            label: "a\u{2028}b\u{2029}c",
+        };
+        let out = encode_call("x", &raw).unwrap();
+        assert_eq!(out, r#"vigie.x({"label":"a\u2028b\u2029c"});"#);
+    }
+
+    #[test]
+    fn valid_commands_reach_each_decoder_branch() {
+        for raw in [
+            r#"{"cmd":"history_open","entry":7}"#,
+            r#"{"cmd":"go","text":"rust"}"#,
+            r#"{"cmd":"history_search","query":"rust"}"#,
+        ] {
+            assert!(decode(raw).is_ok(), "{raw}");
+        }
     }
 
     #[test]
@@ -1179,21 +1228,30 @@ mod tests {
             drop(decode(&raw));
         }
 
-        /// Known `cmd` tags with arbitrary values reach the per-command branches.
+        /// Each known tag with its real field (or a wrong one) and an arbitrary value reaches the
+        /// per-command branches (`from_raw`, `AddressInput`, history query).
         #[test]
         fn decode_never_panics_on_json_shaped_input(
-            cmd in proptest::prop_oneof![
-                "go", "history_search", "history_open", "history_remove", "history_clear",
-                "history_close", "history_recover", "new_tab", "close_tab", ".{0,16}",
+            (cmd, field) in proptest::prop_oneof![
+                proptest::strategy::Just(("activate", "tab")),
+                proptest::strategy::Just(("close", "tab")),
+                proptest::strategy::Just(("reload", "tab")),
+                proptest::strategy::Just(("go", "text")),
+                proptest::strategy::Just(("history_search", "query")),
+                proptest::strategy::Just(("history_open", "entry")),
+                proptest::strategy::Just(("history_remove", "entry")),
+                proptest::strategy::Just(("history_clear", "x")),
+                proptest::strategy::Just(("new_tab", "x")),
+                proptest::strategy::Just(("history_open", "tab")),
             ],
             value in proptest::prop_oneof![
                 proptest::prelude::any::<i64>().prop_map(|n| n.to_string()),
-                proptest::prelude::any::<String>().prop_map(|s| format!("{s:?}")),
+                proptest::prelude::any::<String>()
+                    .prop_map(|s| serde_json::to_string(&s).unwrap_or_default()),
                 proptest::strategy::Just("null".to_owned()),
             ],
-            key in "(id|query|input|x)",
         ) {
-            drop(decode(&format!(r#"{{"cmd":{cmd:?},"{key}":{value}}}"#)));
+            drop(decode(&format!(r#"{{"cmd":"{cmd}","{field}":{value}}}"#)));
         }
     }
 }
