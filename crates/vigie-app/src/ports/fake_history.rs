@@ -196,7 +196,10 @@ mod tests {
         h.set_title(&a, &PageTitle::parse("Rust Book").unwrap())
             .unwrap();
         h.record_visit(&a, at(2)).unwrap();
-        assert!(h.search(&q(""), 10).unwrap()[0].title.is_some());
+        assert_eq!(
+            h.search(&q(""), 10).unwrap()[0].title,
+            Some(PageTitle::parse("Rust Book").unwrap())
+        );
     }
 
     #[test]

@@ -276,6 +276,25 @@ fn any_file_contains(dir: &Path, needle: &str) -> bool {
     })
 }
 
+/// Seeds `n` rows with a raw connection in one transaction (the port fsyncs per call).
+/// The database must already exist (`SqliteHistory::open` first).
+fn seed_filler(path: &Path, n: u64) {
+    let mut raw = Connection::open(path).unwrap();
+    let tx = raw.transaction().unwrap();
+    for i in 0..n {
+        tx.execute(
+            "INSERT INTO entry (url, title, last_visit) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                format!("https://filler{i}.test/page"),
+                format!("filler {i}"),
+                i64::try_from(i).unwrap()
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+}
+
 fn filler(h: &mut SqliteHistory, n: u64) {
     for i in 0..n {
         h.record_visit(
@@ -404,6 +423,68 @@ fn rows_that_do_not_read_back_are_skipped() {
     }
     let found = h.search(&query(""), 10).unwrap();
     assert_eq!(urls(&found), vec!["https://good.test/"]);
+}
+
+/// 2 valid old rows under 3 newer rows whose url `WebUrl::parse` refuses.
+fn db_with_unreadable_newest() -> (Tmp, SqliteHistory) {
+    let tmp = Tmp::new();
+    let path = tmp.db();
+    let mut h = SqliteHistory::open(&path).unwrap();
+    h.record_visit(&url("https://old-a.test/"), VisitTime::from_millis(1))
+        .unwrap();
+    h.record_visit(&url("https://old-b.test/"), VisitTime::from_millis(2))
+        .unwrap();
+    let raw = Connection::open(&path).unwrap();
+    for (i, at) in [(0, 10_i64), (1, 11), (2, 12)] {
+        raw.execute(
+            "INSERT INTO entry (url, title, last_visit) VALUES (?1, 'old-b', ?2)",
+            rusqlite::params![format!("javascript:{i}"), at],
+        )
+        .unwrap();
+    }
+    (tmp, h)
+}
+
+#[test]
+fn limit_counts_readable_rows_not_raw_rows() {
+    let (_tmp, h) = db_with_unreadable_newest();
+    let two = h.search(&query(""), 2).unwrap();
+    assert_eq!(
+        urls(&two),
+        vec!["https://old-b.test/", "https://old-a.test/"]
+    );
+    let one = h.search(&query(""), 1).unwrap();
+    assert_eq!(urls(&one), vec!["https://old-b.test/"]);
+}
+
+#[test]
+fn limit_counts_readable_rows_with_a_query_too() {
+    let (_tmp, h) = db_with_unreadable_newest();
+    // "old-b" matches the 3 unreadable rows (title) and the valid old-b row (url).
+    let found = h.search(&query("old-b"), 1).unwrap();
+    assert_eq!(urls(&found), vec!["https://old-b.test/"]);
+}
+
+#[test]
+fn revisit_keeps_title() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let a = url("https://a.test/");
+    h.record_visit(&a, VisitTime::from_millis(1)).unwrap();
+    h.set_title(&a, &PageTitle::parse("Rust Book").unwrap())
+        .unwrap();
+    h.record_visit(&a, VisitTime::from_millis(2)).unwrap();
+    let found = h.search(&query(""), 10).unwrap();
+    assert_eq!(found[0].title, Some(PageTitle::parse("Rust Book").unwrap()));
+}
+
+#[test]
+fn set_title_on_absent_url_is_a_noop() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    h.set_title(&url("https://a.test/"), &PageTitle::parse("T").unwrap())
+        .unwrap();
+    assert_eq!(h.search(&query(""), 10).unwrap(), vec![]);
 }
 
 #[test]
@@ -567,7 +648,7 @@ fn erased_address_and_title_leave_no_trace_on_disk() {
             let dir = tmp.0.join("vigie");
             let witness = format!("witness-{}-{erase_all}-{in_title}", std::process::id());
             let mut h = SqliteHistory::open(&tmp.db()).unwrap();
-            filler(&mut h, 1000);
+            seed_filler(&tmp.db(), 1000);
             let w = url(&format!("https://{witness}.test/secret"));
             h.record_visit(&w, VisitTime::from_millis(5_000)).unwrap();
             if in_title {
@@ -597,16 +678,24 @@ fn erased_address_and_title_leave_no_trace_on_disk() {
 
 #[test]
 fn witness_is_found_on_disk_before_erasing() {
-    // Guards the scan above against passing vacuously.
-    let tmp = Tmp::new();
-    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
-    h.record_visit(
-        &url("https://witness-control.test/secret"),
-        VisitTime::from_millis(1),
-    )
-    .unwrap();
-    drop(h);
-    assert!(any_file_contains(&tmp.0.join("vigie"), "witness-control"));
+    // Guards the scan above against passing vacuously, for the address and the title.
+    for in_title in [false, true] {
+        let tmp = Tmp::new();
+        let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+        let w = url("https://witness-control.test/secret");
+        h.record_visit(&w, VisitTime::from_millis(1)).unwrap();
+        if in_title {
+            h.set_title(&w, &PageTitle::parse("t title-witness-control").unwrap())
+                .unwrap();
+        }
+        drop(h);
+        let needle = if in_title {
+            "title-witness-control"
+        } else {
+            "witness-control.test"
+        };
+        assert!(any_file_contains(&tmp.0.join("vigie"), needle), "{needle}");
+    }
 }
 
 #[test]
