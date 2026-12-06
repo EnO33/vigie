@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-l1BgrP+D1st0MPqWh59kpN2EkQ3NsXOxZF24gm7kcYo='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-l4brUoEQwkxRXC+1QRPmwGL0057TkHzTqvu4eSQAke8='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -312,20 +312,27 @@ const closeHistory = () => {
 };
 document.getElementById("history-close").onclick = closeHistory;
 panel.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  // Escape ends an IME composition; it must not also close the panel.
+  if (event.key !== "Escape" || event.isComposing) return;
   closeHistory();
-  openButton.focus();
 });
-// One entry command per render: later clicks are ignored until `renderHistory` rebuilds the rows.
+// One entry command per gesture: later clicks are ignored until `renderHistory` rebuilds the rows,
+// or until `SENT_MS` when the shell renders nothing back (failed open). A double click (`detail` > 1)
+// and a held key (`repeat`) are part of the gesture that already sent.
 let entrySent = false;
-const entryCommand = (cmd, entry) => {
-  if (entrySent) return;
+let entryTimer;
+const entryCommand = (cmd, entry, event) => {
+  if (entrySent || event?.detail > 1) return;
   entrySent = true;
+  entryTimer = setTimeout(() => { entrySent = false; }, SENT_MS);
   // Only `history_open` closes the panel, so only it must cancel a pending search.
   if (cmd === "history_open") clearTimeout(debounce);
   resetRecover();
   post({ cmd, entry });
 };
+rowsList.addEventListener("keydown", (event) => {
+  if (event.repeat && event.key === "Enter") event.preventDefault();
+});
 // Focus on a row control survives the rebuild: same kind, same position, else the last one.
 const focusedRowControl = () => {
   const active = document.activeElement;
@@ -342,6 +349,7 @@ const restoreRowFocus = (was) => {
 };
 window.vigie.renderHistory = (state) => {
   const was = focusedRowControl();
+  clearTimeout(entryTimer);
   entrySent = false;
   rowsList.replaceChildren();
   resetRecover();
@@ -359,11 +367,7 @@ window.vigie.renderHistory = (state) => {
   statusLine.textContent = shownStatus;
   showRecovery(state.recovery, state.recovery_button);
   // Rows only under a working history: a failed write keeps old entries in the view.
-  if (state.status !== "enabled") {
-    restoreRowFocus(was);
-    return;
-  }
-  for (const row of state.rows ?? []) {
+  if (state.status === "enabled") for (const row of state.rows ?? []) {
     const item = document.createElement("li");
     const entry = document.createElement("button");
     entry.type = "button";
@@ -374,9 +378,9 @@ window.vigie.renderHistory = (state) => {
     addr.className = "addr";
     addr.textContent = row.url;
     entry.append(label, addr);
-    entry.onclick = () => entryCommand("history_open", row.id);
+    entry.onclick = (event) => entryCommand("history_open", row.id, event);
     item.appendChild(entry);
-    item.appendChild(button("Supprimer", () => entryCommand("history_remove", row.id), "remove", "Supprimer " + row.label));
+    item.appendChild(button("Supprimer", (event) => entryCommand("history_remove", row.id, event), "remove", "Supprimer " + row.label));
     rowsList.appendChild(item);
   }
   restoreRowFocus(was);
