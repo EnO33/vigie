@@ -26,6 +26,13 @@ impl fmt::Debug for HistoryLabel {
 }
 
 impl HistoryLabel {
+    /// Any text, unnormalised. Test support only.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn from_raw(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
     /// The label text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -111,6 +118,12 @@ pub struct HistoryView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_raw_keeps_text_uncut() {
+        let text = "a\u{2028}b\u{2029}c";
+        assert_eq!(HistoryLabel::from_raw(text).as_str(), text);
+    }
 
     #[test]
     fn button_shown_follows_the_adr_table() {
