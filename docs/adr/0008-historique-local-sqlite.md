@@ -270,7 +270,7 @@ Decision:
   ```
 
   `OldDatabase::SetAside` if and only if the adapter made the database hard link (step 2). The
-  `NotFound` arm, and the reuse of a fresh empty file (step 2), give `Missing`. On `SetAside` and `NamesExhausted` nothing was moved; on
+  `NotFound` arm, and the reuse of a fresh empty file (step 2), give `Missing`. On `SetAside` and `NamesExhausted` no original name was removed; on
   `Reopen`, `old_database` says whether the old file was set aside (#417). `Browser` uses it
   to keep the notes true: `Missing` never claims a kept file (#417).
 
@@ -287,7 +287,7 @@ Decision:
   the one that failed, see the table). **Exception (#417, #425):** after
   `Failed(Reopen { old_database: Missing, .. })` nothing was set aside, so a retry puts no user
   data at risk and is offered whatever the status (for example `ReadOnly`). This stays true
-  through later `Failed(SetAside)` and `Failed(NamesExhausted)`, which change nothing on disk,
+  through later `Failed(SetAside)` and `Failed(NamesExhausted)`, which remove no original name,
   until a recovery succeeds or a reopen fails after setting the old file aside. The button's
   visibility (`RecoveryOffer::button_shown`) and the acceptance of `HistoryRecover` come from
   the same predicate (PO rule R2). Otherwise never for
@@ -344,13 +344,13 @@ Decision:
      moved file back. A name that appears after the freeness check (including a
      `<candidate>-journal` created by someone else) → the adapter removes **this candidate's**
      links and tries the next candidate (#410, #430). Any other link failure → the adapter
-     removes the links **it created**, `SetAside`: nothing has moved. Both rollbacks are
+     removes the links **it created**, `SetAside`: no original name is removed. Both rollbacks are
      subject to the **rollback guard** below;
   4. only then removes the original names, **the database first**, then the side files. A
      failure removing the database (other than `NotFound`) → remove the links it created,
-     under the rollback guard, `SetAside`. `NotFound` here counts as success (#430): every
+     under the rollback guard, `Err(SetAside)`. `NotFound` here counts as success (#430): every
      present name is already linked under the candidate, so step 4 goes on and the result is
-     `SetAside`; the guard does not replace this arm. When the database was missing (step 2),
+     `Ok(OldDatabase::SetAside)`. When the database was missing (step 2),
      there is nothing to remove for it. After
      the database is gone, a failure removing a side file is ignored: the content is already
      linked under the candidate name, and SQLite treats an orphan journal of an empty
@@ -371,7 +371,7 @@ Decision:
   "do not link SQLite files" advice (H16) holds once the procedure ends. Without a concurrent
   instance or a crash inside the procedure (step 4), that is.
 
-  **Rollback guard (#444, VISION principle 4).** When "nothing has moved" and "never destroy
+  **Rollback guard (#444; PO position in #444).** When "nothing has moved" and "never destroy
   user data" conflict, the second wins: a rollback never removes the last name of the old
   database. Before any rollback that would remove the database link (steps 3 and 4), the
   adapter compares `(dev, ino)` from `symlink_metadata` of `history.sqlite` and of the
@@ -381,27 +381,48 @@ Decision:
      `SetAside`).
   2. **Different inode, `history.sqlite` missing, or any stat error**: someone else removed or
      replaced `history.sqlite`, and the database link may be the only name of the old inode.
-     The adapter **removes nothing**: it keeps the database link **and** the side links already
-     made on this candidate (they belong to that database, H16), does not link the remaining
-     side files, does not try the next candidate (the database is already on this one), does
-     not remove any original and returns `Err(SetAside)`. `reopen` is therefore not called,
-     so no new 0-page database deletes an original side file left under its name (step 4,
-     `hasHotJournal`). The user keeps the retry button; a retry finds no database, links the
-     remaining side files under the next candidate (step 2, `Missing`) and opens a new
-     history. Accepted: the side files of one database may end on two candidate names, and a
-     `<candidate>-journal` created by someone else may sit next to the kept database link
-     (AlreadyExists case); the user can still put the unit together by hand. Nothing is
-     deleted. The `Failed(SetAside)` message (« rien n'a été modifié ») stays: Vigie removed
-     no original name; the extra `.damaged` name is the leftover the PO accepts (#444).
-  A side link is not guarded on its own: when `history.sqlite` is still the old inode, an
-  original side file that vanished was removed by SQLite itself (commit or rollback), so its
-  copy is not needed. The guard only applies when the database link was made
-  (`OldDatabase::SetAside`); with `Missing` the rollback is unchanged. Accepted window: the
-  comparison and the removal are two system calls, so a removal of `history.sqlite` between
-  them still loses the old inode; this falls under "Concurrent instances" below (no lock, §5).
-  Rejected: guarding on `name_taken(history.sqlite)` alone, because a file renamed over
-  `history.sqlite` makes the name taken while the database link is the last name of the old
-  inode.
+     The adapter **removes no original name and no link of this candidate**: it keeps the
+     database link **and** the side links already made on it (they belong to that database,
+     H16), does not link the remaining side files, does not try the next candidate (the
+     database is already on this one) and returns `Err(SetAside)`. `reopen` is not called, so
+     no new 0-page database is created by this call. The `Failed(SetAside)` message
+     (« rien n'a été modifié ») stays: Vigie removed no original name; the extra `.damaged`
+     name is the leftover the PO accepts (#444).
+
+  Consequences of case 2, accepted (nothing is deleted by the rollback itself):
+  - **Retry, `history.sqlite` missing.** The retry finds no database and links the remaining
+    side files under the next candidate (step 2, `Missing`), then opens a new history. The side
+    files of one database may end on two candidate names; the user can put the unit together
+    by hand.
+  - **Retry, `history.sqlite` replaced** by another file B. The retry takes B as the database
+    and `link_all` pairs it with the old database's remaining side files (for example the
+    original `-journal`) under the next candidate, then step 4 removes the originals. Opening
+    that copy rolls the old journal into B (H16): a corrupt copy. If B is a fresh empty 0600
+    file, step 2 reuses it (`Missing`) and the old journal, left next to a 0-page database, is
+    deleted. This is the "Concurrent instances" class; the guard protects the old database,
+    not the units around it.
+  - **Restart instead of retry** (not verified end to end; the deletion rule is read in
+    SQLite). With `history.sqlite` missing, an original `history.sqlite-journal` stays under
+    its name. `SqliteHistory::open` then creates a 0-page database (`create_new`,
+    `lib.rs:132-140`), and SQLite deletes a journal found next to a 0-page database
+    (`hasHotJournal`, `sqlite3.c`: `nPage==0 && !jrnlOpen` → `sqlite3OsDelete`). The guard's
+    protection of that journal lasts only for the session; after a restart it is lost, and
+    the kept `.damaged` copy lacks it.
+  - A `<candidate>-journal` created by someone else (AlreadyExists case) may sit next to the
+    kept database link. Step 2 refuses exactly that case, because a foreign journal is rolled
+    into the copy at its next open (#405): the copy can be corrupted when the user opens it.
+  - The `Missing` rollback (no database link) is not guarded: an orphan `-journal` link can be
+    the last name if another actor removed the original. Same concurrent class.
+
+  A side link is not guarded on its own. When `history.sqlite` is still the old inode, an
+  original side file that vanished was most likely removed by SQLite (commit or rollback; not
+  verified: `Browser` drops its connection before recovery, so only another process could
+  otherwise remove it), so its copy is not needed. The guard only applies when the database
+  link was made (`OldDatabase::SetAside`). Accepted window: the comparison and the removal are
+  two system calls, so a removal of `history.sqlite` between them still loses the old inode;
+  this falls under "Concurrent instances" below (no lock, §5). Rejected: guarding on
+  `name_taken(history.sqlite)` alone, because a file renamed over `history.sqlite` makes the
+  name taken while the database link is the last name of the old inode.
 
   **`history.sqlite` is a symlink.** Step 2 links the symlink itself (H17): the set-aside name
   is a symlink to the same target, step 4 removes the symlink `history.sqlite`, step 5 creates
@@ -414,7 +435,7 @@ Decision:
 
   ```rust
   pub enum RecoveryError {
-      /// The file could not be set aside; nothing was moved.
+      /// The file could not be set aside; no original name was removed.
       SetAside,
       /// `.damaged-<date>` up to `.99` all exist.
       NamesExhausted,
@@ -487,7 +508,7 @@ Decision:
   - two instances recovering at once: both can claim a name, and the second step 4 removes the
     **first** one's new `history.sqlite`, losing that session's visits.
   A mitigation (compare dev/ino before each `remove`, refuse while a non-hot `-journal` exists)
-  is not built: it follows the §5 choice of **no single-instance lock**. The recovery is an
+  is built only for the rollback (#444, rollback guard); the forward removal in step 4 is not: it follows the §5 choice of **no single-instance lock**. The recovery is an
   explicit user action on an already damaged file, with a second Vigie running at the same
   time; the worst outcome is a lost or corrupt history, never the browsing itself. Revisit if
   §5 gains a lock.
