@@ -541,7 +541,7 @@ impl Browser {
 
     /// Like `forget_stale_recovery`, but keeps the success marker and every failed reopen
     /// (`Reopen { SetAside }` and `Reopen { Missing }`): a title update or a search must not hide
-    /// the note that an old copy of the history stays on disk, nor the reopen failure.
+    /// the recovery note, nor the reopen failure.
     fn forget_retryable_failure(&mut self) {
         if matches!(self.recovery_outcome, Some(RecoveryOutcome::Failed(_)))
             && self.failed_reopen().is_none()
@@ -573,30 +573,32 @@ impl Browser {
         }
     }
 
-    /// What the panel shows about the recovery. A failed reopen after the old database was set
-    /// aside hides the button: a second recovery would set aside the new, empty file.
+    /// What the panel shows about the recovery. It is the one predicate for the button and for
+    /// `HistoryRecover` (`RecoveryOffer::button_shown`, ADR-0008 §11).
+    ///
+    /// With no outcome to report, the button is offered when a recovery port exists and either
+    /// the status is a damaged file (`Corrupt`, `Incompatible`) or `retry_safe` holds: the last
+    /// reopen failed with no old database moved, so a retry sets nothing aside. A failed reopen
+    /// after the old database was set aside never offers it: a second recovery would set aside
+    /// the new, empty file. A kept success note refuses the command, even after a new `Corrupt`.
     fn recovery_offer(&self) -> RecoveryOffer {
         match self.recovery_outcome {
             Some(RecoveryOutcome::Recovered(old)) => RecoveryOffer::Recovered(old),
             Some(RecoveryOutcome::Failed(error)) => RecoveryOffer::Failed(error),
-            None if self.recovery_possible() => RecoveryOffer::Offered,
+            None if self.recovery.is_some()
+                && (matches!(
+                    self.history_status,
+                    HistoryStatus::Unavailable(HistoryError::Corrupt | HistoryError::Incompatible)
+                ) || self.retry_safe) =>
+            {
+                RecoveryOffer::Offered
+            }
             None => RecoveryOffer::Hidden,
         }
     }
 
-    /// Recovery object present, and either the status is a damaged file (`Corrupt`,
-    /// `Incompatible`) or the last reopen failed with no old database moved (retry is safe).
-    fn recovery_possible(&self) -> bool {
-        self.recovery.is_some()
-            && !self.reopen_failed()
-            && (matches!(
-                self.history_status,
-                HistoryStatus::Unavailable(HistoryError::Corrupt | HistoryError::Incompatible)
-            ) || self.retry_safe)
-    }
-
     fn recover_history(&mut self) -> Result<(), BrowseError> {
-        let offered = self.recovery_possible();
+        let offered = self.recovery_offer().button_shown();
         let (true, Some(recovery), Some(clock)) = (offered, &mut self.recovery, &self.clock) else {
             return Err(BrowseError::RecoveryNotOffered);
         };
@@ -2388,13 +2390,17 @@ mod tests {
                                     let mut e = FakePageEngine::default();
                                     b.handle(&mut e, q("")).unwrap();
                                     for step in steps.iter().take(len) {
+                                        let (new, boxed) = fresh();
+                                        let mut boxed = Some(boxed);
                                         let scripted = step.map(|old_database| Recovered {
-                                            history: fresh().1,
+                                            history: boxed.take().unwrap(),
                                             old_database,
                                         });
                                         rec.borrow_mut().script(scripted);
                                         drop(b.handle(&mut e, UiCommand::HistoryRecover));
                                         if search {
+                                            // A history failure after the recovery.
+                                            new.borrow().fail_next(HistoryError::Corrupt);
                                             b.handle(&mut e, q("x")).unwrap();
                                         }
                                     }
@@ -2412,6 +2418,34 @@ mod tests {
                         }
                     }
                 }
+            }
+
+            #[test]
+            fn failure_after_success_keeps_note_and_refuses_command() {
+                let (rec, _) = rec_ok();
+                let mut b = unavailable(HistoryError::Corrupt, &rec);
+                let mut e = FakePageEngine::default();
+                b.handle(&mut e, q("")).unwrap();
+                let (new, boxed) = fresh();
+                rec.borrow_mut().script(Ok(Recovered {
+                    history: boxed,
+                    old_database: OldDatabase::SetAside,
+                }));
+                b.handle(&mut e, UiCommand::HistoryRecover).unwrap();
+                new.borrow().fail_next(HistoryError::Corrupt);
+                b.handle(&mut e, q("x")).unwrap();
+                assert_eq!(
+                    b.history_status(),
+                    HistoryStatus::Unavailable(HistoryError::Corrupt)
+                );
+                assert_eq!(
+                    b.history_view().unwrap().recovery,
+                    RecoveryOffer::Recovered(OldDatabase::SetAside)
+                );
+                assert_eq!(
+                    b.handle(&mut e, UiCommand::HistoryRecover),
+                    Err(BrowseError::RecoveryNotOffered)
+                );
             }
 
             #[test]

@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-19jwQTMECCVvL8UT48jDbA/Nj6XWi9UwLLn6cZJynVY='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-DFfiWUmys7rIt4qXaNnBAO+uHj3OACRQoVsAjguxuXg='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -235,7 +235,6 @@ let recoverTimer;
 const RECOVER_LABEL = "Repartir d'un historique vide";
 const CONFIRM_SET_ASIDE = "Confirmer : mettre l'ancien fichier de côté";
 const CONFIRM_NEW = "Confirmer : ouvrir un nouvel historique";
-let confirmLabel = CONFIRM_SET_ASIDE;
 const SENT_MS = 2000;
 const resetRecover = () => {
   clearTimeout(recoverTimer);
@@ -246,7 +245,7 @@ const resetRecover = () => {
 recoverButton.onclick = () => {
   if (recoverState === "sent") return;
   if (recoverState === undefined) {
-    recoverButton.textContent = confirmLabel;
+    recoverButton.textContent = recoverButton.dataset.confirm;
     recoverState = "pending";
     recoverTimer = setTimeout(resetRecover, CONFIRM_MS);
     return;
@@ -264,14 +263,11 @@ const REOPEN_NOTE = "Ancien historique mis de côté ; nouvel historique indispo
 const REOPEN_NEW_NOTE = "Nouvel historique indisponible : ";
 const RECOVERED_NEW_NOTE = "Nouvel historique créé.";
 const RECOVERED_NOTE = "Nouvel historique créé ; l'ancien fichier est conservé à côté (il contient encore vos anciennes adresses : supprimez-le vous-même si vous n'en avez plus besoin).";
-// Message and button for the `recovery` field; an unknown value shows nothing.
-const showRecovery = (recovery) => {
+// Message for the `recovery` field (an unknown value shows nothing) and button from `recovery_button`.
+const showRecovery = (recovery, button) => {
   let note = "";
-  let button = false;
-  confirmLabel = CONFIRM_SET_ASIDE;
-  if (recovery === "offered") {
-    button = true;
-  } else if (recovery === "recovered") {
+  let confirm = CONFIRM_SET_ASIDE;
+  if (recovery === "recovered") {
     note = RECOVERED_NOTE;
   } else if (recovery === "recovered_new") {
     note = RECOVERED_NEW_NOTE;
@@ -281,15 +277,15 @@ const showRecovery = (recovery) => {
       note = REOPEN_NOTE + reason;
     } else if (recovery.failed === "reopen_new") {
       note = REOPEN_NEW_NOTE + reason;
-      button = true;
-      confirmLabel = CONFIRM_NEW;
+      confirm = CONFIRM_NEW;
     } else {
       note = known(RECOVERY_NOTES, recovery.failed) ?? "";
-      button = note !== "";
     }
   }
   recoveryNote.textContent = note;
-  recoverButton.hidden = !button;
+  recoverButton.dataset.confirm = confirm;
+  // The button comes from the Rust predicate; the chrome never rebuilds the table.
+  recoverButton.hidden = button !== true;
 };
 clearButton.onclick = () => {
   resetRecover();
@@ -326,7 +322,7 @@ window.vigie.renderHistory = (state) => {
   if (state.open !== true) {
     clearTimeout(debounce);
     resetClear();
-    showRecovery(null);
+    showRecovery(null, false);
     shownStatus = "";
     statusLine.textContent = "";
     showPanel(false);
@@ -335,7 +331,7 @@ window.vigie.renderHistory = (state) => {
   showPanel(true);
   shownStatus = statusText(state);
   statusLine.textContent = shownStatus;
-  showRecovery(state.recovery);
+  showRecovery(state.recovery, state.recovery_button);
   // Rows only under a working history: a failed write keeps old entries in the view.
   if (state.status !== "enabled") return;
   for (const row of state.rows ?? []) {
