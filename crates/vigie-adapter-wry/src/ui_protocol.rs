@@ -362,7 +362,7 @@ fn escape_line_separators(json: &str) -> Cow<'_, str> {
         return Cow::Borrowed(json);
     };
     let (clean, rest) = json.split_at(first);
-    let mut out = String::with_capacity(json.len());
+    let mut out = String::with_capacity(json.len().saturating_add(12));
     out.push_str(clean);
     for c in rest.chars() {
         match c {
@@ -1184,8 +1184,8 @@ mod tests {
         assert!(matches!(escape_line_separators(json), Cow::Borrowed(j) if j == json));
     }
 
-    // `TabLabel` and `HistoryLabel` cannot hold a raw separator from outside `vigie-app`
-    // (`PageTitle` normalises them), so the shared path is tested with a raw wire value.
+    // A plain serialisable struct isolates `encode_call` itself; the two tests below feed raw
+    // separators through `TabLabel::from_raw` and `HistoryLabel::from_raw` end to end.
     #[test]
     fn encode_call_escapes_line_separators() {
         #[derive(Serialize)]
@@ -1208,7 +1208,6 @@ mod tests {
 
     #[test]
     fn encode_render_goes_through_encode_call() {
-        use vigie_app::tab_bar::TabLabel;
         let rows = [TabRow {
             id: TabId::from_raw(1),
             label: TabLabel::from_raw(RAW),
@@ -1255,6 +1254,87 @@ mod tests {
 
     use proptest::prelude::{Strategy as _, prop_assert};
 
+    /// The one list of command tags with their real fields (name, valid JSON value).
+    const KNOWN: &[(&str, &[(&str, &str)])] = &[
+        ("activate", &[("tab", "7")]),
+        ("close", &[("tab", "7")]),
+        ("reload", &[("tab", "7")]),
+        ("new_tab", &[]),
+        ("go", &[("text", r#""rust""#)]),
+        ("history_search", &[("query", r#""rust""#)]),
+        ("history_open", &[("entry", "7")]),
+        ("history_remove", &[("entry", "7")]),
+        ("history_clear", &[]),
+        ("history_close", &[]),
+        ("history_recover", &[]),
+        ("keys_open", &[]),
+        ("keys_close", &[]),
+        (
+            "key_set",
+            &[("provider", r#""openai""#), ("key", r#""sk""#)],
+        ),
+        ("key_remove", &[("provider", r#""openai""#)]),
+    ];
+
+    /// Exhaustive on purpose: a new `WireCommand` variant does not compile until it is listed
+    /// here, and `known_table_covers_every_variant` then fails until `KNOWN` has its entry.
+    fn tag_of(command: &WireCommand) -> Option<&'static str> {
+        Some(match command {
+            WireCommand::Activate { .. } => "activate",
+            WireCommand::Close { .. } => "close",
+            WireCommand::Reload { .. } => "reload",
+            WireCommand::NewTab {} => "new_tab",
+            WireCommand::Go { .. } => "go",
+            WireCommand::HistorySearch { .. } => "history_search",
+            WireCommand::HistoryOpen { .. } => "history_open",
+            WireCommand::HistoryRemove { .. } => "history_remove",
+            WireCommand::HistoryClear {} => "history_clear",
+            WireCommand::HistoryClose {} => "history_close",
+            WireCommand::HistoryRecover {} => "history_recover",
+            WireCommand::KeysOpen {} => "keys_open",
+            WireCommand::KeysClose {} => "keys_close",
+            WireCommand::KeySet { .. } => "key_set",
+            WireCommand::KeyRemove { .. } => "key_remove",
+            WireCommand::Unknown => return None,
+        })
+    }
+
+    fn message(tag: &str, fields: &[(&str, &str)]) -> String {
+        let fields: Vec<String> = fields
+            .iter()
+            .map(|(name, value)| format!(r#","{name}":{value}"#))
+            .collect();
+        format!(r#"{{"cmd":"{tag}"{}}}"#, fields.concat())
+    }
+
+    #[test]
+    fn known_table_covers_every_variant() {
+        // Number of `WireCommand` variants listed in `tag_of`; bump it with the match.
+        const VARIANTS: usize = 15;
+        let mut tags = Vec::new();
+        for (tag, fields) in KNOWN {
+            let wire: WireCommand = serde_json::from_str(&message(tag, fields)).unwrap();
+            assert_eq!(tag_of(&wire), Some(*tag));
+            tags.push(*tag);
+        }
+        tags.sort_unstable();
+        tags.dedup();
+        assert_eq!(tags.len(), VARIANTS, "KNOWN lacks a WireCommand variant");
+    }
+
+    fn json_value() -> impl proptest::strategy::Strategy<Value = String> {
+        proptest::prop_oneof![
+            proptest::prelude::any::<i64>().prop_map(|n| n.to_string()),
+            proptest::prelude::any::<String>()
+                .prop_map(|s| serde_json::to_string(&s).unwrap_or_default()),
+            // Long strings reach the length limits (input, query, key).
+            (0..4096usize).prop_map(|n| format!("\"{}\"", "k".repeat(n))),
+            proptest::sample::select(vec!["anthropic", "openai", "mistral", "ollama", "x"])
+                .prop_map(|p| format!("\"{p}\"")),
+            proptest::strategy::Just("null".to_owned()),
+        ]
+    }
+
     proptest::proptest! {
         #[test]
         fn decode_never_panics(raw in proptest::collection::vec(proptest::prelude::any::<char>(), 0..2048)) {
@@ -1264,53 +1344,46 @@ mod tests {
 
         /// Every known tag with its real fields and valid values decodes.
         #[test]
-        fn known_commands_decode(
-            body in proptest::sample::select(vec![
-                r#""activate","tab":7"#,
-                r#""close","tab":7"#,
-                r#""reload","tab":7"#,
-                r#""new_tab""#,
-                r#""go","text":"rust""#,
-                r#""history_search","query":"rust""#,
-                r#""history_open","entry":7"#,
-                r#""history_remove","entry":7"#,
-                r#""history_clear""#,
-                r#""history_close""#,
-                r#""history_recover""#,
-                r#""keys_open""#,
-                r#""keys_close""#,
-                r#""key_set","provider":"openai","key":"sk""#,
-                r#""key_remove","provider":"openai""#,
-            ]),
-        ) {
-            let raw = format!(r#"{{"cmd":{body}}}"#);
+        fn known_commands_decode(index in 0..KNOWN.len()) {
+            let (tag, fields) = KNOWN.get(index).copied().unwrap_or_default();
+            let raw = message(tag, fields);
             prop_assert!(decode(&raw).is_ok(), "{}", raw);
         }
 
-        /// Known and arbitrary tags, real or wrong fields, arbitrary values: no panic.
+        /// Real tags with real field names and arbitrary values, known tags with a wrong field,
+        /// and arbitrary tags and fields: no panic.
         #[test]
         fn decode_never_panics_on_json_shaped_input(
-            cmd in proptest::prop_oneof![
-                proptest::sample::select(vec![
-                    "activate", "close", "reload", "new_tab", "go", "history_search",
-                    "history_open", "history_remove", "history_clear", "history_close",
-                    "history_recover", "keys_open", "keys_close", "key_set", "key_remove",
-                ])
-                .prop_map(|t| format!("\"{t}\"")),
-                proptest::prelude::any::<String>()
-                    .prop_map(|s| serde_json::to_string(&s).unwrap_or_default()),
-            ],
-            field in proptest::sample::select(vec![
-                "tab", "text", "query", "entry", "provider", "key", "x",
-            ]),
-            value in proptest::prop_oneof![
-                proptest::prelude::any::<i64>().prop_map(|n| n.to_string()),
-                proptest::prelude::any::<String>()
-                    .prop_map(|s| serde_json::to_string(&s).unwrap_or_default()),
-                proptest::strategy::Just("null".to_owned()),
-            ],
+            index in 0..KNOWN.len(),
+            first in json_value(),
+            second in json_value(),
+            wrong in proptest::sample::select(vec!["tab", "text", "query", "entry", "provider", "key", "x"]),
+            arbitrary_tag in proptest::prelude::any::<String>(),
+            mode in 0..10u8,
         ) {
-            drop(decode(&format!(r#"{{"cmd":{cmd},"{field}":{value}}}"#)));
+            let (tag, fields) = KNOWN.get(index).copied().unwrap_or_default();
+            let raw = match mode {
+                // Real field set, arbitrary values (4 in 10).
+                0..=3 => {
+                    let values = [first.as_str(), second.as_str()];
+                    let fuzzed: Vec<(&str, &str)> = fields
+                        .iter()
+                        .zip(values)
+                        .map(|((name, _), value)| (*name, value))
+                        .collect();
+                    message(tag, &fuzzed)
+                }
+                // Real field set, valid values (2 in 10).
+                4 | 5 => message(tag, fields),
+                // Known tag, one possibly wrong field.
+                6..=8 => message(tag, &[(wrong, first.as_str())]),
+                // Arbitrary tag.
+                _ => {
+                    let quoted = serde_json::to_string(&arbitrary_tag).unwrap_or_default();
+                    format!(r#"{{"cmd":{quoted},"{wrong}":{first}}}"#)
+                }
+            };
+            drop(decode(&raw));
         }
     }
 }
