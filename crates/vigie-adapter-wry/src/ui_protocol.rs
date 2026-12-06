@@ -343,6 +343,8 @@ struct WireHistory<'a> {
     reason: Option<WireReason>,
     rows: Vec<WireHistoryRow<'a>>,
     recovery: WireRecovery,
+    /// `RecoveryOffer::button_shown`: the chrome does not rebuild the table.
+    recovery_button: bool,
 }
 
 #[derive(Serialize)]
@@ -373,6 +375,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
             reason: None,
             rows: Vec::new(),
             recovery: WireRecovery::Code(WireRecoveryCode::Hidden),
+            recovery_button: false,
         },
         Some(view) => {
             let (status, reason) = match view.status {
@@ -396,6 +399,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
                     })
                     .collect(),
                 recovery: view.recovery.into(),
+                recovery_button: view.recovery.button_shown(),
             }
         }
     };
@@ -1011,18 +1015,23 @@ mod tests {
         use RecoveryOffer::*;
         use vigie_app::ports::RecoveryError as R;
         let cases = [
-            (Hidden, r#""hidden""#),
-            (Offered, r#""offered""#),
-            (Recovered(OldDatabase::SetAside), r#""recovered""#),
-            (Recovered(OldDatabase::Missing), r#""recovered_new""#),
-            (Failed(R::SetAside), r#"{"failed":"set_aside"}"#),
-            (Failed(R::NamesExhausted), r#"{"failed":"names_exhausted"}"#),
+            (Hidden, r#""hidden""#, false),
+            (Offered, r#""offered""#, true),
+            (Recovered(OldDatabase::SetAside), r#""recovered""#, false),
+            (Recovered(OldDatabase::Missing), r#""recovered_new""#, false),
+            (Failed(R::SetAside), r#"{"failed":"set_aside"}"#, true),
+            (
+                Failed(R::NamesExhausted),
+                r#"{"failed":"names_exhausted"}"#,
+                true,
+            ),
             (
                 Failed(R::Reopen {
                     reason: HistoryError::DiskFull,
                     old_database: OldDatabase::SetAside,
                 }),
                 r#"{"failed":"reopen","reason":"disque plein : historique non enregistré"}"#,
+                false,
             ),
             (
                 Failed(R::Reopen {
@@ -1030,14 +1039,17 @@ mod tests {
                     old_database: OldDatabase::Missing,
                 }),
                 r#"{"failed":"reopen_new","reason":"disque plein : historique non enregistré"}"#,
+                true,
             ),
         ];
-        for (recovery, expected) in cases {
+        for (recovery, expected, button) in cases {
             let mut v = view(HistoryStatus::Unavailable(HistoryError::Corrupt), &[]);
             v.recovery = recovery;
             let out = encode_history(Some(&v)).unwrap();
             assert!(
-                out.ends_with(&format!(r#","recovery":{expected}}});"#)),
+                out.ends_with(&format!(
+                    r#","recovery":{expected},"recovery_button":{button}}});"#
+                )),
                 "{out}"
             );
             assert!(!out.contains('/'), "{out}");
@@ -1049,7 +1061,7 @@ mod tests {
         assert_eq!(
             encode_history(None).as_deref(),
             Ok(
-                r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[],"recovery":"hidden"});"#
+                r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[],"recovery":"hidden","recovery_button":false});"#
             )
         );
     }
@@ -1158,7 +1170,7 @@ mod tests {
         let entries: Vec<_> = (0..200).map(|n| entry(n, &url, Some(&title))).collect();
         let out = encode_history(Some(&view(HistoryStatus::Enabled, &entries))).unwrap();
         // Recorded size: 200 rows of ~1 KiB address and a title of the maximum length.
-        assert_eq!(out.len(), 413_987);
+        assert_eq!(out.len(), 414_011);
         assert!(out.len() < 1 << 20, "{}", out.len());
     }
 
