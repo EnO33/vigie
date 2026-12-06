@@ -59,8 +59,8 @@ impl TomlSettings {
 
     /// Contenu du fichier, `None` s'il n'existe pas.
     fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
-        // Une seule ouverture, non bloquante : un FIFO substitué au fichier ne bloque pas
-        // `open`, et les contrôles ci-dessous portent sur le descripteur (pas de course).
+        // Single, non-blocking open: a FIFO swapped in for the file does not block `open`,
+        // and the checks below act on the descriptor (no race).
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -77,7 +77,7 @@ impl TomlSettings {
         if meta.len() > MAX_BYTES {
             return Err(SettingsError::TooLarge);
         }
-        // Le fichier peut grandir après le fstat : la lecture reste bornée.
+        // The file may grow after the fstat: the read stays bounded.
         let mut bytes = Vec::new();
         file.take(MAX_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)
@@ -227,5 +227,14 @@ mod tests {
         let s = TomlSettings { path: None };
         assert_eq!(s.search_engine(), Ok(None));
         assert_eq!(s.history_enabled(), Ok(true));
+        for p in [
+            ProviderKind::Anthropic,
+            ProviderKind::OpenAi,
+            ProviderKind::Mistral,
+            ProviderKind::Ollama,
+        ] {
+            assert_eq!(s.ai_model(p), Ok(None));
+        }
+        assert_eq!(s.ollama_endpoint(), Ok(None));
     }
 }
