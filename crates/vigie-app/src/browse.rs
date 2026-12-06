@@ -504,14 +504,13 @@ impl Browser {
         let result = history.remove(id, &url);
         // The call reached the port, whatever it answered.
         self.forget_stale_recovery();
-        match result {
-            Err(error) if error != HistoryError::NotFound => {
-                self.history_status = HistoryStatus::Unavailable(error);
-                return Err(error.into());
-            }
-            // `NotFound`: the port is fine, the row is gone or reused. Refresh the panel.
-            // A refresh failing after a removal that worked only sets the status.
-            _ => {}
+        // `NotFound`: the port is fine, the row is gone or reused. Refresh the panel.
+        // A refresh failing after a removal that worked only sets the status.
+        if let Err(error) = result
+            && error != HistoryError::NotFound
+        {
+            self.history_status = HistoryStatus::Unavailable(error);
+            return Err(error.into());
         }
         if let Some((query, _)) = self.history_panel.take() {
             self.search_history(&query);
@@ -1375,10 +1374,17 @@ mod tests {
             UiCommand::Go(AddressInput::new("example.com").unwrap()),
             UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
             UiCommand::HistoryClose,
+            UiCommand::HistoryClear,
         ];
         for command in cases {
             fake.calls.clear();
-            browser.handle(&mut fake, command.clone()).unwrap();
+            let result = browser.handle(&mut fake, command.clone());
+            // No history is wired on this fixture: clearing is refused, with no engine call.
+            if command == UiCommand::HistoryClear {
+                assert_eq!(result, Err(BrowseError::History(HistoryError::Unavailable)));
+            } else {
+                result.unwrap();
+            }
             let expected = match command {
                 UiCommand::Activate(t) => vec![EngineCall::Hide(b), EngineCall::Show(t)],
                 UiCommand::Reload(t) => vec![EngineCall::Reload(t)],

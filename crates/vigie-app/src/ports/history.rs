@@ -1,56 +1,56 @@
-//! Port `History` : mémoire des pages visitées. En production : SQLite (ADR-0008).
+//! `History` port: memory of visited pages. In production: SQLite (ADR-0008).
 
 use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime};
 
-/// Historique de navigation.
+/// Browsing history.
 ///
-/// Contrat (le fake en est la référence exécutable, l'adaptateur SQLite le reprend) :
-/// - une seule entrée par adresse ;
-/// - `record_visit` insère, ou met à jour `last_visit` en gardant le titre ;
-/// - `set_title` sur une adresse absente est `Ok(())` sans effet ;
-/// - `search` cherche une sous-chaîne de l'adresse **ou** du titre, insensible à la casse ASCII,
-///   en **texte littéral** (`%`, `_`, `\`, `'`, `"` n'ont aucun sens spécial) ; tri par
-///   `last_visit` décroissant puis `id` décroissant ; au plus `limit` entrées ;
-///   une requête vide rend les plus récentes ;
-/// - `remove` supprime l'entrée seulement si l'id **et** l'adresse correspondent, sinon
-///   [`HistoryError::NotFound`] : le stockage peut réutiliser un id (après suppression ou `clear`) ;
-/// - `clear` sur une base vide est `Ok(())`.
+/// Contract (the fake is its executable reference, the SQLite adapter follows it):
+/// - one entry per address;
+/// - `record_visit` inserts, or updates `last_visit` and keeps the title;
+/// - `set_title` on a missing address is `Ok(())` with no effect;
+/// - `search` looks for a substring of the address **or** the title, ASCII case-insensitive,
+///   as **literal text** (`%`, `_`, `\`, `'`, `"` have no special meaning); sorted by
+///   `last_visit` descending then `id` descending; at most `limit` entries;
+///   an empty query returns the most recent ones;
+/// - `remove` deletes the entry only if both the id **and** the address match, otherwise
+///   [`HistoryError::NotFound`]: storage may reuse an id (after a removal or a `clear`);
+/// - `clear` on an empty store is `Ok(())`.
 pub trait History {
-    /// Note une visite.
+    /// Records a visit.
     ///
     /// # Errors
     ///
-    /// [`HistoryError`] si le stockage échoue.
+    /// [`HistoryError`] if the storage fails.
     fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError>;
 
-    /// Fixe le titre de l'entrée d'une adresse.
+    /// Sets the title of an address's entry.
     ///
     /// # Errors
     ///
-    /// [`HistoryError`] si le stockage échoue.
+    /// [`HistoryError`] if the storage fails.
     fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError>;
 
-    /// Cherche des entrées, les plus récentes d'abord.
+    /// Searches entries, most recent first.
     ///
     /// # Errors
     ///
-    /// [`HistoryError`] si le stockage échoue.
+    /// [`HistoryError`] if the storage fails.
     fn search(&self, query: &HistoryQuery, limit: usize)
     -> Result<Vec<HistoryEntry>, HistoryError>;
 
-    /// Supprime l'entrée `id` si elle porte l'adresse `url`.
+    /// Removes entry `id` if it carries address `url`.
     ///
     /// # Errors
     ///
-    /// [`HistoryError::NotFound`] si aucune entrée ne porte à la fois cet id et cette adresse,
-    /// [`HistoryError`] si le stockage échoue.
+    /// [`HistoryError::NotFound`] if no entry carries both this id and this address,
+    /// [`HistoryError`] if the storage fails.
     fn remove(&mut self, id: HistoryEntryId, url: &HistoryUrl) -> Result<(), HistoryError>;
 
-    /// Efface tout l'historique.
+    /// Clears the whole history.
     ///
     /// # Errors
     ///
-    /// [`HistoryError`] si le stockage échoue.
+    /// [`HistoryError`] if the storage fails.
     fn clear(&mut self) -> Result<(), HistoryError>;
 }
 
