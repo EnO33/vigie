@@ -1283,7 +1283,6 @@ type Received = Rc<RefCell<Vec<Result<UiCommand, UiMessageError>>>>;
 fn no_address() -> AddressBar {
     AddressBar {
         text: None,
-        truncated: false,
         notice: None,
     }
 }
