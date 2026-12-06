@@ -95,7 +95,8 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// Links the database and its side files under a free name, then removes the originals.
 /// With no database (or a fresh empty one) and no side file there is nothing to protect: no name
 /// is searched and the result is `OldDatabase::Missing`. Otherwise any failure up to and including the database
-/// removal leaves the originals in place and removes every link made here.
+/// removal leaves the originals in place and removes every link made here, unless `history.sqlite`
+/// no longer is the linked inode: then every link is kept so the old history keeps a name.
 /// `OldDatabase::SetAside` only if this call linked the database.
 fn set_aside(path: &Path, at: VisitTime) -> Result<OldDatabase, RecoveryError> {
     set_aside_with(
@@ -136,7 +137,7 @@ fn set_aside_with(
     if linked.old_database == OldDatabase::SetAside
         && remove(path).is_err_and(|e| e.kind() != ErrorKind::NotFound)
     {
-        unlink_all(&linked.created);
+        rollback(path, &linked);
         return Err(RecoveryError::SetAside);
     }
     for suffix in linked.sides {
@@ -144,6 +145,28 @@ fn set_aside_with(
         drop(remove(&with_suffix(path, suffix)));
     }
     Ok(linked.old_database)
+}
+
+/// Removes this candidate's links, unless that would remove the last name of the old database:
+/// if `path` no longer names the inode of the database link (removed, replaced or unreadable),
+/// every link is kept (ADR-0008 §11 rollback guard, #444). Returns whether the links were removed.
+fn rollback(path: &Path, linked: &Linked) -> bool {
+    if linked.old_database == OldDatabase::SetAside
+        && !linked.created.first().is_some_and(|l| same_inode(path, l))
+    {
+        return false;
+    }
+    unlink_all(&linked.created);
+    true
+}
+
+/// Whether both names exist (not followed if symlinks) and share `(dev, ino)`; `false` on any
+/// stat error.
+fn same_inode(a: &Path, b: &Path) -> bool {
+    match (a.symlink_metadata(), b.symlink_metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
 }
 
 fn unlink_all(links: &[PathBuf]) {
@@ -190,7 +213,8 @@ struct Linked {
 /// Links the `present` names (`""` is the database) under the first free candidate. A candidate
 /// is free only if none of its four names exists (ADR-0008 §11 step 2). A name that appears
 /// after that check makes this candidate's links be removed and the next one tried.
-/// Best effort: on error the links made here are removed (removal errors are ignored).
+/// Best effort: on error the links made here are removed (removal errors are ignored), except
+/// when `path` no longer names the old database: see `rollback`.
 fn link_all(
     path: &Path,
     dir: &Path,
@@ -224,12 +248,11 @@ fn link_all(
                 }
                 // The file vanished since the check: nothing left to set aside for it.
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    unlink_all(&linked.created);
-                    continue 'names;
-                }
-                Err(_) => {
-                    unlink_all(&linked.created);
+                Err(e) => {
+                    // Guard kept the links: stop here, do not try another name.
+                    if rollback(path, &linked) && e.kind() == ErrorKind::AlreadyExists {
+                        continue 'names;
+                    }
                     return Err(RecoveryError::SetAside);
                 }
             }
@@ -568,6 +591,91 @@ mod tests {
         assert_eq!(fs::read(&aside).unwrap(), b"db");
         assert_eq!(fs::read(with_suffix(&aside, "-journal")).unwrap(), b"jr");
         assert!(!with_suffix(&db, "-journal").exists());
+    }
+
+    /// How someone else takes `history.sqlite` away from under the recovery.
+    enum Steal {
+        Remove,
+        RenameOver,
+    }
+
+    /// Links normally; right after the database link, `steal` takes `history.sqlite` away, then
+    /// the `-journal` link fails with `kind`.
+    fn run_stolen(steal: &Steal, kind: ErrorKind) -> (Tmp, Result<OldDatabase, RecoveryError>) {
+        let tmp = Tmp::new();
+        let db = tmp.db();
+        fs::write(&db, b"db").unwrap();
+        fs::write(with_suffix(&db, "-journal"), b"jr").unwrap();
+        let other = tmp.0.join("other");
+        fs::write(&other, b"other").unwrap();
+        let link = |from: &Path, to: &Path| {
+            if to.to_string_lossy().ends_with("-journal") {
+                return Err(std::io::Error::from(kind));
+            }
+            fs::hard_link(from, to)?;
+            match steal {
+                Steal::Remove => fs::remove_file(&db),
+                Steal::RenameOver => fs::rename(&other, &db),
+            }
+        };
+        let result = set_aside_with(&db, DAY, name_taken, reusable_empty_file, link, |p| {
+            fs::remove_file(p)
+        });
+        (tmp, result)
+    }
+
+    #[test]
+    fn side_link_failure_after_the_database_vanished_keeps_the_last_name() {
+        for steal in [Steal::Remove, Steal::RenameOver] {
+            for kind in [ErrorKind::AlreadyExists, ErrorKind::PermissionDenied] {
+                let (tmp, result) = run_stolen(&steal, kind);
+                assert_eq!(result, Err(RecoveryError::SetAside));
+                assert_eq!(fs::read(tmp.0.join(DAMAGED)).unwrap(), b"db");
+                assert_eq!(fs::read(with_suffix(&tmp.db(), "-journal")).unwrap(), b"jr");
+                assert!(!tmp.0.join(format!("{DAMAGED}.2")).exists());
+            }
+        }
+    }
+
+    #[test]
+    fn failed_database_removal_after_it_vanished_keeps_the_last_name() {
+        let tmp = Tmp::new();
+        let db = tmp.db();
+        fs::write(&db, b"db").unwrap();
+        let result = set_aside_with(
+            &db,
+            DAY,
+            name_taken,
+            reusable_empty_file,
+            |f, t| fs::hard_link(f, t),
+            |p| {
+                fs::remove_file(p)?;
+                Err(std::io::Error::from(ErrorKind::PermissionDenied))
+            },
+        );
+        assert_eq!(result, Err(RecoveryError::SetAside));
+        assert_eq!(fs::read(tmp.0.join(DAMAGED)).unwrap(), b"db");
+    }
+
+    #[test]
+    fn side_link_already_exists_with_the_database_in_place_tries_the_next_name() {
+        let tmp = Tmp::new();
+        let db = tmp.db();
+        fs::write(&db, b"db").unwrap();
+        fs::write(with_suffix(&db, "-journal"), b"jr").unwrap();
+        let first = std::cell::Cell::new(true);
+        let link = |from: &Path, to: &Path| {
+            if to.to_string_lossy().ends_with("-journal") && first.replace(false) {
+                return Err(std::io::Error::from(ErrorKind::AlreadyExists));
+            }
+            fs::hard_link(from, to)
+        };
+        let result = set_aside_with(&db, DAY, name_taken, reusable_empty_file, link, |p| {
+            fs::remove_file(p)
+        });
+        assert_eq!(result, Ok(OldDatabase::SetAside));
+        assert_eq!(fs::read(tmp.0.join(format!("{DAMAGED}.2"))).unwrap(), b"db");
+        assert!(!tmp.0.join(DAMAGED).exists());
     }
 
     #[test]
