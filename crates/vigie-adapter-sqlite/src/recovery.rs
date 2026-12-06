@@ -577,30 +577,45 @@ mod tests {
         );
     }
 
-    #[test]
-    fn database_already_gone_at_removal_keeps_the_set_aside_copy() {
-        let tmp = Tmp::new();
-        let db = tmp.db();
-        fs::write(&db, b"db").unwrap();
-        fs::write(with_suffix(&db, "-journal"), b"jr").unwrap();
-        let result = set_aside_with(
-            &db,
+    /// Writes a database and its journal.
+    fn seed_db_and_journal(tmp: &Tmp) {
+        fs::write(tmp.db(), b"db").unwrap();
+        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
+    }
+
+    /// Sets the seeded database aside with the given `remove`.
+    fn set_aside_db_and_journal(
+        tmp: &Tmp,
+        remove: impl Fn(&Path) -> std::io::Result<()>,
+    ) -> Result<OldDatabase, RecoveryError> {
+        set_aside_with(
+            &tmp.db(),
             DAY,
             name_taken,
             empty_regular_file,
             |f, t| fs::hard_link(f, t),
-            |p| {
-                if p == db.as_path() {
-                    Err(std::io::Error::from(ErrorKind::NotFound))
-                } else {
-                    fs::remove_file(p)
-                }
-            },
-        );
+            remove,
+        )
+    }
+
+    #[test]
+    fn database_already_gone_at_removal_keeps_the_set_aside_copy() {
+        let tmp = Tmp::new();
+        seed_db_and_journal(&tmp);
+        let db = tmp.db();
+        let result = set_aside_db_and_journal(&tmp, |p| {
+            fs::remove_file(p)?;
+            if p == db.as_path() {
+                Err(std::io::Error::from(ErrorKind::NotFound))
+            } else {
+                Ok(())
+            }
+        });
         assert_eq!(result, Ok(OldDatabase::SetAside));
         let aside = tmp.0.join(set_aside_name(DAY, 1));
         assert_eq!(fs::read(&aside).unwrap(), b"db");
         assert_eq!(fs::read(with_suffix(&aside, "-journal")).unwrap(), b"jr");
+        assert!(!db.exists());
         assert!(!with_suffix(&db, "-journal").exists());
     }
 
@@ -692,19 +707,13 @@ mod tests {
     #[test]
     fn failed_database_removal_rolls_back() {
         let tmp = Tmp::new();
-        fs::write(tmp.db(), b"db").unwrap();
-        fs::write(with_suffix(&tmp.db(), "-journal"), b"jr").unwrap();
-        let before = tmp.listing();
-        let result = set_aside_with(
-            &tmp.db(),
-            DAY,
-            name_taken,
-            empty_regular_file,
-            |f, t| fs::hard_link(f, t),
-            |_| Err(std::io::Error::from(ErrorKind::PermissionDenied)),
-        );
+        seed_db_and_journal(&tmp);
+        let result = set_aside_db_and_journal(&tmp, |_| {
+            Err(std::io::Error::from(ErrorKind::PermissionDenied))
+        });
         assert_eq!(result, Err(RecoveryError::SetAside));
-        assert_eq!(tmp.listing(), before);
+        let expected = ["history.sqlite", "history.sqlite-journal"].map(str::to_owned);
+        assert_eq!(tmp.listing(), BTreeSet::from(expected));
         assert_eq!(fs::read(tmp.db()).unwrap(), b"db");
         assert_eq!(fs::read(with_suffix(&tmp.db(), "-journal")).unwrap(), b"jr");
     }
