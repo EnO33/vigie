@@ -44,6 +44,13 @@ impl fmt::Debug for AddressText {
 }
 
 impl AddressText {
+    /// Any text, uncut. Test support only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn from_raw(text: &str) -> Self {
+        Self::from_url(text, usize::MAX)
+    }
+
     /// Cuts `url` to `max` bytes, on a character boundary.
     ///
     /// The result can be `max + 3` bytes when a 4-byte character sits before the bound (the `…`

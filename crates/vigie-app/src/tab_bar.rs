@@ -19,6 +19,13 @@ impl fmt::Debug for TabLabel {
 }
 
 impl TabLabel {
+    /// Any text, unnormalised. Test support only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn from_raw(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
     /// Le texte du libellé.
     #[must_use]
     pub fn as_str(&self) -> &str {

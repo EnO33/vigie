@@ -26,6 +26,13 @@ impl fmt::Debug for HistoryLabel {
 }
 
 impl HistoryLabel {
+    /// Any text, unnormalised. Test support only.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn from_raw(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
     /// The label text.
     #[must_use]
     pub fn as_str(&self) -> &str {

@@ -358,11 +358,13 @@ struct WireHistoryRow<'a> {
 /// with their escapes keeps the JSON valid and the script free of line terminators.
 /// Borrows the input when there is nothing to escape; otherwise one pass, one copy.
 fn escape_line_separators(json: &str) -> Cow<'_, str> {
-    if !json.contains(['\u{2028}', '\u{2029}']) {
+    let Some(first) = json.find(['\u{2028}', '\u{2029}']) else {
         return Cow::Borrowed(json);
-    }
+    };
+    let (clean, rest) = json.split_at(first);
     let mut out = String::with_capacity(json.len());
-    for c in json.chars() {
+    out.push_str(clean);
+    for c in rest.chars() {
         match c {
             '\u{2028}' => out.push_str("\\u2028"),
             '\u{2029}' => out.push_str("\\u2029"),
@@ -1197,15 +1199,47 @@ mod tests {
         assert_eq!(out, r#"vigie.x({"label":"a\u2028b\u2029c"});"#);
     }
 
+    const RAW: &str = "a\u{2028}b\u{2029}c";
+
+    fn assert_escaped(script: &str) {
+        assert!(!script.contains(['\u{2028}', '\u{2029}']), "raw separator");
+        assert!(script.contains(r"a\u2028b\u2029c"), "{script}");
+    }
+
     #[test]
-    fn valid_commands_reach_each_decoder_branch() {
-        for raw in [
-            r#"{"cmd":"history_open","entry":7}"#,
-            r#"{"cmd":"go","text":"rust"}"#,
-            r#"{"cmd":"history_search","query":"rust"}"#,
-        ] {
-            assert!(decode(raw).is_ok(), "{raw}");
-        }
+    fn encode_render_goes_through_encode_call() {
+        use vigie_app::tab_bar::TabLabel;
+        let rows = [TabRow {
+            id: TabId::from_raw(1),
+            label: TabLabel::from_raw(RAW),
+            active: true,
+            renderer_lost: false,
+        }];
+        let bar = AddressBar {
+            text: Some(AddressText::from_raw(RAW)),
+            notice: None,
+        };
+        let out = encode_render(&rows, &bar, true).unwrap();
+        assert_eq!(out.matches(r"a\u2028b\u2029c").count(), 2, "{out}");
+        assert_escaped(&out);
+    }
+
+    #[test]
+    fn encode_history_goes_through_encode_call() {
+        use vigie_app::history_view::HistoryLabel;
+        let row = HistoryRow {
+            id: HistoryEntryId::from_raw(1),
+            url: AddressText::from_raw(RAW),
+            label: HistoryLabel::from_raw(RAW),
+        };
+        let view = HistoryView {
+            status: HistoryStatus::Enabled,
+            rows: vec![row],
+            recovery: RecoveryOffer::Hidden,
+        };
+        let out = encode_history(Some(&view)).unwrap();
+        assert_eq!(out.matches(r"a\u2028b\u2029c").count(), 2, "{out}");
+        assert_escaped(&out);
     }
 
     #[test]
@@ -1219,7 +1253,7 @@ mod tests {
         assert!(out.len() < 1 << 20, "{}", out.len());
     }
 
-    use proptest::prelude::Strategy as _;
+    use proptest::prelude::{Strategy as _, prop_assert};
 
     proptest::proptest! {
         #[test]
@@ -1228,22 +1262,47 @@ mod tests {
             drop(decode(&raw));
         }
 
-        /// Each known tag with its real field (or a wrong one) and an arbitrary value reaches the
-        /// per-command branches (`from_raw`, `AddressInput`, history query).
+        /// Every known tag with its real fields and valid values decodes.
+        #[test]
+        fn known_commands_decode(
+            body in proptest::sample::select(vec![
+                r#""activate","tab":7"#,
+                r#""close","tab":7"#,
+                r#""reload","tab":7"#,
+                r#""new_tab""#,
+                r#""go","text":"rust""#,
+                r#""history_search","query":"rust""#,
+                r#""history_open","entry":7"#,
+                r#""history_remove","entry":7"#,
+                r#""history_clear""#,
+                r#""history_close""#,
+                r#""history_recover""#,
+                r#""keys_open""#,
+                r#""keys_close""#,
+                r#""key_set","provider":"openai","key":"sk""#,
+                r#""key_remove","provider":"openai""#,
+            ]),
+        ) {
+            let raw = format!(r#"{{"cmd":{body}}}"#);
+            prop_assert!(decode(&raw).is_ok(), "{}", raw);
+        }
+
+        /// Known and arbitrary tags, real or wrong fields, arbitrary values: no panic.
         #[test]
         fn decode_never_panics_on_json_shaped_input(
-            (cmd, field) in proptest::prop_oneof![
-                proptest::strategy::Just(("activate", "tab")),
-                proptest::strategy::Just(("close", "tab")),
-                proptest::strategy::Just(("reload", "tab")),
-                proptest::strategy::Just(("go", "text")),
-                proptest::strategy::Just(("history_search", "query")),
-                proptest::strategy::Just(("history_open", "entry")),
-                proptest::strategy::Just(("history_remove", "entry")),
-                proptest::strategy::Just(("history_clear", "x")),
-                proptest::strategy::Just(("new_tab", "x")),
-                proptest::strategy::Just(("history_open", "tab")),
+            cmd in proptest::prop_oneof![
+                proptest::sample::select(vec![
+                    "activate", "close", "reload", "new_tab", "go", "history_search",
+                    "history_open", "history_remove", "history_clear", "history_close",
+                    "history_recover", "keys_open", "keys_close", "key_set", "key_remove",
+                ])
+                .prop_map(|t| format!("\"{t}\"")),
+                proptest::prelude::any::<String>()
+                    .prop_map(|s| serde_json::to_string(&s).unwrap_or_default()),
             ],
+            field in proptest::sample::select(vec![
+                "tab", "text", "query", "entry", "provider", "key", "x",
+            ]),
             value in proptest::prop_oneof![
                 proptest::prelude::any::<i64>().prop_map(|n| n.to_string()),
                 proptest::prelude::any::<String>()
@@ -1251,7 +1310,7 @@ mod tests {
                 proptest::strategy::Just("null".to_owned()),
             ],
         ) {
-            drop(decode(&format!(r#"{{"cmd":"{cmd}","{field}":{value}}}"#)));
+            drop(decode(&format!(r#"{{"cmd":{cmd},"{field}":{value}}}"#)));
         }
     }
 }
