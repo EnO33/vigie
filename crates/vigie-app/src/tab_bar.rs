@@ -20,7 +20,7 @@ impl fmt::Debug for TabLabel {
 
 impl TabLabel {
     /// Any text, unnormalised. Test support only.
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn from_raw(text: &str) -> Self {
         Self(text.to_owned())
@@ -64,6 +64,12 @@ mod tests {
     use vigie_domain::TabStrip;
 
     use super::*;
+
+    #[test]
+    fn from_raw_keeps_text_uncut() {
+        let text = "a\u{2028}b\u{2029}c";
+        assert_eq!(TabLabel::from_raw(text).as_str(), text);
+    }
 
     #[test]
     fn debug_hides_title_and_host() {

@@ -45,7 +45,7 @@ impl fmt::Debug for AddressText {
 
 impl AddressText {
     /// Any text, uncut. Test support only.
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn from_raw(text: &str) -> Self {
         Self::from_url(text, usize::MAX)
@@ -100,6 +100,12 @@ mod tests {
     use super::*;
     use crate::browse::{BrowseError, Browser};
     use crate::ports::fake_page_engine::{EngineCall, FakePageEngine};
+
+    #[test]
+    fn from_raw_keeps_text_uncut() {
+        let text = "a\u{2028}b\u{2029}c";
+        assert_eq!(AddressText::from_raw(text).as_str(), text);
+    }
     use crate::ports::{PageEvent, PageEventKind};
     use crate::ui_command::UiCommand;
 
