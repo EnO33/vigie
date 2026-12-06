@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(ok(&raw), Some("a".repeat(PageTitle::MAX_CHARS - 1)));
     }
 
-    use crate::invisible::tests::REFERENCE;
+    use crate::invisible::REFERENCE;
 
     fn alphabet() -> Vec<char> {
         let mut v: Vec<char> = "aZ0é 😀🏳".chars().collect();
