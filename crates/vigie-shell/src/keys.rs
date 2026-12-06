@@ -20,14 +20,11 @@ pub(crate) enum KeysWorkerError {
     /// The OS refused the thread.
     #[error("keychain worker thread: {}", .0.kind())]
     Spawn(#[from] std::io::Error),
-    /// The worker has stopped.
+    /// The worker has stopped; carries the command it did not take, so it is not copied on
+    /// every send. `KeyCommand`'s `Debug` masks the key.
     #[error("keychain worker stopped")]
-    Stopped,
+    Stopped(KeyCommand),
 }
-
-/// A command the worker did not take, handed back so it is not copied on every send.
-#[derive(Debug)]
-pub(crate) struct NotSent(pub(crate) KeyCommand);
 
 /// Handle on the `vigie-keys` thread. Dropping it stops the thread once its command is done.
 pub(crate) struct KeysWorker {
@@ -40,15 +37,15 @@ impl KeysWorker {
     ///
     /// # Errors
     ///
-    /// [`NotSent`] with the command itself if the thread has ended.
+    /// [`KeysWorkerError::Stopped`] with the command itself if the thread has ended.
     pub(crate) fn send(
         &self,
         generation: KeysGeneration,
         command: KeyCommand,
-    ) -> Result<(), NotSent> {
+    ) -> Result<(), KeysWorkerError> {
         self.commands
             .send((generation, command))
-            .map_err(|mpsc::SendError((_, command))| NotSent(command))
+            .map_err(|mpsc::SendError((_, command))| KeysWorkerError::Stopped(command))
     }
 
     /// Stops the worker and waits for it (tests only: the shell never waits on a prompt).
@@ -129,10 +126,13 @@ pub(crate) fn dispatch(
     };
     match live.send(generation, command) {
         Ok(()) => None,
-        Err(NotSent(command)) => {
-            log(&KeysWorkerError::Stopped);
+        Err(error) => {
+            log(&error);
             *worker = None;
-            unavailable(command, &mut log)
+            match error {
+                KeysWorkerError::Stopped(back) => unavailable(back, &mut log),
+                KeysWorkerError::Spawn(_) => None,
+            }
         }
     }
 }
@@ -237,9 +237,8 @@ mod tests {
 
     /// Forwards the views the worker answers with; the stop notice is not an answer.
     fn answers(tx: Sender<KeysView>) -> impl Fn(ShellEvent) -> bool + Send {
-        let sender = Mutex::new(tx);
         move |event| match event {
-            ShellEvent::Keys(_, view) => sender.lock().is_ok_and(|s| s.send(view).is_ok()),
+            ShellEvent::Keys(_, view) => tx.send(view).is_ok(),
             ShellEvent::Page(_)
             | ShellEvent::Ui(_)
             | ShellEvent::KeysStopped
@@ -251,15 +250,20 @@ mod tests {
         KeysGeneration::default()
     }
 
-    fn start(gate: Option<Gate>) -> (KeysWorker, Shared, Receiver<KeysView>) {
-        let keys = Shared::default();
+    /// Spawns a worker on `store`; returns it with the receiver of its answers.
+    fn start(store: impl SecretStore + Send + 'static) -> (KeysWorker, Receiver<KeysView>) {
         let (tx, rx) = channel();
+        (spawn_with(store, answers(tx)).unwrap(), rx)
+    }
+
+    /// A [`TestStore`] with its shared map.
+    fn test_store(gate: Option<Gate>) -> (TestStore, Shared) {
+        let keys = Shared::default();
         let store = TestStore {
             keys: Arc::clone(&keys),
             gate,
         };
-        let worker = spawn_with(store, answers(tx));
-        (worker.unwrap(), keys, rx)
+        (store, keys)
     }
 
     fn set(provider: ProviderKind) -> KeyCommand {
@@ -268,7 +272,8 @@ mod tests {
 
     #[test]
     fn set_then_remove_arrive_in_order_and_empty_the_store() {
-        let (worker, keys, rx) = start(None);
+        let (store, keys) = test_store(None);
+        let (worker, rx) = start(store);
         worker.send(g(), set(ProviderKind::OpenAi)).unwrap();
         worker
             .send(g(), KeyCommand::Remove(ProviderKind::OpenAi))
@@ -294,7 +299,8 @@ mod tests {
     #[test]
     fn send_does_not_wait_for_a_blocked_store() {
         let (release, gate) = channel();
-        let (worker, keys, rx) = start(Some(Arc::new(Mutex::new(gate))));
+        let (store, keys) = test_store(Some(Arc::new(Mutex::new(gate))));
+        let (worker, rx) = start(store);
         worker.send(g(), set(ProviderKind::Mistral)).unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         assert!(keys.lock().unwrap().is_empty());
@@ -306,7 +312,7 @@ mod tests {
 
     #[test]
     fn close_produces_no_view_and_open_lists_the_providers() {
-        let (worker, _keys, rx) = start(None);
+        let (worker, rx) = start(test_store(None).0);
         worker.send(g(), KeyCommand::Close).unwrap();
         worker.send(g(), KeyCommand::Open).unwrap();
         let view = rx.recv_timeout(WAIT).unwrap();
@@ -316,8 +322,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_error_hands_the_command_back_and_never_shows_the_key() {
+        let err = KeysWorkerError::Stopped(set(ProviderKind::Mistral));
+        let (display, debug) = (format!("{err}"), format!("{err:?}"));
+        assert_eq!(display, "keychain worker stopped");
+        assert!(!display.contains("sk-vigie-witness"));
+        assert!(!debug.contains("sk-vigie-witness"), "{debug}");
+    }
+
+    #[test]
     fn worker_stops_when_the_ui_is_gone() {
-        let (worker, _keys, rx) = start(None);
+        let (worker, rx) = start(test_store(None).0);
         drop(rx);
         worker.send(g(), KeyCommand::Open).unwrap();
         // The thread ends by itself; a later send reports it.
@@ -326,7 +341,8 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "worker did not stop");
             std::thread::sleep(Duration::from_millis(10));
         }
-        let Err(NotSent(back)) = worker.send(g(), set(ProviderKind::Mistral)) else {
+        let Err(KeysWorkerError::Stopped(back)) = worker.send(g(), set(ProviderKind::Mistral))
+        else {
             panic!("worker still running");
         };
         assert_eq!(back, set(ProviderKind::Mistral));
@@ -355,8 +371,7 @@ mod tests {
     fn the_keychain_is_not_queried_before_the_first_open() {
         use std::sync::atomic::Ordering::SeqCst;
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (tx, rx) = channel();
-        let worker = spawn_with(Counting(Arc::clone(&calls)), answers(tx)).unwrap();
+        let (worker, rx) = start(Counting(Arc::clone(&calls)));
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         assert_eq!(calls.load(SeqCst), 0);
         worker.send(g(), KeyCommand::Open).unwrap();
@@ -370,8 +385,7 @@ mod tests {
     #[test]
     #[ignore = "child body of no_session_bus_shows_the_keychain_unavailable"]
     fn dead_bus_child() {
-        let (tx, rx) = channel();
-        let worker = spawn_with(vigie_adapter_keyring::KeyringStore::new(), answers(tx)).unwrap();
+        let (worker, rx) = start(vigie_adapter_keyring::KeyringStore::new());
         worker.send(g(), KeyCommand::Open).unwrap();
         let view = rx.recv_timeout(WAIT).unwrap();
         assert_eq!(view.keychain, KeychainState::Unavailable);
@@ -425,7 +439,7 @@ mod tests {
 
     #[test]
     fn a_stopped_worker_is_dropped_and_the_next_command_does_not_send() {
-        let (worker, _keys, rx) = start(None);
+        let (worker, rx) = start(test_store(None).0);
         drop(rx);
         worker.send(g(), KeyCommand::Open).unwrap();
         let deadline = std::time::Instant::now() + WAIT;
@@ -480,11 +494,7 @@ mod tests {
     #[test]
     fn a_thread_that_dies_with_a_queued_command_posts_one_stop_event() {
         let (tx, rx) = channel();
-        let tx = Mutex::new(tx);
-        let worker = spawn_with(Panicking, move |event| {
-            tx.lock().is_ok_and(|t| t.send(event).is_ok())
-        })
-        .unwrap();
+        let worker = spawn_with(Panicking, move |event| tx.send(event).is_ok()).unwrap();
         worker.send(g(), set(ProviderKind::OpenAi)).unwrap();
         worker.send(g(), KeyCommand::Open).unwrap();
         assert!(matches!(
@@ -503,9 +513,8 @@ mod tests {
     fn an_answer_carries_the_generation_of_its_command() {
         let later = g().next();
         let (tx, rx) = channel();
-        let tx = Mutex::new(tx);
         let worker = spawn_with(Counting(Arc::default()), move |event| match event {
-            ShellEvent::Keys(generation, _) => tx.lock().is_ok_and(|t| t.send(generation).is_ok()),
+            ShellEvent::Keys(generation, _) => tx.send(generation).is_ok(),
             ShellEvent::Page(_)
             | ShellEvent::Ui(_)
             | ShellEvent::KeysStopped
@@ -520,7 +529,7 @@ mod tests {
 
     #[test]
     fn a_live_worker_answers_later() {
-        let (worker, _keys, _rx) = start(None);
+        let (worker, _rx) = start(test_store(None).0);
         let mut worker = Some(worker);
         assert!(dispatch(&mut worker, g(), KeyCommand::Open, |_| {}).is_none());
         assert!(worker.is_some());
