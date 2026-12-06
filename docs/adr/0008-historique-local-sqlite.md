@@ -311,7 +311,14 @@ Decision:
      candidate; after `.99` → `NamesExhausted`. `NotFound` for the database (H17: the user
      already moved `history.sqlite` away, as §5 told them) → **nothing to set aside**: the
      candidate is kept for the side files only, no database link is made, `OldDatabase::Missing`
-     is reported, and the procedure continues at step 3 (PO position, #400). A **regular file of length 0** under the database name is treated like `NotFound` (#425): it holds no history (`sqlite3.c` `hasHotJournal`, `nPage==0`; `pagerOpenWalIfPresent` deletes a WAL next to a 0-page database), typically the empty file a failed `SqliteHistory::open` left behind. It is not linked, it uses no `.damaged` name, the result is `OldDatabase::Missing`, and step 5 reuses it. A symlink is never treated so (H17). Side files are still set aside. Rejected: removing the file in `SqliteHistory::open` after a failed open, because a second instance may have opened and initialised it in the meantime. Any other error → `SetAside`;
+     is reported, and the procedure continues at step 3 (PO position, #400). A **regular file of
+        length 0** under the database name is treated like `NotFound` (#425): it holds no history
+        (`sqlite3.c` `hasHotJournal`, `nPage==0`; `pagerOpenWalIfPresent` deletes a WAL next to a
+        0-page database), typically the empty file a failed `SqliteHistory::open` left behind. It
+        is not linked, it uses no `.damaged` name, the result is `OldDatabase::Missing`, and step
+        5 reuses it. A symlink is never treated so (H17). Side files are still set aside.
+        Rejected: removing the file in `SqliteHistory::open` after a failed open, because a second
+        instance may have opened and initialised it in the meantime. Any other error → `SetAside`;
   3. links each side file that exists (`-journal`, `-wal`, `-shm`) to `<candidate>-journal`
      etc., so the set-aside database keeps its journal (H16). When the database was missing,
      this still preserves an orphan journal of the moved file: without it, the new, empty

@@ -92,8 +92,8 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Links the database and its side files under a free name, then removes the originals.
-/// With no database and no side file there is nothing to protect: no name is searched and the
-/// result is `OldDatabase::Missing`. Otherwise any failure up to and including the database
+/// With no database (or a zero-length one) and no side file there is nothing to protect: no name
+/// is searched and the result is `OldDatabase::Missing`. Otherwise any failure up to and including the database
 /// removal leaves the originals in place and removes every link made here.
 /// `OldDatabase::SetAside` only if this call linked the database.
 fn set_aside(path: &Path, at: VisitTime) -> Result<OldDatabase, RecoveryError> {
@@ -925,6 +925,34 @@ mod tests {
         assert_eq!(old_database, OldDatabase::Missing);
         assert!(no_damaged_name(&tmp));
         record_a_visit(&mut *history);
+        let query = vigie_domain::HistoryQuery::new("example").unwrap();
+        assert_eq!(history.search(&query, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn empty_file_is_true_only_for_a_zero_length_regular_file() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"").unwrap();
+        assert_eq!(empty_file(&tmp.db()), Ok(true));
+        fs::write(tmp.db(), b"x").unwrap();
+        assert_eq!(empty_file(&tmp.db()), Ok(false));
+    }
+
+    #[test]
+    fn empty_file_missing_path_is_false() {
+        let tmp = Tmp::new();
+        assert_eq!(empty_file(&tmp.db()), Ok(false));
+    }
+
+    #[test]
+    fn empty_file_stat_error_is_set_aside_error() {
+        let tmp = Tmp::new();
+        fs::write(tmp.db(), b"").unwrap();
+        // A path below a regular file gives ENOTDIR, not NotFound.
+        assert_eq!(
+            empty_file(&tmp.db().join("x")),
+            Err(RecoveryError::SetAside)
+        );
     }
 
     #[test]
@@ -939,6 +967,12 @@ mod tests {
         let result = set_aside(&tmp.db(), DAY);
         assert_eq!(result, Ok(OldDatabase::Missing));
         assert!(!tmp.0.join(DAMAGED).exists());
+        let meta = fs::metadata(tmp.db()).unwrap();
+        assert_eq!(meta.len(), 0);
+        assert_eq!(meta.permissions().mode() & 0o777, 0o644);
+        for suffix in &sides {
+            assert!(!with_suffix(&tmp.db(), suffix).exists());
+        }
         for suffix in sides {
             let aside = with_suffix(&tmp.0.join(DAMAGED), suffix);
             assert_eq!(fs::read(aside).unwrap(), suffix.as_bytes());
