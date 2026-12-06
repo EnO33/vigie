@@ -194,7 +194,7 @@ fn check(ok: bool, what: &str) -> Result<(), String> {
 }
 
 fn url(port: u16, path: &str) -> Result<WebUrl, String> {
-    WebUrl::parse(&format!("http://127.0.0.1:{port}{path}")).map_err(|e| e.to_string())
+    WebUrl::parse(&at(port, path)).map_err(|e| e.to_string())
 }
 
 struct Fx {
@@ -686,7 +686,7 @@ fn page_navigation_never_shows_early(fx: &mut Fx) -> Result<(), String> {
     )?;
     // `/slow` answers 2 s after the request: still pending here.
     pump(Duration::from_millis(1200), || false);
-    log("page navigation at 1,2 s", start, events);
+    log("page navigation 1.2 s after /goslow", start, events);
     check(
         url_changed(events) == [at(port, "/goslow")],
         "UrlChanged before Committed for a page-initiated navigation",
@@ -695,7 +695,12 @@ fn page_navigation_never_shows_early(fx: &mut Fx) -> Result<(), String> {
         pump(TIMEOUT, || url_changed(events).contains(&at(port, "/slow"))),
         "UrlChanged after Committed for a page-initiated navigation",
     )?;
+    // Settle: a late duplicate must not slip past the sequence check.
+    pump(Duration::from_millis(500), || false);
     log("page navigation committed", start, events);
+    // The discriminating assertion: WebKit sends no `uri` notify before the response, so the
+    // early check above cannot fail alone. A guard bypass shows the busy URI early and then the
+    // commit repeats it (`[/goslow, /slow, /slow]`); only this exact sequence catches that.
     check(
         url_changed(events) == [at(port, "/goslow"), at(port, "/slow")],
         "unexpected UrlChanged sequence",
