@@ -344,10 +344,14 @@ Decision:
      moved file back. A name that appears after the freeness check (including a
      `<candidate>-journal` created by someone else) → the adapter removes **this candidate's**
      links and tries the next candidate (#410, #430). Any other link failure → the adapter
-     removes the links **it created**, `SetAside`: nothing has moved;
+     removes the links **it created**, `SetAside`: nothing has moved. Both rollbacks are
+     subject to the **rollback guard** below;
   4. only then removes the original names, **the database first**, then the side files. A
-     failure removing the database → remove the links it created, `SetAside`: nothing has
-     moved. When the database was missing (step 2), there is nothing to remove for it. After
+     failure removing the database (other than `NotFound`) → remove the links it created,
+     under the rollback guard, `SetAside`. `NotFound` here counts as success (#430): every
+     present name is already linked under the candidate, so step 4 goes on and the result is
+     `SetAside`; the guard does not replace this arm. When the database was missing (step 2),
+     there is nothing to remove for it. After
      the database is gone, a failure removing a side file is ignored: the content is already
      linked under the candidate name, and SQLite treats an orphan journal of an empty
      (0-page) database as not hot and deletes it (`sqlite3.c`, `hasHotJournal`: `nPage==0 &&
@@ -366,6 +370,38 @@ Decision:
   The set-aside file keeps its inode, content and mode; it ends with a single name, so the
   "do not link SQLite files" advice (H16) holds once the procedure ends. Without a concurrent
   instance or a crash inside the procedure (step 4), that is.
+
+  **Rollback guard (#444, VISION principle 4).** When "nothing has moved" and "never destroy
+  user data" conflict, the second wins: a rollback never removes the last name of the old
+  database. Before any rollback that would remove the database link (steps 3 and 4), the
+  adapter compares `(dev, ino)` from `symlink_metadata` of `history.sqlite` and of the
+  database link (a symlink is compared as a symlink, H17):
+  1. **Same inode**: `history.sqlite` is still a name of the old database. The rollback runs
+     as described (all links of this candidate removed; next candidate on a late name, or
+     `SetAside`).
+  2. **Different inode, `history.sqlite` missing, or any stat error**: someone else removed or
+     replaced `history.sqlite`, and the database link may be the only name of the old inode.
+     The adapter **removes nothing**: it keeps the database link **and** the side links already
+     made on this candidate (they belong to that database, H16), does not link the remaining
+     side files, does not try the next candidate (the database is already on this one), does
+     not remove any original and returns `Err(SetAside)`. `reopen` is therefore not called,
+     so no new 0-page database deletes an original side file left under its name (step 4,
+     `hasHotJournal`). The user keeps the retry button; a retry finds no database, links the
+     remaining side files under the next candidate (step 2, `Missing`) and opens a new
+     history. Accepted: the side files of one database may end on two candidate names, and a
+     `<candidate>-journal` created by someone else may sit next to the kept database link
+     (AlreadyExists case); the user can still put the unit together by hand. Nothing is
+     deleted. The `Failed(SetAside)` message (« rien n'a été modifié ») stays: Vigie removed
+     no original name; the extra `.damaged` name is the leftover the PO accepts (#444).
+  A side link is not guarded on its own: when `history.sqlite` is still the old inode, an
+  original side file that vanished was removed by SQLite itself (commit or rollback), so its
+  copy is not needed. The guard only applies when the database link was made
+  (`OldDatabase::SetAside`); with `Missing` the rollback is unchanged. Accepted window: the
+  comparison and the removal are two system calls, so a removal of `history.sqlite` between
+  them still loses the old inode; this falls under "Concurrent instances" below (no lock, §5).
+  Rejected: guarding on `name_taken(history.sqlite)` alone, because a file renamed over
+  `history.sqlite` makes the name taken while the database link is the last name of the old
+  inode.
 
   **`history.sqlite` is a symlink.** Step 2 links the symlink itself (H17): the set-aside name
   is a symlink to the same target, step 4 removes the symlink `history.sqlite`, step 5 creates
