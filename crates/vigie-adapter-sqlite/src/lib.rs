@@ -23,6 +23,8 @@ use vigie_domain::{
 const APPLICATION_ID: i64 = 1_447_642_929;
 /// Schema version.
 const USER_VERSION: i64 = 1;
+/// Mode of the database file at creation; `recovery::reusable_empty_file` relies on it.
+const DB_MODE: u32 = 0o600;
 
 const SCHEMA: &str = "\
     CREATE TABLE entry (\
@@ -129,7 +131,7 @@ impl SqliteHistory {
         if let Err(e) = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .mode(DB_MODE)
             .open(path)
             && e.kind() != ErrorKind::AlreadyExists
         {
