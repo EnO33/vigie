@@ -383,7 +383,7 @@ impl Browser {
                 if recorded {
                     self.forget_stale_recovery();
                 }
-                // A same-address commit (reload) keeps the title: `set_url` handles it.
+                // A same-origin change, including a reload, keeps the title: `set_url` handles it.
                 self.tabs.set_url(tab, url).ok();
             }
             PageEventKind::UrlCleared => {
