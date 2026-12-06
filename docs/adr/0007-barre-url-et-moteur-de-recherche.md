@@ -175,7 +175,7 @@ The template must meet four conditions:
 `form_urlencoded::byte_serialize` (U6; space → `+`). The host and the scheme come from the
 validated template, and the query is encoded: the expected result is therefore an `https` `WebUrl`
 on the same host. A property test checks it. **Amendment (#323).** The function is infallible
-(`crates/vigie-domain/src/search_engine.rs:77`): the validated base `WebUrl` takes the query through
+(`SearchEngine::url_for` in `crates/vigie-domain/src/search_engine.rs`): the validated base `WebUrl` takes the query through
 `with_query`, so there is no failure path and no `AddressNotice::Malformed` for it.
 
 Vigie ships no default engine (decision 2). The documentation gives an example with
@@ -263,7 +263,7 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   case above, and a scripted lone surrogate. A real Ctrl+V paste is not verified.
 - An unknown field gives `Malformed`, not `Unknown`: the ADR is aligned with the code and with
   serde (#109, point 1).
-- The render becomes (the `truncated` key is derived from `AddressText::is_truncated` by `ui_protocol.rs:241`) `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null,"focused":bool})`.
+- The render becomes (the `truncated` key is derived from `AddressText::is_truncated` by the `ui_protocol.rs` render encoder) `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null,"focused":bool})`.
   `focused` is adapter-to-interface data, not part of `AddressBar`: `WryChrome::render` sets it to
   `gtk_widget_is_focus` of the interface view (§6). `notice` is a closed code (`empty`, `forbidden_scheme`, `malformed`, `no_search_engine`,
   `input_too_long`). The French text lives in `chrome.html`: no free text crosses the bridge.
