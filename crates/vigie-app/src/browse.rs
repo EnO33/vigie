@@ -195,12 +195,14 @@ impl Browser {
         url: &WebUrl,
     ) -> Result<(), BrowseError> {
         match self.active_id() {
-            Some(tab) => self.load(engine, tab, url)?,
+            Some(tab) => {
+                self.load(engine, tab, url)?;
+                self.notice = None;
+            }
             None => {
                 self.open_page(engine, url)?;
             }
         }
-        self.notice = None;
         Ok(())
     }
 
@@ -325,7 +327,8 @@ impl Browser {
         self.remove(engine, tab)
     }
 
-    /// Navigue d'un pas dans l'historique de l'onglet.
+    /// Navigue d'un pas dans l'historique de l'onglet ; efface l'état « rendu perdu » en cas
+    /// de succès.
     ///
     /// # Errors
     ///
@@ -337,7 +340,9 @@ impl Browser {
         step: HistoryStep,
     ) -> Result<(), BrowseError> {
         self.require(tab)?;
-        Ok(engine.history(tab, step)?)
+        engine.history(tab, step)?;
+        self.renderer_lost.remove(&tab);
+        Ok(())
     }
 
     /// Recharge l'onglet ; efface l'état « rendu perdu » en cas de succès.
@@ -407,7 +412,8 @@ impl Browser {
         Ok(())
     }
 
-    /// Le rendu de l'onglet a-t-il été perdu (jusqu'au prochain rechargement) ?
+    /// Has the tab's renderer been lost? The mark lasts until a successful load, reload or history
+    /// step.
     #[must_use]
     pub fn renderer_lost(&self, tab: TabId) -> bool {
         self.renderer_lost.contains(&tab)
@@ -980,6 +986,30 @@ mod tests {
     }
 
     #[test]
+    fn successful_navigate_clears_renderer_lost() {
+        let (mut browser, mut fake, t) = blank();
+        browser
+            .on_page_event(&mut fake, event(t, PageEventKind::RendererLost))
+            .unwrap();
+        browser.navigate(&mut fake, t, HistoryStep::Back).unwrap();
+        assert!(!browser.renderer_lost(t));
+    }
+
+    #[test]
+    fn failed_navigate_keeps_renderer_lost() {
+        let (mut browser, mut fake, t) = blank();
+        browser
+            .on_page_event(&mut fake, event(t, PageEventKind::RendererLost))
+            .unwrap();
+        fake.fail_next("boom");
+        assert_eq!(
+            browser.navigate(&mut fake, t, HistoryStep::Back),
+            Err(engine_error("boom"))
+        );
+        assert!(browser.renderer_lost(t));
+    }
+
+    #[test]
     fn successful_load_clears_renderer_lost() {
         let (mut browser, mut fake, t) = blank();
         browser
@@ -1280,7 +1310,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_bar_renderer_lost_until_reload() {
+    fn tab_bar_renderer_lost_until_successful_load() {
         let (mut browser, mut fake, [_, b, _]) = three();
         browser
             .on_page_event(&mut fake, event(b, PageEventKind::RendererLost))

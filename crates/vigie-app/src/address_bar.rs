@@ -53,8 +53,8 @@ impl AddressText {
 
     /// Cuts `url` to `max` bytes, on a character boundary.
     ///
-    /// The result can be `max + 3` bytes when a 4-byte character sits before the bound (the `…`
-    /// is 3 bytes). It does not happen today: `WebUrl::as_str` is ASCII (ADR-0007 U4).
+    /// When cut, the result is at most `max + 3` bytes (the `…` is 3 bytes). An ASCII URL, which
+    /// `WebUrl::as_str` always is (ADR-0007 U4), gives exactly `max + 3`.
     pub(crate) fn from_url(url: &str, max: usize) -> Self {
         if url.len() <= max {
             return Self {
