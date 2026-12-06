@@ -2278,15 +2278,25 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         &[Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(7)))],
         "history_open 7 alone",
     )?;
+    // The entry buttons ignore clicks until the next render.
+    eval_ok(ui, &format!("vigie.renderHistory({hostile}); 1"))?;
+    // A removal keeps the pending search: the field and the list must agree afterwards.
     eval_ok(
         ui,
-        "document.querySelector('#history-rows button.remove').click(); 1",
+        "document.getElementById('history-query').dispatchEvent(new Event('input')); \
+         document.querySelector('#history-rows button.remove').click(); 1",
     )?;
     expect_sent(
         ui,
-        &[Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(7)))],
-        "history_remove 7",
+        &[
+            Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(7))),
+            Ok(UiCommand::HistorySearch(
+                HistoryQuery::new("x").map_err(|e| e.to_string())?,
+            )),
+        ],
+        "history_remove 7 then the pending search",
     )?;
+    history_entry_guards(ui)?;
     history_long_query(ui)?;
     history_clear_and_statuses(ui)?;
     history_recovery_panel(ui)?;
@@ -2302,6 +2312,79 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
             "String(document.getElementById('history').hidden)",
         )? == "\"true\"",
         "panel hidden",
+    )
+}
+
+/// Double clicks, focus after a removal, Escape (issue #445).
+fn history_entry_guards(ui: &Ui) -> Result<(), String> {
+    let rows = |n: u32| {
+        let items: Vec<String> = (1..=n)
+            .map(|i| format!("{{id:{i},url:'https://a.example/{i}',label:'r{i}'}}"))
+            .collect();
+        format!(
+            "vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[{}]}}); 1",
+            items.join(",")
+        )
+    };
+    let active = "document.activeElement.id + '|' + document.activeElement.className + '|' + \
+                  (document.activeElement.closest('li') ? [...document.querySelectorAll('#history-rows li')].indexOf(document.activeElement.closest('li')) : '')";
+    eval_ok(ui, &rows(3))?;
+    eval_ok(
+        ui,
+        "var b = document.querySelectorAll('#history-rows button.remove')[1]; b.focus(); b.click(); b.click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(2)))],
+        "one history_remove after a double click",
+    )?;
+    eval_ok(ui, &rows(2))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"|remove|1\"",
+        "focus on new second Supprimer",
+    )?;
+    eval_ok(
+        ui,
+        "var b = document.querySelector('#history-rows button.entry'); b.click(); b.click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(1)))],
+        "one history_open after a double click",
+    )?;
+    eval_ok(ui, &rows(1))?;
+    eval_ok(
+        ui,
+        "document.querySelector('#history-rows button.remove').focus(); 1",
+    )?;
+    eval_ok(ui, &rows(0))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"history-query||\"",
+        "focus on search when empty",
+    )?;
+    eval_ok(
+        ui,
+        "document.getElementById('history-query').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryClose)],
+        "history_close on Escape",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.getElementById('history').hidden) + document.activeElement.id",
+        )? == "\"truehistory-open\"",
+        "panel hidden, opener focused",
+    )?;
+    eval_ok(ui, "document.getElementById('history-open').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistorySearch(
+            HistoryQuery::new("").map_err(|e| e.to_string())?,
+        ))],
+        "reopen",
     )
 }
 

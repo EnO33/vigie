@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-DFfiWUmys7rIt4qXaNnBAO+uHj3OACRQoVsAjguxuXg='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-l1BgrP+D1st0MPqWh59kpN2EkQ3NsXOxZF24gm7kcYo='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -303,20 +303,46 @@ openButton.onclick = () => {
   query.focus();
   sendSearch();
 };
-document.getElementById("history-close").onclick = () => {
+const closeHistory = () => {
   clearTimeout(debounce);
   resetClear();
   resetRecover();
   showPanel(false);
   post({ cmd: "history_close" });
 };
-// A pending search must not fire after an entry command: it would reopen the panel.
+document.getElementById("history-close").onclick = closeHistory;
+panel.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  closeHistory();
+  openButton.focus();
+});
+// One entry command per render: later clicks are ignored until `renderHistory` rebuilds the rows.
+let entrySent = false;
 const entryCommand = (cmd, entry) => {
-  clearTimeout(debounce);
+  if (entrySent) return;
+  entrySent = true;
+  // Only `history_open` closes the panel, so only it must cancel a pending search.
+  if (cmd === "history_open") clearTimeout(debounce);
   resetRecover();
   post({ cmd, entry });
 };
+// Focus on a row control survives the rebuild: same kind, same position, else the last one.
+const focusedRowControl = () => {
+  const active = document.activeElement;
+  if (!rowsList.contains(active)) return null;
+  const kind = active.classList.contains("remove") ? "remove" : "entry";
+  const item = active.closest("li");
+  return { kind, index: [...rowsList.children].indexOf(item) };
+};
+const restoreRowFocus = (was) => {
+  if (was === null) return;
+  const controls = rowsList.querySelectorAll("button." + was.kind);
+  const target = controls[Math.min(was.index, controls.length - 1)] ?? query;
+  target.focus();
+};
 window.vigie.renderHistory = (state) => {
+  const was = focusedRowControl();
+  entrySent = false;
   rowsList.replaceChildren();
   resetRecover();
   if (state.open !== true) {
@@ -333,7 +359,10 @@ window.vigie.renderHistory = (state) => {
   statusLine.textContent = shownStatus;
   showRecovery(state.recovery, state.recovery_button);
   // Rows only under a working history: a failed write keeps old entries in the view.
-  if (state.status !== "enabled") return;
+  if (state.status !== "enabled") {
+    restoreRowFocus(was);
+    return;
+  }
   for (const row of state.rows ?? []) {
     const item = document.createElement("li");
     const entry = document.createElement("button");
@@ -350,6 +379,7 @@ window.vigie.renderHistory = (state) => {
     item.appendChild(button("Supprimer", () => entryCommand("history_remove", row.id), "remove", "Supprimer " + row.label));
     rowsList.appendChild(item);
   }
+  restoreRowFocus(was);
 };
 
 // "AI keys" view. The key lives only in the input until `Save`, and is emptied right after
