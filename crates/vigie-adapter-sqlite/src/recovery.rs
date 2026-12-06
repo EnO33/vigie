@@ -130,7 +130,11 @@ fn set_aside_with(
     let linked = link_all(path, dir, at, &present, taken, link)?;
     // Database first (ADR-0008 §11 step 4): a crash after this point leaves the journal under
     // its original name, never a live database sharing an inode with the set-aside copy.
-    if linked.old_database == OldDatabase::SetAside && remove(path).is_err() {
+    // NotFound counts as success: someone else freed the name, and the set-aside link is now the
+    // only name of the old inode, so it must not be rolled back (VISION principle 4, #430).
+    if linked.old_database == OldDatabase::SetAside
+        && remove(path).is_err_and(|e| e.kind() != ErrorKind::NotFound)
+    {
         unlink_all(&linked.created);
         return Err(RecoveryError::SetAside);
     }
@@ -531,6 +535,33 @@ mod tests {
             *order.borrow(),
             vec![tmp.db(), with_suffix(&tmp.db(), "-journal")]
         );
+    }
+
+    #[test]
+    fn database_already_gone_at_removal_keeps_the_set_aside_copy() {
+        let tmp = Tmp::new();
+        let db = tmp.db();
+        fs::write(&db, b"db").unwrap();
+        fs::write(with_suffix(&db, "-journal"), b"jr").unwrap();
+        let result = set_aside_with(
+            &db,
+            DAY,
+            name_taken,
+            empty_file,
+            |f, t| fs::hard_link(f, t),
+            |p| {
+                if p == db.as_path() {
+                    Err(std::io::Error::from(ErrorKind::NotFound))
+                } else {
+                    fs::remove_file(p)
+                }
+            },
+        );
+        assert_eq!(result, Ok(OldDatabase::SetAside));
+        let aside = tmp.0.join(set_aside_name(DAY, 1));
+        assert_eq!(fs::read(&aside).unwrap(), b"db");
+        assert_eq!(fs::read(with_suffix(&aside, "-journal")).unwrap(), b"jr");
+        assert!(!with_suffix(&db, "-journal").exists());
     }
 
     #[test]
