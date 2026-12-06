@@ -69,7 +69,7 @@ fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError>;
   structures private to the adapter (`#[serde(tag = "cmd", deny_unknown_fields)]`), never on the
   `app` types. The decoder is a pure function `decode(&str) -> Result<UiCommand, UiMessageError>`:
   a message longer than 256 bytes is rejected **before** parsing (`TooLong`) (amended by ADR-0007 §5: 65,536 bytes; an unknown field gives `Malformed`), invalid JSON
-  (`Malformed`), unknown command or field (`Unknown`). A `TabId` missing from the bar is a use-case
+  (`Malformed`), unknown command (`Unknown`). A `TabId` missing from the bar is a use-case
   error (`BrowseError::Tabs(NotFound)`), not a decoder error. Errors are logged without the message
   content.
 - Rejected alternative: a home-made text format (`activate 3`). It avoids serde for decoding but

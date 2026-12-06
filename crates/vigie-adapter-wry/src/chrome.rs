@@ -148,7 +148,8 @@ impl WryChrome {
                     return;
                 };
                 for script in on_load.finish() {
-                    // Failure ignored: the next `render` returns the error.
+                    // Failure ignored: nothing retries a failed script; the view keeps its previous
+                    // state until the next call of the same kind (render, history or keys).
                     webview.get().map(|w| w.evaluate_script(&script));
                 }
             })
