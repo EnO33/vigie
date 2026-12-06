@@ -4,9 +4,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
+use vigie_app::ai::CancelToken;
 
 /// How the body ends.
 #[derive(Clone, Copy)]
@@ -115,6 +116,30 @@ impl Server {
         }
         false
     }
+}
+
+/// URL of a port nobody listens on: bound then released, as in `http.rs`.
+pub(crate) fn closed_url() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Runs `f`, and cancels `cancel` if `f` is still running after 3 s so a stream that never
+/// delivers fails fast. Returns as soon as `f` does: the watchdog does not outlive it.
+pub(crate) fn watchdog<T>(cancel: &CancelToken, f: impl FnOnce() -> T) -> T {
+    let (done, finished) = channel::<()>();
+    thread::scope(|s| {
+        s.spawn(move || {
+            if finished.recv_timeout(Duration::from_secs(3)) == Err(RecvTimeoutError::Timeout) {
+                cancel.cancel();
+            }
+        });
+        let out = f();
+        done.send(()).ok();
+        out
+    })
 }
 
 pub(crate) fn serve(script: Script) -> Server {

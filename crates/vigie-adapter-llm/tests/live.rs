@@ -6,35 +6,6 @@ use vigie_app::ai::{
 };
 use vigie_app::ports::{LlmProvider, LlmRequest, StreamEnd};
 
-#[test]
-fn live_anthropic() {
-    let Ok(raw) = std::env::var("VIGIE_LIVE_ANTHROPIC_KEY") else {
-        return;
-    };
-    let key = ApiKey::parse(&raw).unwrap();
-    let model = ModelName::default_for(ProviderKind::Anthropic);
-    let conversation = Conversation::new(vec![Message {
-        role: Role::User,
-        text: MessageText::parse("Say OK").unwrap(),
-    }])
-    .unwrap();
-    let request = LlmRequest {
-        provider: ProviderKind::Anthropic,
-        model: &model,
-        key: Some(&key),
-        conversation: &conversation,
-        ollama_endpoint: None,
-    };
-    let mut answer = String::new();
-    let end = HttpLlm::new()
-        .stream(&request, &CancelToken::default(), &mut |c| {
-            answer.push_str(c.as_str());
-        })
-        .unwrap();
-    assert_eq!(end, StreamEnd::Done);
-    assert_ne!(answer, "");
-}
-
 // A macro, not a function: the `unwrap` allowance applies inside `#[test]` bodies only.
 macro_rules! live_chat {
     ($provider:expr, $variable:expr) => {{
@@ -65,6 +36,11 @@ macro_rules! live_chat {
         assert_eq!(end, StreamEnd::Done);
         assert_ne!(answer, "");
     }};
+}
+
+#[test]
+fn live_anthropic() {
+    live_chat!(ProviderKind::Anthropic, "VIGIE_LIVE_ANTHROPIC_KEY");
 }
 
 #[test]
