@@ -93,9 +93,11 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Links the database and its side files under a free name, then removes the originals.
-/// With no database (or a fresh empty one) and no side file there is nothing to protect: no name
-/// is searched and the result is `OldDatabase::Missing`. Otherwise any failure up to and including the database
-/// removal leaves the originals in place and removes every link made here, unless `history.sqlite`
+/// With no database and no side file there is nothing to protect: no name is searched and the
+/// result is `OldDatabase::Missing`. A zero-length database is removed, not linked (it holds no
+/// history): the result is `Missing`, and a failed removal is `Err(SetAside)` after removing the
+/// side links made here. Otherwise any failure up to and including the database
+/// removal (a `NotFound` on it counts as success) leaves the originals in place and removes every link made here, unless `history.sqlite`
 /// no longer is the linked inode: then every link is kept so the old history keeps a name.
 /// `OldDatabase::SetAside` only if this call linked the database.
 fn set_aside(path: &Path, at: VisitTime) -> Result<OldDatabase, RecoveryError> {
@@ -103,7 +105,7 @@ fn set_aside(path: &Path, at: VisitTime) -> Result<OldDatabase, RecoveryError> {
         path,
         at,
         name_taken,
-        reusable_empty_file,
+        empty_regular_file,
         |from, to| fs::hard_link(from, to),
         |p| fs::remove_file(p),
     )
@@ -113,23 +115,38 @@ fn set_aside_with(
     path: &Path,
     at: VisitTime,
     taken: impl Fn(&Path) -> Result<bool, RecoveryError>,
-    reusable_empty_file: impl Fn(&Path) -> Result<bool, RecoveryError>,
+    empty_regular_file: impl Fn(&Path) -> Result<bool, RecoveryError>,
     link: impl Fn(&Path, &Path) -> std::io::Result<()>,
     remove: impl Fn(&Path) -> std::io::Result<()>,
 ) -> Result<OldDatabase, RecoveryError> {
     let dir = path.parent().ok_or(RecoveryError::SetAside)?;
     let mut present = Vec::new();
+    let mut empty_database = false;
     for suffix in NAME_SUFFIXES {
         let name = with_suffix(path, suffix);
-        // A fresh empty database holds no history (ADR-0008 §11 step 2, #425, #433): not set aside.
-        if taken(&name)? && !(suffix.is_empty() && reusable_empty_file(&name)?) {
+        if !taken(&name)? {
+            continue;
+        }
+        // A zero-length database holds no history: removed, never linked (ADR-0008 §11 step 2, #443).
+        if suffix.is_empty() && empty_regular_file(&name)? {
+            empty_database = true;
+        } else {
             present.push(suffix);
         }
     }
-    if present.is_empty() {
-        return Ok(OldDatabase::Missing);
+    let linked = if present.is_empty() {
+        Linked {
+            old_database: OldDatabase::Missing,
+            sides: Vec::new(),
+            created: Vec::new(),
+        }
+    } else {
+        link_all(path, dir, at, &present, taken, link)?
+    };
+    if empty_database && remove(path).is_err_and(|e| e.kind() != ErrorKind::NotFound) {
+        unlink_all(&linked.created);
+        return Err(RecoveryError::SetAside);
     }
-    let linked = link_all(path, dir, at, &present, taken, link)?;
     // Database first (ADR-0008 §11 step 4): a crash after this point leaves the journal under
     // its original name, never a live database sharing an inode with the set-aside copy.
     // NotFound counts as success: someone else freed the name, and the set-aside link is now the
@@ -186,17 +203,11 @@ fn name_taken(p: &Path) -> Result<bool, RecoveryError> {
     }
 }
 
-/// Whether `p` is a fresh empty database that can be reused in place: a regular file (a symlink
-/// is not, H17) of length 0, with a single name (`nlink == 1`, so the new history is never
-/// visible under a second name) and mode exactly 0600, what `SqliteHistory::open` creates (so
-/// no broad or read-only file is reused, and there is no chmod on user data). Anything else is
-/// set aside like a non-empty database (#433). A stat error other than `NotFound` aborts, as in
-/// `name_taken`.
-fn reusable_empty_file(p: &Path) -> Result<bool, RecoveryError> {
+/// Whether `p` is a regular file (a symlink is not, H17) of length 0: it holds no history. A stat
+/// error other than `NotFound` aborts, as in `name_taken`.
+fn empty_regular_file(p: &Path) -> Result<bool, RecoveryError> {
     match p.symlink_metadata() {
-        Ok(m) => {
-            Ok(m.is_file() && m.len() == 0 && m.nlink() == 1 && m.mode() & 0o777 == crate::DB_MODE)
-        }
+        Ok(m) => Ok(m.is_file() && m.len() == 0),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(_) => Err(RecoveryError::SetAside),
     }
@@ -552,7 +563,7 @@ mod tests {
             &tmp.db(),
             DAY,
             name_taken,
-            reusable_empty_file,
+            empty_regular_file,
             |f, t| fs::hard_link(f, t),
             |p| {
                 order.borrow_mut().push(p.to_path_buf());
@@ -576,7 +587,7 @@ mod tests {
             &db,
             DAY,
             name_taken,
-            reusable_empty_file,
+            empty_regular_file,
             |f, t| fs::hard_link(f, t),
             |p| {
                 if p == db.as_path() {
@@ -618,7 +629,7 @@ mod tests {
                 Steal::RenameOver => fs::rename(&other, &db),
             }
         };
-        let result = set_aside_with(&db, DAY, name_taken, reusable_empty_file, link, |p| {
+        let result = set_aside_with(&db, DAY, name_taken, empty_regular_file, link, |p| {
             fs::remove_file(p)
         });
         (tmp, result)
@@ -646,7 +657,7 @@ mod tests {
             &db,
             DAY,
             name_taken,
-            reusable_empty_file,
+            empty_regular_file,
             |f, t| fs::hard_link(f, t),
             |p| {
                 fs::remove_file(p)?;
@@ -670,7 +681,7 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&db, DAY, name_taken, reusable_empty_file, link, |p| {
+        let result = set_aside_with(&db, DAY, name_taken, empty_regular_file, link, |p| {
             fs::remove_file(p)
         });
         assert_eq!(result, Ok(OldDatabase::SetAside));
@@ -688,7 +699,7 @@ mod tests {
             &tmp.db(),
             DAY,
             name_taken,
-            reusable_empty_file,
+            empty_regular_file,
             |f, t| fs::hard_link(f, t),
             |_| Err(std::io::Error::from(ErrorKind::PermissionDenied)),
         );
@@ -868,7 +879,7 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        set_aside_with(&tmp.db(), DAY, name_taken, reusable_empty_file, link, |p| {
+        set_aside_with(&tmp.db(), DAY, name_taken, empty_regular_file, link, |p| {
             fs::remove_file(p)
         })
         .unwrap();
@@ -902,7 +913,7 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&tmp.db(), DAY, name_taken, reusable_empty_file, link, |p| {
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, empty_regular_file, link, |p| {
             fs::remove_file(p)
         });
         assert_eq!(result, Err(RecoveryError::SetAside));
@@ -983,7 +994,7 @@ mod tests {
             &tmp.db(),
             DAY,
             taken,
-            reusable_empty_file,
+            empty_regular_file,
             |f, t| fs::hard_link(f, t),
             |p| fs::remove_file(p),
         );
@@ -1003,7 +1014,7 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&tmp.db(), DAY, name_taken, reusable_empty_file, link, |p| {
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, empty_regular_file, link, |p| {
             fs::remove_file(p)
         });
         assert_eq!(result, Ok(OldDatabase::Missing));
@@ -1025,7 +1036,7 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&tmp.db(), DAY, name_taken, reusable_empty_file, link, |p| {
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, empty_regular_file, link, |p| {
             fs::remove_file(p)
         });
         assert_eq!(result, Ok(OldDatabase::SetAside));
@@ -1047,7 +1058,7 @@ mod tests {
             }
             fs::hard_link(from, to)
         };
-        let result = set_aside_with(&tmp.db(), DAY, name_taken, reusable_empty_file, link, |p| {
+        let result = set_aside_with(&tmp.db(), DAY, name_taken, empty_regular_file, link, |p| {
             fs::remove_file(p)
         });
         assert_eq!(result, Ok(OldDatabase::SetAside));
@@ -1081,90 +1092,71 @@ mod tests {
     }
 
     #[test]
-    fn reusable_empty_file_is_true_only_for_a_fresh_empty_regular_file() {
+    fn empty_regular_file_is_true_only_for_an_empty_regular_file() {
         let tmp = Tmp::new();
+        assert_eq!(empty_regular_file(&tmp.db()), Ok(false));
         fresh_empty(&tmp);
-        assert_eq!(reusable_empty_file(&tmp.db()), Ok(true));
+        assert_eq!(empty_regular_file(&tmp.db()), Ok(true));
         fs::write(tmp.db(), b"x").unwrap();
-        assert_eq!(reusable_empty_file(&tmp.db()), Ok(false));
-    }
-
-    #[test]
-    fn reusable_empty_file_is_false_for_each_broken_condition() {
-        let tmp = Tmp::new();
-        for mode in [0o644, 0o444, 0o640, 0o700] {
-            drop(fs::remove_file(tmp.db()));
-            fresh_empty(&tmp);
-            fs::set_permissions(tmp.db(), fs::Permissions::from_mode(mode)).unwrap();
-            assert_eq!(reusable_empty_file(&tmp.db()), Ok(false), "mode {mode:o}");
-        }
+        assert_eq!(empty_regular_file(&tmp.db()), Ok(false));
         drop(fs::remove_file(tmp.db()));
-        fresh_empty(&tmp);
-        fs::hard_link(tmp.db(), tmp.0.join("other")).unwrap();
-        assert_eq!(reusable_empty_file(&tmp.db()), Ok(false));
-    }
-
-    #[test]
-    fn reusable_empty_file_is_false_for_a_symlink_to_a_fresh_file() {
-        let tmp = Tmp::new();
         let target = tmp.0.join("target");
         fs::write(&target, b"").unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
         symlink("target", tmp.db()).unwrap();
-        assert_eq!(reusable_empty_file(&tmp.db()), Ok(false));
+        assert_eq!(empty_regular_file(&tmp.db()), Ok(false));
     }
 
     #[test]
-    fn empty_database_with_broad_mode_is_set_aside() {
-        for mode in [0o644, 0o444] {
-            let tmp = Tmp::new();
-            fresh_empty(&tmp);
-            fs::set_permissions(tmp.db(), fs::Permissions::from_mode(mode)).unwrap();
-            let ino = fs::metadata(tmp.db()).unwrap().ino();
-            let mut rec = SqliteRecovery::new(tmp.db());
-            let recovered = rec.set_aside_and_open(DAY).unwrap();
-            assert_eq!(recovered.old_database, OldDatabase::SetAside);
-            drop(recovered);
-            let aside = fs::metadata(tmp.0.join(DAMAGED)).unwrap();
-            assert_eq!(aside.ino(), ino);
-            assert_eq!(aside.mode() & 0o777, mode);
-            let new = fs::metadata(tmp.db()).unwrap();
-            assert_ne!(new.ino(), ino);
-            assert_eq!(new.mode() & 0o777, 0o600);
+    fn empty_database_is_replaced_whatever_its_mode_or_names() {
+        for mode in [0o600, 0o644, 0o444, 0o4600] {
+            for second_name in [false, true] {
+                let tmp = Tmp::new();
+                fresh_empty(&tmp);
+                fs::set_permissions(tmp.db(), fs::Permissions::from_mode(mode)).unwrap();
+                let other = tmp.0.join("other");
+                if second_name {
+                    fs::hard_link(tmp.db(), &other).unwrap();
+                }
+                let ino = fs::metadata(tmp.db()).unwrap().ino();
+                let mut rec = SqliteRecovery::new(tmp.db());
+                let recovered = rec.set_aside_and_open(DAY).unwrap();
+                assert_eq!(recovered.old_database, OldDatabase::Missing, "{mode:o}");
+                drop(recovered);
+                assert!(no_damaged_name(&tmp));
+                let new = fs::metadata(tmp.db()).unwrap();
+                // Without a second name the freed inode number may be reused.
+                assert!(!second_name || new.ino() != ino);
+                assert_eq!(new.mode() & 0o7777, 0o600);
+                assert_eq!(new.nlink(), 1);
+                assert_eq!(other.exists(), second_name);
+            }
         }
     }
 
     #[test]
-    fn empty_database_with_a_second_name_is_set_aside() {
+    fn empty_database_removal_failure_keeps_everything() {
         let tmp = Tmp::new();
         fresh_empty(&tmp);
-        let other = tmp.0.join("other");
-        fs::hard_link(tmp.db(), &other).unwrap();
-        let ino = fs::metadata(tmp.db()).unwrap().ino();
-        let mut rec = SqliteRecovery::new(tmp.db());
-        let recovered = rec.set_aside_and_open(DAY).unwrap();
-        assert_eq!(recovered.old_database, OldDatabase::SetAside);
-        drop(recovered);
-        assert_eq!(fs::metadata(tmp.0.join(DAMAGED)).unwrap().ino(), ino);
-        assert_eq!(fs::metadata(&other).unwrap().ino(), ino);
-        assert_ne!(fs::metadata(tmp.db()).unwrap().ino(), ino);
-    }
-
-    #[test]
-    fn reusable_empty_file_missing_path_is_false() {
-        let tmp = Tmp::new();
-        assert_eq!(reusable_empty_file(&tmp.db()), Ok(false));
-    }
-
-    #[test]
-    fn reusable_empty_file_stat_error_is_set_aside_error() {
-        let tmp = Tmp::new();
-        fs::write(tmp.db(), b"").unwrap();
-        // A path below a regular file gives ENOTDIR, not NotFound.
-        assert_eq!(
-            reusable_empty_file(&tmp.db().join("x")),
-            Err(RecoveryError::SetAside)
+        let journal = with_suffix(&tmp.db(), "-journal");
+        fs::write(&journal, b"jr").unwrap();
+        let before = tmp.listing();
+        let db = tmp.db();
+        let result = set_aside_with(
+            &db,
+            DAY,
+            name_taken,
+            empty_regular_file,
+            |f, t| fs::hard_link(f, t),
+            |p| {
+                if p == db {
+                    Err(std::io::Error::from(ErrorKind::PermissionDenied))
+                } else {
+                    fs::remove_file(p)
+                }
+            },
         );
+        assert_eq!(result, Err(RecoveryError::SetAside));
+        assert_eq!(tmp.listing(), before);
     }
 
     #[test]
@@ -1178,9 +1170,7 @@ mod tests {
         let result = set_aside(&tmp.db(), DAY);
         assert_eq!(result, Ok(OldDatabase::Missing));
         assert!(!tmp.0.join(DAMAGED).exists());
-        let meta = fs::metadata(tmp.db()).unwrap();
-        assert_eq!(meta.len(), 0);
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert!(!tmp.db().exists());
         for suffix in &sides {
             assert!(!with_suffix(&tmp.db(), suffix).exists());
         }

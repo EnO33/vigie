@@ -23,7 +23,7 @@ use vigie_domain::{
 const APPLICATION_ID: i64 = 1_447_642_929;
 /// Schema version.
 const USER_VERSION: i64 = 1;
-/// Mode of the database file at creation; `recovery::reusable_empty_file` relies on it.
+/// Mode of the database file at creation; the umask can reduce it (a umask clearing owner bits leaves a leftover that the next recovery removes).
 const DB_MODE: u32 = 0o600;
 
 const SCHEMA: &str = "\
