@@ -2,6 +2,7 @@
 //!
 //! - [`ports`] : traits que les adaptateurs implémentent (trousseau, LLM, moteur web…).
 //! - [`ai`] : types de configuration de l'IA en BYOK (ADR-0003).
+//! - [`address_bar`]: what the address bar shows (truncated address, input notice).
 //! - [`browse`] : cas d'usage de navigation (onglets et moteur de pages).
 //! - [`layout`] : mise en page de la fenêtre (barre à gauche, pages à droite).
 //! - [`configure_provider`] : premier cas d'usage, exemple de référence pour la factory.

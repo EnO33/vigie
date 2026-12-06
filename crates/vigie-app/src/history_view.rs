@@ -46,7 +46,7 @@ pub struct HistoryRow {
 
 impl From<&HistoryEntry> for HistoryRow {
     fn from(entry: &HistoryEntry) -> Self {
-        let url = AddressText::from_url(entry.url.as_str(), URL_MAX_BYTES).0;
+        let url = AddressText::from_url(entry.url.as_str(), URL_MAX_BYTES);
         // A host always exists for http(s); the bounded address text is the never-empty fallback.
         let label = entry
             .title
@@ -142,7 +142,7 @@ mod tests {
     fn row_debug_hides_address_and_title() {
         let row = HistoryRow {
             id: HistoryEntryId::from_raw(1),
-            url: AddressText::from_url("https://witness-host.example/x", 1_024).0,
+            url: AddressText::from_url("https://witness-host.example/x", 1_024),
             label: HistoryLabel("witness-title".into()),
         };
         let out = format!("{row:?}");

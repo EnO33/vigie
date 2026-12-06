@@ -194,14 +194,26 @@ impl Browser {
         engine: &mut dyn PageEngine,
         url: &WebUrl,
     ) -> Result<(), BrowseError> {
-        // `open_page` change d'onglet actif donc efface la notice : on la rend si le moteur échoue.
-        let previous = self.notice;
-        let result = match self.active_id() {
-            Some(tab) => engine.load(tab, url).map_err(BrowseError::from),
-            None => self.open_page(engine, url).map(|_| ()),
-        };
-        self.notice = if result.is_ok() { None } else { previous };
-        result
+        match self.active_id() {
+            Some(tab) => self.load(engine, tab, url)?,
+            None => {
+                self.open_page(engine, url)?;
+            }
+        }
+        self.notice = None;
+        Ok(())
+    }
+
+    /// Loads `url` in `tab`; a successful load clears its renderer-lost mark, like `reload`.
+    fn load(
+        &mut self,
+        engine: &mut dyn PageEngine,
+        tab: TabId,
+        url: &WebUrl,
+    ) -> Result<(), BrowseError> {
+        engine.load(tab, url)?;
+        self.renderer_lost.remove(&tab);
+        Ok(())
     }
 
     /// Enregistre [`AddressNotice::InputTooLong`] : la saisie n'a pas pu devenir une
@@ -213,18 +225,12 @@ impl Browser {
     /// Barre d'URL de l'onglet actif ; l'adresse est tronquée à [`AddressInput::MAX_LEN`] octets.
     #[must_use]
     pub fn address_bar(&self) -> AddressBar {
-        let shown = self
-            .tabs
-            .active()
-            .and_then(|tab| tab.url())
-            .map(|url| AddressText::from_url(url.as_str(), AddressInput::MAX_LEN));
-        let (text, truncated) = match shown {
-            Some((text, truncated)) => (Some(text), truncated),
-            None => (None, false),
-        };
         AddressBar {
-            text,
-            truncated,
+            text: self
+                .tabs
+                .active()
+                .and_then(|tab| tab.url())
+                .map(|url| AddressText::from_url(url.as_str(), AddressInput::MAX_LEN)),
             notice: self.notice,
         }
     }
@@ -241,16 +247,17 @@ impl Browser {
         url: &WebUrl,
     ) -> Result<TabId, BrowseError> {
         let previous = self.active_id();
-        let tab = self.open_blank(engine)?;
-        if let Err(error) = engine.load(tab, url) {
+        let tab = self.create_active(engine)?;
+        if let Err(error) = self.load(engine, tab, url) {
             // Le rollback est au mieux : l'erreur renvoyée reste celle du `load`.
             engine.close_view(tab).ok();
             self.rollback(tab, previous);
             if let Some(previous) = previous {
                 engine.show_view(previous).ok();
             }
-            return Err(error.into());
+            return Err(error);
         }
+        self.notice = None;
         Ok(tab)
     }
 
@@ -260,6 +267,13 @@ impl Browser {
     ///
     /// [`BrowseError`] ; l'onglet est alors retiré de la barre.
     pub fn open_blank(&mut self, engine: &mut dyn PageEngine) -> Result<TabId, BrowseError> {
+        let tab = self.create_active(engine)?;
+        self.notice = None;
+        Ok(tab)
+    }
+
+    /// Creates a tab and makes it active, without touching the notice.
+    fn create_active(&mut self, engine: &mut dyn PageEngine) -> Result<TabId, BrowseError> {
         let previous = self.active_id();
         let tab = self.tabs.open_blank()?;
         if let Err(error) = engine.create_view(tab) {
@@ -272,7 +286,6 @@ impl Browser {
             self.rollback(tab, previous);
             return Err(error.into());
         }
-        self.notice = None;
         Ok(tab)
     }
 
@@ -964,6 +977,52 @@ mod tests {
         fake.fail_next("boom");
         assert_eq!(browser.reload(&mut fake, t), Err(engine_error("boom")));
         assert!(browser.renderer_lost(t));
+    }
+
+    #[test]
+    fn successful_load_clears_renderer_lost() {
+        let (mut browser, mut fake, t) = blank();
+        browser
+            .on_page_event(&mut fake, event(t, PageEventKind::RendererLost))
+            .unwrap();
+        browser
+            .submit_address(&mut fake, &AddressInput::new("example.com").unwrap())
+            .unwrap();
+        assert!(!browser.renderer_lost(t));
+        assert!(browser.tab_bar().iter().all(|r| !r.renderer_lost));
+    }
+
+    #[test]
+    fn failed_load_keeps_renderer_lost() {
+        let (mut browser, mut fake, t) = blank();
+        browser
+            .on_page_event(&mut fake, event(t, PageEventKind::RendererLost))
+            .unwrap();
+        fake.fail_next("boom");
+        let result = browser.submit_address(&mut fake, &AddressInput::new("example.com").unwrap());
+        assert_eq!(result, Err(engine_error("boom")));
+        assert!(browser.renderer_lost(t));
+    }
+
+    #[test]
+    fn failed_open_page_keeps_notice_and_success_clears_it() {
+        let (mut browser, mut fake, a) = blank();
+        browser.input_too_long();
+        fake.fail_call(3, "load"); // create, hide, show, load
+        assert!(
+            browser
+                .open_page(&mut fake, &url("https://example.org"))
+                .is_err()
+        );
+        assert_eq!(browser.active_id(), Some(a));
+        assert_eq!(
+            browser.address_bar().notice,
+            Some(AddressNotice::InputTooLong)
+        );
+        browser
+            .open_page(&mut fake, &url("https://example.org"))
+            .unwrap();
+        assert_eq!(browser.address_bar().notice, None);
     }
 
     #[test]

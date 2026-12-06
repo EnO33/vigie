@@ -31,31 +31,49 @@ impl From<AddressError> for AddressNotice {
 
 /// Displayable address: at most the caller's byte bound, plus `…` when cut.
 #[derive(Clone, PartialEq, Eq)]
-pub struct AddressText(String);
+pub struct AddressText {
+    text: String,
+    truncated: bool,
+}
 
 /// Length only: an address is browsing data, and `Debug` ends up in logs.
 impl fmt::Debug for AddressText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "AddressText(<{} bytes>)", self.0.len())
+        write!(f, "AddressText(<{} bytes>)", self.text.len())
     }
 }
 
 impl AddressText {
     /// Cuts `url` to `max` bytes, on a character boundary.
-    pub(crate) fn from_url(url: &str, max: usize) -> (Self, bool) {
+    ///
+    /// The result can be `max + 3` bytes when a 4-byte character sits before the bound (the `…`
+    /// is 3 bytes). It does not happen today: `WebUrl::as_str` is ASCII (ADR-0007 U4).
+    pub(crate) fn from_url(url: &str, max: usize) -> Self {
         if url.len() <= max {
-            return (Self(url.to_owned()), false);
+            return Self {
+                text: url.to_owned(),
+                truncated: false,
+            };
         }
         let cut = url.floor_char_boundary(max);
         let mut text = url.get(..cut).unwrap_or_default().to_owned();
         text.push('…');
-        (Self(text), true)
+        Self {
+            text,
+            truncated: true,
+        }
     }
 
     /// Texte à afficher.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    /// `true` if the text was cut.
+    #[must_use]
+    pub fn is_truncated(&self) -> bool {
+        self.truncated
     }
 }
 
@@ -64,8 +82,6 @@ impl AddressText {
 pub struct AddressBar {
     /// Adresse de l'onglet actif, `None` sans onglet ou sans adresse.
     pub text: Option<AddressText>,
-    /// `true` si `text` a été coupé.
-    pub truncated: bool,
     /// Dernier refus de saisie, jusqu'au prochain succès ou changement d'onglet.
     pub notice: Option<AddressNotice>,
 }
@@ -82,10 +98,9 @@ mod tests {
 
     #[test]
     fn debug_hides_the_address() {
-        let (text, _) = AddressText::from_url("https://bank.test/cb?t=SECRETWITNESS", 1000);
+        let text = AddressText::from_url("https://bank.test/cb?t=SECRETWITNESS", 1000);
         let bar = AddressBar {
             text: Some(text.clone()),
-            truncated: false,
             notice: None,
         };
         for out in [
@@ -299,6 +314,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(browser.address_bar().notice, Some(AddressNotice::Empty));
+        assert_eq!(browser.tab_bar(), []);
     }
 
     #[test]
@@ -316,7 +332,7 @@ mod tests {
             bar.text.as_ref().map(AddressText::as_str),
             Some("https://xn--pple-43d.com/a%E2%80%AE%3Cb%3E")
         );
-        assert!(!bar.truncated);
+        assert!(bar.text.is_some_and(|t| !t.is_truncated()));
     }
 
     #[test]
@@ -328,20 +344,20 @@ mod tests {
         let text = bar.text.unwrap();
         assert_eq!(text.as_str().len(), 8195);
         assert!(text.as_str().ends_with('…'));
-        assert!(bar.truncated);
+        assert!(text.is_truncated());
     }
 
     #[test]
     fn truncation_respects_char_boundary() {
         let raw = format!("{}é", "a".repeat(AddressInput::MAX_LEN - 1));
-        let (text, truncated) = AddressText::from_url(&raw, AddressInput::MAX_LEN);
-        assert!(truncated);
+        let text = AddressText::from_url(&raw, AddressInput::MAX_LEN);
+        assert!(text.is_truncated());
         assert_eq!(
             text.as_str().len(),
             AddressInput::MAX_LEN - 1 + '…'.len_utf8()
         );
         let exact = "a".repeat(AddressInput::MAX_LEN);
-        assert!(!AddressText::from_url(&exact, AddressInput::MAX_LEN).1);
+        assert!(!AddressText::from_url(&exact, AddressInput::MAX_LEN).is_truncated());
     }
 
     #[test]

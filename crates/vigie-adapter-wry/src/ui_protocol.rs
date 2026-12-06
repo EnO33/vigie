@@ -237,7 +237,7 @@ pub fn encode_render(
             })
             .collect(),
         address: bar.text.as_ref().map(AddressText::as_str),
-        truncated: bar.truncated,
+        truncated: bar.text.as_ref().is_some_and(AddressText::is_truncated),
         notice: bar.notice.map(WireNotice::from),
         focused,
     };
@@ -758,11 +758,7 @@ mod tests {
     }
 
     fn bar(notice: Option<AddressNotice>) -> AddressBar {
-        AddressBar {
-            text: None,
-            truncated: false,
-            notice,
-        }
+        AddressBar { text: None, notice }
     }
 
     #[test]
@@ -787,7 +783,7 @@ mod tests {
     fn truncated_flag_is_rendered() {
         let long = format!("https://a.test/{}", "a".repeat(AddressInput::MAX_LEN));
         let bar = bar_at(&long);
-        assert!(bar.truncated);
+        assert!(bar.text.as_ref().is_some_and(AddressText::is_truncated));
         let back = render_back(&[], &bar);
         assert!(back.truncated);
         assert!(back.address.is_some_and(|a| a.ends_with('…')));
