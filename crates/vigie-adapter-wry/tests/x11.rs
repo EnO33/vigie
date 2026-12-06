@@ -273,6 +273,15 @@ fn initial_and_load(fx: &mut Fx) -> Result<(), String> {
         engine.create_view(t) == Err(PageEngineError::ViewAlreadyExists(t)),
         "double create_view",
     )?;
+    // A history step with no entry is refused, not silently accepted.
+    check(
+        engine.history(t, HistoryStep::Back).is_err(),
+        "Back without entry",
+    )?;
+    check(
+        engine.history(t, HistoryStep::Forward).is_err(),
+        "Forward without entry",
+    )?;
     let a = url(*port, "/a")?;
     ok(engine.load(t, &a))?;
     let title = PageTitle::parse("Vigie test").map_err(|err| err.to_string())?;
