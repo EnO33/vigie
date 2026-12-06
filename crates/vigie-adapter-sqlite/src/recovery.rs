@@ -149,7 +149,7 @@ fn set_aside_with(
     }
     // Database first (ADR-0008 §11 step 4): a crash after this point leaves the journal under
     // its original name, never a live database sharing an inode with the set-aside copy.
-    // NotFound counts as success: someone else freed the name, and the set-aside link is now the
+    // NotFound counts as success: someone else freed the name, and the set-aside link may now be the
     // only name of the old inode, so it must not be rolled back (VISION principle 4, #430).
     if linked.old_database == OldDatabase::SetAside
         && remove(path).is_err_and(|e| e.kind() != ErrorKind::NotFound)
