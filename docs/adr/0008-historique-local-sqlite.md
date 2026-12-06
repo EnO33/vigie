@@ -325,9 +325,12 @@ Decision:
      `SqliteHistory::open` creates (no broad or read-only file is reused, and there is no chmod
      on user data, §5). A fresh empty file is not linked, it uses no `.damaged` name, the result
      is `OldDatabase::Missing`, and step 5 reuses it. Any other zero-length file is set aside
-     like a non-empty one. Side files are still set aside. Accepted limits: a file owned by
-     another user (`protected_hardlinks`) or immutable cannot be linked, so the result is
-     `SetAside`; and a race with another instance's first initialisation (the file is still
+     like a non-empty one. Side files are still set aside. Accepted limits: a non-empty or
+     otherwise non-reusable file owned by another user (`protected_hardlinks`) or immutable
+     cannot be linked, so the result is `SetAside`; an empty 0600 single-name file owned by
+     another user or immutable passes the check (it tests type, length, link count and mode, not
+     owner or writability), so the reopen fails with `Missing` and the retry stays offered;
+     and a race with another instance's first initialisation (the file is still
      empty when checked, its in-progress `-journal` is set aside, and a crash before commit can
      leave a Corrupt file at the next start; no visit is lost). Rejected: removing the file in
      `SqliteHistory::open` after a failed open, because a second instance may have opened and

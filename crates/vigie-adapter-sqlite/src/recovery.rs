@@ -93,7 +93,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Links the database and its side files under a free name, then removes the originals.
-/// With no database (or a zero-length one) and no side file there is nothing to protect: no name
+/// With no database (or a fresh empty one) and no side file there is nothing to protect: no name
 /// is searched and the result is `OldDatabase::Missing`. Otherwise any failure up to and including the database
 /// removal leaves the originals in place and removes every link made here.
 /// `OldDatabase::SetAside` only if this call linked the database.
@@ -171,7 +171,9 @@ fn name_taken(p: &Path) -> Result<bool, RecoveryError> {
 /// `name_taken`.
 fn reusable_empty_file(p: &Path) -> Result<bool, RecoveryError> {
     match p.symlink_metadata() {
-        Ok(m) => Ok(m.is_file() && m.len() == 0 && m.nlink() == 1 && m.mode() & 0o777 == 0o600),
+        Ok(m) => {
+            Ok(m.is_file() && m.len() == 0 && m.nlink() == 1 && m.mode() & 0o777 == crate::DB_MODE)
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(_) => Err(RecoveryError::SetAside),
     }
@@ -187,8 +189,7 @@ struct Linked {
 
 /// Links the `present` names (`""` is the database) under the first free candidate. A candidate
 /// is free only if none of its four names exists (ADR-0008 §11 step 2). A name that appears
-/// after that check makes this candidate's links be removed and the next one tried; this differs
-/// from ADR-0008 §11 step 3 (see #410 point 1).
+/// after that check makes this candidate's links be removed and the next one tried.
 /// Best effort: on error the links made here are removed (removal errors are ignored).
 fn link_all(
     path: &Path,
@@ -972,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_file_is_true_only_for_a_zero_length_regular_file() {
+    fn reusable_empty_file_is_true_only_for_a_fresh_empty_regular_file() {
         let tmp = Tmp::new();
         fresh_empty(&tmp);
         assert_eq!(reusable_empty_file(&tmp.db()), Ok(true));
@@ -1042,13 +1043,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_file_missing_path_is_false() {
+    fn reusable_empty_file_missing_path_is_false() {
         let tmp = Tmp::new();
         assert_eq!(reusable_empty_file(&tmp.db()), Ok(false));
     }
 
     #[test]
-    fn empty_file_stat_error_is_set_aside_error() {
+    fn reusable_empty_file_stat_error_is_set_aside_error() {
         let tmp = Tmp::new();
         fs::write(tmp.db(), b"").unwrap();
         // A path below a regular file gives ENOTDIR, not NotFound.
