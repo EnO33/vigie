@@ -122,7 +122,7 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
 
 fn classify_core(text: &str) -> Result<Destination, AddressError> {
     // 1
-    if text.chars().all(edge) {
+    if text.is_empty() {
         return Err(AddressError::Empty);
     }
     let blank = has_blank(text);
@@ -153,8 +153,7 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     }
     // 4 et 5
     match WebUrl::parse(text) {
-        Ok(url) if acceptable(&url) => return Ok(Destination::Page(url)),
-        Ok(_) => return Err(AddressError::Malformed),
+        Ok(url) => return accept(url),
         Err(WebUrlError::ForbiddenScheme { .. }) => return Err(AddressError::ForbiddenScheme),
         Err(WebUrlError::Malformed(_)) => {
             if let Some(refusal) = refused_scheme(text) {
@@ -208,14 +207,13 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
 ///
 /// The authority is read as written and again after an optional `scheme:` (`http:/u:p@h x`).
 fn has_raw_credentials(text: &str) -> bool {
-    let after_scheme = text
-        .split_once(':')
-        .filter(|(scheme, _)| is_scheme(scheme))
-        .map(|(_, rest)| rest);
-    [Some(text), after_scheme]
-        .into_iter()
-        .flatten()
-        .any(authority_has_password)
+    authority_has_password(text)
+        || split_scheme(text).is_some_and(|(_, rest)| authority_has_password(rest))
+}
+
+/// `scheme:rest`, the scheme being syntactically valid.
+fn split_scheme(text: &str) -> Option<(&str, &str)> {
+    text.split_once(':').filter(|(scheme, _)| is_scheme(scheme))
 }
 
 fn authority_has_password(text: &str) -> bool {
@@ -245,20 +243,22 @@ fn search(text: &str) -> Destination {
 
 /// Rules 2 and 4: a written address never becomes a search; credentials and port 0 refused.
 fn page(parsed: Result<WebUrl, WebUrlError>) -> Result<Destination, AddressError> {
-    match parsed {
-        Ok(url) if acceptable(&url) => Ok(Destination::Page(url)),
-        Ok(_) | Err(_) => Err(AddressError::Malformed),
-    }
+    parsed.map_err(|_| AddressError::Malformed).and_then(accept)
 }
 
-fn acceptable(url: &WebUrl) -> bool {
-    !refused(url) && !has_username(url)
+/// A parsed address becomes a page unless it carries credentials or port 0.
+fn accept(url: WebUrl) -> Result<Destination, AddressError> {
+    if port_zero(&url) || has_credentials(&url) {
+        Err(AddressError::Malformed)
+    } else {
+        Ok(Destination::Page(url))
+    }
 }
 
 /// `scheme:…` input without whitespace: it never goes to the search engine (ADR-0007 §1, decision 4).
 fn refused_scheme(text: &str) -> Option<AddressError> {
-    let (scheme, _) = text.split_once(':')?;
-    if !is_scheme(scheme) || text.contains(char::is_whitespace) {
+    let (scheme, _) = split_scheme(text)?;
+    if text.contains(char::is_whitespace) {
         return None;
     }
     Some(
@@ -281,6 +281,11 @@ fn has_password(url: &WebUrl) -> bool {
 
 fn port_zero(url: &WebUrl) -> bool {
     url.as_url().port() == Some(0)
+}
+
+/// Username or password: the one definition, shared with `SearchEngine::parse`.
+pub(crate) fn has_credentials(url: &WebUrl) -> bool {
+    has_password(url) || has_username(url)
 }
 
 fn has_username(url: &WebUrl) -> bool {
@@ -393,12 +398,12 @@ fn reads_as_host(host: &str) -> bool {
 /// The label starts with a letter, tested on its Unicode form: punycode would turn every
 /// non-ASCII label into `xn--…`, hiding the emoji and the non-ASCII digits (`😀`, `१०`).
 fn starts_with_letter(label: &str) -> bool {
-    let unicode = if label.starts_with("xn--") {
-        quirks::domain_to_unicode(label)
+    let first = if label.starts_with("xn--") {
+        quirks::domain_to_unicode(label).chars().next()
     } else {
-        label.to_owned()
+        label.chars().next()
     };
-    unicode.chars().next().is_some_and(char::is_alphabetic)
+    first.is_some_and(char::is_alphabetic)
 }
 
 #[cfg(test)]

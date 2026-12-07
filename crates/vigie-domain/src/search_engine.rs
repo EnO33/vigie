@@ -4,7 +4,7 @@ use std::fmt;
 
 use url::form_urlencoded::byte_serialize;
 
-use crate::address::SearchQuery;
+use crate::address::{AddressInput, SearchQuery, has_credentials};
 use crate::web_url::WebUrl;
 
 const PLACEHOLDER: &str = "{query}";
@@ -30,6 +30,9 @@ impl fmt::Debug for SearchEngine {
 /// Les messages ne recopient pas le modèle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SearchEngineError {
+    /// Le modèle dépasse [`AddressInput::MAX_LEN`] octets.
+    #[error("modèle de moteur de recherche trop long")]
+    TooLong,
     /// Le modèle n'est pas une URL `http(s)` valide.
     #[error("modèle de moteur de recherche invalide")]
     Malformed,
@@ -49,14 +52,17 @@ impl SearchEngine {
     ///
     /// # Errors
     ///
-    /// [`SearchEngineError`] : `Malformed`, `NotHttps`, `Credentials`, puis `Placeholder`.
+    /// [`SearchEngineError`] : `TooLong`, `Malformed`, `NotHttps`, `Credentials`, puis `Placeholder`.
     pub fn parse(template: &str) -> Result<Self, SearchEngineError> {
+        if template.len() > AddressInput::MAX_LEN {
+            return Err(SearchEngineError::TooLong);
+        }
         let base = WebUrl::parse(template).map_err(|_| SearchEngineError::Malformed)?;
         let url = base.as_url();
         if url.scheme() != "https" {
             return Err(SearchEngineError::NotHttps);
         }
-        if !url.username().is_empty() || url.password().is_some() {
+        if has_credentials(&base) {
             return Err(SearchEngineError::Credentials);
         }
         // Compté sur la forme normalisée : `url` retire tab/CR/LF, `{que\try}` devient `{query}`.
@@ -167,6 +173,25 @@ mod tests {
         ] {
             assert_eq!(SearchEngine::parse(t), Err(err), "{t}");
         }
+    }
+
+    #[test]
+    fn keeps_template_fragment() {
+        let url = engine("https://example.org/?q={query}#frag").url_for(&query("x y"));
+        assert_eq!(url.as_str(), "https://example.org/?q=x+y#frag");
+    }
+
+    #[test]
+    fn bounds_template_length() {
+        let pad = |len: usize| {
+            let base = "https://example.org/?q={query}&p=";
+            format!("{base}{}", "a".repeat(len - base.len()))
+        };
+        assert!(SearchEngine::parse(&pad(AddressInput::MAX_LEN)).is_ok());
+        let long = pad(AddressInput::MAX_LEN + 1);
+        let err = SearchEngine::parse(&long).unwrap_err();
+        assert_eq!(err, SearchEngineError::TooLong);
+        assert!(!err.to_string().contains("example.org"));
     }
 
     #[test]
