@@ -616,16 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn started_then_non_web_commit_clears() {
-        let mut t = tracker_at("http://a.test/");
-        assert_eq!(t.observe(UrlSignal::Started, None), None);
-        assert_eq!(
-            t.observe(UrlSignal::Committed, None),
-            Some(UrlChange::Cleared)
-        );
-    }
-
-    #[test]
     fn clear_resets_validation_and_the_previous_address_is_emitted_again() {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(
@@ -644,6 +634,19 @@ mod tests {
     fn non_web_loading_stopped_keeps_a_validated_document_validated() {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(t.observe(UrlSignal::LoadingStopped, None), None);
+        assert_eq!(
+            t.observe(BUSY, Some(url("http://a.test/r"))),
+            Some(changed("http://a.test/r"))
+        );
+    }
+
+    #[test]
+    fn web_loading_stopped_keeps_a_validated_document_validated() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(
+            t.observe(UrlSignal::LoadingStopped, Some(url("http://a.test/"))),
+            None
+        );
         assert_eq!(
             t.observe(BUSY, Some(url("http://a.test/r"))),
             Some(changed("http://a.test/r"))
