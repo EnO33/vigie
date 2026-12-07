@@ -14,7 +14,7 @@ pub(crate) const HISTORY_ROWS: usize = 200;
 /// Maximum bytes of a displayed address.
 const URL_MAX_BYTES: usize = 1_024;
 
-/// Text shown for an entry: its title, else the host. Raw: escaping is the interface's job.
+/// Text shown for an entry: its title, else the host, else the address. Raw: escaping is the interface's job.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HistoryLabel(String);
 
@@ -47,7 +47,7 @@ pub struct HistoryRow {
     pub id: HistoryEntryId,
     /// Address, cut to 1 024 bytes.
     pub url: AddressText,
-    /// Title, else host.
+    /// Title, else host, else the bounded address text.
     pub label: HistoryLabel,
 }
 
