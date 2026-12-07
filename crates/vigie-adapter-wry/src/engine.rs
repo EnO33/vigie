@@ -631,25 +631,24 @@ mod tests {
     }
 
     #[test]
-    fn non_web_loading_stopped_keeps_a_validated_document_validated() {
-        let mut t = tracker_at("http://a.test/");
-        assert_eq!(t.observe(UrlSignal::LoadingStopped, None), None);
-        assert_eq!(
-            t.observe(BUSY, Some(url("http://a.test/r"))),
-            Some(changed("http://a.test/r"))
-        );
+    fn loading_stopped_keeps_a_validated_document_validated() {
+        for uri in [None, Some(url("http://a.test/"))] {
+            let mut t = tracker_at("http://a.test/");
+            assert_eq!(t.observe(UrlSignal::LoadingStopped, uri), None);
+            assert_eq!(
+                t.observe(BUSY, Some(url("http://a.test/r"))),
+                Some(changed("http://a.test/r"))
+            );
+        }
     }
 
     #[test]
-    fn web_loading_stopped_keeps_a_validated_document_validated() {
+    fn non_web_commit_clears_even_when_not_validated() {
         let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(UrlSignal::Started, None), None);
         assert_eq!(
-            t.observe(UrlSignal::LoadingStopped, Some(url("http://a.test/"))),
-            None
-        );
-        assert_eq!(
-            t.observe(BUSY, Some(url("http://a.test/r"))),
-            Some(changed("http://a.test/r"))
+            t.observe(UrlSignal::Committed, None),
+            Some(UrlChange::Cleared)
         );
     }
 
