@@ -504,7 +504,6 @@ impl Browser {
         let result = history.remove(id, &url);
         // The call reached the port, whatever it answered.
         self.forget_stale_recovery();
-        // `NotFound`: the port is fine, the row is gone or reused. Refresh the panel.
         // A refresh failing after a removal that worked only sets the status.
         if let Err(error) = result
             && error != HistoryError::NotFound
@@ -512,6 +511,7 @@ impl Browser {
             self.history_status = HistoryStatus::Unavailable(error);
             return Err(error.into());
         }
+        // `NotFound`: the port is fine, the row is gone or reused. Refresh the panel.
         if let Some((query, _)) = self.history_panel.take() {
             self.search_history(&query);
         }
@@ -1366,25 +1366,43 @@ mod tests {
     fn handle_delegates_every_command() {
         let (mut browser, mut fake, [a, b, _]) = three();
         // `match` exhaustif : ajouter une variante casse la compilation ici.
+        // No history is wired on this fixture: history commands are refused or no-ops,
+        // with no engine call.
+        let not_found = Err(BrowseError::History(HistoryError::NotFound));
         let cases = [
-            UiCommand::Activate(a),
-            UiCommand::Reload(a),
-            UiCommand::Close(a),
-            UiCommand::NewTab,
-            UiCommand::Go(AddressInput::new("example.com").unwrap()),
-            UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
-            UiCommand::HistoryClose,
-            UiCommand::HistoryClear,
+            (UiCommand::Activate(a), Ok(())),
+            (UiCommand::Reload(a), Ok(())),
+            (UiCommand::Close(a), Ok(())),
+            (UiCommand::NewTab, Ok(())),
+            (
+                UiCommand::Go(AddressInput::new("example.com").unwrap()),
+                Ok(()),
+            ),
+            (
+                UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
+                Ok(()),
+            ),
+            (UiCommand::HistoryClose, Ok(())),
+            (
+                UiCommand::HistoryClear,
+                Err(BrowseError::History(HistoryError::Unavailable)),
+            ),
+            (
+                UiCommand::HistoryOpen(HistoryEntryId::from_raw(1)),
+                not_found.clone(),
+            ),
+            (
+                UiCommand::HistoryRemove(HistoryEntryId::from_raw(1)),
+                not_found,
+            ),
+            (
+                UiCommand::HistoryRecover,
+                Err(BrowseError::RecoveryNotOffered),
+            ),
         ];
-        for command in cases {
+        for (command, outcome) in cases {
             fake.calls.clear();
-            let result = browser.handle(&mut fake, command.clone());
-            // No history is wired on this fixture: clearing is refused, with no engine call.
-            if command == UiCommand::HistoryClear {
-                assert_eq!(result, Err(BrowseError::History(HistoryError::Unavailable)));
-            } else {
-                result.unwrap();
-            }
+            assert_eq!(browser.handle(&mut fake, command.clone()), outcome);
             let expected = match command {
                 UiCommand::Activate(t) => vec![EngineCall::Hide(b), EngineCall::Show(t)],
                 UiCommand::Reload(t) => vec![EngineCall::Reload(t)],

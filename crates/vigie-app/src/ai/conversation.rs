@@ -232,7 +232,7 @@ impl ModelName {
     /// # Errors
     ///
     /// [`ModelNameError`]; [`ModelNameError::CloudModel`] for an Ollama name ending
-    /// the Ollama daemon would proxy to ollama.com (see [`is_ollama_cloud`]).
+    /// the Ollama daemon would proxy to ollama.com (see `is_ollama_cloud`).
     pub fn parse_for(provider: super::ProviderKind, raw: &str) -> Result<Self, ModelNameError> {
         let name = Self::parse(raw)?;
         if provider == super::ProviderKind::Ollama && is_ollama_cloud(raw) {

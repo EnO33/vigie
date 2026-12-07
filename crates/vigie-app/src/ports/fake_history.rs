@@ -42,7 +42,8 @@ impl FakeHistory {
         self.failure.set(Some(error));
     }
 
-    /// The call after the next `remove` fails with `error`.
+    /// The call after the next `remove` fails with `error`. Armed by any `remove` that
+    /// gets past `enter`, even one returning `NotFound`; consumed by the next call.
     pub(crate) fn fail_after_remove(&self, error: HistoryError) {
         self.after_remove.set(Some(error));
     }
