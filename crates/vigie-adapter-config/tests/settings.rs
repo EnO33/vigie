@@ -150,10 +150,10 @@ fn directory_is_unreadable() {
 }
 
 #[test]
-fn metadata_error_other_than_not_found_is_unreadable() {
+fn open_error_other_than_not_found_is_unreadable() {
     let d = Dir::new("notdir");
     d.file(b"");
-    // `config.toml` est un fichier : `config.toml/x` donne ENOTDIR.
+    // `config.toml` is a file: `config.toml/x` gives ENOTDIR.
     let under_file = TomlSettings::at(d.0.join("config.toml").join("x"));
     assert_eq!(under_file.search_engine(), Err(SettingsError::Unreadable));
 }
@@ -218,10 +218,9 @@ fn ai_model_absent_is_none() {
         b"[ai]\n",
         b"[ai.openai]\n[ai.ollama]\nendpoint = \"http://127.0.0.1\"",
     ];
-    for s in [TomlSettings::at(d.0.join("nope"))] {
-        for p in ALL {
-            assert_eq!(model(&s, p), Ok(None));
-        }
+    let missing = TomlSettings::at(d.0.join("nope"));
+    for p in ALL {
+        assert_eq!(model(&missing, p), Ok(None));
     }
     for content in contents {
         let s = d.file(content);
