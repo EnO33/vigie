@@ -99,6 +99,7 @@ impl fmt::Debug for Browser {
             .field("tab_count", &self.tabs.tabs().len())
             .field("active", &self.active_id())
             .field("renderer_lost", &self.renderer_lost)
+            .field("active_hidden", &self.active_hidden)
             .field("search", &self.search)
             .field("notice", &self.notice)
             .field("history_status", &self.history_status)
@@ -294,11 +295,13 @@ impl Browser {
             self.rollback(tab, previous);
             return Err(error.into());
         }
+        self.active_hidden = false;
         Ok(tab)
     }
 
     /// Rend `tab` actif : masque la vue de l'ancien actif, puis affiche celle de `tab`.
-    /// Activer l'onglet déjà actif ne touche pas le moteur.
+    /// Activating the active tab touches the engine only to show a view left hidden by an
+    /// earlier failure.
     ///
     /// # Errors
     ///
@@ -315,6 +318,7 @@ impl Browser {
             return Ok(());
         }
         Self::switch(engine, previous, tab)?;
+        self.active_hidden = false;
         self.tabs.activate(tab)?;
         self.notice = None;
         Ok(())
@@ -326,7 +330,8 @@ impl Browser {
     ///
     /// [`BrowseError::Tabs`] si l'onglet n'existe pas, [`BrowseError::Engine`] si le moteur
     /// échoue. Si `close_view` échoue, l'onglet reste dans la barre. Si l'affichage du nouvel
-    /// actif échoue, l'onglet est déjà fermé et le voisin est actif mais sa vue reste cachée.
+    /// actif échoue, l'onglet est déjà fermé et le voisin est actif mais sa vue reste cachée
+    /// until the next `activate` of that tab shows it.
     pub fn close_tab(
         &mut self,
         engine: &mut dyn PageEngine,
@@ -372,7 +377,8 @@ impl Browser {
     /// # Errors
     ///
     /// [`BrowseError::Engine`] si l'affichage du nouvel actif échoue après `ViewClosed` ;
-    /// l'onglet est alors déjà retiré et le nouvel actif a une vue cachée.
+    /// l'onglet est alors déjà retiré et le nouvel actif a une vue cachée, that a later `activate`
+    /// of it shows.
     pub fn on_page_event(
         &mut self,
         engine: &mut dyn PageEngine,
@@ -717,9 +723,9 @@ impl Browser {
             self.notice = None;
         }
         if let (true, Some(next)) = (was_active, self.active_id()) {
-            self.active_hidden = true;
-            engine.show_view(next)?;
-            self.active_hidden = false;
+            let shown = engine.show_view(next);
+            self.active_hidden = shown.is_err();
+            shown?;
         }
         Ok(())
     }
@@ -1194,6 +1200,20 @@ mod tests {
         fake.calls.clear();
         browser.activate(&mut fake, b).unwrap();
         assert_eq!(fake.calls, vec![], "in sync again: no engine call");
+    }
+
+    #[test]
+    fn activating_another_tab_clears_the_hidden_flag() {
+        let (mut browser, mut fake, [a, b, c]) = three();
+        browser.activate(&mut fake, a).unwrap();
+        fake.calls.clear();
+        fake.fail_call(1, "show");
+        assert_eq!(browser.close_tab(&mut fake, a), Err(engine_error("show")));
+        assert_eq!(browser.active_id(), Some(b));
+        browser.activate(&mut fake, c).unwrap();
+        fake.calls.clear();
+        browser.activate(&mut fake, c).unwrap();
+        assert_eq!(fake.calls, vec![], "view already visible: no engine call");
     }
 
     #[test]

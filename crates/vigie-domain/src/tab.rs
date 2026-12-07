@@ -214,7 +214,7 @@ impl TabStrip {
     /// Whether a tab with this id is in the strip.
     #[must_use]
     pub fn contains(&self, id: TabId) -> bool {
-        self.tabs.iter().any(|tab| tab.id == id)
+        self.position(id).is_ok()
     }
 
     /// Onglets dans l'ordre d'affichage.
