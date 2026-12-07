@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd "$(dirname "$0")/../.."
 VIGIE_REQUIRE_X11=1 xvfb-run -a cargo test -p vigie-adapter-wry --test x11 --locked
 
 # Window-manager run (ADR-0007 §6): deactivated window keeps the draft. An absent openbox is a failure.
