@@ -115,20 +115,24 @@ impl TabStrip {
         self.push(TabContent::Blank)
     }
 
-    /// Records a tab's new URL. The title is kept when the URL is unchanged (reload) and
-    /// cleared otherwise.
+    /// Records a tab's new URL. The title is kept when the new URL is same-origin with the
+    /// current one (reload, fragment, `pushState`) and cleared otherwise, so a title from one
+    /// origin is never shown next to an address of another.
     ///
     /// # Errors
     ///
     /// [`TabStripError::NotFound`] if the tab does not exist.
     pub fn set_url(&mut self, id: TabId, new: WebUrl) -> Result<(), TabStripError> {
         let tab = self.tab_mut(id)?;
-        if tab.url() != Some(&new) {
-            tab.content = TabContent::Page {
+        tab.content = match std::mem::replace(&mut tab.content, TabContent::Blank) {
+            TabContent::Page { url, title } if url.same_origin(&new) => {
+                TabContent::Page { url: new, title }
+            }
+            TabContent::Page { .. } | TabContent::Blank => TabContent::Page {
                 url: new,
                 title: None,
-            };
-        }
+            },
+        };
         Ok(())
     }
 
@@ -366,11 +370,25 @@ mod tests {
     }
 
     #[test]
-    fn set_url_clears_title() {
-        let (mut strip, ids) = strip_with(&["a"]);
-        strip.set_title(ids[0], title("T")).unwrap();
-        strip.set_url(ids[0], url("b")).unwrap();
-        assert_eq!(strip.tabs()[0].title(), None);
+    fn set_url_title_follows_origin() {
+        // (new URL, title expected afterwards) for a tab on https://example.com/p titled T.
+        let cases = [
+            ("https://example.com/p#s", true),
+            ("https://example.com/q?x=1", true),
+            ("https://u:p@example.com/", true),
+            ("https://other.test/p", false),
+            ("http://example.com/p", false),
+            ("https://example.com:8443/p", false),
+        ];
+        for (new, keeps) in cases {
+            let (mut strip, ids) = strip_with(&["p"]);
+            strip.set_title(ids[0], title("T")).unwrap();
+            let new = WebUrl::parse(new).unwrap();
+            strip.set_url(ids[0], new.clone()).unwrap();
+            assert_eq!(strip.tabs()[0].url(), Some(&new));
+            let expected = keeps.then(|| title("T"));
+            assert_eq!(strip.tabs()[0].title(), expected.as_ref(), "{new:?}");
+        }
     }
 
     #[test]
