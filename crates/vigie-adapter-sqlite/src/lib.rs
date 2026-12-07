@@ -13,7 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params, params_from_iter};
 use vigie_app::ports::{History, HistoryError};
 use vigie_domain::{
     HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, WebUrl,
@@ -222,31 +222,34 @@ impl History for SqliteHistory {
         query: &HistoryQuery,
         limit: usize,
     ) -> Result<Vec<HistoryEntry>, HistoryError> {
-        // Saturate: a limit beyond i64::MAX is "everything" anyway.
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        // No SQL LIMIT: it would count unreadable rows too. Rows are stepped lazily and
+        // iteration stops once `limit` readable entries are collected.
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let (sql, pattern) = if query.is_empty() {
-            (
-                format!("{SELECT} ORDER BY last_visit DESC, id DESC LIMIT ?2"),
-                None,
-            )
+            (format!("{SELECT} ORDER BY last_visit DESC, id DESC"), None)
         } else {
             (
                 format!(
                     "{SELECT} WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' \
-                     ORDER BY last_visit DESC, id DESC LIMIT ?2"
+                     ORDER BY last_visit DESC, id DESC"
                 ),
                 Some(like_pattern(query.as_str())),
             )
         };
         let mut statement = self.conn.prepare(&sql).map_err(|e| map_error(&e))?;
         let rows = statement
-            .query_map(params![pattern, limit], read_row)
+            .query_map(params_from_iter(pattern), read_row)
             .map_err(|e| map_error(&e))?;
         let mut entries = Vec::new();
         for row in rows {
             // A row edited by hand that no longer reads back is skipped, not fatal.
             if let Some(entry) = row.map_err(|e| map_error(&e))? {
                 entries.push(entry);
+                if entries.len() >= limit {
+                    break;
+                }
             }
         }
         Ok(entries)
