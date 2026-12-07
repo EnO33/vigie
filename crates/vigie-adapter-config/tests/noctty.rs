@@ -8,7 +8,7 @@
 )]
 
 use std::fs::OpenOptions;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::process::Command;
 
 use rustix::io::Errno;
@@ -22,19 +22,19 @@ const SLAVE_VAR: &str = "VIGIE_TEST_PTY_SLAVE";
 fn pty_slave_does_not_become_controlling_terminal() {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
         .expect("cannot open /dev/ptmx: this test needs devpts and must not be skipped");
-    grantpt(&master).unwrap();
-    unlockpt(&master).unwrap();
-    let slave = ptsname(&master, Vec::new()).unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    grantpt(&master).expect("grantpt");
+    unlockpt(&master).expect("unlockpt");
+    let slave = ptsname(&master, Vec::new()).expect("ptsname");
+    let output = Command::new(std::env::current_exe().expect("test binary path"))
         .args([
             "--exact",
             "child_reads_pty_slave",
             "--ignored",
             "--nocapture",
         ])
-        .env(SLAVE_VAR, slave.to_str().unwrap())
+        .env(SLAVE_VAR, slave.to_str().expect("slave path is utf-8"))
         .output()
-        .unwrap();
+        .expect("spawn child test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -43,8 +43,9 @@ fn pty_slave_does_not_become_controlling_terminal() {
         output.status
     );
     assert!(
-        stdout.contains("1 passed"),
-        "child test did not run (renamed or filtered out?)\nstdout:\n{stdout}"
+        stdout.contains("test result: ok. 1 passed;"),
+        "child test did not run (renamed or filtered out?)\nstatus: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
     drop(master);
 }
@@ -56,19 +57,28 @@ fn child_reads_pty_slave() {
     let Some(slave) = std::env::var_os(SLAVE_VAR) else {
         return;
     };
-    let file_type = std::fs::metadata(&slave).unwrap().file_type();
+    let file_type = std::fs::metadata(&slave).expect("stat slave").file_type();
     assert!(
         file_type.is_char_device(),
         "slave path is not a character device"
     );
-    rustix::process::setsid().unwrap();
+    // Positive control: the slave opens with O_NOCTTY, so a later failure is not an open error.
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(&slave)
+        .expect("pty slave must open with O_NOCTTY");
+    rustix::process::setsid().expect("setsid");
     let result = TomlSettings::at(slave).history_enabled();
     assert_eq!(
         result,
         Err(SettingsError::Unreadable),
-        "opening a pty slave must be rejected without a controlling tty"
+        "a pty slave is not a regular file and must be rejected"
     );
-    let err = OpenOptions::new().read(true).open("/dev/tty").unwrap_err();
+    let err = OpenOptions::new()
+        .read(true)
+        .open("/dev/tty")
+        .expect_err("the pty slave became the controlling terminal");
     assert_eq!(
         err.raw_os_error(),
         Some(Errno::NXIO.raw_os_error()),
