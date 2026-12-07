@@ -598,21 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn non_web_commit_clears_then_the_same_url_is_a_change_again() {
-        let mut t = tracker_at("http://a.test/");
-        assert_eq!(
-            t.observe(UrlSignal::Committed, None),
-            Some(UrlChange::Cleared)
-        );
-        assert_eq!(t.observe(IDLE, None), None);
-        // `last` is `None` after the clear, so the same address is a change again.
-        assert_eq!(
-            t.observe(IDLE, Some(url("http://a.test/"))),
-            Some(changed("http://a.test/"))
-        );
-    }
-
-    #[test]
     fn non_web_loading_stopped_does_not_validate_the_stale_origin() {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(t.observe(UrlSignal::HostNavigation, None), None);
@@ -638,7 +623,31 @@ mod tests {
             t.observe(UrlSignal::Committed, None),
             Some(UrlChange::Cleared)
         );
+    }
+
+    #[test]
+    fn clear_resets_validation_and_the_previous_address_is_emitted_again() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(
+            t.observe(UrlSignal::Committed, None),
+            Some(UrlChange::Cleared)
+        );
+        assert_eq!(t.observe(IDLE, None), None);
+        assert_eq!(
+            t.observe(IDLE, Some(url("http://a.test/"))),
+            Some(changed("http://a.test/"))
+        );
         assert_eq!(t.observe(BUSY, Some(url("http://a.test/x"))), None);
+    }
+
+    #[test]
+    fn non_web_loading_stopped_keeps_a_validated_document_validated() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(UrlSignal::LoadingStopped, None), None);
+        assert_eq!(
+            t.observe(BUSY, Some(url("http://a.test/r"))),
+            Some(changed("http://a.test/r"))
+        );
     }
 
     #[test]
@@ -650,20 +659,6 @@ mod tests {
         );
         assert_eq!(load_signal(LoadEvent::Redirected), None);
         assert_eq!(load_signal(LoadEvent::Finished), None);
-    }
-
-    #[test]
-    fn clear_resets_validation_and_the_previous_address_is_emitted_again() {
-        let mut t = tracker_at("http://a.test/");
-        assert_eq!(
-            t.observe(UrlSignal::Committed, None),
-            Some(UrlChange::Cleared)
-        );
-        assert_eq!(
-            t.observe(IDLE, Some(url("http://a.test/"))),
-            Some(changed("http://a.test/"))
-        );
-        assert_eq!(t.observe(BUSY, Some(url("http://a.test/x"))), None);
     }
 
     #[test]
