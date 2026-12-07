@@ -362,6 +362,7 @@ fn escape_line_separators(json: &str) -> Cow<'_, str> {
         return Cow::Borrowed(json);
     };
     let (clean, rest) = json.split_at(first);
+    // Headroom for 4 escapes: each swaps a 3-byte char for 6 bytes, so 3 extra bytes each.
     let mut out = String::with_capacity(json.len().saturating_add(12));
     out.push_str(clean);
     for c in rest.chars() {
@@ -1252,7 +1253,7 @@ mod tests {
         assert!(out.len() < 1 << 20, "{}", out.len());
     }
 
-    use proptest::prelude::{Strategy as _, prop_assert};
+    use proptest::prelude::Strategy as _;
 
     /// The one list of command tags with their real fields (name, valid JSON value).
     const KNOWN: &[(&str, &[(&str, &str)])] = &[
@@ -1277,7 +1278,8 @@ mod tests {
     ];
 
     /// Exhaustive on purpose: a new `WireCommand` variant does not compile until it is listed
-    /// here, and `known_table_covers_every_variant` then fails until `KNOWN` has its entry.
+    /// here. `known_table_covers_every_variant` counts the variants in the enum's source, so it
+    /// then fails until `KNOWN` has its entry; no other manual step.
     fn tag_of(command: &WireCommand) -> Option<&'static str> {
         Some(match command {
             WireCommand::Activate { .. } => "activate",
@@ -1309,17 +1311,70 @@ mod tests {
 
     #[test]
     fn known_table_covers_every_variant() {
-        // Number of `WireCommand` variants listed in `tag_of`; bump it with the match.
-        const VARIANTS: usize = 15;
         let mut tags = Vec::new();
         for (tag, fields) in KNOWN {
-            let wire: WireCommand = serde_json::from_str(&message(tag, fields)).unwrap();
+            let raw = message(tag, fields);
+            let wire: WireCommand = serde_json::from_str(&raw).unwrap();
             assert_eq!(tag_of(&wire), Some(*tag));
+            assert!(decode(&raw).is_ok(), "{raw}");
             tags.push(*tag);
         }
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags.len(), VARIANTS, "KNOWN lacks a WireCommand variant");
+        // `Unknown` is the `#[serde(other)]` catch-all, not a command.
+        let commands = enum_variants("WireCommand")
+            .into_iter()
+            .filter(|name| *name != "Unknown");
+        assert_eq!(
+            tags.len(),
+            commands.count(),
+            "KNOWN lacks a WireCommand variant"
+        );
+    }
+
+    /// Variant names of the enum `name`, read from this file's own source: the variants are
+    /// the lines at exactly four spaces of indent inside `enum name { ... }`.
+    fn enum_variants(name: &str) -> Vec<&'static str> {
+        let source = include_str!("ui_protocol.rs");
+        let head = format!("\nenum {name} {{\n");
+        let body = source.split(head.as_str()).nth(1).unwrap_or_default();
+        let body = body.split("\n}\n").next().unwrap_or_default();
+        body.lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_uppercase()))
+            .filter_map(|line| line.split([' ', ',', '{', '(']).next())
+            .collect()
+    }
+
+    #[test]
+    fn enum_variants_reads_the_source() {
+        assert!(enum_variants("WireCommand").contains(&"KeyRemove"));
+        assert!(providers().contains(&"openai".to_owned()));
+    }
+
+    /// Wire names of every `WireProvider` variant (all single lowercase words).
+    fn providers() -> Vec<String> {
+        enum_variants("WireProvider")
+            .into_iter()
+            .map(str::to_lowercase)
+            .collect()
+    }
+
+    /// Most fields any `KNOWN` entry has: the fuzzer generates one value per field.
+    fn max_fields() -> usize {
+        KNOWN.iter().map(|(_, f)| f.len()).max().unwrap_or_default()
+    }
+
+    /// Every field name used by `KNOWN`, plus one that no command has.
+    fn field_names() -> Vec<&'static str> {
+        let mut names: Vec<&str> = KNOWN
+            .iter()
+            .flat_map(|(_, fields)| fields.iter().map(|(name, _)| *name))
+            .collect();
+        names.push("x");
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     fn json_value() -> impl proptest::strategy::Strategy<Value = String> {
@@ -1327,10 +1382,18 @@ mod tests {
             proptest::prelude::any::<i64>().prop_map(|n| n.to_string()),
             proptest::prelude::any::<String>()
                 .prop_map(|s| serde_json::to_string(&s).unwrap_or_default()),
-            // Long strings reach the length limits (input, query, key).
+            // Long strings reach the query (512) and key (1024) limits.
             (0..4096usize).prop_map(|n| format!("\"{}\"", "k".repeat(n))),
-            proptest::sample::select(vec!["anthropic", "openai", "mistral", "ollama", "x"])
-                .prop_map(|p| format!("\"{p}\"")),
+            // Over `AddressInput::MAX_LEN` (8192) yet within `MAX_MESSAGE_LEN`.
+            (AddressInput::MAX_LEN + 1..MAX_MESSAGE_LEN - 64)
+                .prop_map(|n| format!("\"{}\"", "k".repeat(n))),
+            proptest::sample::select(
+                providers()
+                    .into_iter()
+                    .chain(["x".to_owned()])
+                    .collect::<Vec<_>>()
+            )
+            .prop_map(|p| format!("\"{p}\"")),
             proptest::strategy::Just("null".to_owned()),
         ]
     }
@@ -1342,41 +1405,32 @@ mod tests {
             drop(decode(&raw));
         }
 
-        /// Every known tag with its real fields and valid values decodes.
-        #[test]
-        fn known_commands_decode(index in 0..KNOWN.len()) {
-            let (tag, fields) = KNOWN.get(index).copied().unwrap_or_default();
-            let raw = message(tag, fields);
-            prop_assert!(decode(&raw).is_ok(), "{}", raw);
-        }
-
         /// Real tags with real field names and arbitrary values, known tags with a wrong field,
         /// and arbitrary tags and fields: no panic.
         #[test]
         fn decode_never_panics_on_json_shaped_input(
             index in 0..KNOWN.len(),
-            first in json_value(),
-            second in json_value(),
-            wrong in proptest::sample::select(vec!["tab", "text", "query", "entry", "provider", "key", "x"]),
+            values in proptest::collection::vec(json_value(), max_fields()),
+            wrong in proptest::sample::select(field_names()),
             arbitrary_tag in proptest::prelude::any::<String>(),
             mode in 0..10u8,
         ) {
             let (tag, fields) = KNOWN.get(index).copied().unwrap_or_default();
+            let first = values.first().map_or("", String::as_str);
             let raw = match mode {
                 // Real field set, arbitrary values (4 in 10).
                 0..=3 => {
-                    let values = [first.as_str(), second.as_str()];
                     let fuzzed: Vec<(&str, &str)> = fields
                         .iter()
-                        .zip(values)
-                        .map(|((name, _), value)| (*name, value))
+                        .zip(values.iter())
+                        .map(|((name, _), value)| (*name, value.as_str()))
                         .collect();
                     message(tag, &fuzzed)
                 }
                 // Real field set, valid values (2 in 10).
                 4 | 5 => message(tag, fields),
                 // Known tag, one possibly wrong field.
-                6..=8 => message(tag, &[(wrong, first.as_str())]),
+                6..=8 => message(tag, &[(wrong, first)]),
                 // Arbitrary tag.
                 _ => {
                     let quoted = serde_json::to_string(&arbitrary_tag).unwrap_or_default();
