@@ -39,9 +39,11 @@ impl HistoryUrl {
     /// [`HistoryUrlError::CredentialsNotRemovable`] si le retrait échoue,
     /// [`HistoryUrlError::TooLong`] au-delà de [`AddressInput::MAX_LEN`] octets.
     pub fn from_web_url(url: &WebUrl) -> Result<Self, HistoryUrlError> {
-        let clean = url
-            .without_credentials()
-            .ok_or(HistoryUrlError::CredentialsNotRemovable)?;
+        Self::bounded(url.without_credentials())
+    }
+
+    fn bounded(clean: Option<WebUrl>) -> Result<Self, HistoryUrlError> {
+        let clean = clean.ok_or(HistoryUrlError::CredentialsNotRemovable)?;
         let len = clean.as_str().len();
         if len > AddressInput::MAX_LEN {
             return Err(HistoryUrlError::TooLong { len });
@@ -56,7 +58,7 @@ impl HistoryUrl {
     ///
     /// Same as [`Self::from_web_url`].
     pub fn for_visit(url: &WebUrl) -> Result<Self, HistoryUrlError> {
-        Self::from_web_url(&url.without_fragment())
+        Self::bounded(url.without_credentials_and_fragment())
     }
 
     /// Forme textuelle normalisée, sans identifiants.
@@ -134,7 +136,8 @@ impl HistoryQuery {
     /// Taille maximale, en octets, mesurée avant retrait des espaces.
     pub const MAX_LEN: usize = 512;
 
-    /// Borne la saisie puis retire ses espaces de bord.
+    /// Borne la saisie (octets bruts) puis la nettoie comme un [`PageTitle`] : caractères
+    /// cachés retirés, espaces repliés, bords retirés.
     ///
     /// # Errors
     ///
@@ -144,7 +147,11 @@ impl HistoryQuery {
         if len > Self::MAX_LEN {
             return Err(HistoryQueryError::TooLong { len });
         }
-        Ok(Self(text.trim().to_owned()))
+        // Same rules as a title: a character no stored title can hold only causes a miss.
+        // Empty after cleaning is the empty query.
+        Ok(Self(
+            PageTitle::parse(text).map_or_default(|t| t.as_str().to_owned()),
+        ))
     }
 
     /// Texte recherché.
@@ -319,6 +326,37 @@ mod tests {
                 .len(),
             8192
         );
+    }
+
+    #[test]
+    fn query_is_cleaned_like_a_page_title() {
+        for (raw, want) in [
+            ("a\u{0}b", "ab"),
+            ("\u{202E}abc", "abc"),
+            ("a  b", "a b"),
+            ("a\u{200B}b", "ab"),
+        ] {
+            assert_eq!(HistoryQuery::new(raw).unwrap().as_str(), want, "{raw:?}");
+        }
+        assert!(
+            HistoryQuery::new("\u{200B} \u{0}\u{202E}")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            HistoryQuery::new(&format!("{}\u{0}", "a".repeat(512))),
+            Err(HistoryQueryError::TooLong { len: 513 })
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn cleaned_query_is_stable_under_title_cleaning(raw in "\\PC{0,100}|[\\u{0}-\\u{2fff}]{0,100}") {
+            if let Ok(q) = HistoryQuery::new(&raw) {
+                let again = PageTitle::parse(q.as_str()).ok();
+                prop_assert_eq!(again.as_ref().map_or("", PageTitle::as_str), q.as_str());
+            }
+        }
     }
 
     #[test]
