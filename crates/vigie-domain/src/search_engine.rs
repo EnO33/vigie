@@ -1,17 +1,17 @@
-//! Moteur de recherche choisi par l'utilisateur : modèle d'URL `https` validé.
+//! Search engine chosen by the user: a validated `https` URL template.
 
 use std::fmt;
 
 use url::form_urlencoded::byte_serialize;
 
-use crate::address::{AddressInput, SearchQuery, has_credentials};
+use crate::address::{AddressInput, SearchQuery};
 use crate::web_url::WebUrl;
 
 const PLACEHOLDER: &str = "{query}";
 
-/// Modèle d'URL `https` dont la requête contient `{query}` une seule fois.
+/// `https` URL template whose query contains `{query}` exactly once.
 ///
-/// Ne se construit que via [`SearchEngine::parse`]. The template may carry an API key: `Debug` shows none of it.
+/// Only built through [`SearchEngine::parse`]. The template may carry an API key: `Debug` shows none of it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SearchEngine {
     base: WebUrl,
@@ -25,36 +25,39 @@ impl fmt::Debug for SearchEngine {
     }
 }
 
-/// Raisons pour lesquelles un modèle n'est pas un [`SearchEngine`].
+/// Why a template is not a [`SearchEngine`].
 ///
-/// Les messages ne recopient pas le modèle.
+/// Messages never copy the template.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SearchEngineError {
-    /// Le modèle dépasse [`AddressInput::MAX_LEN`] octets.
-    #[error("modèle de moteur de recherche trop long")]
+    /// The template is longer than [`SearchEngine::MAX_TEMPLATE_LEN`] bytes.
+    #[error("search engine template too long")]
     TooLong,
-    /// Le modèle n'est pas une URL `http(s)` valide.
-    #[error("modèle de moteur de recherche invalide")]
+    /// The template is not a valid `http(s)` URL.
+    #[error("invalid search engine template")]
     Malformed,
-    /// Le modèle n'est pas en `https`.
-    #[error("le moteur de recherche doit être en https")]
+    /// The template is not `https`.
+    #[error("the search engine must use https")]
     NotHttps,
-    /// Le modèle contient des identifiants.
-    #[error("le modèle ne doit pas contenir d'identifiants")]
+    /// The template contains credentials.
+    #[error("the template must not contain credentials")]
     Credentials,
-    /// `{query}` doit apparaître une fois, dans la requête de l'URL.
-    #[error("{{query}} doit apparaître exactement une fois, dans la requête de l'URL")]
+    /// `{query}` must appear exactly once, in the URL query.
+    #[error("{{query}} must appear exactly once, in the URL query")]
     Placeholder,
 }
 
 impl SearchEngine {
-    /// Valide un modèle tel que `https://example.org/search?q={query}`.
+    /// Maximum template size, in bytes; the same bound as an address typed in the bar.
+    pub const MAX_TEMPLATE_LEN: usize = AddressInput::MAX_LEN;
+
+    /// Validates a template such as `https://example.org/search?q={query}`.
     ///
     /// # Errors
     ///
-    /// [`SearchEngineError`] : `TooLong`, `Malformed`, `NotHttps`, `Credentials`, puis `Placeholder`.
+    /// [`SearchEngineError`] : `TooLong`, `Malformed`, `NotHttps`, `Credentials`, then `Placeholder`.
     pub fn parse(template: &str) -> Result<Self, SearchEngineError> {
-        if template.len() > AddressInput::MAX_LEN {
+        if template.len() > Self::MAX_TEMPLATE_LEN {
             return Err(SearchEngineError::TooLong);
         }
         let base = WebUrl::parse(template).map_err(|_| SearchEngineError::Malformed)?;
@@ -62,7 +65,7 @@ impl SearchEngine {
         if url.scheme() != "https" {
             return Err(SearchEngineError::NotHttps);
         }
-        if has_credentials(&base) {
+        if base.has_credentials() {
             return Err(SearchEngineError::Credentials);
         }
         // Compté sur la forme normalisée : `url` retire tab/CR/LF, `{que\try}` devient `{query}`.
@@ -184,14 +187,16 @@ mod tests {
     #[test]
     fn bounds_template_length() {
         let pad = |len: usize| {
-            let base = "https://example.org/?q={query}&p=";
+            let base = "https://s.test/?key=SECRET&q={query}&p=";
             format!("{base}{}", "a".repeat(len - base.len()))
         };
-        assert!(SearchEngine::parse(&pad(AddressInput::MAX_LEN)).is_ok());
-        let long = pad(AddressInput::MAX_LEN + 1);
+        assert!(SearchEngine::parse(&pad(SearchEngine::MAX_TEMPLATE_LEN)).is_ok());
+        let long = pad(SearchEngine::MAX_TEMPLATE_LEN + 1);
         let err = SearchEngine::parse(&long).unwrap_err();
         assert_eq!(err, SearchEngineError::TooLong);
-        assert!(!err.to_string().contains("example.org"));
+        for out in [err.to_string(), format!("{err:?}")] {
+            assert!(!out.contains("SECRET") && !out.contains("s.test"));
+        }
     }
 
     #[test]

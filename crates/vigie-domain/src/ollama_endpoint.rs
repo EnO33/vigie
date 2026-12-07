@@ -4,6 +4,8 @@ use std::fmt;
 
 use url::{Host, Url};
 
+use crate::web_url::url_has_credentials;
+
 /// Base URL of the local Ollama server.
 ///
 /// Only built through [`OllamaEndpoint::parse`]: the host is always a loopback address,
@@ -63,7 +65,7 @@ impl OllamaEndpoint {
         if !loopback {
             return Err(OllamaEndpointError::NotLoopback);
         }
-        if !url.username().is_empty() || url.password().is_some() {
+        if url_has_credentials(&url) {
             return Err(OllamaEndpointError::HasCredentials);
         }
         if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {

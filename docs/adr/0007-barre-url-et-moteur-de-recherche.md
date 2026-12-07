@@ -163,8 +163,9 @@ not filtered by this rule; that is the subject of #130.
 
 `vigie_domain::SearchEngine::parse(template: &str) -> Result<SearchEngine, SearchEngineError>`.
 
-The template must meet four conditions:
+The template must meet five conditions (**Amendment (#489, 2026-12-07):** the length condition is listed first; it was already enforced by #327):
 
+- it is at most `SearchEngine::MAX_TEMPLATE_LEN` bytes (equal to `AddressInput::MAX_LEN`), otherwise `TooLong`; the error carries nothing of the template;
 - it is an `https` URL (an `http` URL gives `NotHttps`, any other error `Malformed`);
 - it contains neither a username nor a password (`Credentials`);
 - `{query}` appears in it **exactly once** in the whole serialised string **and** that occurrence
