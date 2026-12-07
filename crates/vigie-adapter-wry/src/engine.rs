@@ -445,16 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn idle_notification_of_the_previous_address_after_a_clear_is_emitted() {
-        let mut t = tracker_at("http://a.test/");
-        t.observe(UrlSignal::Committed, None);
-        assert_eq!(
-            t.observe(IDLE, Some(url("http://a.test/"))),
-            Some(changed("http://a.test/"))
-        );
-    }
-
-    #[test]
     fn push_state_while_busy_after_commit_is_emitted() {
         let mut t = tracker_at("http://a.test/spa");
         assert_eq!(
@@ -615,10 +605,40 @@ mod tests {
             Some(UrlChange::Cleared)
         );
         assert_eq!(t.observe(IDLE, None), None);
+        // `last` is `None` after the clear, so the same address is a change again.
         assert_eq!(
-            t.observe(UrlSignal::Committed, Some(url("http://a.test/"))),
+            t.observe(IDLE, Some(url("http://a.test/"))),
             Some(changed("http://a.test/"))
         );
+    }
+
+    #[test]
+    fn non_web_loading_stopped_does_not_validate_the_stale_origin() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(UrlSignal::HostNavigation, None), None);
+        assert_eq!(t.observe(UrlSignal::LoadingStopped, None), None);
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/x"))), None);
+    }
+
+    #[test]
+    fn busy_notification_directly_after_a_clear_is_ignored() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(
+            t.observe(UrlSignal::Committed, None),
+            Some(UrlChange::Cleared)
+        );
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/"))), None);
+    }
+
+    #[test]
+    fn started_then_non_web_commit_clears() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(UrlSignal::Started, None), None);
+        assert_eq!(
+            t.observe(UrlSignal::Committed, None),
+            Some(UrlChange::Cleared)
+        );
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/x"))), None);
     }
 
     #[test]
@@ -633,7 +653,7 @@ mod tests {
     }
 
     #[test]
-    fn non_web_commit_does_not_validate_the_stale_origin() {
+    fn clear_resets_validation_and_the_previous_address_is_emitted_again() {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(
             t.observe(UrlSignal::Committed, None),
