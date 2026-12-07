@@ -97,7 +97,9 @@ impl WebUrl {
     /// result is cut to [`WebUrl::MAX_HOST_BYTES`] bytes, with no marker. A name that
     /// cannot resolve is cut, and so is an absolute name whose trailing dot pushes it
     /// past the bound: a 253-byte name plus `.` comes back as 253 bytes without the dot.
-    /// `None` does not happen for `http`/`https`.
+    /// The cut keeps the leftmost bytes: it can end mid-label or on a `.`, and so drops
+    /// the rightmost labels (the registrable domain). The history label shows no marker
+    /// for a cut host (PO decision, #507). `None` does not happen for `http`/`https`.
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         let host = self.0.host_str()?;
@@ -196,47 +198,56 @@ mod tests {
         assert!(long.starts_with(host));
     }
 
+    /// The 63/63/63/61 name: exactly [`WebUrl::MAX_HOST_BYTES`] bytes.
+    fn longest_name() -> String {
+        let label = "a".repeat(63);
+        let name = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        assert_eq!(name.len(), WebUrl::MAX_HOST_BYTES);
+        name
+    }
+
     #[test]
     fn host_of_exactly_the_limit_is_whole() {
-        let label = "a".repeat(63);
-        let full = format!("{label}.{label}.{label}.{}", "a".repeat(61));
-        assert_eq!(full.len(), WebUrl::MAX_HOST_BYTES);
-        let url = WebUrl::parse(&format!("https://{full}/")).unwrap();
-        assert_eq!(url.host(), Some(full.as_str()));
+        let name = longest_name();
+        let url = WebUrl::parse(&format!("https://{name}/")).unwrap();
+        assert_eq!(url.host(), Some(name.as_str()));
     }
 
     #[test]
     fn host_drops_the_trailing_dot_when_it_passes_the_limit() {
-        let label = "a".repeat(63);
-        let name = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        let name = longest_name();
         let url = WebUrl::parse(&format!("https://{name}./")).unwrap();
         assert_eq!(url.host(), Some(name.as_str()));
+    }
+
+    #[test]
+    fn longest_ip_hosts_come_back_whole() {
+        for (input, host) in [
+            ("https://255.255.255.255/", "255.255.255.255"),
+            (
+                "https://[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]/",
+                "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]",
+            ),
+        ] {
+            assert_eq!(WebUrl::parse(input).unwrap().host(), Some(host), "{input}");
+        }
     }
 
     proptest::proptest! {
         #[test]
         fn host_never_exceeds_the_limit(
-            label in "[a-z][a-z0-9-]{0,20}|bücher|日本語",
-            labels in 1usize..400,
+            names in proptest::collection::vec("[a-wyz][a-z0-9-]{0,20}|x[a-mo-z0-9][a-z0-9-]{0,19}|bücher|日本語", 1..400),
             dot in proptest::bool::ANY,
         ) {
-            let name = format!("{}{}", vec![label.as_str(); labels].join("."), if dot { "." } else { "" });
-            // Labels such as `xn--q` are invalid punycode: parse refuses them, skip those cases.
-            let Ok(url) = WebUrl::parse(&format!("https://{name}/")) else {
-                return Err(proptest::test_runner::TestCaseError::reject("host refused by parse"));
-            };
-            proptest::prop_assert!(url.host().map_or(0, str::len) <= WebUrl::MAX_HOST_BYTES);
-        }
-
-        #[test]
-        fn ip_host_never_exceeds_the_limit(v4 in proptest::array::uniform4(0u8..), v6 in proptest::array::uniform8(0u16..)) {
-            for host in [
-                format!("{}.{}.{}.{}", v4[0], v4[1], v4[2], v4[3]),
-                format!("[{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}]", v6[0], v6[1], v6[2], v6[3], v6[4], v6[5], v6[6], v6[7]),
-            ] {
-                let url = WebUrl::parse(&format!("https://{host}/")).unwrap();
-                proptest::prop_assert!(url.host().map_or(0, str::len) <= WebUrl::MAX_HOST_BYTES);
-            }
+            let name = format!("{}{}", names.join("."), if dot { "." } else { "" });
+            // No label starts with `xn--` (invalid punycode is refused): any other refusal fails.
+            let url = WebUrl::parse(&format!("https://{name}/")).unwrap();
+            let host = url.host();
+            proptest::prop_assert!(host.is_some());
+            let host = host.unwrap_or_default();
+            proptest::prop_assert!(host.len() <= WebUrl::MAX_HOST_BYTES);
+            let full = url.as_str().strip_prefix("https://").unwrap_or_default();
+            proptest::prop_assert!(full.starts_with(host));
         }
     }
 
