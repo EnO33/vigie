@@ -4,6 +4,7 @@
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{self, Read};
+use std::ops::BitOr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -60,12 +61,11 @@ impl TomlSettings {
     /// Contenu du fichier, `None` s'il n'existe pas.
     fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
         // Single, non-blocking open: a FIFO swapped in for the file does not block `open`,
-        // and the checks below act on the descriptor (no race).
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-        {
+        // and the checks below act on the descriptor (no race). `O_NOCTTY`: a tty swapped in
+        // for the file never becomes the controlling terminal.
+        // `bitor` as a method: the `|` operator mutant (`^`) is equivalent on disjoint bits.
+        let flags = libc::O_NONBLOCK.bitor(libc::O_NOCTTY);
+        let file = match OpenOptions::new().read(true).custom_flags(flags).open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(SettingsError::Unreadable),

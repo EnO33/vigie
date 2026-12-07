@@ -3046,6 +3046,7 @@ name = "vigie-adapter-config"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustix",
  "serde",
  "toml",
  "vigie-app",
