@@ -70,6 +70,8 @@ enum RecoveryOutcome {
 pub struct Browser {
     tabs: TabStrip,
     renderer_lost: HashSet<TabId>,
+    /// The active tab's view failed to show and is still hidden; `activate` retries it.
+    active_hidden: bool,
     search: Option<SearchEngine>,
     notice: Option<AddressNotice>,
     history: Option<Box<dyn History>>,
@@ -97,6 +99,7 @@ impl fmt::Debug for Browser {
             .field("tab_count", &self.tabs.tabs().len())
             .field("active", &self.active_id())
             .field("renderer_lost", &self.renderer_lost)
+            .field("active_hidden", &self.active_hidden)
             .field("search", &self.search)
             .field("notice", &self.notice)
             .field("history_status", &self.history_status)
@@ -237,12 +240,14 @@ impl Browser {
         }
     }
 
-    /// Ouvre un onglet et y charge `url`. L'URL de l'onglet arrive par `UrlChanged`
-    /// (adresse finale après redirections).
+    /// Opens a tab and loads `url` into it. The previous active view is hidden and the new one
+    /// shown before the load; on failure the new view is hidden and closed, and the previous
+    /// one is shown again. The tab's URL arrives through `UrlChanged` (final address after
+    /// redirects).
     ///
     /// # Errors
     ///
-    /// [`BrowseError`] ; l'onglet est alors retiré et sa vue fermée.
+    /// [`BrowseError`]; the tab is then removed and its view closed.
     pub fn open_page(
         &mut self,
         engine: &mut dyn PageEngine,
@@ -251,23 +256,24 @@ impl Browser {
         let previous = self.active_id();
         let tab = self.create_active(engine)?;
         if let Err(error) = self.load(engine, tab, url) {
-            // Le rollback est au mieux : l'erreur renvoyée reste celle du `load`.
+            // Best-effort rollback: the returned error stays the `load` one. Hide first so a
+            // failed `close_view` cannot leave an orphan view visible.
+            engine.hide_view(tab).ok(); // best-effort, see above
             engine.close_view(tab).ok();
             self.rollback(tab, previous);
-            if let Some(previous) = previous {
-                engine.show_view(previous).ok();
-            }
+            Self::show_again(engine, previous);
             return Err(error);
         }
         self.notice = None;
         Ok(tab)
     }
 
-    /// Ouvre un onglet vide, sans chargement.
+    /// Opens an empty tab without loading: the previous active view is hidden and the new one
+    /// shown.
     ///
     /// # Errors
     ///
-    /// [`BrowseError`] ; l'onglet est alors retiré de la barre.
+    /// [`BrowseError`]; the tab is then removed from the strip and the previous view shown again.
     pub fn open_blank(&mut self, engine: &mut dyn PageEngine) -> Result<TabId, BrowseError> {
         let tab = self.create_active(engine)?;
         self.notice = None;
@@ -283,16 +289,19 @@ impl Browser {
             return Err(error.into());
         }
         if let Err(error) = Self::switch(engine, previous, tab) {
-            // `switch` a déjà remis l'ancien actif visible ; reste la vue créée.
+            // `switch` already showed the previous active view again; the created view remains.
+            // Best-effort: the `switch` error is the one returned.
             engine.close_view(tab).ok();
             self.rollback(tab, previous);
             return Err(error.into());
         }
+        self.active_hidden = false;
         Ok(tab)
     }
 
     /// Rend `tab` actif : masque la vue de l'ancien actif, puis affiche celle de `tab`.
-    /// Activer l'onglet déjà actif ne touche pas le moteur.
+    /// Activating the active tab touches the engine only to show a view left hidden by an
+    /// earlier failure.
     ///
     /// # Errors
     ///
@@ -302,9 +311,14 @@ impl Browser {
         self.require(tab)?;
         let previous = self.active_id();
         if previous == Some(tab) {
+            if self.active_hidden {
+                engine.show_view(tab)?;
+                self.active_hidden = false;
+            }
             return Ok(());
         }
         Self::switch(engine, previous, tab)?;
+        self.active_hidden = false;
         self.tabs.activate(tab)?;
         self.notice = None;
         Ok(())
@@ -316,7 +330,8 @@ impl Browser {
     ///
     /// [`BrowseError::Tabs`] si l'onglet n'existe pas, [`BrowseError::Engine`] si le moteur
     /// échoue. Si `close_view` échoue, l'onglet reste dans la barre. Si l'affichage du nouvel
-    /// actif échoue, l'onglet est déjà fermé et le voisin est actif mais sa vue reste cachée.
+    /// actif échoue, l'onglet est déjà fermé et le voisin est actif mais sa vue reste cachée
+    /// until the next `activate` of that tab shows it.
     pub fn close_tab(
         &mut self,
         engine: &mut dyn PageEngine,
@@ -362,7 +377,8 @@ impl Browser {
     /// # Errors
     ///
     /// [`BrowseError::Engine`] si l'affichage du nouvel actif échoue après `ViewClosed` ;
-    /// l'onglet est alors déjà retiré et le nouvel actif a une vue cachée.
+    /// l'onglet est alors déjà retiré et le nouvel actif a une vue cachée, that a later `activate`
+    /// of it shows.
     pub fn on_page_event(
         &mut self,
         engine: &mut dyn PageEngine,
@@ -384,13 +400,16 @@ impl Browser {
                     self.forget_stale_recovery();
                 }
                 // A same-origin change, including a reload, keeps the title: `set_url` handles it.
+                // `require` above proved the tab exists, so `set_url` cannot fail.
                 self.tabs.set_url(tab, url).ok();
             }
             PageEventKind::UrlCleared => {
                 // No address any more: the tab is blank, nothing to record in the history.
+                // `require` above proved the tab exists, so `clear_url` cannot fail.
                 self.tabs.clear_url(tab).ok();
             }
             PageEventKind::TitleChanged(title) => {
+                // `ok()`: the tab exists (see `require`); `None` only skips the history title.
                 let attached = self.tabs.set_title(tab, title.clone()).ok().cloned();
                 self.record(|history, _| {
                     let url = HistoryUrl::for_visit(&attached?).ok()?;
@@ -399,6 +418,7 @@ impl Browser {
             }
             PageEventKind::TitleCleared => {
                 // The history keeps the last non-empty title: no `History` call.
+                // `require` above proved the tab exists, so `clear_title` cannot fail.
                 self.tabs.clear_title(tab).ok();
             }
             PageEventKind::RendererLost => {
@@ -703,7 +723,9 @@ impl Browser {
             self.notice = None;
         }
         if let (true, Some(next)) = (was_active, self.active_id()) {
-            engine.show_view(next)?;
+            let shown = engine.show_view(next);
+            self.active_hidden = shown.is_err();
+            shown?;
         }
         Ok(())
     }
@@ -718,12 +740,18 @@ impl Browser {
             engine.hide_view(from)?;
         }
         if let Err(error) = engine.show_view(to) {
-            if let Some(from) = from {
-                engine.show_view(from).ok();
-            }
+            Self::show_again(engine, from);
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Shows the previous active view again after a failed switch or open.
+    fn show_again(engine: &mut dyn PageEngine, view: Option<TabId>) {
+        if let Some(view) = view {
+            // Best-effort: the caller returns the original error, which matters more.
+            engine.show_view(view).ok();
+        }
     }
 
     fn active_id(&self) -> Option<TabId> {
@@ -732,6 +760,7 @@ impl Browser {
 
     /// Retire l'onglet ouvert et rend l'activité à l'onglet qui l'était avant.
     fn rollback(&mut self, tab: TabId, previous: Option<TabId>) {
+        // Cannot fail: `tab` was just opened and `previous` was active; the state stays valid.
         self.tabs.close(tab).ok();
         if let Some(previous) = previous {
             self.tabs.activate(previous).ok();
@@ -739,7 +768,7 @@ impl Browser {
     }
 
     fn require(&self, tab: TabId) -> Result<(), TabStripError> {
-        if self.tabs.tabs().iter().any(|t| t.id() == tab) {
+        if self.tabs.contains(tab) {
             Ok(())
         } else {
             Err(TabStripError::NotFound(tab))
@@ -779,14 +808,6 @@ mod tests {
         let mut fake = FakePageEngine::default();
         let tab = browser.open_blank(&mut fake).unwrap();
         (browser, fake, tab)
-    }
-
-    /// `TabId` absent du navigateur : le 3e onglet d'une autre barre (ids 0 et 1 pris ailleurs).
-    fn foreign_tab() -> TabId {
-        let mut other = TabStrip::new();
-        other.open_blank().unwrap();
-        other.open_blank().unwrap();
-        other.open_blank().unwrap()
     }
 
     #[test]
@@ -942,7 +963,7 @@ mod tests {
     #[test]
     fn events_on_unknown_tab_are_ignored() {
         let (mut browser, mut fake, t) = blank();
-        let ghost = foreign_tab();
+        let ghost = ghost();
         for kind in [
             PageEventKind::UrlChanged(url("https://a.test/")),
             PageEventKind::TitleChanged(title("T")),
@@ -1089,7 +1110,7 @@ mod tests {
     #[test]
     fn unknown_tab_is_rejected_without_engine_call() {
         let (mut browser, mut fake, _t) = blank();
-        let ghost = foreign_tab();
+        let ghost = ghost();
         let expected = Err(BrowseError::Tabs(TabStripError::NotFound(ghost)));
         assert_eq!(
             browser.navigate(&mut fake, ghost, HistoryStep::Back),
@@ -1162,6 +1183,58 @@ mod tests {
         browser.activate(&mut fake, a).unwrap();
         assert_eq!(fake.calls, vec![EngineCall::Hide(b), EngineCall::Show(a)]);
         assert_eq!(browser.active_id(), Some(a));
+        assert_eq!(fake.visible, HashSet::from([a]));
+    }
+
+    #[test]
+    fn activate_shows_active_view_left_hidden_by_a_failed_close() {
+        let (mut browser, mut fake, [a, b, _]) = three();
+        browser.activate(&mut fake, a).unwrap();
+        fake.calls.clear();
+        fake.fail_call(1, "show"); // close_view(a), show(b)
+        assert_eq!(browser.close_tab(&mut fake, a), Err(engine_error("show")));
+        assert_eq!(browser.active_id(), Some(b));
+        assert!(!fake.visible.contains(&b));
+        browser.activate(&mut fake, b).unwrap();
+        assert_eq!(fake.visible, HashSet::from([b]));
+        fake.calls.clear();
+        browser.activate(&mut fake, b).unwrap();
+        assert_eq!(fake.calls, vec![], "in sync again: no engine call");
+    }
+
+    #[test]
+    fn activating_another_tab_clears_the_hidden_flag() {
+        let (mut browser, mut fake, [a, b, c]) = three();
+        browser.activate(&mut fake, a).unwrap();
+        fake.calls.clear();
+        fake.fail_call(1, "show");
+        assert_eq!(browser.close_tab(&mut fake, a), Err(engine_error("show")));
+        assert_eq!(browser.active_id(), Some(b));
+        browser.activate(&mut fake, c).unwrap();
+        fake.calls.clear();
+        browser.activate(&mut fake, c).unwrap();
+        assert_eq!(fake.calls, vec![], "view already visible: no engine call");
+    }
+
+    #[test]
+    fn open_page_rollback_hides_view_before_close_even_if_close_fails() {
+        let (mut browser, mut fake, a) = blank();
+        fake.calls.clear();
+        fake.fail_call(3, "load"); // create, hide(a), show(new), load
+        fake.fail_call(5, "close"); // hide(new), close(new)
+        let error = browser
+            .open_page(&mut fake, &url("https://x.test/"))
+            .unwrap_err();
+        assert_eq!(error, engine_error("load"));
+        let new = TabId::from_raw(1);
+        assert_eq!(
+            fake.calls[4..],
+            [
+                EngineCall::Hide(new),
+                EngineCall::CloseView(new),
+                EngineCall::Show(a)
+            ]
+        );
         assert_eq!(fake.visible, HashSet::from([a]));
     }
 
@@ -1659,7 +1732,7 @@ mod tests {
             send(
                 &mut b,
                 &mut e,
-                foreign_tab(),
+                ghost(),
                 PageEventKind::UrlChanged(url("https://a.test/")),
             );
             assert!(no_port_call(&h));

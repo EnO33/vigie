@@ -211,6 +211,12 @@ impl TabStrip {
             .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
     }
 
+    /// Whether a tab with this id is in the strip.
+    #[must_use]
+    pub fn contains(&self, id: TabId) -> bool {
+        self.position(id).is_ok()
+    }
+
     /// Onglets dans l'ordre d'affichage.
     #[must_use]
     pub fn tabs(&self) -> &[Tab] {
@@ -261,6 +267,15 @@ mod tests {
         for witness in ["SECRETWITNESS", "bank.test", "user", "pw", "frag"] {
             assert!(!out.contains(witness), "{witness} in {out}");
         }
+    }
+
+    #[test]
+    fn contains_tells_open_from_closed_and_foreign_ids() {
+        let (mut strip, ids) = strip_with(&["a", "b"]);
+        assert!(ids.iter().all(|id| strip.contains(*id)));
+        strip.close(ids[0]).unwrap();
+        assert!(!strip.contains(ids[0]));
+        assert!(!strip.contains(TabId::from_raw(999)));
     }
 
     fn strip_with(paths: &[&str]) -> (TabStrip, Vec<TabId>) {
