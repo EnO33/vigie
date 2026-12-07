@@ -246,6 +246,7 @@ mod tests {
                 return Err(proptest::test_runner::TestCaseError::fail("no host"));
             };
             let full = url.as_url().host_str().unwrap_or_default();
+            proptest::prop_assert!(host.len() <= 253);
             proptest::prop_assert_eq!(Some(host), full.get(..full.floor_char_boundary(WebUrl::MAX_HOST_BYTES)));
         }
     }

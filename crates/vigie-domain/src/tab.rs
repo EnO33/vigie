@@ -561,6 +561,8 @@ mod tests {
         assert_eq!(strip.activate(id), Err(err.clone()));
         assert_eq!(strip.set_title(id, title("T")), Err(err.clone()));
         assert_eq!(strip.set_url(id, url("a")), Err(err.clone()));
+        assert_eq!(strip.clear_url(id), Err(err.clone()));
+        assert_eq!(strip.clear_title(id), Err(err.clone()));
         assert_eq!(strip.close(id), Err(err));
     }
 
