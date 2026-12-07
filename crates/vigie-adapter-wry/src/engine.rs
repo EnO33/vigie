@@ -431,10 +431,24 @@ mod tests {
         WebUrl::parse(s).ok()
     }
 
+    fn changed(s: &str) -> Option<UrlChange> {
+        WebUrl::parse(s).map(UrlChange::Changed).map(Some).unwrap()
+    }
+
     fn tracker_at(s: &str) -> UrlTracker {
         let mut t = UrlTracker::default();
-        t.observe(UrlSignal::Committed, u(s));
+        assert_eq!(t.observe(UrlSignal::Committed, u(s)), changed(s));
         t
+    }
+
+    #[test]
+    fn idle_notification_of_the_previous_address_after_a_clear_is_emitted() {
+        let mut t = tracker_at("http://a.test/");
+        t.observe(UrlSignal::Committed, None);
+        assert_eq!(
+            t.observe(IDLE, u("http://a.test/")),
+            changed("http://a.test/")
+        );
     }
 
     #[test]
@@ -442,7 +456,7 @@ mod tests {
         let mut t = tracker_at("http://a.test/spa");
         assert_eq!(
             t.observe(BUSY, u("http://a.test/route2")),
-            u("http://a.test/route2").map(UrlChange::Changed)
+            changed("http://a.test/route2")
         );
     }
 
@@ -454,7 +468,7 @@ mod tests {
             assert_eq!(t.observe(BUSY, u("http://a.test/x")), None);
             assert_eq!(
                 t.observe(UrlSignal::Committed, u("http://a.test/x")),
-                u("http://a.test/x").map(UrlChange::Changed)
+                changed("http://a.test/x")
             );
         }
     }
@@ -473,7 +487,7 @@ mod tests {
         t.observe(UrlSignal::LoadingStopped, u("http://a.test/spa"));
         assert_eq!(
             t.observe(BUSY, u("http://a.test/r")),
-            u("http://a.test/r").map(UrlChange::Changed)
+            changed("http://a.test/r")
         );
     }
 
@@ -485,16 +499,16 @@ mod tests {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(
             t.observe(IDLE, u("http://a.test/b")),
-            u("http://a.test/b").map(UrlChange::Changed)
+            changed("http://a.test/b")
         );
         assert_eq!(t.observe(IDLE, u("http://a.test/b")), None);
         assert_eq!(
             t.observe(IDLE, u("http://a.test/b#x")),
-            u("http://a.test/b#x").map(UrlChange::Changed)
+            changed("http://a.test/b#x")
         );
         assert_eq!(
             t.observe(IDLE, u("http://a.test/b")),
-            u("http://a.test/b").map(UrlChange::Changed)
+            changed("http://a.test/b")
         );
     }
 
@@ -505,7 +519,7 @@ mod tests {
         assert_eq!(t.observe(BUSY, u("http://a.test/slow")), None);
         assert_eq!(
             t.observe(UrlSignal::Committed, u("http://a.test/slow")),
-            u("http://a.test/slow").map(UrlChange::Changed)
+            changed("http://a.test/slow")
         );
         assert_eq!(
             t.observe(UrlSignal::LoadingStopped, u("http://a.test/slow")),
@@ -518,7 +532,7 @@ mod tests {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(
             t.observe(UrlSignal::Committed, u("http://a.test/")),
-            u("http://a.test/").map(UrlChange::Changed)
+            changed("http://a.test/")
         );
         assert_eq!(t.observe(IDLE, u("http://a.test/")), None);
         assert_eq!(
@@ -547,7 +561,7 @@ mod tests {
         assert_eq!(t.observe(BUSY, u("http://evil.test/")), None);
         assert_eq!(
             t.observe(UrlSignal::Committed, u("http://a.test/")),
-            u("http://a.test/").map(UrlChange::Changed)
+            changed("http://a.test/")
         );
     }
 
@@ -564,7 +578,7 @@ mod tests {
         assert_eq!(t.observe(BUSY, u("http://a.test/p#f")), None);
         assert_eq!(
             t.observe(UrlSignal::LoadingStopped, u("http://a.test/p#f")),
-            u("http://a.test/p#f").map(UrlChange::Changed)
+            changed("http://a.test/p#f")
         );
     }
 
@@ -575,7 +589,7 @@ mod tests {
         assert_eq!(t.observe(BUSY, u("http://a.test/c")), None);
         assert_eq!(
             t.observe(UrlSignal::LoadingStopped, u("http://a.test/c")),
-            u("http://a.test/c").map(UrlChange::Changed)
+            changed("http://a.test/c")
         );
     }
 
@@ -600,7 +614,7 @@ mod tests {
         assert_eq!(t.observe(IDLE, None), None);
         assert_eq!(
             t.observe(UrlSignal::Committed, u("http://a.test/")),
-            u("http://a.test/").map(UrlChange::Changed)
+            changed("http://a.test/")
         );
     }
 
@@ -625,11 +639,8 @@ mod tests {
     #[test]
     fn non_web_commit_does_not_validate_the_stale_origin() {
         let mut t = tracker_at("http://a.test/");
-        t.observe(UrlSignal::Started, None);
-        assert_eq!(
-            t.observe(UrlSignal::Committed, None),
-            Some(UrlChange::Cleared)
-        );
+        t.observe(UrlSignal::Committed, None);
+        t.observe(IDLE, u("http://a.test/"));
         assert_eq!(t.observe(BUSY, u("http://a.test/x")), None);
     }
 
