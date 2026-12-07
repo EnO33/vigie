@@ -3,7 +3,7 @@
 # The page title differs from the default "Vigie" title to prove it comes from the page. It is
 # read by `find_window_title.py` (libX11), without x11-utils: a missing title is a failure.
 # Every wait on the shell or on the local server is bounded: a regression fails, it never hangs.
-# Sourcing this file defines the helpers only (see shell_scenario_test.sh).
+# Sourcing this file defines the helpers, sets strict mode, moves to the repo root and sets here/self (see shell_scenario_test.sh).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 here=$(pwd)/tools/engine
