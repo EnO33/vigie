@@ -82,6 +82,6 @@ fn child_reads_pty_slave() {
     assert_eq!(
         err.raw_os_error(),
         Some(Errno::NXIO.raw_os_error()),
-        "the pty slave became the controlling terminal"
+        "/dev/tty must fail with ENXIO (no controlling terminal), got {err}"
     );
 }
