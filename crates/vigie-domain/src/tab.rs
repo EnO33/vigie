@@ -10,10 +10,11 @@ use crate::{PageTitle, WebUrl};
 pub struct TabId(u64);
 
 impl TabId {
-    /// Reconstruit un identifiant depuis son entier (par exemple reçu de l'interface).
+    /// Rebuilds an id from its integer (for example one received from the interface).
     ///
-    /// Un `TabId` forgé n'est pas une preuve d'existence : toute opération de
-    /// [`TabStrip`] renvoie [`TabStripError::NotFound`] s'il ne désigne aucun onglet.
+    /// A rebuilt id is not a proof of existence. It may name no tab, and the operation
+    /// then returns [`TabStripError::NotFound`]. It may also name a different live tab,
+    /// because every [`TabStrip`] starts numbering at the same value.
     #[must_use]
     pub const fn from_raw(raw: u64) -> Self {
         Self(raw)
@@ -69,7 +70,7 @@ impl Tab {
     }
 }
 
-/// Opérations impossibles sur une [`TabStrip`].
+/// Operations that a [`TabStrip`] refuses.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TabStripError {
     /// Aucun onglet ne porte cet identifiant.

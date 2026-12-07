@@ -8,12 +8,12 @@ use std::fmt;
 
 use crate::{AddressInput, PageTitle, WebUrl};
 
-/// Adresse destinée à l'historique : [`WebUrl`] sans `user:pass@`, bornée à
-/// [`AddressInput::MAX_LEN`] octets (mesurés après retrait).
+/// Address meant for the history: a [`WebUrl`] without `user:pass@`, bounded to
+/// [`AddressInput::MAX_LEN`] bytes (measured after the removal).
 ///
-/// La requête est conservée. [`HistoryUrl::from_web_url`] garde aussi le fragment (lecture des
-/// lignes déjà stockées) ; [`HistoryUrl::for_visit`] le retire : une visite enregistrée n'a
-/// pas de fragment (décision PO, #172), car il porte souvent un secret.
+/// The query is kept. [`HistoryUrl::from_web_url`] also keeps the fragment (it reads rows
+/// already stored); [`HistoryUrl::for_visit`] removes it: a recorded visit has no
+/// fragment (PO decision, #172), because a fragment often carries a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HistoryUrl(WebUrl);
 
