@@ -60,8 +60,9 @@ impl TomlSettings {
 
     /// Contenu du fichier, `None` s'il n'existe pas.
     fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
-        // `stat` first: it never calls a driver's `open`, so a device is refused unopened. A swap
-        // between this check and the open is caught by the `fstat` below (ADR-0007 §3).
+        // `stat` first: it never calls a driver's `open`, so a device is refused unopened when
+        // nothing races. A swap between this check and the open is only caught by the `fstat`
+        // below: the driver's `open` has already run by then (ADR-0007 §3).
         match fs::metadata(path) {
             Ok(meta) if meta.is_file() => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),

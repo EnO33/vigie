@@ -202,10 +202,11 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   `fs::metadata` (which follows links) before opening: a directory, a FIFO or a device
   (`/dev/zero`) gives `Unreadable`, without opening. After opening, `File::metadata` checks
   `is_file()` again (#486: the `stat` check is in the code, so a device is refused unopened; the open
-  uses `O_NONBLOCK|O_NOCTTY`, which catches a swap after the `stat`). The **read itself is bounded** by `Read::take(MAX + 1)`: if more than `MAX`
+  uses `O_NONBLOCK|O_NOCTTY`, so a FIFO swapped in after the `stat` does not block). The **read itself is bounded** by `Read::take(MAX + 1)`: if more than `MAX`
   bytes are read, `TooLarge`. The metadata size is only a fast refusal, not the bound, since a file
-  can grow between the check and the read. Residual limitation: a file replaced by a FIFO between
-  `metadata` and `open` would block the open. It assumes an attacker who can already write to
+  can grow between the check and the read. Residual limitation: a file replaced by a device
+  between `metadata` and `open` has its driver's `open` run; only the `fstat` after it refuses the
+  file. It assumes an attacker who can already write to
   `$XDG_CONFIG_HOME`; we accept it and it is noted in the story.
   Format:
 

@@ -333,6 +333,7 @@ fn bad_ai_table_never_switches_history_back_on() {
 
 #[test]
 fn fifo_is_refused_before_any_open() {
+    use rustix::fs::inotify;
     let d = Dir::new("fifo-held");
     let p = d.0.join("config.toml");
     rustix::fs::mknodat(
@@ -343,14 +344,16 @@ fn fifo_is_refused_before_any_open() {
         0,
     )
     .unwrap();
-    // Held open read-write by the test: a refusal must not depend on the open of the adapter.
-    let _held = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&p)
-        .unwrap();
+    // The `stat` check must refuse the FIFO before any open: inotify sees no `IN_OPEN`.
+    let ino = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&ino, &p, inotify::WatchFlags::OPEN).unwrap();
     assert_eq!(
         TomlSettings::at(p).search_engine(),
         Err(SettingsError::Unreadable)
+    );
+    let mut buf = [std::mem::MaybeUninit::uninit(); 256];
+    assert_eq!(
+        inotify::Reader::new(&ino, &mut buf).next().err(),
+        Some(rustix::io::Errno::WOULDBLOCK)
     );
 }

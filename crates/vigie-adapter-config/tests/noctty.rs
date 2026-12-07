@@ -1,4 +1,5 @@
 //! A tty swapped in for `config.toml` must never become the controlling terminal.
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
