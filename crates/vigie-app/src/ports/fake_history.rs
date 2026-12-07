@@ -342,4 +342,30 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn remove_honours_fail_next() {
+        let mut h = FakeHistory::new();
+        let a = url("https://a.example/");
+        h.fail_next(HistoryError::Busy);
+        assert_eq!(
+            h.remove(HistoryEntryId::from_raw(1), &a),
+            Err(HistoryError::Busy)
+        );
+    }
+
+    #[test]
+    fn after_remove_is_armed_only_by_a_remove_that_passed_enter() {
+        let mut h = FakeHistory::new();
+        let a = url("https://a.example/");
+        h.record_visit(&a, at(1)).unwrap();
+        h.fail_after_remove(HistoryError::DiskFull);
+        h.fail_next(HistoryError::Busy);
+        assert_eq!(
+            h.remove(HistoryEntryId::from_raw(1), &a),
+            Err(HistoryError::Busy)
+        );
+        h.remove(HistoryEntryId::from_raw(1), &a).unwrap();
+        assert_eq!(h.search(&q(""), 1).unwrap_err(), HistoryError::DiskFull);
+    }
 }
