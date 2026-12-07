@@ -370,9 +370,7 @@ impl PageEngine for WryPageEngine {
         }
         .map_err(|e| engine_error(&e))?;
         if !has_entry {
-            return Err(PageEngineError::Engine {
-                reason: "no history entry in that direction".to_owned(),
-            });
+            return Err(PageEngineError::NoHistoryEntry(tab, step));
         }
         let view = self.host_navigation(tab)?;
         match step {

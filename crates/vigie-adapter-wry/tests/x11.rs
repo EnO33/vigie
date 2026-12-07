@@ -275,11 +275,13 @@ fn initial_and_load(fx: &mut Fx) -> Result<(), String> {
     )?;
     // A history step with no entry is refused, not silently accepted.
     check(
-        engine.history(t, HistoryStep::Back).is_err(),
+        engine.history(t, HistoryStep::Back)
+            == Err(PageEngineError::NoHistoryEntry(t, HistoryStep::Back)),
         "Back without entry",
     )?;
     check(
-        engine.history(t, HistoryStep::Forward).is_err(),
+        engine.history(t, HistoryStep::Forward)
+            == Err(PageEngineError::NoHistoryEntry(t, HistoryStep::Forward)),
         "Forward without entry",
     )?;
     let a = url(*port, "/a")?;

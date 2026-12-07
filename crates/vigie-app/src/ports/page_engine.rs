@@ -187,6 +187,9 @@ pub enum PageEngineError {
     /// Une vue existe déjà pour cet identifiant.
     #[error("vue {0:?} déjà créée")]
     ViewAlreadyExists(TabId),
+    /// The view has no history entry in the requested direction (nothing to go back or forward to).
+    #[error("no history entry for {1:?} on view {0:?}")]
+    NoHistoryEntry(TabId, HistoryStep),
     /// Échec rapporté par le moteur.
     #[error("échec du moteur : {reason}")]
     Engine {
@@ -232,6 +235,19 @@ mod tests {
         assert_eq!(fake.history(t, HistoryStep::Back), unknown);
         assert_eq!(fake.reload(t), unknown);
         assert_eq!(fake.close_view(t), unknown);
+    }
+
+    #[test]
+    fn fake_can_refuse_a_history_step() {
+        let t = tab();
+        let mut fake = FakePageEngine::default();
+        fake.create_view(t).unwrap();
+        fake.refuse_next_history();
+        assert_eq!(
+            fake.history(t, HistoryStep::Forward),
+            Err(PageEngineError::NoHistoryEntry(t, HistoryStep::Forward))
+        );
+        assert_eq!(fake.history(t, HistoryStep::Forward), Ok(()));
     }
 
     #[test]

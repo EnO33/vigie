@@ -1014,6 +1014,19 @@ mod tests {
     }
 
     #[test]
+    fn navigate_propagates_no_history_entry_like_any_engine_error() {
+        let (mut browser, mut fake, t) = blank();
+        fake.refuse_next_history();
+        assert_eq!(
+            browser.navigate(&mut fake, t, HistoryStep::Back),
+            Err(BrowseError::Engine(PageEngineError::NoHistoryEntry(
+                t,
+                HistoryStep::Back
+            )))
+        );
+    }
+
+    #[test]
     fn successful_load_clears_renderer_lost() {
         let (mut browser, mut fake, t) = blank();
         browser
