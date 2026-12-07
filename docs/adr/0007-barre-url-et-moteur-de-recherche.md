@@ -208,6 +208,9 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   between `metadata` and `open` has its driver's `open` run; only the `fstat` after it refuses the
   file. It assumes an attacker who can already write to
   `$XDG_CONFIG_HOME`; we accept it and it is noted in the story.
+  The settings adapter follows symlinks (the `stat` and the open both do), whereas history recovery
+  treats a symlink as not regular (ADR-0008 H17): the two differ on purpose, since each protects a
+  different operation (reading a user-owned file vs. moving a database aside).
   Format:
 
   ```toml

@@ -331,6 +331,7 @@ fn bad_ai_table_never_switches_history_back_on() {
     assert_eq!(semantic.search_engine(), Ok(None));
 }
 
+#[cfg(target_os = "linux")] // inotify is Linux-only
 #[test]
 fn fifo_is_refused_before_any_open() {
     use rustix::fs::inotify;
