@@ -73,10 +73,10 @@ impl Tab {
 /// Operations that a [`TabStrip`] refuses.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TabStripError {
-    /// Aucun onglet ne porte cet identifiant.
+    /// No tab carries this identifier.
     #[error("onglet {0:?} introuvable")]
     NotFound(TabId),
-    /// Tous les identifiants possibles ont été attribués.
+    /// Every possible identifier has been assigned.
     #[error("plus aucun identifiant d'onglet disponible")]
     IdSpaceExhausted,
     /// The tab has no page yet, so it cannot have a title.
@@ -555,10 +555,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn forged_id_on_empty_strip_is_not_found() {
-        let mut strip = TabStrip::new();
-        let id = TabId::from_raw(42);
+    /// Every id-taking method must refuse a forged id with `NotFound`.
+    fn assert_forged_id_refused(strip: &mut TabStrip, id: TabId) {
         let err = TabStripError::NotFound(id);
         assert_eq!(strip.activate(id), Err(err.clone()));
         assert_eq!(strip.set_title(id, title("T")), Err(err.clone()));
@@ -567,16 +565,17 @@ mod tests {
     }
 
     #[test]
+    fn forged_id_on_empty_strip_is_not_found() {
+        let mut strip = TabStrip::new();
+        assert_forged_id_refused(&mut strip, TabId::from_raw(42));
+        assert_eq!(strip, TabStrip::new());
+    }
+
+    #[test]
     fn forged_max_id_on_populated_strip_is_not_found() {
-        let (mut strip, ids) = strip_with(&["a", "b"]);
+        let (mut strip, _) = strip_with(&["a", "b"]);
         let before = strip.clone();
-        let id = TabId::from_raw(u64::MAX);
-        let err = TabStripError::NotFound(id);
-        assert_eq!(strip.activate(id), Err(err.clone()));
-        assert_eq!(strip.set_title(id, title("T")), Err(err.clone()));
-        assert_eq!(strip.set_url(id, url("a")), Err(err.clone()));
-        assert_eq!(strip.close(id), Err(err));
+        assert_forged_id_refused(&mut strip, TabId::from_raw(u64::MAX));
         assert_eq!(strip, before);
-        assert_eq!(active_id(&strip), Some(ids[1]));
     }
 }

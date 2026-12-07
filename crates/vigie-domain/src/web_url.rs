@@ -98,8 +98,8 @@ impl WebUrl {
     /// cannot resolve is cut, and so is an absolute name whose trailing dot pushes it
     /// past the bound: a 253-byte name plus `.` comes back as 253 bytes without the dot.
     /// The cut keeps the leftmost bytes: it can end mid-label or on a `.`, and so drops
-    /// the rightmost labels (the registrable domain). The history label shows no marker
-    /// for a cut host (PO decision, #507). `None` does not happen for `http`/`https`.
+    /// the rightmost labels (the registrable domain). `None` does not happen for
+    /// `http`/`https`.
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         let host = self.0.host_str()?;
@@ -242,12 +242,11 @@ mod tests {
             let name = format!("{}{}", names.join("."), if dot { "." } else { "" });
             // No label starts with `xn--` (invalid punycode is refused): any other refusal fails.
             let url = WebUrl::parse(&format!("https://{name}/")).unwrap();
-            let host = url.host();
-            proptest::prop_assert!(host.is_some());
-            let host = host.unwrap_or_default();
-            proptest::prop_assert!(host.len() <= WebUrl::MAX_HOST_BYTES);
-            let full = url.as_str().strip_prefix("https://").unwrap_or_default();
-            proptest::prop_assert!(full.starts_with(host));
+            let Some(host) = url.host() else {
+                return Err(proptest::test_runner::TestCaseError::fail("no host"));
+            };
+            let full = url.as_url().host_str().unwrap_or_default();
+            proptest::prop_assert_eq!(Some(host), full.get(..full.floor_char_boundary(WebUrl::MAX_HOST_BYTES)));
         }
     }
 

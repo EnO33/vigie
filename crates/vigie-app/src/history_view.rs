@@ -55,6 +55,7 @@ impl From<&HistoryEntry> for HistoryRow {
     fn from(entry: &HistoryEntry) -> Self {
         let url = AddressText::from_url(entry.url.as_str(), URL_MAX_BYTES);
         // A host always exists for http(s); the bounded address text is the never-empty fallback.
+        // No marker shows when the host was cut to its bound (PO decision, #507).
         let label = entry
             .title
             .as_ref()
