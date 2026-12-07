@@ -289,8 +289,9 @@ impl Browser {
             return Err(error.into());
         }
         if let Err(error) = self.switch(engine, previous, tab) {
-            // `switch` already showed the previous active view again; the created view remains.
-            // Best-effort: the `switch` error is the one returned.
+            // Best effort: `switch` showed the previous view again, but that may have failed too;
+            // the view is then still hidden and `active_hidden` is set. The created view remains
+            // and is closed here; the `switch` error is the one returned.
             engine.close_view(tab).ok();
             self.rollback(tab, previous);
             return Err(error.into());
@@ -731,7 +732,8 @@ impl Browser {
         Ok(())
     }
 
-    /// Masque `from` puis affiche `to`. Si l'affichage échoue, `from` est remis visible au mieux.
+    /// Masque `from` puis affiche `to`. Si l'affichage échoue, `from` est remis visible au mieux
+    /// and `active_hidden` records whether it is still hidden.
     fn switch(
         &mut self,
         engine: &mut dyn PageEngine,
@@ -1276,6 +1278,39 @@ mod tests {
                 EngineCall::Show(a)
             ]
         );
+        assert_eq!(fake.visible, HashSet::from([a]));
+    }
+
+    #[test]
+    fn double_failed_open_page_rollback_leaves_the_active_tab_retryable() {
+        let (mut browser, mut fake, a) = blank();
+        fake.calls.clear();
+        fake.fail_call(3, "load"); // create, hide(a), show(new), load
+        fake.fail_call(6, "again"); // hide(new), close(new), show_again(a)
+        let error = browser
+            .open_page(&mut fake, &url("https://x.test/"))
+            .unwrap_err();
+        assert_eq!(error, engine_error("load"));
+        assert_eq!(browser.active_id(), Some(a));
+        assert!(fake.visible.is_empty());
+        fake.calls.clear();
+        browser.activate(&mut fake, a).unwrap();
+        assert_eq!(fake.calls, vec![EngineCall::Show(a)]);
+        assert_eq!(fake.visible, HashSet::from([a]));
+    }
+
+    #[test]
+    fn double_failed_open_blank_leaves_the_active_tab_retryable() {
+        let (mut browser, mut fake, a) = blank();
+        fake.calls.clear();
+        fake.fail_call(2, "show"); // create, hide(a), show(new)
+        fake.fail_call(3, "again"); // show_again(a)
+        assert_eq!(browser.open_blank(&mut fake), Err(engine_error("show")));
+        assert_eq!(browser.active_id(), Some(a));
+        assert!(fake.visible.is_empty());
+        fake.calls.clear();
+        browser.activate(&mut fake, a).unwrap();
+        assert_eq!(fake.calls, vec![EngineCall::Show(a)]);
         assert_eq!(fake.visible, HashSet::from([a]));
     }
 
