@@ -431,19 +431,9 @@ mod tests {
         WebUrl::parse(s).ok()
     }
 
-    impl UrlTracker {
-        /// `observe` seen as the old `Option<WebUrl>` (a `Cleared` reads as nothing).
-        fn seen(&mut self, signal: UrlSignal, uri: Option<WebUrl>) -> Option<WebUrl> {
-            match self.observe(signal, uri) {
-                Some(UrlChange::Changed(url)) => Some(url),
-                Some(UrlChange::Cleared) | None => None,
-            }
-        }
-    }
-
     fn tracker_at(s: &str) -> UrlTracker {
         let mut t = UrlTracker::default();
-        t.seen(UrlSignal::Committed, u(s));
+        t.observe(UrlSignal::Committed, u(s));
         t
     }
 
@@ -451,8 +441,8 @@ mod tests {
     fn push_state_while_busy_after_commit_is_emitted() {
         let mut t = tracker_at("http://a.test/spa");
         assert_eq!(
-            t.seen(BUSY, u("http://a.test/route2")),
-            u("http://a.test/route2")
+            t.observe(BUSY, u("http://a.test/route2")),
+            u("http://a.test/route2").map(UrlChange::Changed)
         );
     }
 
@@ -460,11 +450,11 @@ mod tests {
     fn busy_notification_after_started_or_host_navigation_is_ignored() {
         for sig in [UrlSignal::Started, UrlSignal::HostNavigation] {
             let mut t = tracker_at("http://a.test/spa");
-            assert_eq!(t.seen(sig, None), None);
-            assert_eq!(t.seen(BUSY, u("http://a.test/x")), None);
+            assert_eq!(t.observe(sig, None), None);
+            assert_eq!(t.observe(BUSY, u("http://a.test/x")), None);
             assert_eq!(
-                t.seen(UrlSignal::Committed, u("http://a.test/x")),
-                u("http://a.test/x")
+                t.observe(UrlSignal::Committed, u("http://a.test/x")),
+                u("http://a.test/x").map(UrlChange::Changed)
             );
         }
     }
@@ -472,16 +462,19 @@ mod tests {
     #[test]
     fn busy_cross_origin_notification_while_validated_is_ignored() {
         let mut t = tracker_at("http://a.test/spa");
-        assert_eq!(t.seen(BUSY, u("http://b.test/")), None);
-        assert_eq!(t.seen(BUSY, u("https://a.test/")), None);
+        assert_eq!(t.observe(BUSY, u("http://b.test/")), None);
+        assert_eq!(t.observe(BUSY, u("https://a.test/")), None);
     }
 
     #[test]
     fn loading_stopped_validates_again() {
         let mut t = tracker_at("http://a.test/spa");
-        t.seen(UrlSignal::HostNavigation, None);
-        t.seen(UrlSignal::LoadingStopped, u("http://a.test/spa"));
-        assert_eq!(t.seen(BUSY, u("http://a.test/r")), u("http://a.test/r"));
+        t.observe(UrlSignal::HostNavigation, None);
+        t.observe(UrlSignal::LoadingStopped, u("http://a.test/spa"));
+        assert_eq!(
+            t.observe(BUSY, u("http://a.test/r")),
+            u("http://a.test/r").map(UrlChange::Changed)
+        );
     }
 
     const IDLE: UrlSignal = UrlSignal::UriNotify { loading: false };
@@ -490,23 +483,32 @@ mod tests {
     #[test]
     fn same_document_change_is_emitted_once() {
         let mut t = tracker_at("http://a.test/");
-        assert_eq!(t.seen(IDLE, u("http://a.test/b")), u("http://a.test/b"));
-        assert_eq!(t.seen(IDLE, u("http://a.test/b")), None);
-        assert_eq!(t.seen(IDLE, u("http://a.test/b#x")), u("http://a.test/b#x"));
-        assert_eq!(t.seen(IDLE, u("http://a.test/b")), u("http://a.test/b"));
+        assert_eq!(
+            t.observe(IDLE, u("http://a.test/b")),
+            u("http://a.test/b").map(UrlChange::Changed)
+        );
+        assert_eq!(t.observe(IDLE, u("http://a.test/b")), None);
+        assert_eq!(
+            t.observe(IDLE, u("http://a.test/b#x")),
+            u("http://a.test/b#x").map(UrlChange::Changed)
+        );
+        assert_eq!(
+            t.observe(IDLE, u("http://a.test/b")),
+            u("http://a.test/b").map(UrlChange::Changed)
+        );
     }
 
     #[test]
     fn notification_while_loading_is_ignored_then_committed_emits_once() {
         let mut t = tracker_at("http://a.test/");
-        t.seen(UrlSignal::HostNavigation, None);
-        assert_eq!(t.seen(BUSY, u("http://a.test/slow")), None);
+        t.observe(UrlSignal::HostNavigation, None);
+        assert_eq!(t.observe(BUSY, u("http://a.test/slow")), None);
         assert_eq!(
-            t.seen(UrlSignal::Committed, u("http://a.test/slow")),
-            u("http://a.test/slow")
+            t.observe(UrlSignal::Committed, u("http://a.test/slow")),
+            u("http://a.test/slow").map(UrlChange::Changed)
         );
         assert_eq!(
-            t.seen(UrlSignal::LoadingStopped, u("http://a.test/slow")),
+            t.observe(UrlSignal::LoadingStopped, u("http://a.test/slow")),
             None
         );
     }
@@ -515,12 +517,15 @@ mod tests {
     fn commit_of_same_address_is_emitted_again() {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(
-            t.seen(UrlSignal::Committed, u("http://a.test/")),
-            u("http://a.test/")
+            t.observe(UrlSignal::Committed, u("http://a.test/")),
+            u("http://a.test/").map(UrlChange::Changed)
         );
-        assert_eq!(t.seen(IDLE, u("http://a.test/")), None);
-        assert_eq!(t.seen(UrlSignal::LoadingStopped, u("http://a.test/")), None);
-        assert_eq!(t.seen(BUSY, u("http://a.test/")), None);
+        assert_eq!(t.observe(IDLE, u("http://a.test/")), None);
+        assert_eq!(
+            t.observe(UrlSignal::LoadingStopped, u("http://a.test/")),
+            None
+        );
+        assert_eq!(t.observe(BUSY, u("http://a.test/")), None);
     }
 
     #[test]
@@ -529,9 +534,9 @@ mod tests {
         let a = || u("http://a.test/");
         let mut n = 0;
         for _ in 0..2 {
-            n += usize::from(t.seen(BUSY, a()).is_some());
-            n += usize::from(t.seen(UrlSignal::Committed, a()).is_some());
-            n += usize::from(t.seen(UrlSignal::LoadingStopped, a()).is_some());
+            n += usize::from(t.observe(BUSY, a()).is_some());
+            n += usize::from(t.observe(UrlSignal::Committed, a()).is_some());
+            n += usize::from(t.observe(UrlSignal::LoadingStopped, a()).is_some());
         }
         assert_eq!(n, 2);
     }
@@ -539,47 +544,50 @@ mod tests {
     #[test]
     fn spoofed_busy_notification_never_leaks_before_commit() {
         let mut t = tracker_at("http://a.test/");
-        assert_eq!(t.seen(BUSY, u("http://evil.test/")), None);
+        assert_eq!(t.observe(BUSY, u("http://evil.test/")), None);
         assert_eq!(
-            t.seen(UrlSignal::Committed, u("http://a.test/")),
-            u("http://a.test/")
+            t.observe(UrlSignal::Committed, u("http://a.test/")),
+            u("http://a.test/").map(UrlChange::Changed)
         );
     }
 
     #[test]
     fn first_load_is_not_shown_before_commit() {
         let mut t = UrlTracker::default();
-        assert_eq!(t.seen(BUSY, u("http://a.test/")), None);
+        assert_eq!(t.observe(BUSY, u("http://a.test/")), None);
     }
 
     #[test]
     fn host_same_document_navigation_is_caught_when_loading_stops() {
         let mut t = tracker_at("http://a.test/p");
-        t.seen(UrlSignal::HostNavigation, None);
-        assert_eq!(t.seen(BUSY, u("http://a.test/p#f")), None);
+        t.observe(UrlSignal::HostNavigation, None);
+        assert_eq!(t.observe(BUSY, u("http://a.test/p#f")), None);
         assert_eq!(
-            t.seen(UrlSignal::LoadingStopped, u("http://a.test/p#f")),
-            u("http://a.test/p#f")
+            t.observe(UrlSignal::LoadingStopped, u("http://a.test/p#f")),
+            u("http://a.test/p#f").map(UrlChange::Changed)
         );
     }
 
     #[test]
     fn aborted_load_is_caught_when_loading_stops() {
         let mut t = tracker_at("http://a.test/");
-        t.seen(UrlSignal::HostNavigation, None);
-        assert_eq!(t.seen(BUSY, u("http://a.test/c")), None);
+        t.observe(UrlSignal::HostNavigation, None);
+        assert_eq!(t.observe(BUSY, u("http://a.test/c")), None);
         assert_eq!(
-            t.seen(UrlSignal::LoadingStopped, u("http://a.test/c")),
-            u("http://a.test/c")
+            t.observe(UrlSignal::LoadingStopped, u("http://a.test/c")),
+            u("http://a.test/c").map(UrlChange::Changed)
         );
     }
 
     #[test]
-    fn non_web_url_emits_nothing_and_keeps_last() {
+    fn non_web_url_is_ignored_while_idle_and_cleared_on_commit() {
         let mut t = tracker_at("http://a.test/");
-        assert_eq!(t.seen(IDLE, None), None);
-        assert_eq!(t.seen(IDLE, u("http://a.test/")), None);
-        assert_eq!(t.seen(UrlSignal::Committed, None), None);
+        assert_eq!(t.observe(IDLE, None), None);
+        assert_eq!(t.observe(IDLE, u("http://a.test/")), None);
+        assert_eq!(
+            t.observe(UrlSignal::Committed, None),
+            Some(UrlChange::Cleared)
+        );
     }
 
     #[test]
@@ -617,9 +625,12 @@ mod tests {
     #[test]
     fn non_web_commit_does_not_validate_the_stale_origin() {
         let mut t = tracker_at("http://a.test/");
-        t.seen(UrlSignal::Started, None);
-        assert_eq!(t.seen(UrlSignal::Committed, None), None);
-        assert_eq!(t.seen(BUSY, u("http://a.test/x")), None);
+        t.observe(UrlSignal::Started, None);
+        assert_eq!(
+            t.observe(UrlSignal::Committed, None),
+            Some(UrlChange::Cleared)
+        );
+        assert_eq!(t.observe(BUSY, u("http://a.test/x")), None);
     }
 
     #[test]

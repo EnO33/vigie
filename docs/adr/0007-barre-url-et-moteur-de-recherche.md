@@ -1,7 +1,7 @@
 # ADR-0007 — URL bar: input classification, search engine, local configuration
 
 - Status: proposed (accepted by the board on merge)
-- Date: 2026-11-30
+- Date: 2026-11-30; amended 2026-12-06 (#323: `url_for` is infallible, `AddressText` carries truncation, `about:blank` emits `UrlCleared`)
 - Epic: #116. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0005 (`PageEngine`
   port), ADR-0006 (interface view and interface ↔ core protocol).
 - Amends: ADR-0006 §2 (message limit, unknown field).
@@ -171,13 +171,12 @@ The template must meet four conditions:
   `https://ex.org/s?q={query}#{query}` gives two occurrences, hence `Placeholder`. Otherwise `Placeholder`;
 - the query is therefore present, by construction.
 
-`SearchEngine::url_for(&SearchQuery) -> Result<WebUrl, SearchEngineError>` replaces `{query}` with
+`SearchEngine::url_for(&SearchQuery) -> WebUrl` replaces `{query}` with
 `form_urlencoded::byte_serialize` (U6; space → `+`). The host and the scheme come from the
 validated template, and the query is encoded: the expected result is therefore an `https` `WebUrl`
-on the same host. A property test checks it. The function still returns a `Result`: the final
-parse goes through `WebUrl::parse`, and its failure, impossible by construction, would be
-`SearchEngineError::Malformed` rather than a panic. `Browser::submit_address` reports it as
-`AddressNotice::Malformed`.
+on the same host. A property test checks it. **Amendment (#323).** The function is infallible
+(`SearchEngine::url_for` in `crates/vigie-domain/src/search_engine.rs`): the validated base `WebUrl` takes the query through
+`with_query`, so there is no failure path and no `AddressNotice::Malformed` for it.
 
 Vigie ships no default engine (decision 2). The documentation gives an example with
 `example.org`, never a real engine.
@@ -235,9 +234,9 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   - A refused input is not a `BrowseError`. It is a normal outcome, shown to the user and never
     logged as an error. Only an engine failure gives `BrowseError::Engine`.
 - The notice is cleared on the next successful input, and when the active tab changes. It is **not** cleared by `UrlChanged`: it describes the input, not the page, and a URL change by the page (`pushState`, redirect) must not erase it (or the draft kept by §6). Closing the active tab, including through `window.close()` (`ViewClosed` → `remove()`), changes the active tab and therefore clears it.
-- Projection `Browser::address_bar() -> AddressBar { text: Option<AddressText>, truncated: bool,
+- Projection `Browser::address_bar() -> AddressBar { text: Option<AddressText>,
   notice: Option<AddressNotice> }`. `text` is the active tab's `WebUrl::as_str()` (U4: ASCII, punycode,
-  encoded bidi), truncated to `AddressInput::MAX_LEN` bytes with `…`; `AddressBar` then carries `truncated: bool`. An unchanged truncated address is never sent (§6). An edited one is sent as typed, even if it is a prefix of the real address: the host is in the shown prefix, and the edit is the user's choice. The reason is rank 4: a page can push
+  encoded bidi), truncated to `AddressInput::MAX_LEN` bytes with `…`. **Amendment (#323, #446):** `AddressText` carries the truncation (`AddressText::is_truncated`, `crates/vigie-app/src/address_bar.rs`); `AddressBar` has no `truncated` field. An unchanged truncated address is never sent (§6). An edited one is sent as typed, even if it is a prefix of the real address: the host is in the shown prefix, and the edit is the user's choice. The reason is rank 4: a page can push
   a URL of several MiB through `pushState`, and it would be sent back to the interface on every render.
 
 ### 5. Interface ↔ core protocol (amends ADR-0006 §2)
@@ -264,7 +263,7 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
   case above, and a scripted lone surrogate. A real Ctrl+V paste is not verified.
 - An unknown field gives `Malformed`, not `Unknown`: the ADR is aligned with the code and with
   serde (#109, point 1).
-- The render becomes `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null,"focused":bool})`.
+- The render becomes (the `truncated` key is derived from `AddressText::is_truncated` by the `ui_protocol.rs` render encoder) `vigie.render({"tabs":[…],"address":"…"|null,"truncated":bool,"notice":"…"|null,"focused":bool})`.
   `focused` is adapter-to-interface data, not part of `AddressBar`: `WryChrome::render` sets it to
   `gtk_widget_is_focus` of the interface view (§6). `notice` is a closed code (`empty`, `forbidden_scheme`, `malformed`, `no_search_engine`,
   `input_too_long`). The French text lives in `chrome.html`: no free text crosses the bridge.
@@ -301,7 +300,7 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
 The `WryPageEngine` adapter also emits `UrlChanged` on the `uri` notification (W1), provided the
 research story confirms that it fires. That notification is deduplicated for same-document changes;
 every main-frame `LoadEvent::Committed`, however, emits even for the address already shown (reload,
-#184; measured in `tests/x11.rs`). A URI that is not a `WebUrl` (`about:blank`) still emits nothing: #70 point 2 remains tracked separately.
+#184; measured in `tests/x11.rs`). **Amendment (#323, #322):** a main-frame commit of a URI that is not a `WebUrl` (`about:blank`) emits `UrlCleared` (ADR-0005 §4), and the tab becomes blank. Other non-`WebUrl` notifications (same-document, loading) emit nothing.
 
 ## Consequences
 
