@@ -47,7 +47,7 @@ pub struct HistoryRow {
     pub id: HistoryEntryId,
     /// Address, cut to 1 024 bytes.
     pub url: AddressText,
-    /// Title, else host.
+    /// Title, else host, else the bounded address text.
     pub label: HistoryLabel,
 }
 

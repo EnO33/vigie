@@ -2,7 +2,10 @@
 
 use crate::{PageTitle, WebUrl};
 
-/// Identifiant opaque d'un onglet, unique au sein d'une [`TabStrip`].
+/// Identifier of a tab, unique within one [`TabStrip`].
+///
+/// It can be rebuilt from a `u64` with [`TabId::from_raw`]; a rebuilt id does not prove
+/// that the tab exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(u64);
 

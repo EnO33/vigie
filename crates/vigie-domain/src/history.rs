@@ -71,7 +71,8 @@ impl HistoryUrl {
         &self.0
     }
 
-    /// Hôte seul (punycode pour un IDN).
+    /// The host alone (punycode for an IDN), as [`WebUrl::host`] returns it: cut to
+    /// [`WebUrl::MAX_HOST_BYTES`] bytes, and `None` when the address has no host.
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         self.0.host()
