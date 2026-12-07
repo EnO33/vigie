@@ -221,7 +221,10 @@ mod tests {
             dot in proptest::bool::ANY,
         ) {
             let name = format!("{}{}", vec![label.as_str(); labels].join("."), if dot { "." } else { "" });
-            let url = WebUrl::parse(&format!("https://{name}/")).unwrap();
+            // Labels such as `xn--q` are invalid punycode: parse refuses them, skip those cases.
+            let Ok(url) = WebUrl::parse(&format!("https://{name}/")) else {
+                return Err(proptest::test_runner::TestCaseError::reject("host refused by parse"));
+            };
             proptest::prop_assert!(url.host().map_or(0, str::len) <= WebUrl::MAX_HOST_BYTES);
         }
 
