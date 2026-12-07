@@ -62,6 +62,11 @@ impl WebUrl {
         Self(url)
     }
 
+    /// Whether the address carries a user name or a password.
+    pub(crate) fn has_credentials(&self) -> bool {
+        url_has_credentials(&self.0)
+    }
+
     /// Même adresse sans `user:pass@`, `None` si l'analyseur refuse (impossible avec un hôte).
     pub(crate) fn without_credentials(&self) -> Option<Self> {
         let mut url = self.0.clone();
@@ -111,9 +116,30 @@ impl fmt::Display for WebUrl {
     }
 }
 
+/// The one definition of "carries credentials", also used on the `url::Url` of `OllamaEndpoint`.
+pub(crate) fn url_has_credentials(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_credentials_table() {
+        for (text, want) in [
+            ("https://u@example.org/", true),
+            ("https://:p@example.org/", true),
+            ("https://u:p@example.org/", true),
+            ("https://example.org/", false),
+        ] {
+            assert_eq!(
+                WebUrl::parse(text).unwrap().has_credentials(),
+                want,
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn accepts_https_and_normalizes() {

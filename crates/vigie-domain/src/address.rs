@@ -121,7 +121,7 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
 }
 
 fn classify_core(text: &str) -> Result<Destination, AddressError> {
-    // 1
+    // 1: `text` has no edge characters left: `AddressInput::new` trimmed the start, `classify` the end.
     if text.is_empty() {
         return Err(AddressError::Empty);
     }
@@ -137,18 +137,15 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         let host = host.as_deref().unwrap_or_default();
         let url = WebUrl::parse(&format!("https://{bare}")).map_err(|_| AddressError::Malformed)?;
         // Host check first: `10:00` is a time (`url` reads port 0), not an address.
-        return if !host_acceptable(&url, host, true) {
-            // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
-            // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a raw host that `reads_as_host` is `Malformed`.
-            if reads_as_host(host) {
-                Err(AddressError::Malformed)
-            } else {
-                Ok(search(text))
-            }
-        } else if refused(&url) {
+        if host_acceptable(&url, host, true) {
+            return accept(url);
+        }
+        // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
+        // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a raw host that `reads_as_host` is `Malformed`.
+        return if reads_as_host(host) {
             Err(AddressError::Malformed)
         } else {
-            Ok(Destination::Page(url))
+            Ok(search(text))
         };
     }
     // 4 et 5
@@ -186,7 +183,8 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     // Rule 6 already refuses a raw password; this also covers a password read only after parsing.
     if has_password(&url) {
         Err(AddressError::Malformed)
-    } else if has_username(&url) {
+    } else if url.has_credentials() {
+        // Password excluded above: a user name only.
         Ok(search(text))
     } else if !host_acceptable(&url, host, false) {
         // An IPv4 with one trailing dot (`1.2.3.4.`) reads as an address; a dotted name stays a query.
@@ -248,7 +246,7 @@ fn page(parsed: Result<WebUrl, WebUrlError>) -> Result<Destination, AddressError
 
 /// A parsed address becomes a page unless it carries credentials or port 0.
 fn accept(url: WebUrl) -> Result<Destination, AddressError> {
-    if port_zero(&url) || has_credentials(&url) {
+    if port_zero(&url) || url.has_credentials() {
         Err(AddressError::Malformed)
     } else {
         Ok(Destination::Page(url))
@@ -270,26 +268,12 @@ fn refused_scheme(text: &str) -> Option<AddressError> {
     )
 }
 
-/// Password (never sent to the search engine) or port 0 (unreachable): refused, ADR-0007 §1.
-fn refused(url: &WebUrl) -> bool {
-    has_password(url) || port_zero(url)
-}
-
 fn has_password(url: &WebUrl) -> bool {
     url.as_url().password().is_some()
 }
 
 fn port_zero(url: &WebUrl) -> bool {
     url.as_url().port() == Some(0)
-}
-
-/// Username or password: the one definition, shared with `SearchEngine::parse`.
-pub(crate) fn has_credentials(url: &WebUrl) -> bool {
-    has_password(url) || has_username(url)
-}
-
-fn has_username(url: &WebUrl) -> bool {
-    !url.as_url().username().is_empty()
 }
 
 fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
