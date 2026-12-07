@@ -799,3 +799,38 @@ fn broad_permissions_message_says_what_is_exposed_without_path() {
         assert_eq!(p.to_string(), text);
     }
 }
+
+#[test]
+fn symlink_to_a_device_is_refused() {
+    let t = Tmp::new();
+    let db = t.db();
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &db).unwrap();
+    assert_eq!(
+        SqliteHistory::open(&db).err(),
+        Some(HistoryError::Unavailable)
+    );
+}
+
+#[test]
+fn unix_socket_is_refused() {
+    let t = Tmp::new();
+    let db = t.db();
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&db).unwrap();
+    assert_eq!(
+        SqliteHistory::open(&db).err(),
+        Some(HistoryError::Unavailable)
+    );
+}
+
+#[test]
+fn regular_file_behind_a_symlink_opens() {
+    let t = Tmp::new();
+    let real = t.0.join("real.sqlite");
+    drop(SqliteHistory::open(&real).unwrap());
+    let db = t.db();
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &db).unwrap();
+    assert!(SqliteHistory::open(&db).is_ok());
+}

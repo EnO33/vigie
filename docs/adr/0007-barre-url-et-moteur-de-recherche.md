@@ -201,7 +201,8 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
 - The file weighs **64 KiB at most** and must be a **regular file**. The adapter applies
   `fs::metadata` (which follows links) before opening: a directory, a FIFO or a device
   (`/dev/zero`) gives `Unreadable`, without opening. After opening, `File::metadata` checks
-  `is_file()` again. The **read itself is bounded** by `Read::take(MAX + 1)`: if more than `MAX`
+  `is_file()` again (#486: the `stat` check is in the code, so a device is refused unopened; the open
+  uses `O_NONBLOCK|O_NOCTTY`, which catches a swap after the `stat`). The **read itself is bounded** by `Read::take(MAX + 1)`: if more than `MAX`
   bytes are read, `TooLarge`. The metadata size is only a fast refusal, not the bound, since a file
   can grow between the check and the read. Residual limitation: a file replaced by a FIFO between
   `metadata` and `open` would block the open. It assumes an attacker who can already write to

@@ -3082,6 +3082,7 @@ name = "vigie-adapter-sqlite"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "rustix",
  "vigie-app",
  "vigie-domain",
 ]

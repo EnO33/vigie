@@ -330,3 +330,27 @@ fn bad_ai_table_never_switches_history_back_on() {
     assert_eq!(semantic.history_enabled(), Ok(false));
     assert_eq!(semantic.search_engine(), Ok(None));
 }
+
+#[test]
+fn fifo_is_refused_before_any_open() {
+    let d = Dir::new("fifo-held");
+    let p = d.0.join("config.toml");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &p,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    // Held open read-write by the test: a refusal must not depend on the open of the adapter.
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&p)
+        .unwrap();
+    assert_eq!(
+        TomlSettings::at(p).search_engine(),
+        Err(SettingsError::Unreadable)
+    );
+}
