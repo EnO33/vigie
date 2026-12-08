@@ -83,40 +83,56 @@ enum Slot {
 /// Scripts requested before the page finished loading: wry drops the callbacks of queued
 /// scripts and replays them on `Committed`, before the page script has defined `window.vigie`.
 /// So the last script of each kind is kept and sent at `Finished`.
-#[derive(Default)]
-struct Loading {
-    loaded: Cell<bool>,
-    pending: RefCell<BTreeMap<Slot, String>>,
+enum State {
+    Pending(BTreeMap<Slot, String>),
+    Loaded,
+}
+
+struct Loading(RefCell<State>);
+
+impl Default for Loading {
+    fn default() -> Self {
+        Self(RefCell::new(State::Pending(BTreeMap::new())))
+    }
 }
 
 // Pending scripts embed titles and addresses: show the slots only.
 impl std::fmt::Debug for Loading {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Loading")
-            .field("loaded", &self.loaded.get())
-            .field("pending", &self.pending.borrow().keys().collect::<Vec<_>>())
-            .finish()
+        match &*self.0.borrow() {
+            State::Pending(kept) => f
+                .debug_struct("Loading")
+                .field("loaded", &false)
+                .field("pending", &kept.keys().collect::<Vec<_>>())
+                .finish(),
+            State::Loaded => f.debug_struct("Loading").field("loaded", &true).finish(),
+        }
     }
 }
 
 impl Loading {
-    /// `Some(script)` si la page est chargée et que `script` peut partir ; sinon le garde.
+    fn is_loaded(&self) -> bool {
+        matches!(*self.0.borrow(), State::Loaded)
+    }
+
+    /// `Some(script)` if the page is loaded and `script` can go out; otherwise keeps it.
     fn submit(&self, slot: Slot, script: String) -> Option<String> {
-        if self.loaded.get() {
-            Some(script)
-        } else {
-            self.pending.borrow_mut().insert(slot, script);
-            None
+        match &mut *self.0.borrow_mut() {
+            State::Pending(kept) => {
+                kept.insert(slot, script);
+                None
+            }
+            State::Loaded => Some(script),
         }
     }
 
     /// Marks the page loaded and returns the kept scripts in slot order. Each one is sent on
     /// its own, so a throwing script cannot hide the next.
     fn finish(&self) -> Vec<String> {
-        self.loaded.set(true);
-        std::mem::take(&mut *self.pending.borrow_mut())
-            .into_values()
-            .collect()
+        match self.0.replace(State::Loaded) {
+            State::Pending(kept) => kept.into_values().collect(),
+            State::Loaded => Vec::new(),
+        }
     }
 }
 
@@ -247,7 +263,7 @@ impl WryChrome {
         js: &str,
         callback: impl Fn(String) + Send + 'static,
     ) -> Result<(), ChromeError> {
-        if !self.loading.loaded.get() {
+        if !self.loading.is_loaded() {
             return Err(ChromeError::Script {
                 reason: "vue pas encore chargée".to_owned(),
             });
