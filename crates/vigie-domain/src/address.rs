@@ -632,8 +632,8 @@ mod tests {
         check(table);
     }
 
-    /// Invariant for a `Search` query. ADR-0007: the only `host:port` that is a search is one whose raw
-    /// host has an empty label (`example..com:443`), although `Url::parse` reads it as a scheme.
+    /// Invariant for a `Search` query. ADR-0007 (#552): a `host:port` that is a search has every raw host
+    /// label empty or made of ASCII digits (`10:00`, `1.5:80`), although `Url::parse` reads it as a scheme.
     /// Judged on the text `classify` sees.
     fn search_is_not_a_url(q: &str) -> bool {
         let core = q.trim_end_matches(edge);
@@ -654,7 +654,7 @@ mod tests {
         assert!(search_is_not_a_url(q.as_str()), "{text:?}");
     }
 
-    /// ADR-0007 decision 4 (#547): a letter-led `host:port` never reaches the search engine.
+    /// ADR-0007 decision 4 (#547): a `host:port` with a non-numeric raw label (letter-led, emoji, `_`, digit-led or empty label) never reaches the search engine.
     #[test]
     fn letter_led_host_port_table() {
         let m = AddressError::Malformed;
