@@ -45,6 +45,7 @@ x11.XTranslateCoordinates.argtypes = [
 x11.XGetImage.restype = ctypes.c_void_p
 x11.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
                           ctypes.c_ulong, ctypes.c_int]
+x11.XDestroyImage.argtypes = [ctypes.c_void_p]
 
 
 class XImage(ctypes.Structure):
@@ -112,10 +113,10 @@ def main():
         name = prop(check, b"_NET_WM_NAME") if check else None
         sys.exit(0 if name and name.startswith(b"Openbox") else 1)
     if cmd == "hash":
-        x, y, w, h = (int(a) for a in sys.argv[2:6])
         samples, interval = 1, 0.0
         rest = sys.argv[6:]
         try:
+            x, y, w, h = (int(a) for a in sys.argv[2:6])
             while rest:
                 flag, value = rest[0], rest[1]
                 rest = rest[2:]
@@ -126,6 +127,7 @@ def main():
                 else:
                     raise ValueError(flag)
         except (IndexError, ValueError):
+            print("wm_probe: usage: hash X Y W H [--samples N] [--interval S] (bad or missing value)", file=sys.stderr)
             sys.exit(2)
         if not 1 <= samples <= 50 or not 0 <= interval <= 1:
             print("wm_probe: --samples must be 1..50 and --interval 0..1", file=sys.stderr)
@@ -138,7 +140,8 @@ def main():
             if not image:
                 sys.exit(1)
             img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
-            digest = hashlib.sha256(bytes(img.data[: img.bytes_per_line * h])).hexdigest()[:16]
+            digest = hashlib.sha256(ctypes.string_at(img.data, img.bytes_per_line * h)).hexdigest()[:16]
+            x11.XDestroyImage(image)
             if digest not in seen:
                 seen.append(digest)
         print("\n".join(seen))
