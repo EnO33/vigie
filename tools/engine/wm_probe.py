@@ -4,7 +4,9 @@
   wm_probe.py active             exit 0 if _NET_ACTIVE_WINDOW on the root is the Vigie window
   wm_probe.py title              prints the title of the Vigie window (its page's title)
   wm_probe.py origin             prints "X Y": root coordinates of the Vigie window's client area
-  wm_probe.py hash X Y W H       prints a digest of the root pixels in that rectangle (a value is never read back)
+  wm_probe.py hash X Y W H [--samples N --interval S]
+                                 prints a digest of the root pixels in that rectangle (a value is never read back).
+                                 With --samples: N samples (1..50) S seconds apart (0..1), the distinct digests, one per line.
 
 The Vigie window is the one whose title starts with "in=" (the probe pages set it). Exit 1: not found.
 """
@@ -12,6 +14,7 @@ The Vigie window is the one whose title starts with "in=" (the probe pages set i
 import ctypes
 import hashlib
 import sys
+import time
 
 x11 = ctypes.CDLL("libX11.so.6")
 x11.XOpenDisplay.restype = ctypes.c_void_p
@@ -110,11 +113,35 @@ def main():
         sys.exit(0 if name and name.startswith(b"Openbox") else 1)
     if cmd == "hash":
         x, y, w, h = (int(a) for a in sys.argv[2:6])
-        image = x11.XGetImage(display, root, x, y, w, h, 0xFFFFFFFF, 2)
-        if not image:
-            sys.exit(1)
-        img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
-        print(hashlib.sha256(bytes(img.data[: img.bytes_per_line * h])).hexdigest()[:16])
+        samples, interval = 1, 0.0
+        rest = sys.argv[6:]
+        try:
+            while rest:
+                flag, value = rest[0], rest[1]
+                rest = rest[2:]
+                if flag == "--samples":
+                    samples = int(value)
+                elif flag == "--interval":
+                    interval = float(value)
+                else:
+                    raise ValueError(flag)
+        except (IndexError, ValueError):
+            sys.exit(2)
+        if not 1 <= samples <= 50 or not 0 <= interval <= 1:
+            print("wm_probe: --samples must be 1..50 and --interval 0..1", file=sys.stderr)
+            sys.exit(2)
+        seen = []
+        for n in range(samples):
+            if n:
+                time.sleep(interval)
+            image = x11.XGetImage(display, root, x, y, w, h, 0xFFFFFFFF, 2)
+            if not image:
+                sys.exit(1)
+            img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
+            digest = hashlib.sha256(bytes(img.data[: img.bytes_per_line * h])).hexdigest()[:16]
+            if digest not in seen:
+                seen.append(digest)
+        print("\n".join(seen))
         return
     found = find_vigie()
     if not found:
