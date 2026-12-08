@@ -95,15 +95,18 @@ run_case() {
 
 bar_types() { # click the bar, type: the bar changes, the page input stays empty
   local region before; region=$(BAR_REGION)
-  click "$BAR_X" "$BAR_Y"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
+  click "$BAR_X" "$BAR_Y" 0.05
+  # What is proven is that a bar click takes the focus from the page, not that a key within 1 s of it is kept.
+  poll page_unfocused || { fail "the page kept the focus after the bar click: '$(page_title)'"; return 1; }
+  before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
 }
 c_bar_types()       { bar_types; expect_input ""; }
 c_input_then_type() { click "$INPUT_X" "$INPUT_Y"; xin type abc; expect_input abc
   settle; page_focused || fail "document.hasFocus() is not true: '$(page_title)'"; }
-c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05; click "$BAR_X" "$BAR_Y" 0.05
-  # What is proven is that a bar click takes the focus from the page, not that a key within 1 s of it is kept.
-  poll page_unfocused || { fail "the page kept the focus after the bar click: '$(page_title)'"; return 1; }
+c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05
+  # The page starts unfocused: without this, a stale f=false could satisfy the unfocused poll in bar_types.
+  poll page_focused || { fail "the page never reported focus after the click: '$(page_title)'"; return 1; }
   bar_types; expect_input ""; }
 c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05
   # Without this, an f=true title from before the bar click could satisfy the poll below.
@@ -127,6 +130,11 @@ c_keys()            { keys_types; expect_input ""; }
 cleanup() {
   kill "${shell_pid:-}" "${wm:-}" "${srv:-}" 2>/dev/null || true
   wait 2>/dev/null || true
+  # Keep the evidence of a failing run: $tmp is deleted below.
+  if compgen -G "${tmp:-/nonexistent}/failed.*" >/dev/null; then
+    echo "--- shell stderr ---" >&2; cat "$tmp/err" >&2 2>/dev/null || true
+    echo "--- openbox.log ---" >&2; cat "$tmp/openbox.log" >&2 2>/dev/null || true
+  fi
   rm -rf "${tmp:-}" "${site:-}"
 }
 # keychain_unlocked: re-reads the property on each call (a frozen string would make poll useless).
