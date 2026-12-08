@@ -12,8 +12,7 @@ use crate::{AddressInput, PageTitle, WebUrl};
 /// [`AddressInput::MAX_LEN`] bytes (measured after the removal).
 ///
 /// The query is kept. [`HistoryUrl::from_web_url`] also keeps the fragment (it reads rows
-/// already stored); [`HistoryUrl::for_visit`] removes it: a recorded visit has no
-/// fragment (PO decision, #172), because a fragment often carries a secret.
+/// already stored); a visit being recorded goes through [`VisitUrl`], which removes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HistoryUrl(WebUrl);
 
@@ -51,16 +50,6 @@ impl HistoryUrl {
         Ok(Self(clean))
     }
 
-    /// Like [`Self::from_web_url`] for a visit being recorded: the fragment is also removed
-    /// (it often carries a token), and the length bound is measured after removal.
-    ///
-    /// # Errors
-    ///
-    /// Same as [`Self::from_web_url`].
-    pub fn for_visit(url: &WebUrl) -> Result<Self, HistoryUrlError> {
-        Self::bounded(url.without_credentials_and_fragment())
-    }
-
     /// Forme textuelle normalisée, sans identifiants.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -78,6 +67,35 @@ impl HistoryUrl {
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         self.0.host()
+    }
+}
+
+/// Address of a visit being recorded: a [`HistoryUrl`] without its fragment (PO decision,
+/// #172: a fragment often carries a secret). The write methods of the history port take
+/// this type, so the compiler enforces the rule.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VisitUrl(HistoryUrl);
+
+impl VisitUrl {
+    /// Removes credentials and fragment, then bounds the length after the removal.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`HistoryUrl::from_web_url`].
+    pub fn new(url: &WebUrl) -> Result<Self, HistoryUrlError> {
+        HistoryUrl::bounded(url.without_credentials_and_fragment()).map(Self)
+    }
+
+    /// Normalised text, without credentials or fragment.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// The underlying [`HistoryUrl`].
+    #[must_use]
+    pub const fn as_history_url(&self) -> &HistoryUrl {
+        &self.0
     }
 }
 
@@ -266,30 +284,33 @@ mod tests {
     }
 
     #[test]
-    fn for_visit_drops_fragment_and_credentials_but_keeps_query() {
+    fn visit_url_drops_fragment_and_credentials_but_keeps_query() {
         for (raw, want) in [
             ("https://a.test/p?x=1#tok", "https://a.test/p?x=1"),
             ("https://a.test/p#", "https://a.test/p"),
             ("https://u:p@a.test/p?x=1#tok", "https://a.test/p?x=1"),
         ] {
-            let v = HistoryUrl::for_visit(&WebUrl::parse(raw).unwrap()).unwrap();
+            let v = VisitUrl::new(&WebUrl::parse(raw).unwrap()).unwrap();
             assert_eq!(v.as_str(), want);
         }
     }
 
     #[test]
-    fn for_visit_bound_is_measured_after_fragment_removal() {
+    fn visit_url_bound_is_measured_after_fragment_removal() {
         let base = url_of_len(8192, "");
         let with_frag = WebUrl::parse(&format!("{}#frag", base.as_str())).unwrap();
-        assert_eq!(
-            HistoryUrl::for_visit(&with_frag).unwrap().as_str().len(),
-            8192
-        );
+        assert_eq!(VisitUrl::new(&with_frag).unwrap().as_str().len(), 8192);
         assert!(HistoryUrl::from_web_url(&with_frag).is_err());
         assert_eq!(
-            HistoryUrl::for_visit(&url_of_len(8193, "")),
+            VisitUrl::new(&url_of_len(8193, "")),
             Err(HistoryUrlError::TooLong { len: 8193 })
         );
+    }
+
+    #[test]
+    fn visit_url_debug_hides_the_address() {
+        let v = VisitUrl::new(&WebUrl::parse("https://secret.test/p?q=1").unwrap()).unwrap();
+        assert!(!format!("{v:?}").contains("secret"));
     }
 
     #[test]
@@ -302,9 +323,9 @@ mod tests {
 
     proptest! {
         #[test]
-        fn for_visit_never_has_a_fragment(frag in "\\PC{0,40}") {
+        fn visit_url_never_has_a_fragment(frag in "\\PC{0,40}") {
             let raw = format!("https://a.test/p?q=1#{frag}");
-            let v = HistoryUrl::for_visit(&WebUrl::parse(&raw).unwrap()).unwrap();
+            let v = VisitUrl::new(&WebUrl::parse(&raw).unwrap()).unwrap();
             prop_assert!(!v.as_str().contains('#'));
         }
     }

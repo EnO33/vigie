@@ -1,6 +1,8 @@
 //! `History` port: memory of visited pages. In production: SQLite (ADR-0008).
 
-use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime};
+use vigie_domain::{
+    HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, VisitUrl,
+};
 
 /// Browsing history.
 ///
@@ -21,14 +23,14 @@ pub trait History {
     /// # Errors
     ///
     /// [`HistoryError`] if the storage fails.
-    fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError>;
+    fn record_visit(&mut self, url: &VisitUrl, at: VisitTime) -> Result<(), HistoryError>;
 
     /// Sets the title of an address's entry.
     ///
     /// # Errors
     ///
     /// [`HistoryError`] if the storage fails.
-    fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError>;
+    fn set_title(&mut self, url: &VisitUrl, title: &PageTitle) -> Result<(), HistoryError>;
 
     /// Searches entries, most recent first.
     ///
