@@ -142,9 +142,9 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         }
         // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
         // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a raw host that `reads_as_host`
-        // or whose raw text starts with an ASCII letter and has no empty label (`nas.:80`,
-        // `a.1b.:80`, `xn--ls8h.:80`, ADR-0007 decision 4) is `Malformed`.
-        return if reads_as_host(host) || scheme_shaped_without_empty_label(raw) {
+        // or that is letter-led with no empty label (`nas.:80`, `a.1b.:80`, `xn--ls8h.:80`,
+        // `écran.:80`, ADR-0007 decision 4) is `Malformed`.
+        return if reads_as_host(host) || letter_led_without_empty_label(raw, host) {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -369,16 +369,20 @@ fn is_single_label(host: &str) -> bool {
     !label.contains('.') && starts_with_letter(label)
 }
 
-/// Raw host that starts with an ASCII letter (so `url` reads it as a scheme) and has no empty
-/// label, one trailing `.` ignored: `nas.`, `a.1b.`, `a.-.`, `xn--ls8h.`. Versions and times
-/// start with a digit; `example..com` keeps its empty label.
-fn scheme_shaped_without_empty_label(raw: &str) -> bool {
-    raw.starts_with(|c: char| c.is_ascii_alphabetic())
-        && !has_empty_label(raw.strip_suffix('.').unwrap_or(raw))
+/// Letter-led host with no empty label, one trailing `.` ignored: `nas.`, `a.1b.`, `a.-.`,
+/// `xn--ls8h.` (raw ASCII letter, which `url` reads as a scheme) and `écran.` (mapped Unicode
+/// letter). Versions and times start with a digit; `example..com` keeps its empty label.
+fn letter_led_without_empty_label(raw: &str, host: &str) -> bool {
+    (raw.starts_with(|c: char| c.is_ascii_alphabetic()) || starts_with_letter(host))
+        && !has_empty_label(raw)
 }
 
+/// An empty label in the raw host, one trailing `.` ignored.
 fn has_empty_label(host: &str) -> bool {
-    host.split('.').any(str::is_empty)
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .split('.')
+        .any(str::is_empty)
 }
 
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
@@ -642,8 +646,7 @@ mod tests {
     /// Judged on the text `classify` sees.
     fn search_is_not_a_url(q: &str) -> bool {
         let core = q.trim_end_matches(edge);
-        host_port_host(core.trim_start_matches('/'), has_blank(core))
-            .is_some_and(|raw| has_empty_label(raw.strip_suffix('.').unwrap_or(raw)))
+        host_port_host(core.trim_start_matches('/'), has_blank(core)).is_some_and(has_empty_label)
             || (Url::parse(core).is_err() && refused_scheme(core).is_none())
     }
 
@@ -673,6 +676,9 @@ mod tests {
             ("a.-.:80", Want::Err(m)),
             ("xn--ls8h.:80", Want::Err(m)),
             ("xn--ls8h.:8080/private/path", Want::Err(m)),
+            ("écran.:8080/private/path", Want::Err(m)),
+            ("ñas.:80", Want::Err(m)),
+            ("१०.:80", Search),
             ("example..com:443", Search),
             ("1.5:80", Search),
             ("nas:8080", Page("https://nas:8080/")),

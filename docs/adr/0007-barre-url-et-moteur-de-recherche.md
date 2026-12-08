@@ -129,10 +129,10 @@ applies wins:
 An input of the form `scheme:` never reaches the search engine as long as it contains no
 whitespace (decision 4): it is either `host:port` (rule 3) or `ForbiddenScheme` (rule 5).
 The only exception is a `host:port` whose raw host has an empty label (`example..com:443`): it is a
-`Search`. Amendment (#547): a raw host that starts with an ASCII letter (tested on the raw text, so `xn--` hosts count), has no empty label (one trailing dot ignored) and fails
+`Search`. Amendment (#547): a host that is letter-led (raw text starts with an ASCII letter, so `xn--` hosts count, or the mapped host starts with a Unicode letter), has no empty label (one trailing dot ignored) and fails
 the host check is `Malformed`, never `Search`, so an intranet host name and
 its path never reach a third party over a typo: `nas.:8080/private/path`, `a.:0`, `a.:0/x`, `a.:0#`,
-`a.:0\u{7}`, `a.:0\u{202E}`, `javascript.:1`, `file.:80`, `a.1b.:80`, `my.2nas.:8080/private/path`, `a.-.:80`, `xn--ls8h.:80`, `xn--ls8h.:8080/private/path` → `Malformed`. Times and versions (`10:00`, `10:30`,
+`a.:0\u{7}`, `a.:0\u{202E}`, `javascript.:1`, `file.:80`, `a.1b.:80`, `my.2nas.:8080/private/path`, `a.-.:80`, `xn--ls8h.:80`, `xn--ls8h.:8080/private/path`, `écran.:8080/private/path`, `ñas.:80` → `Malformed`. Times and versions (`10:00`, `10:30`,
 `3:16`, `1.5:80`) have no leading letter and stay `Search`; `nas:8080`, `javascript:1`, `nas:443` stay `Page`. `example..com:443` (empty label) is the only scheme-shaped input without whitespace that stays `Search`.
 
 The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
