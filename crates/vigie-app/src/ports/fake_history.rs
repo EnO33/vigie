@@ -179,7 +179,7 @@ mod tests {
     }
 
     fn hu(s: &str) -> HistoryUrl {
-        vu(s).as_history_url().clone()
+        HistoryUrl::from_web_url(&WebUrl::parse(s).unwrap()).unwrap()
     }
 
     fn q(s: &str) -> HistoryQuery {
@@ -188,6 +188,11 @@ mod tests {
 
     fn at(ms: u64) -> VisitTime {
         VisitTime::from_millis(ms)
+    }
+
+    #[test]
+    fn hu_keeps_the_fragment() {
+        assert_ne!(hu("https://a.test/x#f"), hu("https://a.test/x"));
     }
 
     #[test]

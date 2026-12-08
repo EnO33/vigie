@@ -1957,7 +1957,7 @@ mod tests {
             );
         }
 
-        fn hu(raw: &str) -> VisitUrl {
+        fn vu(raw: &str) -> VisitUrl {
             VisitUrl::new(&url(raw)).unwrap()
         }
 
@@ -1967,7 +1967,7 @@ mod tests {
 
         fn visit(h: &Rc<RefCell<FakeHistory>>, raw: &str, at: u64) {
             h.borrow_mut()
-                .record_visit(&hu(raw), VisitTime::from_millis(at))
+                .record_visit(&vu(raw), VisitTime::from_millis(at))
                 .unwrap();
         }
 
@@ -1977,7 +1977,7 @@ mod tests {
             visit(&h, "https://secret.example/x", 1);
             let title = PageTitle::parse("Private Title").unwrap();
             h.borrow_mut()
-                .set_title(&hu("https://secret.example/x"), &title)
+                .set_title(&vu("https://secret.example/x"), &title)
                 .unwrap();
             b.handle(&mut fake, q("secret")).unwrap();
             let view = b.history_view().unwrap();
@@ -1999,7 +1999,7 @@ mod tests {
             visit(&h, "https://example.org/b", 3);
             let title = PageTitle::parse("Rust Book").unwrap();
             h.borrow_mut()
-                .set_title(&hu("https://doc.rust-lang.org/book/"), &title)
+                .set_title(&vu("https://doc.rust-lang.org/book/"), &title)
                 .unwrap();
             fake.calls.clear();
             b.handle(&mut fake, q("rust")).unwrap();
@@ -2110,7 +2110,7 @@ mod tests {
             let found = h.borrow().search(&all, 10).unwrap();
             found
                 .iter()
-                .find(|e| e.url == *hu(raw).as_history_url())
+                .find(|e| e.url == *vu(raw).as_history_url())
                 .unwrap()
                 .id
         }
@@ -2228,7 +2228,7 @@ mod tests {
             let id = id_of(&h, "https://a.test/");
             // Removed behind the panel's back.
             h.borrow_mut()
-                .remove(id, hu("https://a.test/").as_history_url())
+                .remove(id, vu("https://a.test/").as_history_url())
                 .unwrap();
             assert_eq!(
                 b.handle(&mut fake, UiCommand::HistoryRemove(id)),
@@ -2245,7 +2245,7 @@ mod tests {
             let id = id_of(&h, "https://x.test/");
             // Behind the panel's back: X goes away and Y takes over the same id.
             h.borrow_mut()
-                .remove(id, hu("https://x.test/").as_history_url())
+                .remove(id, vu("https://x.test/").as_history_url())
                 .unwrap();
             visit(&h, "https://y.test/", 2);
             assert_eq!(id_of(&h, "https://y.test/"), id);

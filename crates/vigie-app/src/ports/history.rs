@@ -30,6 +30,16 @@ pub trait History {
     /// }
     /// ```
     ///
+    /// The same call with a [`VisitUrl`] compiles:
+    ///
+    /// ```
+    /// use vigie_app::ports::History;
+    /// use vigie_domain::{VisitTime, VisitUrl};
+    /// fn f(h: &mut impl History, u: &VisitUrl) {
+    ///     let _ = h.record_visit(u, VisitTime::from_millis(0));
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`HistoryError`] if the storage fails.

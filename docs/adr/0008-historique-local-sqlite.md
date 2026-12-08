@@ -59,8 +59,10 @@ linked. Each is established by the story that needs it.
 
 - `vigie_domain::HistoryUrl`: a newtype built by `HistoryUrl::from_web_url(&WebUrl)`, which
   removes `user:pass@` (H9) and refuses an address longer than `AddressInput::MAX_LEN` bytes
-  (`HistoryUrlError::TooLong`). It is the only address type accepted by the port: an address with
-  credentials cannot reach the disk (PO decision 3). `as_web_url()` returns it for reopening.
+  (`HistoryUrlError::TooLong`). `as_web_url()` returns it for reopening.
+- `vigie_domain::VisitUrl`: a newtype wrapping a `HistoryUrl` without its fragment. The port
+  accepts `VisitUrl` for writes (`record_visit`, `set_title`) and `HistoryUrl` for `remove`;
+  both strip credentials, so an address with credentials cannot reach the disk (PO decision 3).
 - Other domain types: `HistoryEntryId` (`from_raw(u64)`/`get()`, like `TabId`), `VisitTime`
   (milliseconds since the Unix epoch, `u64`), `HistoryQuery` (search text, at most
   `HistoryQuery::MAX_LEN` = 512 bytes, `Debug` without content, empty = "most recent"),

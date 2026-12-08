@@ -39,7 +39,7 @@ impl HistoryUrl {
     /// # Errors
     ///
     /// [`HistoryUrlError::CredentialsNotRemovable`] if stripping fails,
-    /// [`HistoryUrlError::TooLong`] beyond de [`AddressInput::MAX_LEN`] octets.
+    /// [`HistoryUrlError::TooLong`] beyond [`AddressInput::MAX_LEN`] bytes.
     pub fn from_web_url(url: &WebUrl) -> Result<Self, HistoryUrlError> {
         Self::bounded(url.without_credentials())
     }
