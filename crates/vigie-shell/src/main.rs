@@ -125,24 +125,6 @@ fn rebuild_chrome(
     Ok(reload()?)
 }
 
-/// Brings the interface up to date with the browser; failures are reported, not fatal.
-fn refresh_all(shown: &mut Shown, browser: &Browser, chrome: &WryChrome, window: &Window) {
-    if let Err(error) = shown.refresh(
-        browser,
-        |rows, bar| chrome.render(rows, bar),
-        |title| window.set_title(title),
-    ) {
-        report(&error);
-    }
-    if let Err(error) = shown.refresh_history(
-        browser,
-        |view| chrome.render_history(view),
-        |error| report(&unavailable_line(error)),
-    ) {
-        report(&error);
-    }
-}
-
 /// Tout ce que la boucle d'événements possède.
 struct Shell {
     event_loop: EventLoop<ShellEvent>,
@@ -257,49 +239,53 @@ fn main() -> ExitCode {
             return error.exit_code();
         }
     };
-    let mut shown = Shown::default();
-    // Le premier rendu est déjà parti : on l'enregistre sans le rejouer.
-    shown
-        .refresh(&browser, |_, _| Ok::<(), ChromeError>(()), |_| {})
-        .ok();
-    // Same for the history status: an opening failure was already logged by the composition.
-    shown
-        .refresh_history(&browser, |_| Ok::<(), ChromeError>(()), |_| {})
-        .ok();
-    let mut keys_gate = KeysGate::default();
-    let mut budget = RebuildBudget::default();
+    // The first render is already out, and an opening failure of the history was already logged.
+    let mut shown = Shown::recorded(&browser);
+    let (mut keys_gate, mut budget) = (KeysGate::default(), RebuildBudget::default());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
+        let refresh_all = |state: &mut Shown, current: &Browser| {
+            state.refresh_all(
+                current,
+                (
+                    |rows: &[_], bar: &_| chrome.render(rows, bar),
+                    |title: &str| window.set_title(title),
+                ),
+                (
+                    |view: Option<&_>| chrome.render_history(view),
+                    |error| report(&unavailable_line(error)),
+                ),
+                report,
+            );
+        };
+
+        let render_keys = |view: &_, opening| {
+            chrome
+                .render_keys(view, opening)
+                .unwrap_or_else(|e| report(&e));
+        };
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
             *flow = ControlFlow::Exit;
         } else if matches!(event, Event::UserEvent(ShellEvent::ChromeLost)) {
             if let Err(error) = rebuild_chrome(&mut budget, || chrome.reload()) {
                 report(&error);
-                // `ShellError::exit_code` is `FAILURE`, which is 1.
                 *flow = ControlFlow::ExitWithCode(1);
                 return;
             }
             keys_gate.reloaded();
             shown.reset();
-            refresh_all(&mut shown, &browser, &chrome, &window);
+            refresh_all(&mut shown, &browser);
         } else if let Event::UserEvent(event) = event {
             let event = match keys_step(&mut keys_gate, event) {
                 Ok(step) => {
                     match step {
                         KeysStep::Send(generation, command) => {
-                            if let Some(view) = dispatch(&mut keys, generation, command, report)
-                                && let Err(error) =
-                                    chrome.render_keys(&view, keys_gate.opening(generation))
-                            {
-                                report(&error);
+                            if let Some(view) = dispatch(&mut keys, generation, command, report) {
+                                render_keys(&view, keys_gate.opening(generation));
                             }
                         }
                         KeysStep::Render(generation, view) => {
-                            if let Err(error) =
-                                chrome.render_keys(&view, keys_gate.opening(generation))
-                            {
-                                report(&error);
-                            }
+                            render_keys(&view, keys_gate.opening(generation));
                         }
                         KeysStep::WorkerStopped { open, generation } => {
                             // Already dropped by a failed send: that path rendered its own view.
@@ -308,10 +294,8 @@ fn main() -> ExitCode {
                                 // Which command was lost is unknown: show the unavailable view.
                                 if open
                                     && let Some(view) = unavailable(KeyCommand::Open, &mut report)
-                                    && let Err(error) =
-                                        chrome.render_keys(&view, keys_gate.opening(generation))
                                 {
-                                    report(&error);
+                                    render_keys(&view, keys_gate.opening(generation));
                                 }
                             }
                         }
@@ -336,7 +320,7 @@ fn main() -> ExitCode {
             for line in applied_lines(recovering, applied, history_path.as_deref()) {
                 report(&line);
             }
-            refresh_all(&mut shown, &browser, &chrome, &window);
+            refresh_all(&mut shown, &browser);
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(size) = event {
                 fit(&mut engine, |area| chrome.set_area(area), size);

@@ -245,6 +245,17 @@ impl Shown {
         Ok(())
     }
 
+    /// What `browser` shows right now, recorded without being rendered or logged.
+    pub(crate) fn recorded(browser: &Browser) -> Self {
+        Self {
+            rows: Some(browser.tab_bar()),
+            bar: Some(browser.address_bar()),
+            title: Some(browser.window_title()),
+            history: browser.history_view(),
+            status: browser.history_status(),
+        }
+    }
+
     /// Forgets what the interface shows, so the next refreshes replay it in full (a rebuilt
     /// page is blank). The history status stays: a rebuild is not a new failure to log.
     pub(crate) fn reset(&mut self) {
@@ -253,6 +264,29 @@ impl Shown {
             status,
             ..Self::default()
         };
+    }
+
+    /// Brings the interface up to date with the browser: the tabs, the title and the history
+    /// panel. Failures go to `report`, they are not fatal.
+    pub(crate) fn refresh_all<E: std::fmt::Display, H: std::fmt::Display>(
+        &mut self,
+        browser: &Browser,
+        (render, set_title): (
+            impl FnOnce(&[TabRow], &AddressBar) -> Result<(), E>,
+            impl FnOnce(&str),
+        ),
+        (render_history, on_unavailable): (
+            impl FnOnce(Option<&HistoryView>) -> Result<(), H>,
+            impl FnOnce(HistoryError),
+        ),
+        report: impl Fn(&dyn std::fmt::Display),
+    ) {
+        if let Err(error) = self.refresh(browser, render, set_title) {
+            report(&error);
+        }
+        if let Err(error) = self.refresh_history(browser, render_history, on_unavailable) {
+            report(&error);
+        }
     }
 
     /// Records the browser's history status as already reported, so that `refresh_history` does
@@ -663,30 +697,77 @@ mod tests {
     }
 
     #[test]
-    fn reset_makes_refresh_replay_everything_but_not_the_history_status() {
-        let (mut browser, mut engine) = (Browser::new(), Fake);
+    fn reset_makes_refresh_all_replay_everything_but_not_the_history_status() {
+        let (mut engine, mut shown) = (Fake, Shown::default());
+        let mut browser = Browser::new().with_history_unavailable(HistoryError::Corrupt);
         browser.open_blank(&mut engine).unwrap();
-        let mut shown = Shown::default();
-        let renders = Cell::new(0);
-        let titles = Cell::new(0);
+        let (renders, titles, panels, statuses) =
+            (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0));
         let refresh = |target: &mut Shown| {
-            target
-                .refresh(
-                    &browser,
-                    |_, _| {
+            target.refresh_all(
+                &browser,
+                (
+                    |_: &[TabRow], _: &AddressBar| {
                         renders.set(renders.get() + 1);
-                        Ok::<(), ()>(())
+                        Ok::<(), String>(())
                     },
-                    |_| titles.set(titles.get() + 1),
-                )
-                .unwrap();
+                    |_: &str| titles.set(titles.get() + 1),
+                ),
+                (
+                    |_: Option<&HistoryView>| {
+                        panels.set(panels.get() + 1);
+                        Ok::<(), String>(())
+                    },
+                    |_| statuses.set(statuses.get() + 1),
+                ),
+                |_| {},
+            );
         };
         refresh(&mut shown);
         refresh(&mut shown);
-        assert_eq!((renders.get(), titles.get()), (1, 1));
+        assert_eq!((renders.get(), titles.get(), statuses.get()), (1, 1, 1));
         shown.reset();
         refresh(&mut shown);
         assert_eq!((renders.get(), titles.get()), (2, 2));
+        // The status line is not logged again by a rebuild.
+        assert_eq!(statuses.get(), 1);
+    }
+
+    #[test]
+    fn a_recorded_shown_replays_nothing() {
+        let mut engine = Fake;
+        let mut browser = Browser::new().with_history_unavailable(HistoryError::Corrupt);
+        browser.open_blank(&mut engine).unwrap();
+        Shown::recorded(&browser).refresh_all(
+            &browser,
+            (
+                |_: &[TabRow], _: &AddressBar| Err::<(), _>("render"),
+                |_: &str| panic!("title"),
+            ),
+            (
+                |_: Option<&HistoryView>| Err::<(), _>("panel"),
+                |_| panic!("status"),
+            ),
+            |_| panic!("nothing to render"),
+        );
+    }
+
+    #[test]
+    fn refresh_all_reports_failures() {
+        let (mut engine, mut shown) = (Fake, Shown::default());
+        let mut browser = Browser::new();
+        browser.open_blank(&mut engine).unwrap();
+        let reports = Cell::new(0);
+        shown.refresh_all(
+            &browser,
+            (
+                |_: &[TabRow], _: &AddressBar| Err::<(), _>("render"),
+                |_: &str| {},
+            ),
+            (|_: Option<&HistoryView>| Ok::<(), String>(()), |_| {}),
+            |_| reports.set(reports.get() + 1),
+        );
+        assert_eq!(reports.get(), 1);
     }
 
     #[test]
