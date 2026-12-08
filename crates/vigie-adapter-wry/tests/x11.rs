@@ -14,7 +14,9 @@ use tao::event_loop::EventLoop;
 use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::UiMessageError;
-use vigie_adapter_wry::{EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment};
+use vigie_adapter_wry::{
+    EnvironmentError, OnLost, ViewHost, WryChrome, WryPageEngine, X11Environment,
+};
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::ProviderKind;
 use vigie_app::browse::HistoryStatus;
@@ -1391,6 +1393,7 @@ fn chrome_js(chrome: &WryChrome, js: &str) -> Result<String, String> {
 fn open_chrome(
     env: X11Environment,
     sink: Rc<dyn Fn(Result<UiCommand, UiMessageError>)>,
+    on_lost: OnLost,
 ) -> Result<(WryChrome, Rc<Window>, ViewHost), String> {
     let event_loop = EventLoop::new();
     let window = Rc::new(
@@ -1400,13 +1403,14 @@ fn open_chrome(
     );
     let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
     let host = host_of(&env, &window)?;
-    let chrome = WryChrome::new(env, host.clone(), area, sink).map_err(|e| e.to_string())?;
+    let chrome =
+        WryChrome::new(env, host.clone(), area, sink, on_lost).map_err(|e| e.to_string())?;
     Ok((chrome, window, host))
 }
 
 /// Interface seule, affichée 10 s : à lancer sous `strace -f -e trace=connect` (0 `connect` `AF_INET*`).
 fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
-    let (chrome, _window, _host) = open_chrome(env, Rc::new(|_| {}))?;
+    let (chrome, _window, _host) = open_chrome(env, Rc::new(|_| {}), Rc::new(|| {}))?;
     let mut strip = TabStrip::new();
     chrome
         .render(&[row(&mut strip, "un onglet")?], &no_address())
@@ -1458,8 +1462,11 @@ fn open_ui(env: &X11Environment) -> Result<(Ui, u16), String> {
     let port = serve()?;
     let received: Received = Rc::default();
     let sink = Rc::clone(&received);
-    let (chrome, window, host) =
-        open_chrome(env.clone(), Rc::new(move |m| sink.borrow_mut().push(m)))?;
+    let (chrome, window, host) = open_chrome(
+        env.clone(),
+        Rc::new(move |m| sink.borrow_mut().push(m)),
+        Rc::new(|| {}),
+    )?;
     let ui = Ui {
         chrome,
         received,
@@ -1468,6 +1475,169 @@ fn open_ui(env: &X11Environment) -> Result<(Ui, u16), String> {
         strip: TabStrip::new(),
     };
     Ok((ui, port))
+}
+
+/// Ids of the `WebKit` web processes that are children of this process.
+fn web_pids() -> Result<Vec<u32>, String> {
+    let me = std::process::id().to_string();
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir("/proc")
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // "pid (comm) state ppid ...": comm may hold spaces, so cut at the last ')'.
+        let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else {
+            continue;
+        };
+        let parent = rest.split_whitespace().nth(1);
+        let comm = stat.split_once('(').map_or("", |(_, r)| r);
+        if parent == Some(me.as_str()) && comm.starts_with("WebKitWebProces") {
+            out.push(pid);
+        }
+    }
+    Ok(out)
+}
+
+/// Pre-kill state: two tabs (the second active), an address, the history panel open.
+fn replay(ui: &mut Ui, marker: &str) -> Result<(), String> {
+    let rows = [row(&mut ui.strip, marker)?, row(&mut ui.strip, "b")?];
+    let rows = [
+        rows[0].clone(),
+        TabRow {
+            active: true,
+            ..rows[1].clone()
+        },
+    ];
+    let bar = AddressBar {
+        text: Some(vigie_app::address_bar::AddressText::from_raw(
+            "https://a.test/",
+        )),
+        notice: None,
+    };
+    ui.chrome.render(&rows, &bar).map_err(|e| e.to_string())?;
+    let panel = HistoryView {
+        status: HistoryStatus::Disabled,
+        rows: Vec::new(),
+        recovery: vigie_app::history_view::RecoveryOffer::Hidden,
+    };
+    ui.chrome
+        .render_history(Some(&panel))
+        .map_err(|e| e.to_string())
+}
+
+/// The state `replay` sends, as the DOM shows it.
+fn replayed(ui: &Ui) -> Result<bool, String> {
+    let dom = chrome_js(
+        &ui.chrome,
+        "[document.querySelectorAll('li').length,           document.querySelectorAll('li.active').length,           document.getElementById('address').value,           document.getElementById('history').hidden,           document.getElementById('history-status').textContent].join('|')",
+    )?;
+    Ok(dom == "\"2|1|https://a.test/|false|Historique désactivé\"")
+}
+
+/// An interface that counts its `on_lost` calls.
+fn open_counting(env: &X11Environment) -> Result<(Ui, Rc<std::cell::Cell<u32>>), String> {
+    let received: Received = Rc::default();
+    let lost = Rc::new(std::cell::Cell::new(0_u32));
+    let (sink, count) = (Rc::clone(&received), Rc::clone(&lost));
+    let (chrome, window, host) = open_chrome(
+        env.clone(),
+        Rc::new(move |m| sink.borrow_mut().push(m)),
+        Rc::new(move || count.set(count.get().saturating_add(1))),
+    )?;
+    let ui = Ui {
+        chrome,
+        received,
+        window,
+        host,
+        strip: TabStrip::new(),
+    };
+    Ok((ui, lost))
+}
+
+/// Waits for a web process that is not in `known`, then `kill -9`s it.
+fn kill_new_web_process(known: &[u32]) -> Result<(), String> {
+    let mut victim = None;
+    wait_until("no new web process", || {
+        victim = web_pids()?.into_iter().find(|p| !known.contains(p));
+        Ok(victim.is_some())
+    })?;
+    let pid = victim.ok_or("no victim")?;
+    let status = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .map_err(|e| e.to_string())?;
+    check(status.success(), "kill -9")
+}
+
+/// Adversarial: a crash during the initial load, then a second one right after the reload.
+fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
+    let known = web_pids()?;
+    let (mut ui, lost) = open_counting(env)?;
+    replay(&mut ui, "a")?;
+    // Before `Finished`: the process exists, the page is not rendered yet.
+    kill_new_web_process(&known)?;
+    check(pump(TIMEOUT, || lost.get() == 1), "first ChromeLost")?;
+    replay(&mut ui, "a")?;
+    ui.chrome.reload().map_err(|e| e.to_string())?;
+    // The reloaded process dies at once, possibly before `Finished`.
+    kill_new_web_process(&known)?;
+    check(pump(TIMEOUT, || lost.get() == 2), "second ChromeLost")?;
+    replay(&mut ui, "a")?;
+    ui.chrome.reload().map_err(|e| e.to_string())?;
+    wait_until("state replayed after two crashes", || replayed(&ui))
+}
+
+/// ADR-0012: a real `kill -9` of the interface's web process; the page comes back.
+fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
+    let known = web_pids()?;
+    let (mut ui, lost) = open_counting(env)?;
+    replay(&mut ui, "a")?;
+    wait_rows(&ui, 2)?;
+    check(replayed(&ui)?, "state before the kill")?;
+    // Proof of a new page: the old one carries a marker.
+    eval_ok(&ui, "window.oldPage = 1; 1")?;
+    kill_new_web_process(&known)?;
+    check(
+        pump(TIMEOUT, || lost.get() > 0),
+        "ChromeLost never reported",
+    )?;
+    pump(Duration::from_secs(1), || false);
+    check(lost.get() == 1, "ChromeLost exactly once")?;
+    // Criterion 2: renders before the reload are kept, the last of each kind wins.
+    let other = [row(&mut ui.strip, "x")?];
+    ui.chrome
+        .render(&other, &no_address())
+        .map_err(|e| e.to_string())?;
+    replay(&mut ui, "a")?;
+    check(
+        ui.chrome.evaluate_with_callback("1", |_| {}).is_err(),
+        "evaluate refused while the page is gone",
+    )?;
+    ui.chrome.reload().map_err(|e| e.to_string())?;
+    wait_until("state replayed after the reload", || replayed(&ui))?;
+    check(
+        chrome_js(&ui.chrome, "typeof window.oldPage")? == "\"undefined\"",
+        "the old page is still there",
+    )?;
+    check(lost.get() == 1, "no second ChromeLost")?;
+    // Criterion 3: IPC works again.
+    ui.received.borrow_mut().clear();
+    eval_ok(&ui, "document.getElementById('new').click(); 1")?;
+    expect_sent(&ui, &[Ok(UiCommand::NewTab)], "new tab after the reload")?;
+    // Criterion 4: the page still cannot navigate by itself.
+    eval_ok(&ui, "location = \"https://a.test/\"; 1")?;
+    pump(Duration::from_secs(1), || false);
+    check(
+        chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
+        "the reloaded page navigated",
+    )
 }
 
 fn run_chrome(env: &X11Environment) -> Result<(), String> {
@@ -3448,7 +3618,10 @@ fn main() -> ExitCode {
         (Ok(env), true) if std::env::var_os("VIGIE_X11_WM").is_some() => {
             finish("openbox scenario failed:", run_chrome_wm(&env))
         }
-        (Ok(env), true) => match run_chrome(&env) {
+        (Ok(env), true) => match run_chrome(&env)
+            .and_then(|()| run_chrome_recovery(&env))
+            .and_then(|()| run_chrome_crash_loops(&env))
+        {
             Ok(()) => finish("scénario moteur en échec :", run_engine(env)),
             Err(e) => finish("chrome scenario failed:", Err(e)),
         },
