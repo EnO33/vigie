@@ -52,8 +52,10 @@ pub enum UiMessageError {
 }
 
 /// An id on the wire (`TabId`, `HistoryEntryId`): a decimal string, because a JS number is exact
-/// only up to 2^53 (#100). Every wire id field must use this type, so a plain `u64` (a JSON
-/// number) is never declared by accident. The type parameter is the id kind, so a tab id cannot
+/// only up to 2^53 (#100). Every **entity id** field (a value minted in Rust that the page sends
+/// back: `TabId`, `HistoryEntryId`) must use this type. Wire counters such as `WireKeys.opening`
+/// are not ids: they stay JSON numbers, because the page keeps its own count and compares numbers.
+/// Every new id field gets a test above 2^53. The type parameter is the id kind, so a tab id cannot
 /// be converted into a history entry id or the other way round. Parsing is `str::parse::<u64>`,
 /// so a JSON number is refused and non-canonical spellings (`"+3"`, `"007"`) decode to the same
 /// `u64`.
@@ -566,6 +568,9 @@ struct WireKeyRow {
 
 #[derive(Serialize)]
 struct WireKeys {
+    /// Sequence counter, not an id: the page keeps its own JS count and compares numbers
+    /// (`state.opening !== keysOpening`), so it stays a JSON number. Passing 2^53 would take 2^53
+    /// openings of the view.
     opening: u64,
     keychain: WireKeychain,
     rows: Vec<WireKeyRow>,
@@ -1676,6 +1681,19 @@ mod keys_tests {
             assert!(!format!("{err}").contains(WITNESS));
             assert!(!format!("{err:?}").contains(WITNESS));
         }
+    }
+
+    #[test]
+    fn opening_is_a_json_number() {
+        let js = encode_keys(&view(KeychainState::Available, None), 2).unwrap();
+        assert!(js.contains("\"opening\":2"), "{js}");
+        assert!(!js.contains("\"opening\":\"2\""), "{js}");
+    }
+
+    #[test]
+    fn opening_u64_max_is_a_json_number() {
+        let js = encode_keys(&view(KeychainState::Available, None), u64::MAX).unwrap();
+        assert!(js.contains("\"opening\":18446744073709551615"), "{js}");
     }
 
     fn view(keychain: KeychainState, notice: Option<KeyNotice>) -> KeysView {
