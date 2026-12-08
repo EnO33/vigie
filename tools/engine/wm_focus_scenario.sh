@@ -53,8 +53,8 @@ start_shell() { # PAGE (file name under $site)
   BAR_X=$((ox + 150)) BAR_Y=$((oy + 24))
   INPUT_X=$((ox + 420)) INPUT_Y=$((oy + 35))
   BLANK_X=$((ox + 600)) BLANK_Y=$((oy + 300))
-  # Interface view drawn: the bar region is stable over two reads and not blank (a uniform region has one colour).
-  poll bar_drawn || { fail "the interface view was never drawn (bar region blank or still changing)"; return 1; }
+  # Interface view drawn: the URL is painted in the bar (see bar_drawn).
+  poll bar_drawn || { fail "the interface view was never drawn (no URL in the bar, or still changing)"; return 1; }
 }
 stop_shell() { kill "$shell_pid" 2>/dev/null || true; wait "$shell_pid" 2>/dev/null || true; }
 
@@ -74,33 +74,41 @@ await_focus() { poll page_focus "$1" || { fail "the page did not report focus=$1
 # A failing probe or an empty set is an error: two empty sets must never compare equal.
 digests() { local out; out=$(probe hash "$@" --samples 8 --interval 0.12 | sort) && [ -n "$out" ] || return 1; echo "$out"; }
 BAR_REGION() { echo "$((ox + 10)) $((oy + 8)) 280 32"; }
-# The bar region reads the same twice and differs from a same-size region of the blank page: the bar has been painted.
-bar_drawn() { local a b blank
-  a=$(probe hash $(BAR_REGION)) && sleep 0.2 && b=$(probe hash $(BAR_REGION)) && blank=$(probe hash "$BLANK_X" "$BLANK_Y" 280 32) || return 1
-  [ "$a" = "$b" ] && [ "$a" != "$blank" ]; }
+# The URL is in the bar: the first 24x20 px of the input's text area are stable over one digests window and differ from
+# the same-size, always empty end of the input (an empty bordered bar passes neither the difference nor, once the URL
+# arrives late, the window). The chrome is ~300 px wide and the URL ends before x+264.
+URL_REGION() { echo "$((ox + 17)) $((oy + 14)) 24 20"; }
+EMPTY_REGION() { echo "$((ox + 264)) $((oy + 14)) 24 20"; }
+bar_drawn() { local url empty
+  url=$(digests $(URL_REGION)) && [ "$(wc -l <<<"$url")" -eq 1 ] && empty=$(probe hash $(EMPTY_REGION)) || return 1
+  [ "$url" != "$empty" ]; }
 KEY_REGION() { echo "$((ox + 4)) $((oy + 149)) 292 36"; }
-# Types a dummy into the already clicked field; the field must look different (digest sets disjoint from BEFORE).
-# Typing lands in the middle of the bar's current URL (the click sets the caret): any change proves arrival.
-expect_typing_lands() { # BEFORE REGION...
-  local before=$1 after i; shift
-  xin type zzz
-  # GTK may not have redrawn yet: sample until the field left the "before" set (each sample takes ~1 s), bounded.
+# Only the keys view has a white input here: its inside reads like the white page (the other views show the grey chrome).
+KEYS_FIELD_REGION() { echo "$((ox + 12)) $((oy + 160)) 100 12"; }
+keys_view() { [ "$(probe hash $(KEYS_FIELD_REGION))" = "$(probe hash "$BLANK_X" "$BLANK_Y" 100 12)" ]; }
+# await_change BEFORE MSG REGION...: the region leaves its BEFORE digest set within 5 samples (each takes ~1 s), else MSG.
+# GTK may not have redrawn yet when the keys or the click arrive, hence the bounded sampling.
+await_change() {
+  local before=$1 msg=$2 after i; shift 2
   for i in $(seq 5); do
     after=$(digests "$@") || { fail "pixel probe failed"; return 1; }
     [ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ] && return 0
   done
-  fail "the field did not change after typing: the keys did not reach it"
+  fail "$msg"; return 1
 }
-open_keys() { # "Clés IA": the keys view must replace the page (KEY_REGION leaves its "before" set), else the layout moved
-  local region before after i; region=$(KEY_REGION)
+# Types a dummy into the already clicked field; the field must look different (digest sets disjoint from BEFORE).
+# Typing lands in the middle of the bar's current URL (the click sets the caret): any change proves arrival.
+expect_typing_lands() { # BEFORE REGION...
+  local before=$1; shift
+  xin type zzz
+  await_change "$before" "the field did not change after typing: the keys did not reach it" "$@"
+}
+open_keys() { # "Clés IA": the keys view must replace the page and show its input, else the layout moved or "Historique" opened
+  local region before; region=$(KEY_REGION)
   before=$(digests $region) || { fail "pixel probe failed"; return 1; }
-  click "$((ox + 125))" "$((oy + 140))" 1
-  # Under load GTK may redraw late: sample until the region left the "before" set (each sample takes ~1 s), bounded.
-  for i in $(seq 5); do
-    after=$(digests $region) || { fail "pixel probe failed"; return 1; }
-    [ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ] && return 0
-  done
-  fail "the AI-keys view did not open"; return 1
+  click "$((ox + 125))" "$((oy + 140))" 0.05
+  await_change "$before" "the AI-keys view did not open" $region || return 1
+  poll keys_view || { fail "the region changed but it is not the AI-keys view"; return 1; }
 }
 
 # The body runs in a subshell under set -e: a failing command ends this case only, never the whole run.
