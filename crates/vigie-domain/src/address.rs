@@ -678,6 +678,7 @@ mod tests {
             ("example..com", Search),
             ("a..b.c/x", Search),
             ("example..com:443", Search),
+            ("a.:0#", Search),
             ("\u{1}", Want::Err(AddressError::Empty)),
             ("\u{200B}", Want::Err(AddressError::Empty)),
             ("\u{FEFF}\u{202E}", Want::Err(AddressError::Empty)),
@@ -876,8 +877,12 @@ mod tests {
                 }
                 Ok(Destination::Search(q)) => {
                     prop_assert!(!q.as_str().is_empty());
-                    prop_assert!(Url::parse(q.as_str()).is_err());
-                    prop_assert_eq!(refused_scheme(q.as_str()), None);
+                    // ADR-0007: a rejected `host:port` (`example..com:443`, `a.:0#`) is a search although
+                    // `Url::parse` reads its host as a scheme; every other query must not look like a URL.
+                    if host_port_host(q.as_str(), has_blank(q.as_str())).is_none() {
+                        prop_assert!(Url::parse(q.as_str()).is_err());
+                        prop_assert_eq!(refused_scheme(q.as_str()), None);
+                    }
                 }
                 Err(_) => {}
             }
