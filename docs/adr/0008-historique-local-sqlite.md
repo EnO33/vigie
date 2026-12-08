@@ -65,16 +65,17 @@ linked. Each is established by the story that needs it.
   (milliseconds since the Unix epoch, `u64`), `HistoryQuery` (search text, at most
   `HistoryQuery::MAX_LEN` = 512 bytes, `Debug` without content, empty = "most recent"),
   `HistoryEntry { id, url: HistoryUrl, title: Option<PageTitle>, last_visit: VisitTime }`.
-- A recorded visit has no fragment (PO decision, #172): `HistoryUrl::for_visit` removes it before
-  the bound is measured; `from_web_url` keeps it so stored rows stay readable and removable.
+- A recorded visit has no fragment (PO decision, #172): `VisitUrl::new` removes it before
+  the bound is measured; `HistoryUrl::from_web_url` keeps it so
+  stored rows stay readable and removable.
 - `Debug` of `HistoryUrl`: length only (rule of #130 applied from the start).
 
 ### 3. `History` port and `Clock` port in `vigie-app`
 
 ```rust
 pub trait History {
-    fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError>;
-    fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError>;
+    fn record_visit(&mut self, url: &VisitUrl, at: VisitTime) -> Result<(), HistoryError>;
+    fn set_title(&mut self, url: &VisitUrl, title: &PageTitle) -> Result<(), HistoryError>;
     fn search(&self, query: &HistoryQuery, limit: usize) -> Result<Vec<HistoryEntry>, HistoryError>;
     fn remove(&mut self, id: HistoryEntryId, url: &HistoryUrl) -> Result<(), HistoryError>;
     fn clear(&mut self) -> Result<(), HistoryError>;
@@ -93,7 +94,7 @@ pub trait Clock { fn now(&self) -> VisitTime; }
   (no effect if it does not exist). Deleting "an entry" therefore erases every trace of the
   address, which is what the user expects (PO decision 5). The number of visits and their list are
   not kept (decision 2: the useful minimum).
-- `Browser::on_page_event`: `UrlChanged(url)` → `record_visit(HistoryUrl::from_web_url(url),
+- `Browser::on_page_event`: `UrlChanged(url)` → `record_visit(VisitUrl::new(url),
   clock.now())`; `TitleChanged(title)` → `set_title` on the tab's current address. A `pushState`
   is a `UrlChanged` like any other (same origin, H11); a late `pushState` (#70, #137) only
   refreshes a row. An address that is too long is not recorded, with no visible error.
