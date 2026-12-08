@@ -3,7 +3,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime};
+use vigie_domain::{
+    HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, VisitUrl,
+};
 
 use super::{History, HistoryError};
 
@@ -67,16 +69,20 @@ impl Drop for FakeHistory {
 }
 
 impl History for FakeHistory {
-    fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError> {
+    fn record_visit(&mut self, url: &VisitUrl, at: VisitTime) -> Result<(), HistoryError> {
         self.enter(HistoryCall::RecordVisit)?;
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.url == *url) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| &e.url == url.as_history_url())
+        {
             entry.last_visit = at;
         } else {
             // Like SQLite's rowid: max + 1, so an id is reused after a removal or a clear.
             let next = self.entries.iter().map(|e| e.id.get()).max().unwrap_or(0);
             self.entries.push(HistoryEntry {
                 id: HistoryEntryId::from_raw(next.saturating_add(1)),
-                url: url.clone(),
+                url: url.as_history_url().clone(),
                 title: None,
                 last_visit: at,
             });
@@ -84,9 +90,13 @@ impl History for FakeHistory {
         Ok(())
     }
 
-    fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError> {
+    fn set_title(&mut self, url: &VisitUrl, title: &PageTitle) -> Result<(), HistoryError> {
         self.enter(HistoryCall::SetTitle)?;
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.url == *url) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| &e.url == url.as_history_url())
+        {
             entry.title = Some(title.clone());
         }
         Ok(())
@@ -135,11 +145,11 @@ impl History for FakeHistory {
 
 /// Lets a test keep a handle on the fake after boxing it into a `Browser`.
 impl History for Rc<RefCell<FakeHistory>> {
-    fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError> {
+    fn record_visit(&mut self, url: &VisitUrl, at: VisitTime) -> Result<(), HistoryError> {
         self.borrow_mut().record_visit(url, at)
     }
 
-    fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError> {
+    fn set_title(&mut self, url: &VisitUrl, title: &PageTitle) -> Result<(), HistoryError> {
         self.borrow_mut().set_title(url, title)
     }
 
@@ -166,8 +176,8 @@ mod tests {
 
     use super::*;
 
-    fn url(s: &str) -> HistoryUrl {
-        HistoryUrl::from_web_url(&WebUrl::parse(s).unwrap()).unwrap()
+    fn url(s: &str) -> VisitUrl {
+        VisitUrl::new(&WebUrl::parse(s).unwrap()).unwrap()
     }
 
     fn q(s: &str) -> HistoryQuery {
@@ -223,7 +233,7 @@ mod tests {
         for text in ["rust", "RUST"] {
             let found = h.search(&q(text), 10).unwrap();
             assert_eq!(found.len(), 1);
-            assert_eq!(found[0].url, a);
+            assert_eq!(found[0].url, *a.as_history_url());
         }
         assert_eq!(h.search(&q("B.EXAMPLE"), 10).unwrap().len(), 1);
     }
@@ -239,12 +249,16 @@ mod tests {
         }
         h.set_title(&plain, &PageTitle::parse("it's \\ \"q\"").unwrap())
             .unwrap();
-        assert_eq!(h.search(&q("%"), 10).unwrap()[0].url, pct);
+        assert_eq!(h.search(&q("%"), 10).unwrap()[0].url, *pct.as_history_url());
         assert_eq!(h.search(&q("%"), 10).unwrap().len(), 1);
-        assert_eq!(h.search(&q("_"), 10).unwrap()[0].url, us);
+        assert_eq!(h.search(&q("_"), 10).unwrap()[0].url, *us.as_history_url());
         assert_eq!(h.search(&q("_"), 10).unwrap().len(), 1);
         for text in ["'", "\\", "\""] {
-            assert_eq!(h.search(&q(text), 10).unwrap()[0].url, plain, "{text}");
+            assert_eq!(
+                h.search(&q(text), 10).unwrap()[0].url,
+                *plain.as_history_url(),
+                "{text}"
+            );
         }
     }
 
@@ -277,12 +291,12 @@ mod tests {
         let mut h = FakeHistory::new();
         let a = url("https://a.example/");
         assert_eq!(
-            h.remove(HistoryEntryId::from_raw(9), &a),
+            h.remove(HistoryEntryId::from_raw(9), a.as_history_url()),
             Err(HistoryError::NotFound)
         );
         h.record_visit(&a, at(1)).unwrap();
         let id = h.search(&q(""), 1).unwrap()[0].id;
-        h.remove(id, &a).unwrap();
+        h.remove(id, a.as_history_url()).unwrap();
         assert_eq!(h.search(&q(""), 10).unwrap().len(), 0);
     }
 
@@ -297,11 +311,14 @@ mod tests {
         h.record_visit(&a, at(1)).unwrap();
         h.record_visit(&b, at(2)).unwrap();
         let id_b = h.search(&q("b.example"), 1).unwrap()[0].id;
-        h.remove(id_b, &b).unwrap();
+        h.remove(id_b, b.as_history_url()).unwrap();
         h.record_visit(&c, at(3)).unwrap();
         let id_c = h.search(&q("c.example"), 1).unwrap()[0].id;
         assert_eq!(id_c, id_b, "the fake reuses ids like SQLite");
-        assert_eq!(h.remove(id_b, &b), Err(HistoryError::NotFound));
+        assert_eq!(
+            h.remove(id_b, b.as_history_url()),
+            Err(HistoryError::NotFound)
+        );
         assert_eq!(h.search(&q("c.example"), 10).unwrap().len(), 1);
     }
 
@@ -313,7 +330,10 @@ mod tests {
         let id_a = h.search(&q(""), 1).unwrap()[0].id;
         h.clear().unwrap();
         h.record_visit(&b, at(2)).unwrap();
-        assert_eq!(h.remove(id_a, &a), Err(HistoryError::NotFound));
+        assert_eq!(
+            h.remove(id_a, a.as_history_url()),
+            Err(HistoryError::NotFound)
+        );
         assert_eq!(h.search(&q(""), 10).unwrap().len(), 1);
     }
 
@@ -353,7 +373,7 @@ mod tests {
         let a = url("https://a.example/");
         h.fail_next(HistoryError::Busy);
         assert_eq!(
-            h.remove(HistoryEntryId::from_raw(1), &a),
+            h.remove(HistoryEntryId::from_raw(1), a.as_history_url()),
             Err(HistoryError::Busy)
         );
     }
@@ -366,10 +386,11 @@ mod tests {
         h.fail_after_remove(HistoryError::DiskFull);
         h.fail_next(HistoryError::Busy);
         assert_eq!(
-            h.remove(HistoryEntryId::from_raw(1), &a),
+            h.remove(HistoryEntryId::from_raw(1), a.as_history_url()),
             Err(HistoryError::Busy)
         );
-        h.remove(HistoryEntryId::from_raw(1), &a).unwrap();
+        h.remove(HistoryEntryId::from_raw(1), a.as_history_url())
+            .unwrap();
         assert_eq!(h.search(&q(""), 1).unwrap_err(), HistoryError::DiskFull);
     }
 }

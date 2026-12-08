@@ -291,7 +291,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use vigie_app::ports::HistoryError;
-    use vigie_domain::{HistoryUrl, WebUrl};
+    use vigie_domain::{VisitUrl, WebUrl};
 
     use super::*;
 
@@ -335,8 +335,7 @@ mod tests {
     const DAMAGED: &str = "history.sqlite.damaged-2026-12-05";
 
     fn record_a_visit(history: &mut dyn vigie_app::ports::History) {
-        let url =
-            HistoryUrl::from_web_url(&WebUrl::parse("https://example.com/").unwrap()).unwrap();
+        let url = VisitUrl::new(&WebUrl::parse("https://example.com/").unwrap()).unwrap();
         history.record_visit(&url, DAY).unwrap();
     }
 

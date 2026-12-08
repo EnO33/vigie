@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::fmt;
 
 use vigie_domain::{
-    AddressInput, Destination, HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl,
-    SearchEngine, TabId, TabStrip, TabStripError, WebUrl, classify,
+    AddressInput, Destination, HistoryEntry, HistoryEntryId, HistoryQuery, SearchEngine, TabId,
+    TabStrip, TabStripError, VisitUrl, WebUrl, classify,
 };
 
 use crate::address_bar::{AddressBar, AddressNotice, AddressText};
@@ -393,7 +393,7 @@ impl Browser {
             PageEventKind::UrlChanged(url) => {
                 let recorded = self.record(|history, clock| {
                     // Too long to store: skip silently, status unchanged.
-                    HistoryUrl::for_visit(&url)
+                    VisitUrl::new(&url)
                         .ok()
                         .map(|url| history.record_visit(&url, clock.now()))
                 });
@@ -414,7 +414,7 @@ impl Browser {
                 // `set_title` fails so the strip title is lost too.
                 let attached = self.tabs.set_title(tab, title.clone()).ok().cloned();
                 self.record(|history, _| {
-                    let url = HistoryUrl::for_visit(&attached?).ok()?;
+                    let url = VisitUrl::new(&attached?).ok()?;
                     Some(history.set_title(&url, &title))
                 });
             }
@@ -1957,8 +1957,8 @@ mod tests {
             );
         }
 
-        fn hu(raw: &str) -> HistoryUrl {
-            HistoryUrl::from_web_url(&url(raw)).unwrap()
+        fn hu(raw: &str) -> VisitUrl {
+            VisitUrl::new(&url(raw)).unwrap()
         }
 
         fn q(text: &str) -> UiCommand {
@@ -2108,7 +2108,11 @@ mod tests {
         fn id_of(h: &Rc<RefCell<FakeHistory>>, raw: &str) -> HistoryEntryId {
             let all = HistoryQuery::new("").unwrap();
             let found = h.borrow().search(&all, 10).unwrap();
-            found.iter().find(|e| e.url == hu(raw)).unwrap().id
+            found
+                .iter()
+                .find(|e| e.url == *hu(raw).as_history_url())
+                .unwrap()
+                .id
         }
 
         fn not_found() -> Result<(), BrowseError> {
@@ -2223,7 +2227,9 @@ mod tests {
             b.handle(&mut fake, q("")).unwrap();
             let id = id_of(&h, "https://a.test/");
             // Removed behind the panel's back.
-            h.borrow_mut().remove(id, &hu("https://a.test/")).unwrap();
+            h.borrow_mut()
+                .remove(id, hu("https://a.test/").as_history_url())
+                .unwrap();
             assert_eq!(
                 b.handle(&mut fake, UiCommand::HistoryRemove(id)),
                 not_found()
@@ -2238,7 +2244,9 @@ mod tests {
             b.handle(&mut fake, q("")).unwrap();
             let id = id_of(&h, "https://x.test/");
             // Behind the panel's back: X goes away and Y takes over the same id.
-            h.borrow_mut().remove(id, &hu("https://x.test/")).unwrap();
+            h.borrow_mut()
+                .remove(id, hu("https://x.test/").as_history_url())
+                .unwrap();
             visit(&h, "https://y.test/", 2);
             assert_eq!(id_of(&h, "https://y.test/"), id);
             assert_eq!(
