@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc ddf07f458ffe2cd20af2c128401cd944cd577f9eeb1d9c1594245d90648f7393 # shrinks to text = "a://a:a@a a"
+cc 75c45e1bd6165766f161997d8bb3db4a8c0604425bda875d88a3cc4d08b11908 # shrinks to host = "0", port = 1, tail = "#"
