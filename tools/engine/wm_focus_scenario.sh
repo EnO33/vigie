@@ -27,11 +27,12 @@ THEFT_PAGE="${PROBE_PAGE%</script>}"';setInterval(()=>{window.focus();document.q
 # A failure is also recorded in a file: case bodies run in a subshell, where `rc` is not visible.
 fail() { echo "FAIL [$case_name]: $*" >&2; rc=1; : >"$tmp/failed.$case_name"; }
 
-# poll CMD...: the command succeeds within 5 s.
+# poll CMD...: the command succeeds within POLL_TRIES (default 50) attempts. Each takes 0.1 s plus the command's own time,
+# so the bound is POLL_TRIES x (0.1 s + that time): about 60 s for http_up (timeout=1, 50 x 1.1 s) when it hangs.
 poll() { local i; for i in $(seq "${POLL_TRIES:-50}"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
 start_shell_process() {
-  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>"$tmp/err" &
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>"$tmp/err.$case_name" &
   shell_pid=$!
   poll grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
   poll probe title || { fail "no Vigie window with a probe title"; return 1; }
@@ -62,6 +63,7 @@ expect_input() { # VALUE: the page <input> holds exactly VALUE
   grep -q "^in=$1|" <<<"$title" || fail "page input should hold '$1', title is '$title'"
 }
 page_focused() { page_title | grep -q "|f=true$"; }
+page_unfocused() { page_title | grep -q "|f=false$"; }
 # digests REGION: distinct pixel digests of the region over ~1 s (the caret blinks, so one sample is not enough).
 # A failing probe or an empty set is an error: two empty sets must never compare equal.
 digests() { local i out; out=$(for i in $(seq 8); do probe hash "$@" || exit 1; sleep 0.12; done | sort -u) && [ -n "$out" ] || return 1; echo "$out"; }
@@ -86,21 +88,30 @@ run_case() {
   local status=0; case_name=$1; shift
   if start_shell "$1"; then
     ( set -e; "${@:2}" ) & wait $! || status=$?
-    [ "$status" -eq 0 ] || [ -e "$tmp/failed.$case_name" ] || fail "a command failed (exit $status)"
+    [ "$status" -eq 0 ] || fail "a command failed (exit $status)"
   fi
   stop_shell
 }
 
 bar_types() { # click the bar, type: the bar changes, the page input stays empty
   local region before; region=$(BAR_REGION)
-  click "$BAR_X" "$BAR_Y"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
+  click "$BAR_X" "$BAR_Y" 0.05
+  # What is proven is that a bar click takes the focus from the page, not that a key within 1 s of it is kept.
+  poll page_unfocused || { fail "the page kept the focus after the bar click: '$(page_title)'"; return 1; }
+  before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
 }
 c_bar_types()       { bar_types; expect_input ""; }
 c_input_then_type() { click "$INPUT_X" "$INPUT_Y"; xin type abc; expect_input abc
-  settle; page_title | grep -q "|f=true$" || fail "document.hasFocus() is not true: '$(page_title)'"; }
-c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05; bar_types; expect_input ""; }
-c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05; click "$INPUT_X" "$INPUT_Y" 0.05
+  settle; page_focused || fail "document.hasFocus() is not true: '$(page_title)'"; }
+c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05
+  # The page starts unfocused: without this, a stale f=false could satisfy the unfocused poll in bar_types.
+  poll page_focused || { fail "the page never reported focus after the click: '$(page_title)'"; return 1; }
+  bar_types; expect_input ""; }
+c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05
+  # Without this, an f=true title from before the bar click could satisfy the poll below.
+  poll page_unfocused || { fail "the page kept the focus after the bar click: '$(page_title)'"; return 1; }
+  click "$INPUT_X" "$INPUT_Y" 0.05
   # What is proven is that the click moves the focus to the page, not that a key within 50 ms of it is kept (#530).
   poll page_focused || { fail "the page never reported focus after the click: '$(page_title)'"; return 1; }
   xin type abc; expect_input abc; }
@@ -119,6 +130,14 @@ c_keys()            { keys_types; expect_input ""; }
 cleanup() {
   kill "${shell_pid:-}" "${wm:-}" "${srv:-}" 2>/dev/null || true
   wait 2>/dev/null || true
+  # Keep the evidence of a failing run: $tmp is deleted below.
+  if compgen -G "${tmp:-/nonexistent}/failed.*" >/dev/null; then
+    local f
+    for f in "$tmp"/failed.*; do  # each failed case: its own shell stderr
+      echo "--- shell stderr [${f##*/failed.}] ---" >&2; cat "$tmp/err.${f##*/failed.}" >&2 2>/dev/null || true
+    done
+    echo "--- openbox.log ---" >&2; cat "$tmp/openbox.log" >&2 2>/dev/null || true
+  fi
   rm -rf "${tmp:-}" "${site:-}"
 }
 # keychain_unlocked: re-reads the property on each call (a frozen string would make poll useless).
@@ -143,7 +162,7 @@ run() {
   poll http_up || { echo "FAIL [setup]: the HTTP server never answered" >&2; rc=1; }
   # The AI-keys fields are disabled without a keychain service: a private one, unlocked with a throwaway password.
   printf 'throwaway-password' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-  poll keychain_unlocked \
+  POLL_TRIES=200 poll keychain_unlocked \
     || { echo "keychain service did not unlock" >&2; rc=1; }
   openbox >"$tmp/openbox.log" 2>&1 &
   wm=$!
