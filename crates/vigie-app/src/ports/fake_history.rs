@@ -54,6 +54,12 @@ impl FakeHistory {
         self.calls.borrow().clone()
     }
 
+    fn entry_mut(&mut self, url: &VisitUrl) -> Option<&mut HistoryEntry> {
+        self.entries
+            .iter_mut()
+            .find(|e| &e.url == url.as_history_url())
+    }
+
     fn enter(&self, call: HistoryCall) -> Result<(), HistoryError> {
         self.calls.borrow_mut().push(call);
         self.failure.take().map_or(Ok(()), Err)
@@ -71,11 +77,7 @@ impl Drop for FakeHistory {
 impl History for FakeHistory {
     fn record_visit(&mut self, url: &VisitUrl, at: VisitTime) -> Result<(), HistoryError> {
         self.enter(HistoryCall::RecordVisit)?;
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| &e.url == url.as_history_url())
-        {
+        if let Some(entry) = self.entry_mut(url) {
             entry.last_visit = at;
         } else {
             // Like SQLite's rowid: max + 1, so an id is reused after a removal or a clear.
@@ -92,11 +94,7 @@ impl History for FakeHistory {
 
     fn set_title(&mut self, url: &VisitUrl, title: &PageTitle) -> Result<(), HistoryError> {
         self.enter(HistoryCall::SetTitle)?;
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| &e.url == url.as_history_url())
-        {
+        if let Some(entry) = self.entry_mut(url) {
             entry.title = Some(title.clone());
         }
         Ok(())
@@ -176,8 +174,12 @@ mod tests {
 
     use super::*;
 
-    fn url(s: &str) -> VisitUrl {
+    fn vu(s: &str) -> VisitUrl {
         VisitUrl::new(&WebUrl::parse(s).unwrap()).unwrap()
+    }
+
+    fn hu(s: &str) -> HistoryUrl {
+        vu(s).as_history_url().clone()
     }
 
     fn q(s: &str) -> HistoryQuery {
@@ -191,7 +193,7 @@ mod tests {
     #[test]
     fn one_entry_per_url_with_latest_visit() {
         let mut h = FakeHistory::new();
-        let a = url("https://a.example/");
+        let a = vu("https://a.example/");
         h.record_visit(&a, at(1)).unwrap();
         h.record_visit(&a, at(2)).unwrap();
         let found = h.search(&q(""), 10).unwrap();
@@ -202,7 +204,7 @@ mod tests {
     #[test]
     fn revisit_keeps_title() {
         let mut h = FakeHistory::new();
-        let a = url("https://a.example/");
+        let a = vu("https://a.example/");
         h.record_visit(&a, at(1)).unwrap();
         h.set_title(&a, &PageTitle::parse("Rust Book").unwrap())
             .unwrap();
@@ -216,7 +218,7 @@ mod tests {
     #[test]
     fn set_title_on_absent_url_is_a_noop() {
         let mut h = FakeHistory::new();
-        h.set_title(&url("https://a.example/"), &PageTitle::parse("T").unwrap())
+        h.set_title(&vu("https://a.example/"), &PageTitle::parse("T").unwrap())
             .unwrap();
         assert_eq!(h.search(&q(""), 10).unwrap().len(), 0);
     }
@@ -224,8 +226,8 @@ mod tests {
     #[test]
     fn search_matches_url_or_title_ignoring_ascii_case() {
         let mut h = FakeHistory::new();
-        let a = url("https://a.example/");
-        let b = url("https://b.example/");
+        let a = vu("https://a.example/");
+        let b = vu("https://b.example/");
         h.record_visit(&a, at(1)).unwrap();
         h.record_visit(&b, at(2)).unwrap();
         h.set_title(&a, &PageTitle::parse("Rust Book").unwrap())
@@ -233,7 +235,7 @@ mod tests {
         for text in ["rust", "RUST"] {
             let found = h.search(&q(text), 10).unwrap();
             assert_eq!(found.len(), 1);
-            assert_eq!(found[0].url, *a.as_history_url());
+            assert_eq!(found[0].url, hu("https://a.example/"));
         }
         assert_eq!(h.search(&q("B.EXAMPLE"), 10).unwrap().len(), 1);
     }
@@ -241,22 +243,28 @@ mod tests {
     #[test]
     fn search_treats_special_characters_literally() {
         let mut h = FakeHistory::new();
-        let plain = url("https://a.example/plain");
-        let pct = url("https://a.example/100%25");
-        let us = url("https://a.example/a_b");
+        let plain = vu("https://a.example/plain");
+        let pct = vu("https://a.example/100%25");
+        let us = vu("https://a.example/a_b");
         for (i, u) in (0_u64..).zip([&plain, &pct, &us]) {
             h.record_visit(u, at(i)).unwrap();
         }
         h.set_title(&plain, &PageTitle::parse("it's \\ \"q\"").unwrap())
             .unwrap();
-        assert_eq!(h.search(&q("%"), 10).unwrap()[0].url, *pct.as_history_url());
+        assert_eq!(
+            h.search(&q("%"), 10).unwrap()[0].url,
+            hu("https://a.example/100%25")
+        );
         assert_eq!(h.search(&q("%"), 10).unwrap().len(), 1);
-        assert_eq!(h.search(&q("_"), 10).unwrap()[0].url, *us.as_history_url());
+        assert_eq!(
+            h.search(&q("_"), 10).unwrap()[0].url,
+            hu("https://a.example/a_b")
+        );
         assert_eq!(h.search(&q("_"), 10).unwrap().len(), 1);
         for text in ["'", "\\", "\""] {
             assert_eq!(
                 h.search(&q(text), 10).unwrap()[0].url,
-                *plain.as_history_url(),
+                hu("https://a.example/plain"),
                 "{text}"
             );
         }
@@ -266,7 +274,7 @@ mod tests {
     fn limit_keeps_most_recent_in_order_then_id_desc() {
         let mut h = FakeHistory::new();
         for (i, p) in (0_u64..).zip(["a", "b", "c", "d", "e"]) {
-            h.record_visit(&url(&format!("https://{p}.example/")), at(i))
+            h.record_visit(&vu(&format!("https://{p}.example/")), at(i))
                 .unwrap();
         }
         let hosts: Vec<_> = h
@@ -278,8 +286,8 @@ mod tests {
         assert_eq!(hosts, ["e.example", "d.example", "c.example"]);
 
         let mut tie = FakeHistory::new();
-        tie.record_visit(&url("https://a.example/"), at(5)).unwrap();
-        tie.record_visit(&url("https://b.example/"), at(5)).unwrap();
+        tie.record_visit(&vu("https://a.example/"), at(5)).unwrap();
+        tie.record_visit(&vu("https://b.example/"), at(5)).unwrap();
         assert_eq!(
             tie.search(&q(""), 10).unwrap()[0].url.host(),
             Some("b.example")
@@ -289,34 +297,34 @@ mod tests {
     #[test]
     fn remove_unknown_is_not_found_known_disappears() {
         let mut h = FakeHistory::new();
-        let a = url("https://a.example/");
+        let a = vu("https://a.example/");
         assert_eq!(
-            h.remove(HistoryEntryId::from_raw(9), a.as_history_url()),
+            h.remove(HistoryEntryId::from_raw(9), &hu("https://a.example/")),
             Err(HistoryError::NotFound)
         );
         h.record_visit(&a, at(1)).unwrap();
         let id = h.search(&q(""), 1).unwrap()[0].id;
-        h.remove(id, a.as_history_url()).unwrap();
+        h.remove(id, &hu("https://a.example/")).unwrap();
         assert_eq!(h.search(&q(""), 10).unwrap().len(), 0);
     }
 
     #[test]
     fn remove_after_id_reuse_is_not_found_and_spares_the_new_entry() {
         let (a, b, c) = (
-            url("https://a.example/"),
-            url("https://b.example/"),
-            url("https://c.example/"),
+            vu("https://a.example/"),
+            vu("https://b.example/"),
+            vu("https://c.example/"),
         );
         let mut h = FakeHistory::new();
         h.record_visit(&a, at(1)).unwrap();
         h.record_visit(&b, at(2)).unwrap();
         let id_b = h.search(&q("b.example"), 1).unwrap()[0].id;
-        h.remove(id_b, b.as_history_url()).unwrap();
+        h.remove(id_b, &hu("https://b.example/")).unwrap();
         h.record_visit(&c, at(3)).unwrap();
         let id_c = h.search(&q("c.example"), 1).unwrap()[0].id;
         assert_eq!(id_c, id_b, "the fake reuses ids like SQLite");
         assert_eq!(
-            h.remove(id_b, b.as_history_url()),
+            h.remove(id_b, &hu("https://b.example/")),
             Err(HistoryError::NotFound)
         );
         assert_eq!(h.search(&q("c.example"), 10).unwrap().len(), 1);
@@ -324,14 +332,14 @@ mod tests {
 
     #[test]
     fn remove_across_clear_is_not_found_and_spares_the_new_entry() {
-        let (a, b) = (url("https://a.example/"), url("https://b.example/"));
+        let (a, b) = (vu("https://a.example/"), vu("https://b.example/"));
         let mut h = FakeHistory::new();
         h.record_visit(&a, at(1)).unwrap();
         let id_a = h.search(&q(""), 1).unwrap()[0].id;
         h.clear().unwrap();
         h.record_visit(&b, at(2)).unwrap();
         assert_eq!(
-            h.remove(id_a, a.as_history_url()),
+            h.remove(id_a, &hu("https://a.example/")),
             Err(HistoryError::NotFound)
         );
         assert_eq!(h.search(&q(""), 10).unwrap().len(), 1);
@@ -341,7 +349,7 @@ mod tests {
     fn clear_empties_and_is_ok_on_empty() {
         let mut h = FakeHistory::new();
         h.clear().unwrap();
-        h.record_visit(&url("https://a.example/"), at(1)).unwrap();
+        h.record_visit(&vu("https://a.example/"), at(1)).unwrap();
         h.clear().unwrap();
         assert_eq!(h.search(&q(""), 10).unwrap().len(), 0);
     }
@@ -351,10 +359,10 @@ mod tests {
         let mut h = FakeHistory::new();
         h.fail_next(HistoryError::Busy);
         assert_eq!(
-            h.record_visit(&url("https://a.example/"), at(1)),
+            h.record_visit(&vu("https://a.example/"), at(1)),
             Err(HistoryError::Busy)
         );
-        h.record_visit(&url("https://a.example/"), at(1)).unwrap();
+        h.record_visit(&vu("https://a.example/"), at(1)).unwrap();
         h.fail_next(HistoryError::DiskFull);
         assert_eq!(h.search(&q(""), 1).unwrap_err(), HistoryError::DiskFull);
         assert_eq!(
@@ -370,10 +378,9 @@ mod tests {
     #[test]
     fn remove_honours_fail_next() {
         let mut h = FakeHistory::new();
-        let a = url("https://a.example/");
         h.fail_next(HistoryError::Busy);
         assert_eq!(
-            h.remove(HistoryEntryId::from_raw(1), a.as_history_url()),
+            h.remove(HistoryEntryId::from_raw(1), &hu("https://a.example/")),
             Err(HistoryError::Busy)
         );
     }
@@ -381,15 +388,15 @@ mod tests {
     #[test]
     fn after_remove_is_armed_only_by_a_remove_that_passed_enter() {
         let mut h = FakeHistory::new();
-        let a = url("https://a.example/");
+        let a = vu("https://a.example/");
         h.record_visit(&a, at(1)).unwrap();
         h.fail_after_remove(HistoryError::DiskFull);
         h.fail_next(HistoryError::Busy);
         assert_eq!(
-            h.remove(HistoryEntryId::from_raw(1), a.as_history_url()),
+            h.remove(HistoryEntryId::from_raw(1), &hu("https://a.example/")),
             Err(HistoryError::Busy)
         );
-        h.remove(HistoryEntryId::from_raw(1), a.as_history_url())
+        h.remove(HistoryEntryId::from_raw(1), &hu("https://a.example/"))
             .unwrap();
         assert_eq!(h.search(&q(""), 1).unwrap_err(), HistoryError::DiskFull);
     }
