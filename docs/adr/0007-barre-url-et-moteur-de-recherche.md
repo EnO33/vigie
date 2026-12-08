@@ -79,7 +79,7 @@ applies wins:
    and the parsed `Url` has port 0: `Err(Malformed)`, never `Search`. `javascript:1`, `tel:112` and `vigie:1` have this form: they give
    `https://javascript:1/`, `https://tel:112/`…, that is, an `https` connection to a host of that
    name, never an executed scheme nor a search.
-   **Amendment (#338).** `/word:digits` is accepted as `Page` (`/tmp:1` → `https://tmp:1/`, `/a:1` → `https://a:1/`): nothing goes to a third party and the user sees the error page. No host check for single-label hosts. When the host check fails and the raw host `reads_as_host` (defined in rule 7), the result is `Malformed`: `example.com.:80`, `1.2.3.4.:80`, `localhost.:80`; `10:00` and `//10:00` stay `Search`. Rule 3 stays strict on IPv6: a zoned address falls through to rule 7.
+   **Amendment (#338).** `/word:digits` is accepted as `Page` (`/tmp:1` → `https://tmp:1/`, `/a:1` → `https://a:1/`): nothing goes to a third party and the user sees the error page. No host check for single-label hosts. When the host check fails and the raw host `reads_as_host` (defined in rule 7), the result is `Malformed` (amendment #547 in §1 widens this to any host starting with a letter without an empty label): `example.com.:80`, `1.2.3.4.:80`, `localhost.:80`; `10:00` and `//10:00` stay `Search`. Rule 3 stays strict on IPv6: a zoned address falls through to rule 7.
 
    **Amendment (#355).** (1) The raw host text is read with U+3002, U+FF0E and U+FF61 mapped to `.` (as `url` does) before `reads_as_host`, `is_ip_literal` and the `Ipv4` arm of `host_acceptable`: `//example。com:abc`, `example。com:abc`, `1。2。3。4:abc` are `Malformed`; `1．2．3．4:80` is `Page https://1.2.3.4:80/`, `1｡2｡3｡4/x` is `Page https://1.2.3.4/x`, `1。2。3。4` is `Page https://1.2.3.4/`. (2) In rule 7, an input starting with `/` whose text after the host starts with `:` is `Malformed` when the raw host (one trailing `.` removed) is one label starting with an alphabetic character and made of alphanumerics and `-`: `//nas:abc`, `//nas:123456`, `/nas:abc`, `//nas:8080x`, `//nas.:abc`, `/tmp:abc`, `//a-b:abc`, `//a:000000`. `//10:30am`, `//10:00`, `//1nas:abc` and `//u@nas:abc` stay `Search`; `nas:abc` stays `ForbiddenScheme`. (3) An IPv4 literal with one trailing dot and no port is `Malformed` (`1.2.3.4.`, `1.2.3.4./x`), after the username check; `1.2.3.4..`, `300.1.1.1.` stay `Search`. (4) A bracketed IPv6 with an empty zone is an IP literal too: `[::1%]:80`, `[::1%]:abc`, `[fe80::1%]` are `Malformed`.
 
@@ -129,11 +129,11 @@ applies wins:
 An input of the form `scheme:` never reaches the search engine as long as it contains no
 whitespace (decision 4): it is either `host:port` (rule 3) or `ForbiddenScheme` (rule 5).
 The only exception is a `host:port` whose raw host has an empty label (`example..com:443`): it is a
-`Search`. Amendment (#547): a raw host that is a single label (one label starting with a letter, at most
-one trailing dot) and fails the host check is `Malformed`, never `Search`, so an intranet host name and
+`Search`. Amendment (#547): a raw host that starts with a letter, has no empty label (one trailing dot ignored) and fails
+the host check is `Malformed`, never `Search`, so an intranet host name and
 its path never reach a third party over a typo: `nas.:8080/private/path`, `a.:0`, `a.:0/x`, `a.:0#`,
-`a.:0\u{7}`, `a.:0\u{202E}`, `javascript.:1`, `file.:80` → `Malformed`. Times and versions (`10:00`, `10:30`,
-`3:16`, `1.5:80`) have no leading letter and stay `Search`; `nas:8080`, `javascript:1`, `nas:443` stay `Page`.
+`a.:0\u{7}`, `a.:0\u{202E}`, `javascript.:1`, `file.:80`, `a.1b.:80`, `my.2nas.:8080/private/path`, `a.-.:80` → `Malformed`. Times and versions (`10:00`, `10:30`,
+`3:16`, `1.5:80`) have no leading letter and stay `Search`; `nas:8080`, `javascript:1`, `nas:443` stay `Page`. `example..com:443` (empty label) is the only scheme-shaped input without whitespace that stays `Search`.
 
 The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
 → `Page` on a host of the same name; `nas:443` → `Page`; `10:30`, `3:16`, `1.5:80` → `Search`;
@@ -142,7 +142,7 @@ The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sm
 `http:banque.test@evil.test`, `https:/banque.test@evil.test`, `http:/\banque.test@evil.test`,
 `https:////banque.test@evil.test`, `https://user:mdp@h.test/`, `//user:secret@evil.test`, `//:secret@evil.test`, `example.com:0`,
 `[::1]:0` → `Malformed`; `user@host.com`, `//banque.test@evil.test`, `//user@evil.test`,
-`example..com`, `example..com:443`, `[::1]:80 x` → `Search`; `example.com:443?q=a b` →
+`example..com`, `example..com:443`, `[::1]:80 x` → `Search`; #547: `nas.:8080/private/path`, `a.:0`, `a.1b.:80`, `my.2nas.:8080/private/path`, `a.-.:80` → `Malformed`; `example.com:443?q=a b` →
 `ForbiddenScheme`; `\u{1}`, `\u{200B}`, `\u{FEFF}\u{202E}`, `\u{200B} \u{200B}`, `\u{FFF9}` → `Empty`; `//u:p@x.test\a`, `//u:p@`, `10:30@office` → `Malformed`; `lunch@10:00`, `//10:00`, `10:000000`, `rdv@10:30`, `\u{2800}`, `10:30am`, `//10:30am`, `3:16pm`, `@1.2.3.4`, `//@1.2.3.4`, `1.2.3.4:abc def`, `120.0.6099.109`, `10.0.19041.1234`, `1.2.3.400`, `1.2.3.256`, `300.1.1.1:abc` → `Search`; `1.2.3.255:abc`, `//1.2.3.4:99999`, `//example.com:99999`, `//[::1]:99999`, `//nas:0`, `1.2.3.4:abc`, `//1.2.3.4:abc`, `[::1]:abc`, `1.2.3.4:8080x`, `//:@1.2.3.4` → `Malformed`; `//nas:8080` → `Page`; #338: `//example.com:123456`, `//example.com:abc`, `//localhost:abc`, `/localhost:abc`, `Bücher.example:abc`, `1.2.3.4.:abc`, `1.2.3.4.:80`, `example.com.:80`, `[fe80::1%eth0]:80`, `[fe80::1%eth0]:abc`, `//[fe80::1%eth0]:80`, `[fe80::1%eth0]`, `[fe80::1%]` → `Malformed`; `example.com:abc`, `v1.2:abc` → `ForbiddenScheme`; `/tmp:1`, `/a:1` → `Page`; `e.g.`, `example.com.` → `Search`; #355: `//example。com:abc`, `example。com:abc`, `1。2。3。4:abc`, `//nas:abc`, `//nas:123456`, `/nas:abc`, `//nas:8080x`, `//nas.:abc`, `/tmp:abc`, `//a-b:abc`, `[::1%]:80`, `[::1%]:abc`, `1.2.3.4.`, `1.2.3.4./x` → `Malformed`; `1．2．3．4:80`, `1｡2｡3｡4/x`, `1。2。3。4` → `Page`; `//10:30am`, `//10:00`, `//1nas:abc`, `//u@nas:abc`, `1.2.3.4..`, `300.1.1.1.` → `Search`; `nas:abc` → `ForbiddenScheme`.
 
 Known limitation: `error: cannot borrow` and `c++: templates` give a scheme (`error`, `c++`) and

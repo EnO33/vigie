@@ -142,8 +142,9 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         }
         // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
         // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a raw host that `reads_as_host`
-        // or is a single label (`nas.:80`, ADR-0007 decision 4) is `Malformed`.
-        return if reads_as_host(host) || is_single_label(host) {
+        // or starts with a letter and has no empty label (`nas.:80`, `a.1b.:80`, ADR-0007
+        // decision 4) is `Malformed`.
+        return if reads_as_host(host) || starts_with_letter_no_empty_label(host) {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -366,6 +367,13 @@ fn is_ip_literal(host: &str) -> bool {
 fn is_single_label(host: &str) -> bool {
     let label = host.strip_suffix('.').unwrap_or(host);
     !label.contains('.') && starts_with_letter(label)
+}
+
+/// Starts with a letter and has no empty label (one trailing `.` ignored): `nas.`, `a.1b.`, `a.-.`.
+/// Versions and times start with a digit; `example..com` keeps its empty label.
+fn starts_with_letter_no_empty_label(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    starts_with_letter(host) && host.split('.').all(|l| !l.is_empty())
 }
 
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
@@ -658,6 +666,10 @@ mod tests {
             ("nas.:8080/private/path", Want::Err(m)),
             ("javascript.:1", Want::Err(m)),
             ("file.:80", Want::Err(m)),
+            ("a.1b.:80", Want::Err(m)),
+            ("my.2nas.:8080/private/path", Want::Err(m)),
+            ("a.-.:80", Want::Err(m)),
+            ("example..com:443", Search),
             ("1.5:80", Search),
             ("nas:8080", Page("https://nas:8080/")),
             ("javascript:1", Page("https://javascript:1/")),
