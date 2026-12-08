@@ -23,8 +23,19 @@ use wry::{
 
 use crate::engine::{ViewConfig, bounds};
 use crate::environment::X11Environment;
-use crate::ui_protocol::{UiMessageError, decode, encode_history, encode_keys, encode_render};
+use crate::ui_protocol::{
+    InterfaceFocus, UiMessageError, decode, encode_history, encode_keys, encode_render,
+};
 use crate::view_host::ViewHost;
+
+/// The one place a GTK `is_focus` bool becomes an [`InterfaceFocus`].
+fn focus_of(is_focus: bool) -> InterfaceFocus {
+    if is_focus {
+        InterfaceFocus::Focused
+    } else {
+        InterfaceFocus::Unfocused
+    }
+}
 
 type Sink = Rc<dyn Fn(Result<UiCommand, UiMessageError>)>;
 
@@ -188,8 +199,8 @@ impl WryChrome {
     /// [`ChromeError::Encode`] ou [`ChromeError::Script`].
     pub fn render(&self, rows: &[TabRow], bar: &AddressBar) -> Result<(), ChromeError> {
         // A render queued before the page loads keeps the value read now: no draft exists yet.
-        let focused = gtk::prelude::WidgetExt::is_focus(&self.view()?.webview());
-        self.send(Slot::Render, encode_render(rows, bar, focused)?)
+        let focus = focus_of(gtk::prelude::WidgetExt::is_focus(&self.view()?.webview()));
+        self.send(Slot::Render, encode_render(rows, bar, focus)?)
     }
 
     /// Shows the history panel, or closes it with `None`. Before the page has loaded, the last
@@ -272,6 +283,12 @@ fn build_error(e: &wry::Error) -> ChromeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_of_maps_true_to_focused() {
+        assert!(matches!(focus_of(true), InterfaceFocus::Focused));
+        assert!(matches!(focus_of(false), InterfaceFocus::Unfocused));
+    }
 
     #[test]
     fn loading_debug_shows_slots_not_scripts() {
