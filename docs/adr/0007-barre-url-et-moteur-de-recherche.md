@@ -128,6 +128,12 @@ applies wins:
 
 An input of the form `scheme:` never reaches the search engine as long as it contains no
 whitespace (decision 4): it is either `host:port` (rule 3) or `ForbiddenScheme` (rule 5).
+The only exception is a `host:port` whose raw host has an empty label (`example..com:443`): it is a
+`Search`. Amendment (#547): a raw host that is a single label (one label starting with a letter, at most
+one trailing dot) and fails the host check is `Malformed`, never `Search`, so an intranet host name and
+its path never reach a third party over a typo: `nas.:8080/private/path`, `a.:0`, `a.:0/x`, `a.:0#`,
+`a.:0\u{7}`, `a.:0\u{202E}`, `javascript.:1`, `file.:80` → `Malformed`. Times and versions (`10:00`, `10:30`,
+`3:16`, `1.5:80`) have no leading letter and stay `Search`; `nas:8080`, `javascript:1`, `nas:443` stay `Page`.
 
 The story's test table (in addition to U1 to U3): `javascript:1`, `tel:112`, `sms:12345`, `vigie:1`
 → `Page` on a host of the same name; `nas:443` → `Page`; `10:30`, `3:16`, `1.5:80` → `Search`;
