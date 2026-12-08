@@ -31,12 +31,15 @@ pub enum HistoryUrlError {
 }
 
 impl HistoryUrl {
-    /// Retire les identifiants puis borne la taille.
+    /// Strips credentials, then bounds the size.
+    ///
+    /// For rows read from storage: the fragment is kept so the row stays readable and
+    /// removable. A visit goes through [`VisitUrl`], which drops the fragment (#172).
     ///
     /// # Errors
     ///
-    /// [`HistoryUrlError::CredentialsNotRemovable`] si le retrait échoue,
-    /// [`HistoryUrlError::TooLong`] au-delà de [`AddressInput::MAX_LEN`] octets.
+    /// [`HistoryUrlError::CredentialsNotRemovable`] if stripping fails,
+    /// [`HistoryUrlError::TooLong`] beyond de [`AddressInput::MAX_LEN`] octets.
     pub fn from_web_url(url: &WebUrl) -> Result<Self, HistoryUrlError> {
         Self::bounded(url.without_credentials())
     }
@@ -310,7 +313,7 @@ mod tests {
     #[test]
     fn visit_url_debug_hides_the_address() {
         let v = VisitUrl::new(&WebUrl::parse("https://secret.test/p?q=1").unwrap()).unwrap();
-        assert!(!format!("{v:?}").contains("secret"));
+        assert_eq!(format!("{v:?}"), "VisitUrl(HistoryUrl(WebUrl(<25 bytes>)))");
     }
 
     #[test]

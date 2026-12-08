@@ -20,6 +20,16 @@ use vigie_domain::{
 pub trait History {
     /// Records a visit.
     ///
+    /// A [`HistoryUrl`] is refused: a visit must go through [`VisitUrl`], which drops the fragment.
+    ///
+    /// ```compile_fail
+    /// use vigie_app::ports::History;
+    /// use vigie_domain::{HistoryUrl, VisitTime};
+    /// fn f(h: &mut impl History, u: &HistoryUrl) {
+    ///     let _ = h.record_visit(u, VisitTime::from_millis(0));
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`HistoryError`] if the storage fails.
