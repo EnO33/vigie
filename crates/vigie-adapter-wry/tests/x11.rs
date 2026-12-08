@@ -1433,9 +1433,16 @@ fn dom_count(ui: &Ui, selector: &str) -> Result<String, String> {
 
 /// `render` est asynchrone : attend `n` lignes.
 fn wait_rows(ui: &Ui, n: usize) -> Result<(), String> {
+    wait_until("lignes rendues", || {
+        Ok(dom_count(ui, "li")? == n.to_string())
+    })
+}
+
+/// Pumps the event loop until `done` returns `true`; `what` is the error on timeout.
+fn wait_until(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Result<(), String> {
     let start = Instant::now();
-    while dom_count(ui, "li")? != n.to_string() {
-        check(start.elapsed() < TIMEOUT, "lignes rendues")?;
+    while !done()? {
+        check(start.elapsed() < TIMEOUT, what)?;
         pump(Duration::from_millis(50), || false);
     }
     Ok(())
@@ -1446,19 +1453,25 @@ fn no_message(ui: &Ui, what: &str) -> Result<(), String> {
     check(ui.received.borrow().is_empty(), what)
 }
 
-fn run_chrome(env: &X11Environment) -> Result<(), String> {
+/// Serves the test pages and opens the interface window.
+fn open_ui(env: &X11Environment) -> Result<(Ui, u16), String> {
     let port = serve()?;
     let received: Received = Rc::default();
     let sink = Rc::clone(&received);
     let (chrome, window, host) =
         open_chrome(env.clone(), Rc::new(move |m| sink.borrow_mut().push(m)))?;
-    let mut ui = Ui {
+    let ui = Ui {
         chrome,
         received,
         window,
         host,
         strip: TabStrip::new(),
     };
+    Ok((ui, port))
+}
+
+fn run_chrome(env: &X11Environment) -> Result<(), String> {
+    let (mut ui, port) = open_ui(env)?;
     let chrome_view = webviews()
         .into_iter()
         .next()
@@ -1491,18 +1504,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
 
 /// Run under openbox (`VIGIE_X11_WM=1`): the interface keeps focus when the window is deactivated.
 fn run_chrome_wm(env: &X11Environment) -> Result<(), String> {
-    let port = serve()?;
-    let received: Received = Rc::default();
-    let sink = Rc::clone(&received);
-    let (chrome, window, host) =
-        open_chrome(env.clone(), Rc::new(move |m| sink.borrow_mut().push(m)))?;
-    let mut ui = Ui {
-        chrome,
-        received,
-        window,
-        host,
-        strip: TabStrip::new(),
-    };
+    let (mut ui, port) = open_ui(env)?;
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
     wait_active(&ui, true, "Vigie window never became active")?;
     abandoned_draft(&ui)?;
@@ -3089,12 +3091,7 @@ fn page_cannot_reach_bridge(
 
 /// Polls `js` in the interface view until it evaluates to `expected` (JSON).
 fn wait_js(ui: &Ui, js: &str, expected: &str, what: &str) -> Result<(), String> {
-    let start = Instant::now();
-    while chrome_js(&ui.chrome, js)? != expected {
-        check(start.elapsed() < TIMEOUT, what)?;
-        pump(Duration::from_millis(50), || false);
-    }
-    Ok(())
+    wait_until(what, || Ok(chrome_js(&ui.chrome, js)? == expected))
 }
 
 fn wait_focus(ui: &Ui, focused: bool) -> Result<(), String> {
@@ -3126,12 +3123,9 @@ fn click_in_window(ui: &Ui, dx: i32, dy: i32) -> Result<(), String> {
 
 /// Waits until the Vigie window is (`active`) or is not active.
 fn wait_active(ui: &Ui, active: bool, what: &str) -> Result<(), String> {
-    let start = Instant::now();
-    while gtk::prelude::GtkWindowExt::is_active(ui.window.gtk_window()) != active {
-        check(start.elapsed() < TIMEOUT, what)?;
-        pump(Duration::from_millis(50), || false);
-    }
-    Ok(())
+    wait_until(what, || {
+        Ok(gtk::prelude::GtkWindowExt::is_active(ui.window.gtk_window()) == active)
+    })
 }
 
 /// Typed draft in the address field after a real click, then a render through `WryChrome`.
@@ -3158,8 +3152,13 @@ fn deactivated_window_keeps_draft(ui: &Ui) -> Result<(), String> {
     })();
     // Always close the helper window, even when a step above failed.
     gtk::prelude::GtkWindowExt::close(&other);
-    wait_active(ui, true, "window not reactivated")?;
-    check(kept?, "draft lost while the window was deactivated")?;
+    let lost = kept.and_then(|k| check(k, "draft lost while the window was deactivated"));
+    let reactivated = wait_active(ui, true, "window not reactivated");
+    match (lost, reactivated) {
+        (Err(a), Err(b)) => return Err(format!("{a}; {b}")),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => return Err(e),
+        (Ok(()), Ok(())) => {}
+    }
     wait_js(
         ui,
         "document.activeElement.id",
@@ -3253,10 +3252,7 @@ fn abandoned_draft(ui: &Ui) -> Result<(), String> {
     ui.chrome
         .render(&[], &no_address())
         .map_err(|e| e.to_string())?;
-    check(
-        !address_value(ui)?.contains("abc"),
-        "abandoned draft replaced",
-    )?;
+    check(address_value(ui)? == "\"\"", "abandoned draft replaced")?;
     // 3. Click back in the bar: typing is a draft again.
     focus_field(ui)?;
     wait_focus(ui, true)?;
@@ -3420,6 +3416,16 @@ fn measure_282(fx: &mut Fx) -> Result<(), String> {
     Ok(())
 }
 
+fn finish(label: &str, result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            writeln!(std::io::stderr(), "{label} : {msg}").ok();
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let require = std::env::var("VIGIE_REQUIRE_X11").is_ok_and(|v| v == "1");
     let has_display = std::env::var_os("DISPLAY").is_some();
@@ -3437,21 +3443,12 @@ fn main() -> ExitCode {
             run_chrome_idle(env).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS)
         }
         (Ok(env), true) if std::env::var_os("VIGIE_X11_WM").is_some() => {
-            match run_chrome_wm(&env) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(msg) => {
-                    writeln!(std::io::stderr(), "openbox scenario failed: {msg}").ok();
-                    ExitCode::FAILURE
-                }
-            }
+            finish("openbox scenario failed", run_chrome_wm(&env))
         }
-        (Ok(env), true) => match run_chrome(&env).and_then(|()| run_engine(env)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                writeln!(std::io::stderr(), "scénario moteur en échec : {msg}").ok();
-                ExitCode::FAILURE
-            }
-        },
+        (Ok(env), true) => finish(
+            "scénario moteur en échec",
+            run_chrome(&env).and_then(|()| run_engine(env)),
+        ),
         (Err(e), false) if !require => {
             // Pas de display : une erreur typée, pas une panique.
             if matches!(
