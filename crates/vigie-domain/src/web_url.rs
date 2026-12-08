@@ -75,11 +75,13 @@ impl WebUrl {
         Some(Self(url))
     }
 
-    /// Same address without its fragment.
-    pub(crate) fn without_fragment(&self) -> Self {
+    /// Same address without `user:pass@` and without its fragment, with a single clone.
+    pub(crate) fn without_credentials_and_fragment(&self) -> Option<Self> {
         let mut url = self.0.clone();
+        url.set_username("").ok()?;
+        url.set_password(None).ok()?;
         url.set_fragment(None);
-        Self(url)
+        Some(Self(url))
     }
 
     /// True when both addresses share scheme, host and port (`Url::origin` equality).

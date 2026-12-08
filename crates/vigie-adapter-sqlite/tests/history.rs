@@ -799,3 +799,15 @@ fn broad_permissions_message_says_what_is_exposed_without_path() {
         assert_eq!(p.to_string(), text);
     }
 }
+
+#[test]
+fn search_with_nul_and_double_space_finds_the_clean_title() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let a = url("https://example.com/a");
+    h.record_visit(&a, VisitTime::from_millis(1)).unwrap();
+    h.set_title(&a, &PageTitle::parse("Rust book").unwrap())
+        .unwrap();
+    let found = h.search(&query("Rust\u{0}  book"), 10).unwrap();
+    assert_eq!(urls(&found), vec![a.as_str()]);
+}
