@@ -3420,7 +3420,7 @@ fn finish(label: &str, result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            writeln!(std::io::stderr(), "{label} : {msg}").ok();
+            writeln!(std::io::stderr(), "{label} {msg}").ok();
             ExitCode::FAILURE
         }
     }
@@ -3440,13 +3440,13 @@ fn main() -> ExitCode {
     }
     match (X11Environment::check(), has_display) {
         (Ok(env), true) if std::env::var_os("VIGIE_CHROME_IDLE").is_some() => {
-            run_chrome_idle(env).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS)
+            finish("chrome idle scenario failed:", run_chrome_idle(env))
         }
         (Ok(env), true) if std::env::var_os("VIGIE_X11_WM").is_some() => {
-            finish("openbox scenario failed", run_chrome_wm(&env))
+            finish("openbox scenario failed:", run_chrome_wm(&env))
         }
         (Ok(env), true) => finish(
-            "scénario moteur en échec",
+            "scénario moteur en échec :",
             run_chrome(&env).and_then(|()| run_engine(env)),
         ),
         (Err(e), false) if !require => {
