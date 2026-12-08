@@ -30,7 +30,9 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::args::{ArgsError, parse_args};
-use crate::events::{KeysGate, KeysStep, ShellEvent, Shown, applied_lines, apply, keys_step};
+use crate::events::{
+    KeysGate, KeysStep, RebuildBudget, ShellEvent, Shown, applied_lines, apply, keys_step,
+};
 use crate::history::{compose_history, unavailable_line};
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
@@ -57,6 +59,9 @@ enum ShellError {
     Layout(#[from] PageAreaError),
     #[error(transparent)]
     Signals(#[from] SignalsError),
+    /// The interface view died more often than the rebuild budget allows (ADR-0012).
+    #[error("interface lost: rebuild budget spent")]
+    InterfaceLost,
 }
 
 impl ShellError {
@@ -70,7 +75,8 @@ impl ShellError {
             | Self::Engine(_)
             | Self::Chrome(_)
             | Self::Layout(_)
-            | Self::Signals(_) => ExitCode::FAILURE,
+            | Self::Signals(_)
+            | Self::InterfaceLost => ExitCode::FAILURE,
         }
     }
 }
@@ -106,6 +112,17 @@ fn fit(
         }
         Err(error) => report(&error),
     }
+}
+
+/// Spends one rebuild and reloads the interface view.
+fn rebuild_chrome(
+    budget: &mut RebuildBudget,
+    reload: impl FnOnce() -> Result<(), ChromeError>,
+) -> Result<(), ShellError> {
+    if !budget.allow() {
+        return Err(ShellError::InterfaceLost);
+    }
+    Ok(reload()?)
 }
 
 /// Tout ce que la boucle d'événements possède.
@@ -153,7 +170,11 @@ fn start() -> Result<Shell, ShellError> {
     );
     let size = window.inner_size();
     let areas = layout(size.width, size.height)?;
-    let (page_proxy, ui_proxy) = (event_loop.create_proxy(), event_loop.create_proxy());
+    let (page_proxy, ui_proxy, lost_proxy) = (
+        event_loop.create_proxy(),
+        event_loop.create_proxy(),
+        event_loop.create_proxy(),
+    );
     // The keychain is not queried here: the first `keys_open` does, on the worker.
     let keys = worker_or_unavailable(
         spawn_keys_worker(KeyringStore::new(), event_loop.create_proxy()),
@@ -178,6 +199,9 @@ fn start() -> Result<Shell, ShellError> {
         areas.chrome,
         Rc::new(move |command| {
             forward(|e| ui_proxy.send_event(e), ShellEvent::Ui(command));
+        }),
+        Rc::new(move || {
+            forward(|e| lost_proxy.send_event(e), ShellEvent::ChromeLost);
         }),
     )?;
     chrome.render(&browser.tab_bar(), &browser.address_bar())?;
@@ -215,35 +239,53 @@ fn main() -> ExitCode {
             return error.exit_code();
         }
     };
-    let mut shown = Shown::default();
-    // Le premier rendu est déjà parti : on l'enregistre sans le rejouer.
-    shown
-        .refresh(&browser, |_, _| Ok::<(), ChromeError>(()), |_| {})
-        .ok();
-    // Same for the history status: an opening failure was already logged by the composition.
-    shown
-        .refresh_history(&browser, |_| Ok::<(), ChromeError>(()), |_| {})
-        .ok();
-    let mut keys_gate = KeysGate::default();
+    // The first render is already out, and an opening failure of the history was already logged.
+    let mut shown = Shown::recorded(&browser);
+    let (mut keys_gate, mut budget) = (KeysGate::default(), RebuildBudget::default());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
+        let refresh_all = |state: &mut Shown, current: &Browser| {
+            state.refresh_all(
+                current,
+                (
+                    |rows: &[_], bar: &_| chrome.render(rows, bar),
+                    |title: &str| window.set_title(title),
+                ),
+                (
+                    |view: Option<&_>| chrome.render_history(view),
+                    |error| report(&unavailable_line(error)),
+                ),
+                report,
+            );
+        };
+
+        let render_keys = |view: &_, opening| {
+            chrome
+                .render_keys(view, opening)
+                .unwrap_or_else(|e| report(&e));
+        };
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
             *flow = ControlFlow::Exit;
+        } else if matches!(event, Event::UserEvent(ShellEvent::ChromeLost)) {
+            if let Err(error) = rebuild_chrome(&mut budget, || chrome.reload()) {
+                report(&error);
+                *flow = ControlFlow::ExitWithCode(1);
+                return;
+            }
+            keys_gate.reloaded();
+            shown.reset();
+            refresh_all(&mut shown, &browser);
         } else if let Event::UserEvent(event) = event {
             let event = match keys_step(&mut keys_gate, event) {
                 Ok(step) => {
                     match step {
                         KeysStep::Send(generation, command) => {
-                            if let Some(view) = dispatch(&mut keys, generation, command, report)
-                                && let Err(error) = chrome.render_keys(&view, generation.opening())
-                            {
-                                report(&error);
+                            if let Some(view) = dispatch(&mut keys, generation, command, report) {
+                                render_keys(&view, keys_gate.opening(generation));
                             }
                         }
                         KeysStep::Render(generation, view) => {
-                            if let Err(error) = chrome.render_keys(&view, generation.opening()) {
-                                report(&error);
-                            }
+                            render_keys(&view, keys_gate.opening(generation));
                         }
                         KeysStep::WorkerStopped { open, generation } => {
                             // Already dropped by a failed send: that path rendered its own view.
@@ -252,10 +294,8 @@ fn main() -> ExitCode {
                                 // Which command was lost is unknown: show the unavailable view.
                                 if open
                                     && let Some(view) = unavailable(KeyCommand::Open, &mut report)
-                                    && let Err(error) =
-                                        chrome.render_keys(&view, generation.opening())
                                 {
-                                    report(&error);
+                                    render_keys(&view, keys_gate.opening(generation));
                                 }
                             }
                         }
@@ -280,20 +320,7 @@ fn main() -> ExitCode {
             for line in applied_lines(recovering, applied, history_path.as_deref()) {
                 report(&line);
             }
-            if let Err(error) = shown.refresh(
-                &browser,
-                |rows, bar| chrome.render(rows, bar),
-                |title| window.set_title(title),
-            ) {
-                report(&error);
-            }
-            if let Err(error) = shown.refresh_history(
-                &browser,
-                |view| chrome.render_history(view),
-                |error| report(&unavailable_line(error)),
-            ) {
-                report(&error);
-            }
+            refresh_all(&mut shown, &browser);
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(size) = event {
                 fit(&mut engine, |area| chrome.set_area(area), size);
@@ -341,6 +368,46 @@ mod tests {
             self.0.push(area);
             Ok(())
         }
+    }
+
+    #[test]
+    fn rebuild_reloads_while_the_budget_lasts_then_ends_the_session() {
+        let mut budget = RebuildBudget::default();
+        let mut reloads = 0;
+        for _ in 0..3 {
+            assert!(
+                rebuild_chrome(&mut budget, || {
+                    reloads += 1;
+                    Ok(())
+                })
+                .is_ok()
+            );
+        }
+        let fourth = rebuild_chrome(&mut budget, || {
+            reloads += 1;
+            Ok(())
+        });
+        assert!(matches!(fourth, Err(ShellError::InterfaceLost)));
+        assert_eq!(reloads, 3);
+    }
+
+    #[test]
+    fn a_failed_reload_is_a_chrome_error() {
+        let failing = || {
+            Err(ChromeError::Build {
+                reason: "x".to_owned(),
+            })
+        };
+        let result = rebuild_chrome(&mut RebuildBudget::default(), failing);
+        assert!(matches!(result, Err(ShellError::Chrome(_))));
+    }
+
+    #[test]
+    fn interface_lost_message_has_no_page_data() {
+        assert_eq!(
+            ShellError::InterfaceLost.to_string(),
+            "interface lost: rebuild budget spent"
+        );
     }
 
     #[test]

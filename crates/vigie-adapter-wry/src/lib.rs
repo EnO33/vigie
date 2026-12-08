@@ -7,7 +7,7 @@ mod policy;
 mod ui_protocol;
 mod view_host;
 
-pub use chrome::{ChromeError, WryChrome};
+pub use chrome::{ChromeError, OnLost, WryChrome};
 pub use engine::WryPageEngine;
 pub use environment::{EnvironmentError, X11Environment};
 pub use ui_protocol::{
