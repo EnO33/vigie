@@ -24,7 +24,8 @@ i.oninput=r;setInterval(r,100);r()</script>'
 # Same page, plus a page script that keeps taking the focus back (security audit of #267).
 THEFT_PAGE="${PROBE_PAGE%</script>}"';setInterval(()=>{window.focus();document.querySelector("input").focus()},50)</script>'
 
-fail() { echo "FAIL [$case_name]: $*" >&2; rc=1; }
+# A failure is also recorded in a file: case bodies run in a subshell, where `rc` is not visible.
+fail() { echo "FAIL [$case_name]: $*" >&2; rc=1; : >"$tmp/failed.$case_name"; }
 
 # poll CMD...: the command succeeds within 5 s.
 poll() { local i; for i in $(seq "${POLL_TRIES:-50}"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
@@ -57,8 +58,10 @@ click() { xin click "$1" "$2"; sleep "${3:-0.4}"; }
 settle() { sleep 0.7; }  # the probe page republishes its title every 100 ms
 page_title() { probe title; }
 expect_input() { # VALUE: the page <input> holds exactly VALUE
-  settle; page_title | grep -q "^in=$1|" || fail "page input should hold '$1', title is '$(page_title)'"
+  local title; settle; title=$(page_title)
+  grep -q "^in=$1|" <<<"$title" || fail "page input should hold '$1', title is '$title'"
 }
+page_focused() { page_title | grep -q "|f=true$"; }
 # digests REGION: distinct pixel digests of the region over ~1 s (the caret blinks, so one sample is not enough).
 # A failing probe or an empty set is an error: two empty sets must never compare equal.
 digests() { local i out; out=$(for i in $(seq 8); do probe hash "$@" || exit 1; sleep 0.12; done | sort -u) && [ -n "$out" ] || return 1; echo "$out"; }
@@ -67,14 +70,26 @@ KEY_REGION() { echo "$((ox + 4)) $((oy + 149)) 292 36"; }
 # Types a dummy into the already clicked field; the field must look different (digest sets disjoint from BEFORE).
 # Typing lands in the middle of the bar's current URL (the click sets the caret): any change proves arrival.
 expect_typing_lands() { # BEFORE REGION...
-  local before=$1 after; shift
+  local before=$1 after i; shift
   xin type zzz
-  after=$(digests "$@") || { fail "pixel probe failed"; return 1; }
-  [ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ] || fail "the field did not change after typing: the keys did not reach it"
+  # GTK may not have redrawn yet: sample until the field left the "before" set (each sample takes ~1 s), bounded.
+  for i in $(seq 5); do
+    after=$(digests "$@") || { fail "pixel probe failed"; return 1; }
+    [ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ] && return 0
+  done
+  fail "the field did not change after typing: the keys did not reach it"
 }
 open_keys() { click "$((ox + 125))" "$((oy + 140))" 1; }  # "Clés IA"
 
-run_case() { case_name=$1; shift; if start_shell "$1"; then "${@:2}"; fi; stop_shell; }
+# The body runs in a subshell under set -e: a failing command ends this case only, never the whole run.
+run_case() {
+  local status=0; case_name=$1; shift
+  if start_shell "$1"; then
+    ( set -e; "${@:2}" ) & wait $! || status=$?
+    [ "$status" -eq 0 ] || [ -e "$tmp/failed.$case_name" ] || fail "a command failed (exit $status)"
+  fi
+  stop_shell
+}
 
 bar_types() { # click the bar, type: the bar changes, the page input stays empty
   local region before; region=$(BAR_REGION)
@@ -85,7 +100,10 @@ c_bar_types()       { bar_types; expect_input ""; }
 c_input_then_type() { click "$INPUT_X" "$INPUT_Y"; xin type abc; expect_input abc
   settle; page_title | grep -q "|f=true$" || fail "document.hasFocus() is not true: '$(page_title)'"; }
 c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05; bar_types; expect_input ""; }
-c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05; click "$INPUT_X" "$INPUT_Y" 0.05; xin type abc; expect_input abc; }
+c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05; click "$INPUT_X" "$INPUT_Y" 0.05
+  # What is proven is that the click moves the focus to the page, not that a key within 50 ms of it is kept (#530).
+  poll page_focused || { fail "the page never reported focus after the click: '$(page_title)'"; return 1; }
+  xin type abc; expect_input abc; }
 c_outside_field()   { local region before after; region=$(BAR_REGION)
   click "$BLANK_X" "$BLANK_Y"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   xin type qqq; after=$(digests $region) || { fail "pixel probe failed"; return 1; }
@@ -108,6 +126,8 @@ keychain_unlocked() {
   [ "$(busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked)" = "b false" ]
 }
 
+http_up() { python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1)' "http://127.0.0.1:$port/probe.html"; }
+
 run() {
   local rc=0 case_name=setup
   tmp=$(mktemp -d) site=$(mktemp -d)
@@ -120,6 +140,7 @@ run() {
   port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$site" >/dev/null 2>"$tmp/http.log" &
   srv=$!
+  poll http_up || { echo "FAIL [setup]: the HTTP server never answered" >&2; rc=1; }
   # The AI-keys fields are disabled without a keychain service: a private one, unlocked with a throwaway password.
   printf 'throwaway-password' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
   poll keychain_unlocked \
@@ -137,6 +158,7 @@ run() {
     run_case focus-theft-bar        theft.html c_bar_types
     run_case focus-theft-ai-keys    theft.html c_keys
   fi
+  compgen -G "$tmp/failed.*" >/dev/null && rc=1
   return "$rc"
 }
 
