@@ -31,7 +31,7 @@ use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::args::{ArgsError, parse_args};
 use crate::events::{KeysGate, KeysStep, ShellEvent, Shown, applied_lines, apply, keys_step};
-use crate::history::compose_history;
+use crate::history::{compose_history, unavailable_line};
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
 use crate::ready::{ReadyMarker, emit};
 use crate::signals::{SignalsError, spawn_signal_watcher};
@@ -290,7 +290,7 @@ fn main() -> ExitCode {
             if let Err(error) = shown.refresh_history(
                 &browser,
                 |view| chrome.render_history(view),
-                |error| report(&format!("historique indisponible : {error}")),
+                |error| report(&unavailable_line(error)),
             ) {
                 report(&error);
             }
