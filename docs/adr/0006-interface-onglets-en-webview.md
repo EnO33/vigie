@@ -1,7 +1,7 @@
 # ADR-0006 — Interface view (tab bar) and the interface ↔ core protocol
 
 - Status: proposed (accepted by the board on merge)
-- Amended by: ADR-0007
+- Amended by: ADR-0007, #100
 - Date: 2026-11-30
 - Epic: #84. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0004 (chrome in a
   webview, option A), ADR-0005 (`PageEngine` port).
@@ -76,7 +76,7 @@ fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError>;
   not for encoding (§3), where hand-escaping a hostile title into a JavaScript literal is the main
   risk (rank 2).
 
-**Amended (#100):** ids (`TabId`, `HistoryEntryId`) are encoded as decimal strings on the wire, because a JS number is exact only up to 2^53 (#100).
+**Amended (#100):** ids (`TabId`, `HistoryEntryId`) are encoded as decimal strings on the wire, because a JS number is exact only up to 2^53.
 
 ### 3. Core → interface: untrusted data rendered as text
 

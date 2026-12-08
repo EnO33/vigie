@@ -50,22 +50,25 @@ pub enum UiMessageError {
     Encode,
 }
 
-/// Ids (`TabId`, `HistoryEntryId`) cross the wire as decimal strings: a JS number is exact only
-/// up to 2^53 (#100). Parsing is `str::parse::<u64>`, so a JSON number is refused.
-mod id_string {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+/// An id on the wire (`TabId`, `HistoryEntryId`): a decimal string, because a JS number is exact
+/// only up to 2^53 (#100). Every wire id field must use this type, so a plain `u64` (a JSON
+/// number) is never declared by accident. Parsing is `str::parse::<u64>`, so a JSON number is
+/// refused and non-canonical spellings (`"+3"`, `"007"`) decode to the same `u64`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct WireId(u64);
 
-    pub(super) fn serialize<T: std::fmt::Display, S: Serializer>(
-        id: &T,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(id)
+impl Serialize for WireId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
     }
+}
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+impl<'de> Deserialize<'de> for WireId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer)?
             .parse()
-            .map_err(D::Error::custom)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -73,16 +76,13 @@ mod id_string {
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum WireCommand {
     Activate {
-        #[serde(with = "id_string")]
-        tab: u64,
+        tab: WireId,
     },
     Close {
-        #[serde(with = "id_string")]
-        tab: u64,
+        tab: WireId,
     },
     Reload {
-        #[serde(with = "id_string")]
-        tab: u64,
+        tab: WireId,
     },
     NewTab {},
     Go {
@@ -92,12 +92,10 @@ enum WireCommand {
         query: String,
     },
     HistoryOpen {
-        #[serde(with = "id_string")]
-        entry: u64,
+        entry: WireId,
     },
     HistoryRemove {
-        #[serde(with = "id_string")]
-        entry: u64,
+        entry: WireId,
     },
     HistoryClear {},
     HistoryClose {},
@@ -179,8 +177,7 @@ struct WireRender<'a> {
 
 #[derive(Serialize)]
 struct WireRow<'a> {
-    #[serde(with = "id_string")]
-    id: u64,
+    id: WireId,
     label: &'a str,
     active: bool,
     lost: bool,
@@ -202,9 +199,9 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     }
     let wire: WireCommand = serde_json::from_str(raw).map_err(|_| UiMessageError::Malformed)?;
     match wire {
-        WireCommand::Activate { tab } => Ok(UiCommand::Activate(TabId::from_raw(tab))),
-        WireCommand::Close { tab } => Ok(UiCommand::Close(TabId::from_raw(tab))),
-        WireCommand::Reload { tab } => Ok(UiCommand::Reload(TabId::from_raw(tab))),
+        WireCommand::Activate { tab } => Ok(UiCommand::Activate(TabId::from_raw(tab.0))),
+        WireCommand::Close { tab } => Ok(UiCommand::Close(TabId::from_raw(tab.0))),
+        WireCommand::Reload { tab } => Ok(UiCommand::Reload(TabId::from_raw(tab.0))),
         WireCommand::NewTab {} => Ok(UiCommand::NewTab),
         WireCommand::Go { text } => match AddressInput::new(&text) {
             Ok(input) => Ok(UiCommand::Go(input)),
@@ -215,10 +212,10 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
             Err(HistoryQueryError::TooLong { .. }) => Err(UiMessageError::QueryTooLong),
         },
         WireCommand::HistoryOpen { entry } => {
-            Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(entry)))
+            Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(entry.0)))
         }
         WireCommand::HistoryRemove { entry } => {
-            Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(entry)))
+            Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(entry.0)))
         }
         WireCommand::HistoryClear {} => Ok(UiCommand::HistoryClear),
         WireCommand::HistoryClose {} => Ok(UiCommand::HistoryClose),
@@ -256,7 +253,7 @@ pub fn encode_render(
         tabs: rows
             .iter()
             .map(|row| WireRow {
-                id: row.id.get(),
+                id: WireId(row.id.get()),
                 label: row.label.as_str(),
                 active: row.active,
                 lost: row.renderer_lost,
@@ -374,8 +371,7 @@ struct WireHistory<'a> {
 
 #[derive(Serialize)]
 struct WireHistoryRow<'a> {
-    #[serde(with = "id_string")]
-    id: u64,
+    id: WireId,
     url: &'a str,
     label: &'a str,
 }
@@ -440,7 +436,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
                     .rows
                     .iter()
                     .map(|row| WireHistoryRow {
-                        id: row.id.get(),
+                        id: WireId(row.id.get()),
                         url: row.url.as_str(),
                         label: row.label.as_str(),
                     })
@@ -908,8 +904,7 @@ mod tests {
 
     #[derive(Deserialize, PartialEq, Debug)]
     struct OwnedRow {
-        #[serde(with = "id_string")]
-        id: u64,
+        id: WireId,
         label: String,
         active: bool,
         lost: bool,
@@ -953,7 +948,7 @@ mod tests {
         assert_eq!(
             back,
             [OwnedRow {
-                id: tab_id,
+                id: WireId(tab_id),
                 label: label.to_owned(),
                 active: false,
                 lost: true
@@ -1000,6 +995,23 @@ mod tests {
                 r#"{"cmd":"history_open","entry":"18446744073709551615"}"#,
                 UiCommand::HistoryOpen(entry(u64::MAX)),
             ),
+            (
+                r#"{"cmd":"history_remove","entry":"9007199254740993"}"#,
+                UiCommand::HistoryRemove(entry((1 << 53) + 1)),
+            ),
+            (
+                r#"{"cmd":"history_remove","entry":"18446744073709551615"}"#,
+                UiCommand::HistoryRemove(entry(u64::MAX)),
+            ),
+            // Non-canonical spellings stay accepted (#525): same u64, same entry.
+            (
+                r#"{"cmd":"history_open","entry":"+3"}"#,
+                UiCommand::HistoryOpen(entry(3)),
+            ),
+            (
+                r#"{"cmd":"history_remove","entry":"007"}"#,
+                UiCommand::HistoryRemove(entry(7)),
+            ),
             (r#"{"cmd":"history_clear"}"#, UiCommand::HistoryClear),
             (r#"{"cmd":"history_close"}"#, UiCommand::HistoryClose),
             (r#"{"cmd":"history_recover"}"#, UiCommand::HistoryRecover),
@@ -1014,6 +1026,7 @@ mod tests {
         for raw in [
             r#"{"cmd":"history_open"}"#,
             r#"{"cmd":"history_open","entry":-1}"#,
+            r#"{"cmd":"history_remove","entry":9007199254740993}"#,
             r#"{"cmd":"history_open","entry":3}"#,
             r#"{"cmd":"history_open","entry":1e3}"#,
             r#"{"cmd":"history_open","entry":1.5}"#,
@@ -1061,8 +1074,7 @@ mod tests {
 
     #[derive(Deserialize, PartialEq, Debug)]
     struct OwnedHistoryRow {
-        #[serde(with = "id_string")]
-        id: u64,
+        id: WireId,
         url: String,
         label: String,
     }
@@ -1229,8 +1241,8 @@ mod tests {
         assert_eq!(
             back.rows,
             [
-                row(7, "https://a.test/x", "Hello"),
-                row(8, "https://b.test/", "b.test")
+                row(WireId(7), "https://a.test/x", "Hello"),
+                row(WireId(8), "https://b.test/", "b.test")
             ]
         );
     }
