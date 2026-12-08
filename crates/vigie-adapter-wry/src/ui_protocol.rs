@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::marker::PhantomData;
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::ai::{ApiKey, ApiKeyError, ProviderKind};
 use vigie_app::browse::HistoryStatus;
@@ -52,45 +53,48 @@ pub enum UiMessageError {
 
 /// An id on the wire (`TabId`, `HistoryEntryId`): a decimal string, because a JS number is exact
 /// only up to 2^53 (#100). Every wire id field must use this type, so a plain `u64` (a JSON
-/// number) is never declared by accident. Parsing is `str::parse::<u64>`, so a JSON number is
-/// refused and non-canonical spellings (`"+3"`, `"007"`) decode to the same `u64`.
-#[derive(Clone, Copy)]
-#[cfg_attr(test, derive(PartialEq, Eq, Debug))]
-struct WireId(u64);
+/// number) is never declared by accident. The type parameter is the id kind, so a tab id cannot
+/// be converted into a history entry id or the other way round. Parsing is `str::parse::<u64>`,
+/// so a JSON number is refused and non-canonical spellings (`"+3"`, `"007"`) decode to the same
+/// `u64`.
+#[cfg_attr(test, derive(PartialEq, Debug))]
+struct WireId<T>(u64, PhantomData<fn() -> T>);
 
-impl WireId {
-    fn tab(self) -> TabId {
-        TabId::from_raw(self.0)
-    }
-
-    fn entry(self) -> HistoryEntryId {
-        HistoryEntryId::from_raw(self.0)
-    }
-}
-
-impl From<TabId> for WireId {
+impl From<TabId> for WireId<TabId> {
     fn from(id: TabId) -> Self {
-        Self(id.get())
+        Self(id.get(), PhantomData)
     }
 }
 
-impl From<HistoryEntryId> for WireId {
+impl From<WireId<TabId>> for TabId {
+    fn from(id: WireId<TabId>) -> Self {
+        Self::from_raw(id.0)
+    }
+}
+
+impl From<HistoryEntryId> for WireId<HistoryEntryId> {
     fn from(id: HistoryEntryId) -> Self {
-        Self(id.get())
+        Self(id.get(), PhantomData)
     }
 }
 
-impl Serialize for WireId {
+impl From<WireId<HistoryEntryId>> for HistoryEntryId {
+    fn from(id: WireId<HistoryEntryId>) -> Self {
+        Self::from_raw(id.0)
+    }
+}
+
+impl<T> Serialize for WireId<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(&self.0)
     }
 }
 
-impl<'de> Deserialize<'de> for WireId {
+impl<'de, T> Deserialize<'de> for WireId<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer)?
             .parse()
-            .map(Self)
+            .map(|id| Self(id, PhantomData))
             .map_err(serde::de::Error::custom)
     }
 }
@@ -99,13 +103,13 @@ impl<'de> Deserialize<'de> for WireId {
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum WireCommand {
     Activate {
-        tab: WireId,
+        tab: WireId<TabId>,
     },
     Close {
-        tab: WireId,
+        tab: WireId<TabId>,
     },
     Reload {
-        tab: WireId,
+        tab: WireId<TabId>,
     },
     NewTab {},
     Go {
@@ -115,10 +119,10 @@ enum WireCommand {
         query: String,
     },
     HistoryOpen {
-        entry: WireId,
+        entry: WireId<HistoryEntryId>,
     },
     HistoryRemove {
-        entry: WireId,
+        entry: WireId<HistoryEntryId>,
     },
     HistoryClear {},
     HistoryClose {},
@@ -200,7 +204,7 @@ struct WireRender<'a> {
 
 #[derive(Serialize)]
 struct WireRow<'a> {
-    id: WireId,
+    id: WireId<TabId>,
     label: &'a str,
     active: bool,
     lost: bool,
@@ -222,9 +226,9 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     }
     let wire: WireCommand = serde_json::from_str(raw).map_err(|_| UiMessageError::Malformed)?;
     match wire {
-        WireCommand::Activate { tab } => Ok(UiCommand::Activate(tab.tab())),
-        WireCommand::Close { tab } => Ok(UiCommand::Close(tab.tab())),
-        WireCommand::Reload { tab } => Ok(UiCommand::Reload(tab.tab())),
+        WireCommand::Activate { tab } => Ok(UiCommand::Activate(tab.into())),
+        WireCommand::Close { tab } => Ok(UiCommand::Close(tab.into())),
+        WireCommand::Reload { tab } => Ok(UiCommand::Reload(tab.into())),
         WireCommand::NewTab {} => Ok(UiCommand::NewTab),
         WireCommand::Go { text } => match AddressInput::new(&text) {
             Ok(input) => Ok(UiCommand::Go(input)),
@@ -234,8 +238,8 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
             Ok(query) => Ok(UiCommand::HistorySearch(query)),
             Err(HistoryQueryError::TooLong { .. }) => Err(UiMessageError::QueryTooLong),
         },
-        WireCommand::HistoryOpen { entry } => Ok(UiCommand::HistoryOpen(entry.entry())),
-        WireCommand::HistoryRemove { entry } => Ok(UiCommand::HistoryRemove(entry.entry())),
+        WireCommand::HistoryOpen { entry } => Ok(UiCommand::HistoryOpen(entry.into())),
+        WireCommand::HistoryRemove { entry } => Ok(UiCommand::HistoryRemove(entry.into())),
         WireCommand::HistoryClear {} => Ok(UiCommand::HistoryClear),
         WireCommand::HistoryClose {} => Ok(UiCommand::HistoryClose),
         WireCommand::HistoryRecover {} => Ok(UiCommand::HistoryRecover),
@@ -390,7 +394,7 @@ struct WireHistory<'a> {
 
 #[derive(Serialize)]
 struct WireHistoryRow<'a> {
-    id: WireId,
+    id: WireId<HistoryEntryId>,
     url: &'a str,
     label: &'a str,
 }
@@ -928,7 +932,7 @@ mod tests {
 
     #[derive(Deserialize, PartialEq, Debug)]
     struct OwnedRow {
-        id: WireId,
+        id: WireId<TabId>,
         label: String,
         active: bool,
         lost: bool,
@@ -972,7 +976,7 @@ mod tests {
         assert_eq!(
             back,
             [OwnedRow {
-                id: WireId(tab_id),
+                id: WireId::from(TabId::from_raw(tab_id)),
                 label: label.to_owned(),
                 active: false,
                 lost: true
@@ -1098,7 +1102,7 @@ mod tests {
 
     #[derive(Deserialize, PartialEq, Debug)]
     struct OwnedHistoryRow {
-        id: WireId,
+        id: WireId<HistoryEntryId>,
         url: String,
         label: String,
     }
@@ -1265,8 +1269,16 @@ mod tests {
         assert_eq!(
             back.rows,
             [
-                row(WireId(7), "https://a.test/x", "Hello"),
-                row(WireId(8), "https://b.test/", "b.test")
+                row(
+                    WireId::from(HistoryEntryId::from_raw(7)),
+                    "https://a.test/x",
+                    "Hello"
+                ),
+                row(
+                    WireId::from(HistoryEntryId::from_raw(8)),
+                    "https://b.test/",
+                    "b.test"
+                )
             ]
         );
     }

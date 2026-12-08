@@ -2285,7 +2285,7 @@ fn history_recovery_resets(ui: &Ui) -> Result<(), String> {
     Ok(())
 }
 
-/// The history panel of `chrome.html`: hostile content stays text, commands, confirmation, close.
+/// Ids above 2^53 reach the core exactly, for a history entry and for a tab.
 fn ids_above_2_53(ui: &Ui) -> Result<(), String> {
     eval_ok(
         ui,
@@ -2300,19 +2300,34 @@ fn ids_above_2_53(ui: &Ui) -> Result<(), String> {
         )))],
         "history_remove above 2^53",
     )?;
-    // Same for a tab command: the row ids are strings end to end.
+    // Same for a tab command, rendered from Rust so `encode_render` is covered too.
+    let big = TabId::from_raw(9_007_199_254_740_993);
+    ui.chrome
+        .render(
+            &[TabRow {
+                id: big,
+                label: TabLabel::from_raw("t"),
+                active: false,
+                renderer_lost: false,
+            }],
+            &no_address(),
+        )
+        .map_err(|e| e.to_string())?;
+    wait_js(
+        ui,
+        "document.querySelectorAll('#tabs button.close').length",
+        "1",
+        "big tab not rendered",
+    )?;
     eval_ok(
         ui,
-        "vigie.render({tabs:[{id:'9007199254740993',label:'t',active:false,lost:false}],\
-         address:null,truncated:false,notice:null,focused:false}); \
-         document.querySelector('#tabs button.close').click(); 1",
+        "document.querySelector('#tabs button.close').click(); 1",
     )?;
-    expect_sent(
-        ui,
-        &[Ok(UiCommand::Close(TabId::from_raw(9_007_199_254_740_993)))],
-        "close above 2^53",
-    )?;
-    Ok(())
+    expect_sent(ui, &[Ok(UiCommand::Close(big))], "close above 2^53")?;
+    // Leave the tab list as the other scenarios expect it (the strip is empty here).
+    ui.chrome
+        .render(&[], &no_address())
+        .map_err(|e| e.to_string())
 }
 
 fn history_panel(ui: &Ui) -> Result<(), String> {
