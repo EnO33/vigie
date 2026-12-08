@@ -31,28 +31,30 @@ fail() { echo "FAIL [$case_name]: $*" >&2; rc=1; : >"$tmp/failed.$case_name"; }
 # so the bound is POLL_TRIES x (0.1 s + that time): about 60 s for http_up (timeout=1, 50 x 1.1 s) when it hangs.
 poll() { local i; for i in $(seq "${POLL_TRIES:-50}"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
-start_shell_process() {
+start_shell_process() { # PAGE (file name under $site)
+  local page=$1
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>>"$tmp/err.$case_name" &  # appended: a retry keeps the first attempt's stderr
   shell_pid=$!
   poll grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
   poll probe title || { fail "no Vigie window with a probe title"; return 1; }
 }
 start_shell() { # PAGE (file name under $site)
-  page=$1
-  start_shell_process || return 1
+  local page=$1
+  start_shell_process "$page" || return 1
   # A window manager that failed to start must not give a false green.
   # Under CPU load openbox sometimes never activates the first window it sees (_NET_ACTIVE_WINDOW stays
   # unset for 20 s; reproduced on main too, not root-caused). A second window then gets focus, so remap once.
   if ! POLL_TRIES=100 poll probe active; then
     echo "retry [$case_name]: openbox did not activate the first window, restarting the shell" >&2
-    stop_shell; start_shell_process || return 1
+    stop_shell; start_shell_process "$page" || return 1
     POLL_TRIES=100 poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
   fi
   origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
-  sleep 1  # interface view drawn
   BAR_X=$((ox + 150)) BAR_Y=$((oy + 24))
   INPUT_X=$((ox + 420)) INPUT_Y=$((oy + 35))
   BLANK_X=$((ox + 600)) BLANK_Y=$((oy + 300))
+  # Interface view drawn: the bar region is stable over two reads and not blank (a uniform region has one colour).
+  poll bar_drawn || { fail "the interface view was never drawn (bar region blank or still changing)"; return 1; }
 }
 stop_shell() { kill "$shell_pid" 2>/dev/null || true; wait "$shell_pid" 2>/dev/null || true; }
 
@@ -70,8 +72,12 @@ page_focus() { probe title | grep -q "|f=$1$"; }  # true|false
 await_focus() { poll page_focus "$1" || { fail "the page did not report focus=$1: '$(probe title)'"; return 1; }; }
 # digests REGION: distinct pixel digests of the region over ~1 s (the caret blinks, so one sample is not enough).
 # A failing probe or an empty set is an error: two empty sets must never compare equal.
-digests() { local i out; out=$(for i in $(seq 8); do probe hash "$@" || exit 1; sleep 0.12; done | sort -u) && [ -n "$out" ] || return 1; echo "$out"; }
+digests() { local out; out=$(probe hash "$@" --samples 8 --interval 0.12 | sort) && [ -n "$out" ] || return 1; echo "$out"; }
 BAR_REGION() { echo "$((ox + 10)) $((oy + 8)) 280 32"; }
+# The bar region reads the same twice and differs from a same-size region of the blank page: the bar has been painted.
+bar_drawn() { local a b blank
+  a=$(probe hash $(BAR_REGION)) && sleep 0.2 && b=$(probe hash $(BAR_REGION)) && blank=$(probe hash "$BLANK_X" "$BLANK_Y" 280 32) || return 1
+  [ "$a" = "$b" ] && [ "$a" != "$blank" ]; }
 KEY_REGION() { echo "$((ox + 4)) $((oy + 149)) 292 36"; }
 # Types a dummy into the already clicked field; the field must look different (digest sets disjoint from BEFORE).
 # Typing lands in the middle of the bar's current URL (the click sets the caret): any change proves arrival.
@@ -85,7 +91,17 @@ expect_typing_lands() { # BEFORE REGION...
   done
   fail "the field did not change after typing: the keys did not reach it"
 }
-open_keys() { click "$((ox + 125))" "$((oy + 140))" 1; }  # "Clés IA"
+open_keys() { # "Clés IA": the keys view must replace the page (KEY_REGION leaves its "before" set), else the layout moved
+  local region before after i; region=$(KEY_REGION)
+  before=$(digests $region) || { fail "pixel probe failed"; return 1; }
+  click "$((ox + 125))" "$((oy + 140))" 1
+  # Under load GTK may redraw late: sample until the region left the "before" set (each sample takes ~1 s), bounded.
+  for i in $(seq 5); do
+    after=$(digests $region) || { fail "pixel probe failed"; return 1; }
+    [ -z "$(comm -12 <(echo "$before") <(echo "$after"))" ] && return 0
+  done
+  fail "the AI-keys view did not open"; return 1
+}
 
 # The body runs in a subshell under set -e: a failing command ends this case only, never the whole run.
 run_case() {
