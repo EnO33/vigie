@@ -1079,8 +1079,8 @@ fn allocation(w: &webkit2gtk::WebView) -> (i32, i32, i32, i32) {
 }
 
 /// The tao window's focus widget is `w`.
-fn focused_is(fx: &Fx, w: &webkit2gtk::WebView) -> bool {
-    gtk::prelude::GtkWindowExt::focused_widget(fx.window.gtk_window())
+fn focused_is(window: &Window, w: &webkit2gtk::WebView) -> bool {
+    gtk::prelude::GtkWindowExt::focused_widget(window.gtk_window())
         == Some(w.clone().upcast::<gtk::Widget>())
 }
 
@@ -1158,12 +1158,15 @@ fn hosted_in_one_layout(fx: &mut Fx) -> Result<(), String> {
     // Creating a view must not take the keyboard focus from the focused one.
     gtk::prelude::WidgetExt::grab_focus(&wa);
     check(
-        pump(TIMEOUT, || focused_is(fx, &wa)),
+        pump(TIMEOUT, || focused_is(&fx.window, &wa)),
         "view did not take focus",
     )?;
     // A hidden view and a visible one both end up at the new area.
     let wb = new_view(fx, b)?;
-    check(focused_is(fx, &wa), "create_view cleared the window focus")?;
+    check(
+        focused_is(&fx.window, &wa),
+        "create_view cleared the window focus",
+    )?;
     let moved = PageArea::new(300, 0, 450, 350).map_err(|e| e.to_string())?;
     ok(fx.engine.set_page_area(moved))?;
     ok(fx.engine.show_view(b))?;
@@ -3169,36 +3172,60 @@ fn deactivated_window_keeps_draft(ui: &Ui) -> Result<(), String> {
     )
 }
 
-/// #537: a click gives GTK focus to the clicked view, whichever view held it (ADR-0011). The page
-/// reports `document.hasFocus()` late, so this reads the UI process's own focus widget.
+/// #537: the press itself gives GTK focus to the clicked view, whichever view held it (ADR-0011).
+/// `connect_event_after` runs once the web view's own press handler is done, so `is_focus()` read there is
+/// the focus at the end of the press dispatch. The pump below only waits for the press to be
+/// delivered, never for focus to move. `document.hasFocus()` is an asynchronous echo, not read here.
 fn click_moves_gtk_focus(ui: &Ui) -> Result<(), String> {
     let views = webviews();
     let at_x = |x: i32| views.iter().find(|w| allocation(w).0 == x).cloned();
     let (Some(bar), Some(page)) = (at_x(0), at_x(300)) else {
         return Err("interface view or page view not found".to_owned());
     };
-    check(
-        bar != page,
-        &format!(
-            "same view twice: {:?}",
-            views.iter().map(allocation).collect::<Vec<_>>()
-        ),
-    )?;
-    let focus = || gtk::prelude::GtkWindowExt::focused_widget(ui.window.gtk_window());
-    let is = |w: &webkit2gtk::WebView| focus() == Some(w.clone().upcast::<gtk::Widget>());
-    for _ in 0..3 {
-        click_in_window(ui, 600, 300)?;
-        check(
-            pump(TIMEOUT, || is(&page)),
-            "a click in the page did not give it the GTK focus",
-        )?;
-        click_in_window(ui, 100, 24)?;
-        check(
-            pump(TIMEOUT, || is(&bar)),
-            "a click in the bar did not give it the GTK focus",
-        )?;
-    }
-    Ok(())
+    let is = |w: &webkit2gtk::WebView| focused_is(&ui.window, w);
+    // `is_focus()` of each view at the end of each button press it received.
+    let presses = |w: &webkit2gtk::WebView| {
+        let log = Rc::new(RefCell::new(Vec::<bool>::new()));
+        let sink = Rc::clone(&log);
+        let id = gtk::prelude::WidgetExt::connect_event_after(w, move |v, event| {
+            if event.event_type() == gtk::gdk::EventType::ButtonPress {
+                sink.borrow_mut().push(gtk::prelude::WidgetExt::is_focus(v));
+            }
+        });
+        (log, id)
+    };
+    let (bar_log, bar_id) = presses(&bar);
+    let (page_log, page_id) = presses(&page);
+    let result = (|| {
+        check(is(&bar), "the interface view does not start with the focus")?;
+        for round in 1..=3_u8 {
+            for (name, (x, y), clicked, other) in [
+                ("page", (600, 300), &page_log, &bar_log),
+                ("bar", (100, 24), &bar_log, &page_log),
+            ] {
+                let (before, other_before) = (clicked.borrow().len(), other.borrow().len());
+                click_in_window(ui, x, y)?;
+                check(
+                    pump(TIMEOUT, || clicked.borrow().len() > before),
+                    &format!("round {round}: the {name} view got no button press"),
+                )?;
+                check(
+                    clicked.borrow().last() == Some(&true),
+                    &format!("round {round}: the {name} view had no focus at the end of its press"),
+                )?;
+                check(
+                    other.borrow().len() == other_before,
+                    &format!(
+                        "round {round}: the press of the {name} click also reached the other view"
+                    ),
+                )?;
+            }
+        }
+        Ok(())
+    })();
+    bar.disconnect(bar_id);
+    page.disconnect(page_id);
+    result
 }
 
 /// ADR-0007 §6: a draft is kept only while the interface view has keyboard focus.

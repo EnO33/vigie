@@ -97,7 +97,7 @@ run_case() {
   stop_shell
 }
 
-# bar_types: after a bar click, type: the bar changes. Callers click and, where the page had the focus, await it leaving.
+# bar_types: after a bar click, type: the bar changes. Callers click first; it samples the bar before typing.
 bar_types() {
   local region before; region=$(BAR_REGION)
   before=$(digests $region) || { fail "pixel probe failed"; return 1; }
@@ -108,13 +108,13 @@ c_bar_types()       { click "$BAR_X" "$BAR_Y" 0.05; bar_types; expect_input ""; 
 c_input_then_type() { click "$INPUT_X" "$INPUT_Y"; xin type abc; expect_input abc
   settle; page_focus true || fail "document.hasFocus() is not true: '$(probe title)'"; }
 c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05
-  # The page starts unfocused: without this, a stale f=false could satisfy the unfocused poll in bar_types.
+  # The page starts unfocused: without this, a stale f=false could satisfy the unfocused poll after the bar click.
   await_focus true
-  # The guarantee (#537): keys typed right after a click go to the clicked view, with no wait for the page to
-  # learn it lost the focus (document.hasFocus() is an asynchronous echo, not the routing).
+  # Keys are typed without waiting for the page to learn it lost the focus (document.hasFocus() is an
+  # asynchronous echo, not the routing). bar_types samples the bar first, so typing is not instant.
   click "$BAR_X" "$BAR_Y" 0.05
   bar_types; expect_input ""
-  await_focus false; }
+  await_focus false; expect_input ""; }
 c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05
   # Without this, an f=true title from before the bar click could satisfy the poll below.
   await_focus false
