@@ -623,6 +623,30 @@ mod tests {
         check(table);
     }
 
+    /// Invariant for a `Search` query. ADR-0007: a rejected `host:port` (`example..com:443`, `a.:0#`)
+    /// is a search although `Url::parse` reads its host as a scheme. Judged on the text `classify` sees.
+    fn search_is_not_a_url(q: &str) -> bool {
+        let core = q.trim_end_matches(edge);
+        host_port_host(core.trim_start_matches('/'), has_blank(core)).is_some()
+            || (Url::parse(q).is_err() && refused_scheme(q).is_none())
+    }
+
+    #[test]
+    fn search_invariant_holds_with_trailing_invisibles() {
+        for text in [
+            "a.:0#",
+            "a.:0\u{7}",
+            "a.:0\u{202E}",
+            "example..com:443\u{200b}",
+        ] {
+            let input = AddressInput::new(text).unwrap();
+            let Ok(Destination::Search(q)) = classify(&input) else {
+                panic!("{text:?} is not a search");
+            };
+            assert!(search_is_not_a_url(q.as_str()), "{text:?}");
+        }
+    }
+
     #[test]
     fn edge_case_table() {
         let f = AddressError::ForbiddenScheme;
@@ -679,6 +703,7 @@ mod tests {
             ("a..b.c/x", Search),
             ("example..com:443", Search),
             ("a.:0#", Search),
+            ("a.:0\u{7}", Search),
             ("\u{1}", Want::Err(AddressError::Empty)),
             ("\u{200B}", Want::Err(AddressError::Empty)),
             ("\u{FEFF}\u{202E}", Want::Err(AddressError::Empty)),
@@ -877,12 +902,7 @@ mod tests {
                 }
                 Ok(Destination::Search(q)) => {
                     prop_assert!(!q.as_str().is_empty());
-                    // ADR-0007: a rejected `host:port` (`example..com:443`, `a.:0#`) is a search although
-                    // `Url::parse` reads its host as a scheme; every other query must not look like a URL.
-                    if host_port_host(q.as_str(), has_blank(q.as_str())).is_none() {
-                        prop_assert!(Url::parse(q.as_str()).is_err());
-                        prop_assert_eq!(refused_scheme(q.as_str()), None);
-                    }
+                    prop_assert!(search_is_not_a_url(q.as_str()), "{:?}", q.as_str());
                 }
                 Err(_) => {}
             }
