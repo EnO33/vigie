@@ -85,7 +85,8 @@ bar_drawn() { local url empty
 KEY_REGION() { echo "$((ox + 4)) $((oy + 149)) 292 36"; }
 # Only the keys view has a white input here: its inside reads like the white page (the other views show the grey chrome).
 KEYS_FIELD_REGION() { echo "$((ox + 12)) $((oy + 160)) 100 12"; }
-keys_view() { [ "$(probe hash $(KEYS_FIELD_REGION))" = "$(probe hash "$BLANK_X" "$BLANK_Y" 100 12)" ]; }
+# BLANK_HASH is the white page region, hashed once by open_keys. A failing probe or an empty digest never matches.
+keys_view() { local k; k=$(probe hash $(KEYS_FIELD_REGION)) && [ -n "$k" ] && [ "$k" = "$BLANK_HASH" ]; }
 # await_change BEFORE MSG REGION...: the region leaves its BEFORE digest set within 5 samples (each takes ~1 s), else MSG.
 # GTK may not have redrawn yet when the keys or the click arrive, hence the bounded sampling.
 await_change() {
@@ -106,9 +107,10 @@ expect_typing_lands() { # BEFORE REGION...
 open_keys() { # "Clés IA": the keys view must replace the page and show its input, else the layout moved or "Historique" opened
   local region before; region=$(KEY_REGION)
   before=$(digests $region) || { fail "pixel probe failed"; return 1; }
+  BLANK_HASH=$(probe hash "$BLANK_X" "$BLANK_Y" 100 12) && [ -n "$BLANK_HASH" ] || { fail "pixel probe failed"; return 1; }
   click "$((ox + 125))" "$((oy + 140))" 0.05
   await_change "$before" "the AI-keys view did not open" $region || return 1
-  poll keys_view || { fail "the region changed but it is not the AI-keys view"; return 1; }
+  poll keys_view || { fail "the region changed but it is not the enabled AI-keys view (a locked keychain disables the input)"; return 1; }
 }
 
 # The body runs in a subshell under set -e: a failing command ends this case only, never the whole run.
