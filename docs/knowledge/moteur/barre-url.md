@@ -158,6 +158,10 @@ Answers:
   the view left behind stays on `i`. Do **not** use it to know which view has the focus: there is no window manager
   under Xvfb, hence no "active" window. Under openbox `document.hasFocus()` is `true` in the page view that has the
   focus. Not verified: focus without a click (Tab), the window losing focus.
+- Guarantee (#537): every key whose X event arrives after a click's button press goes to the view that was clicked,
+  whatever the load, because GTK routes keys in the UI process and a click gives GTK focus to the clicked view without
+  any `WebView::focus()` call (`click_moves_gtk_focus` in `tests/x11.rs`, openbox). `document.hasFocus()` is the web
+  process's asynchronous echo of that focus, not the proof of routing; the key may be processed late.
 - Under a window manager (`tools/engine/wm_focus_scenario.sh`, #259, openbox 3.6.1 only; Mutter, KWin, i3 and WSLg
   are **not verified**): with the single shared `gtk::Layout` (#258) keys follow the last click, bar to page and page
   to bar, with a focus poll between the two clicks, and an AI-keys field receives its keys. Typing after a click

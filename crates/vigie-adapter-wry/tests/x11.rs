@@ -1503,6 +1503,7 @@ fn run_chrome_wm(env: &X11Environment) -> Result<(), String> {
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
     wait_active(&ui, true, "Vigie window never became active")?;
     abandoned_draft(&ui)?;
+    click_moves_gtk_focus(&ui)?;
     deactivated_window_keeps_draft(&ui)
 }
 
@@ -3166,6 +3167,38 @@ fn deactivated_window_keeps_draft(ui: &Ui) -> Result<(), String> {
         address_value(ui)?.contains("keep"),
         "draft lost after reactivation",
     )
+}
+
+/// #537: a click gives GTK focus to the clicked view, whichever view held it (ADR-0011). The page
+/// reports `document.hasFocus()` late, so this reads the UI process's own focus widget.
+fn click_moves_gtk_focus(ui: &Ui) -> Result<(), String> {
+    let views = webviews();
+    let at_x = |x: i32| views.iter().find(|w| allocation(w).0 == x).cloned();
+    let (Some(bar), Some(page)) = (at_x(0), at_x(300)) else {
+        return Err("interface view or page view not found".to_owned());
+    };
+    check(
+        bar != page,
+        &format!(
+            "same view twice: {:?}",
+            views.iter().map(allocation).collect::<Vec<_>>()
+        ),
+    )?;
+    let focus = || gtk::prelude::GtkWindowExt::focused_widget(ui.window.gtk_window());
+    let is = |w: &webkit2gtk::WebView| focus() == Some(w.clone().upcast::<gtk::Widget>());
+    for _ in 0..3 {
+        click_in_window(ui, 600, 300)?;
+        check(
+            pump(TIMEOUT, || is(&page)),
+            "a click in the page did not give it the GTK focus",
+        )?;
+        click_in_window(ui, 100, 24)?;
+        check(
+            pump(TIMEOUT, || is(&bar)),
+            "a click in the bar did not give it the GTK focus",
+        )?;
+    }
+    Ok(())
 }
 
 /// ADR-0007 §6: a draft is kept only while the interface view has keyboard focus.
