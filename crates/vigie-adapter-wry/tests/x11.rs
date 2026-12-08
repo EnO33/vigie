@@ -3049,10 +3049,13 @@ fn malformed_and_navigation(ui: &Ui, rows: &[TabRow]) -> Result<(), String> {
     ui.received.borrow_mut().clear();
     chrome_js(&ui.chrome, "location = \"https://a.test/\"; 1")?;
     pump(Duration::from_secs(1), || false);
+    // One row fewer than before: the wait cannot pass on the old DOM.
+    let fewer = rows.split_last().map_or(rows, |(_, rest)| rest);
+    check(fewer.len() < rows.len(), "a row to drop")?;
     ui.chrome
-        .render(rows, &no_address())
+        .render(fewer, &no_address())
         .map_err(|e| e.to_string())?;
-    wait_rows(ui, rows.len())?;
+    wait_rows(ui, fewer.len())?;
     check(
         chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
         "la vue a quitté about:blank",
@@ -3445,10 +3448,10 @@ fn main() -> ExitCode {
         (Ok(env), true) if std::env::var_os("VIGIE_X11_WM").is_some() => {
             finish("openbox scenario failed:", run_chrome_wm(&env))
         }
-        (Ok(env), true) => finish(
-            "scénario moteur en échec :",
-            run_chrome(&env).and_then(|()| run_engine(env)),
-        ),
+        (Ok(env), true) => match run_chrome(&env) {
+            Ok(()) => finish("scénario moteur en échec :", run_engine(env)),
+            Err(e) => finish("chrome scenario failed:", Err(e)),
+        },
         (Err(e), false) if !require => {
             // Pas de display : une erreur typée, pas une panique.
             if matches!(
