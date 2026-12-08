@@ -32,7 +32,7 @@ fail() { echo "FAIL [$case_name]: $*" >&2; rc=1; : >"$tmp/failed.$case_name"; }
 poll() { local i; for i in $(seq "${POLL_TRIES:-50}"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
 start_shell_process() {
-  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>"$tmp/err" &
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>"$tmp/err.$case_name" &
   shell_pid=$!
   poll grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
   poll probe title || { fail "no Vigie window with a probe title"; return 1; }
@@ -132,7 +132,10 @@ cleanup() {
   wait 2>/dev/null || true
   # Keep the evidence of a failing run: $tmp is deleted below.
   if compgen -G "${tmp:-/nonexistent}/failed.*" >/dev/null; then
-    echo "--- shell stderr ---" >&2; cat "$tmp/err" >&2 2>/dev/null || true
+    local f
+    for f in "$tmp"/failed.*; do  # each failed case: its own shell stderr
+      echo "--- shell stderr [${f##*/failed.}] ---" >&2; cat "$tmp/err.${f##*/failed.}" >&2 2>/dev/null || true
+    done
     echo "--- openbox.log ---" >&2; cat "$tmp/openbox.log" >&2 2>/dev/null || true
   fi
   rm -rf "${tmp:-}" "${site:-}"
