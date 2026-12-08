@@ -2332,6 +2332,20 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         &[Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(7)))],
         "history_open 7 alone",
     )?;
+    // An id above 2^53 must reach the core exactly (#100, #525).
+    eval_ok(
+        ui,
+        "vigie.renderHistory({open:true,status:'enabled',reason:null,rows:[\
+         {id:'9007199254740993',url:'https://a.example/',label:'big'}]}); \
+         document.querySelector('#history-rows button.entry').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(
+            9_007_199_254_740_993,
+        )))],
+        "history_open above 2^53",
+    )?;
     // The entry buttons ignore clicks until the next render.
     eval_ok(ui, &format!("vigie.renderHistory({hostile}); 1"))?;
     // A removal keeps the pending search: the field and the list must agree afterwards.
