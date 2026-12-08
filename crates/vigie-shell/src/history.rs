@@ -54,9 +54,22 @@ pub(crate) fn compose_history(
     match opened {
         Ok(history) => browser.with_history(Box::new(history), Box::new(SystemClock)),
         Err(error) => {
-            log(&format!("historique indisponible : {error}"));
+            log(&unavailable_line(error));
             browser.with_history_unavailable(error)
         }
+    }
+}
+
+/// The log line for a history that cannot be used; `Unavailable` already says so.
+pub(crate) fn unavailable_line(error: HistoryError) -> String {
+    match error {
+        HistoryError::Unavailable => error.to_string(),
+        HistoryError::Corrupt
+        | HistoryError::Incompatible
+        | HistoryError::ReadOnly
+        | HistoryError::Busy
+        | HistoryError::DiskFull
+        | HistoryError::NotFound => format!("historique indisponible : {error}"),
     }
 }
 
@@ -67,6 +80,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use super::unavailable_line;
     use vigie_adapter_config::TomlSettings;
     use vigie_app::browse::HistoryStatus;
     use vigie_app::history_view::RecoveryOffer;
@@ -448,5 +462,26 @@ mod tests {
         let result = apply(&mut browser, &mut NoEngine, recover);
         assert_eq!(recovery_line(&result), None);
         assert_eq!(offer(&mut browser), RecoveryOffer::Hidden);
+    }
+
+    #[test]
+    fn unavailable_line_does_not_stutter() {
+        assert_eq!(
+            unavailable_line(HistoryError::Unavailable),
+            "historique indisponible"
+        );
+        for error in [
+            HistoryError::Corrupt,
+            HistoryError::Incompatible,
+            HistoryError::ReadOnly,
+            HistoryError::Busy,
+            HistoryError::DiskFull,
+            HistoryError::NotFound,
+        ] {
+            assert_eq!(
+                unavailable_line(error),
+                format!("historique indisponible : {error}")
+            );
+        }
     }
 }
