@@ -264,22 +264,12 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
 }
 
 /// Whether the interface view holds the focus of its toplevel window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum InterfaceFocus {
     /// The interface view is the focus widget.
     Focused,
-    /// Another widget (the page) holds the focus.
+    /// The interface view is not the focus widget.
     Unfocused,
-}
-
-impl From<bool> for InterfaceFocus {
-    fn from(focused: bool) -> Self {
-        if focused {
-            Self::Focused
-        } else {
-            Self::Unfocused
-        }
-    }
 }
 
 /// Produces the JavaScript call `vigie.render(<json>);`; the JSON comes from `serde_json`.
@@ -306,7 +296,10 @@ pub fn encode_render(
         address: bar.text.as_ref().map(AddressText::as_str),
         truncated: bar.text.as_ref().is_some_and(AddressText::is_truncated),
         notice: bar.notice.map(WireNotice::from),
-        focused: focus == InterfaceFocus::Focused,
+        focused: match focus {
+            InterfaceFocus::Focused => true,
+            InterfaceFocus::Unfocused => false,
+        },
     };
     encode_call("render", &wire)
 }
