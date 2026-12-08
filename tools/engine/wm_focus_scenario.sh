@@ -32,7 +32,7 @@ fail() { echo "FAIL [$case_name]: $*" >&2; rc=1; : >"$tmp/failed.$case_name"; }
 poll() { local i; for i in $(seq "${POLL_TRIES:-50}"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
 start_shell_process() {
-  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>"$tmp/err.$case_name" &
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>>"$tmp/err.$case_name" &  # appended: a retry keeps the first attempt's stderr
   shell_pid=$!
   poll grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
   poll probe title || { fail "no Vigie window with a probe title"; return 1; }
@@ -44,6 +44,7 @@ start_shell() { # PAGE (file name under $site)
   # Under CPU load openbox sometimes never activates the first window it sees (_NET_ACTIVE_WINDOW stays
   # unset for 20 s; reproduced on main too, not root-caused). A second window then gets focus, so remap once.
   if ! POLL_TRIES=100 poll probe active; then
+    echo "retry [$case_name]: openbox did not activate the first window, restarting the shell" >&2
     stop_shell; start_shell_process || return 1
     POLL_TRIES=100 poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
   fi
@@ -57,13 +58,13 @@ stop_shell() { kill "$shell_pid" 2>/dev/null || true; wait "$shell_pid" 2>/dev/n
 
 click() { xin click "$1" "$2"; sleep "${3:-0.4}"; }
 settle() { sleep 0.7; }  # the probe page republishes its title every 100 ms
-page_title() { probe title; }
 expect_input() { # VALUE: the page <input> holds exactly VALUE
-  local title; settle; title=$(page_title)
+  local title; settle; title=$(probe title)
   grep -q "^in=$1|" <<<"$title" || fail "page input should hold '$1', title is '$title'"
 }
-page_focused() { page_title | grep -q "|f=true$"; }
-page_unfocused() { page_title | grep -q "|f=false$"; }
+page_focus() { probe title | grep -q "|f=$1$"; }  # true|false
+# await_focus true|false: the page reports that document.hasFocus() state within the poll bound.
+await_focus() { poll page_focus "$1" || { fail "the page did not report focus=$1: '$(probe title)'"; return 1; }; }
 # digests REGION: distinct pixel digests of the region over ~1 s (the caret blinks, so one sample is not enough).
 # A failing probe or an empty set is an error: two empty sets must never compare equal.
 digests() { local i out; out=$(for i in $(seq 8); do probe hash "$@" || exit 1; sleep 0.12; done | sort -u) && [ -n "$out" ] || return 1; echo "$out"; }
@@ -93,27 +94,29 @@ run_case() {
   stop_shell
 }
 
-bar_types() { # click the bar, type: the bar changes, the page input stays empty
+# bar_types: after a bar click, type: the bar changes. Callers click and, where the page had the focus, await it leaving.
+bar_types() {
   local region before; region=$(BAR_REGION)
-  click "$BAR_X" "$BAR_Y" 0.05
-  # What is proven is that a bar click takes the focus from the page, not that a key within 1 s of it is kept.
-  poll page_unfocused || { fail "the page kept the focus after the bar click: '$(page_title)'"; return 1; }
   before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
 }
-c_bar_types()       { bar_types; expect_input ""; }
+# The page starts unfocused here, so no "focus left the page" poll: it would pass on the first sample and prove nothing.
+c_bar_types()       { click "$BAR_X" "$BAR_Y" 0.05; bar_types; expect_input ""; }
 c_input_then_type() { click "$INPUT_X" "$INPUT_Y"; xin type abc; expect_input abc
-  settle; page_focused || fail "document.hasFocus() is not true: '$(page_title)'"; }
+  settle; page_focus true || fail "document.hasFocus() is not true: '$(probe title)'"; }
 c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05
   # The page starts unfocused: without this, a stale f=false could satisfy the unfocused poll in bar_types.
-  poll page_focused || { fail "the page never reported focus after the click: '$(page_title)'"; return 1; }
+  await_focus true
+  click "$BAR_X" "$BAR_Y" 0.05
+  # What is proven is that a bar click takes the focus from the page, not that a key within 1 s of it is kept.
+  await_focus false
   bar_types; expect_input ""; }
 c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05
   # Without this, an f=true title from before the bar click could satisfy the poll below.
-  poll page_unfocused || { fail "the page kept the focus after the bar click: '$(page_title)'"; return 1; }
+  await_focus false
   click "$INPUT_X" "$INPUT_Y" 0.05
   # What is proven is that the click moves the focus to the page, not that a key within 50 ms of it is kept (#530).
-  poll page_focused || { fail "the page never reported focus after the click: '$(page_title)'"; return 1; }
+  await_focus true
   xin type abc; expect_input abc; }
 c_outside_field()   { local region before after; region=$(BAR_REGION)
   click "$BLANK_X" "$BLANK_Y"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
@@ -137,6 +140,7 @@ cleanup() {
       echo "--- shell stderr [${f##*/failed.}] ---" >&2; cat "$tmp/err.${f##*/failed.}" >&2 2>/dev/null || true
     done
     echo "--- openbox.log ---" >&2; cat "$tmp/openbox.log" >&2 2>/dev/null || true
+    echo "--- http.log ---" >&2; cat "$tmp/http.log" >&2 2>/dev/null || true
   fi
   rm -rf "${tmp:-}" "${site:-}"
 }
@@ -159,15 +163,16 @@ run() {
   port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$site" >/dev/null 2>"$tmp/http.log" &
   srv=$!
-  poll http_up || { echo "FAIL [setup]: the HTTP server never answered" >&2; rc=1; }
+  poll http_up || fail "the HTTP server never answered"
   # The AI-keys fields are disabled without a keychain service: a private one, unlocked with a throwaway password.
   printf 'throwaway-password' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-  POLL_TRIES=200 poll keychain_unlocked \
-    || { echo "keychain service did not unlock" >&2; rc=1; }
+  # Bound: 200 x (0.1 s + one busctl call). busctl has --timeout=SECS but its default is not stated in
+  # `busctl --help`: not verified, so the worst case (a hung bus) is not bounded here.
+  POLL_TRIES=200 poll keychain_unlocked || fail "the keychain service did not unlock"
   openbox >"$tmp/openbox.log" 2>&1 &
   wm=$!
-  poll probe wm || { echo "openbox did not take over the display" >&2; cat "$tmp/openbox.log" >&2; rc=1; }
-  if [ "$rc" -eq 0 ]; then
+  poll probe wm || fail "openbox did not take over the display"
+  if ! compgen -G "$tmp/failed.*" >/dev/null; then
     run_case bar-click-then-type    probe.html c_bar_types
     run_case page-input-focus       probe.html c_input_then_type
     run_case page-then-bar          probe.html c_page_then_bar
