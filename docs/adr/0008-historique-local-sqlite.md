@@ -169,7 +169,6 @@ ADR-0007 §3): the shell does not open the adapter, so it creates neither direct
   or the engine. Opening happens in the active tab (PO decision 8), in a new tab if there is none,
   like `submit_address`.
 
-**Amended (#100):** ids are decimal strings on the wire (`"entry":"3"`); a JSON number is refused (`UiMessageError::Malformed`).
 - "Clear all" asks for a confirmation **in the interface** (a second click on a
   « Confirmer l'effacement » button); the core receives `HistoryClear` only after that.
 - Projection: `Browser::history_view() -> Option<HistoryView>` with `HistoryView { status, rows }`,
@@ -177,6 +176,8 @@ ADR-0007 §3): the shell does not open the adapter, so it creates neither direct
   otherwise the host. At most **200** rows (a `vigie-app` constant). The address is that of `url`
   (punycode host, non-ASCII percent-encoded); the title is already cleaned (H12). Rendered by
   `vigie.renderHistory(<json>)`, text set through `textContent` only (ADR-0006 §3).
+
+**Amended (#100):** ids are decimal strings on the wire (`"entry":"3"`); a JSON number is refused (`UiMessageError::Malformed`).
 
 ### 9. Logging
 
