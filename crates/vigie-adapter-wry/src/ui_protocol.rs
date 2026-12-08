@@ -54,8 +54,31 @@ pub enum UiMessageError {
 /// only up to 2^53 (#100). Every wire id field must use this type, so a plain `u64` (a JSON
 /// number) is never declared by accident. Parsing is `str::parse::<u64>`, so a JSON number is
 /// refused and non-canonical spellings (`"+3"`, `"007"`) decode to the same `u64`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq, Eq, Debug))]
 struct WireId(u64);
+
+impl WireId {
+    fn tab(self) -> TabId {
+        TabId::from_raw(self.0)
+    }
+
+    fn entry(self) -> HistoryEntryId {
+        HistoryEntryId::from_raw(self.0)
+    }
+}
+
+impl From<TabId> for WireId {
+    fn from(id: TabId) -> Self {
+        Self(id.get())
+    }
+}
+
+impl From<HistoryEntryId> for WireId {
+    fn from(id: HistoryEntryId) -> Self {
+        Self(id.get())
+    }
+}
 
 impl Serialize for WireId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -199,9 +222,9 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     }
     let wire: WireCommand = serde_json::from_str(raw).map_err(|_| UiMessageError::Malformed)?;
     match wire {
-        WireCommand::Activate { tab } => Ok(UiCommand::Activate(TabId::from_raw(tab.0))),
-        WireCommand::Close { tab } => Ok(UiCommand::Close(TabId::from_raw(tab.0))),
-        WireCommand::Reload { tab } => Ok(UiCommand::Reload(TabId::from_raw(tab.0))),
+        WireCommand::Activate { tab } => Ok(UiCommand::Activate(tab.tab())),
+        WireCommand::Close { tab } => Ok(UiCommand::Close(tab.tab())),
+        WireCommand::Reload { tab } => Ok(UiCommand::Reload(tab.tab())),
         WireCommand::NewTab {} => Ok(UiCommand::NewTab),
         WireCommand::Go { text } => match AddressInput::new(&text) {
             Ok(input) => Ok(UiCommand::Go(input)),
@@ -211,12 +234,8 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
             Ok(query) => Ok(UiCommand::HistorySearch(query)),
             Err(HistoryQueryError::TooLong { .. }) => Err(UiMessageError::QueryTooLong),
         },
-        WireCommand::HistoryOpen { entry } => {
-            Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(entry.0)))
-        }
-        WireCommand::HistoryRemove { entry } => {
-            Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(entry.0)))
-        }
+        WireCommand::HistoryOpen { entry } => Ok(UiCommand::HistoryOpen(entry.entry())),
+        WireCommand::HistoryRemove { entry } => Ok(UiCommand::HistoryRemove(entry.entry())),
         WireCommand::HistoryClear {} => Ok(UiCommand::HistoryClear),
         WireCommand::HistoryClose {} => Ok(UiCommand::HistoryClose),
         WireCommand::HistoryRecover {} => Ok(UiCommand::HistoryRecover),
@@ -253,7 +272,7 @@ pub fn encode_render(
         tabs: rows
             .iter()
             .map(|row| WireRow {
-                id: WireId(row.id.get()),
+                id: row.id.into(),
                 label: row.label.as_str(),
                 active: row.active,
                 lost: row.renderer_lost,
@@ -436,7 +455,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
                     .rows
                     .iter()
                     .map(|row| WireHistoryRow {
-                        id: WireId(row.id.get()),
+                        id: row.id.into(),
                         url: row.url.as_str(),
                         label: row.label.as_str(),
                     })
@@ -614,6 +633,11 @@ mod tests {
     #[test]
     fn valid_messages_decode() {
         let cases = [
+            // Non-canonical spelling accepted for a tab id too (#525).
+            (
+                r#"{"cmd":"activate","tab":"+3"}"#,
+                UiCommand::Activate(id(3)),
+            ),
             (
                 r#"{"cmd":"activate","tab":"3"}"#,
                 UiCommand::Activate(id(3)),

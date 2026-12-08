@@ -2286,6 +2286,35 @@ fn history_recovery_resets(ui: &Ui) -> Result<(), String> {
 }
 
 /// The history panel of `chrome.html`: hostile content stays text, commands, confirmation, close.
+fn ids_above_2_53(ui: &Ui) -> Result<(), String> {
+    eval_ok(
+        ui,
+        "vigie.renderHistory({open:true,status:'enabled',reason:null,rows:[\
+         {id:'9007199254740993',url:'https://a.example/',label:'big'}]}); \
+         document.querySelector('#history-rows button.remove').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(
+            9_007_199_254_740_993,
+        )))],
+        "history_remove above 2^53",
+    )?;
+    // Same for a tab command: the row ids are strings end to end.
+    eval_ok(
+        ui,
+        "vigie.render({tabs:[{id:'9007199254740993',label:'t',active:false,lost:false}],\
+         address:null,truncated:false,notice:null,focused:false}); \
+         document.querySelector('#tabs button.close').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Close(TabId::from_raw(9_007_199_254_740_993)))],
+        "close above 2^53",
+    )?;
+    Ok(())
+}
+
 fn history_panel(ui: &Ui) -> Result<(), String> {
     ui.received.borrow_mut().clear();
     eval_ok(ui, "document.getElementById('history-open').click(); 1")?;
@@ -2346,6 +2375,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         )))],
         "history_open above 2^53",
     )?;
+    ids_above_2_53(ui)?;
     // The entry buttons ignore clicks until the next render.
     eval_ok(ui, &format!("vigie.renderHistory({hostile}); 1"))?;
     // A removal keeps the pending search: the field and the list must agree afterwards.
