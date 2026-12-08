@@ -263,8 +263,27 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     }
 }
 
+/// Whether the interface view holds the focus of its toplevel window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterfaceFocus {
+    /// The interface view is the focus widget.
+    Focused,
+    /// Another widget (the page) holds the focus.
+    Unfocused,
+}
+
+impl From<bool> for InterfaceFocus {
+    fn from(focused: bool) -> Self {
+        if focused {
+            Self::Focused
+        } else {
+            Self::Unfocused
+        }
+    }
+}
+
 /// Produces the JavaScript call `vigie.render(<json>);`; the JSON comes from `serde_json`.
-/// `focused`: the interface view is the focus widget of its toplevel (ADR-0007 §6).
+/// `focus`: whether the interface view is the focus widget of its toplevel (ADR-0007 §6).
 ///
 /// # Errors
 ///
@@ -272,7 +291,7 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
 pub fn encode_render(
     rows: &[TabRow],
     bar: &AddressBar,
-    focused: bool,
+    focus: InterfaceFocus,
 ) -> Result<String, UiMessageError> {
     let wire = WireRender {
         tabs: rows
@@ -287,7 +306,7 @@ pub fn encode_render(
         address: bar.text.as_ref().map(AddressText::as_str),
         truncated: bar.text.as_ref().is_some_and(AddressText::is_truncated),
         notice: bar.notice.map(WireNotice::from),
-        focused,
+        focused: focus == InterfaceFocus::Focused,
     };
     encode_call("render", &wire)
 }
@@ -677,7 +696,7 @@ mod tests {
             id: id((1 << 53) + 1),
             ..row("a", true, false)
         };
-        let out = encode_render(&[tab], &bar(None), true).unwrap();
+        let out = encode_render(&[tab], &bar(None), InterfaceFocus::Focused).unwrap();
         assert!(out.contains(r#""id":"9007199254740993""#), "{out}");
     }
 
@@ -687,7 +706,7 @@ mod tests {
             let raw = format!(r#"{{"cmd":"activate","tab":"{n}"}}"#);
             proptest::prop_assert_eq!(decode(&raw), Ok(UiCommand::Activate(id(n))));
             let tab = TabRow { id: id(n), ..row("a", true, false) };
-            let out = encode_render(&[tab], &bar(None), true).unwrap();
+            let out = encode_render(&[tab], &bar(None), InterfaceFocus::Focused).unwrap();
             let needle = format!(r#""id":"{n}""#);
             proptest::prop_assert!(out.contains(&needle));
         }
@@ -824,7 +843,7 @@ mod tests {
     }
 
     fn render_back(rows: &[TabRow], bar: &AddressBar) -> OwnedRender {
-        let out = encode_render(rows, bar, true).unwrap();
+        let out = encode_render(rows, bar, InterfaceFocus::Focused).unwrap();
         let json = out
             .strip_prefix("vigie.render(")
             .and_then(|s| s.strip_suffix(");"))
@@ -946,7 +965,7 @@ mod tests {
     #[test]
     fn empty_list_renders_empty_array() {
         assert_eq!(
-            encode_render(&[], &bar(None), true).as_deref(),
+            encode_render(&[], &bar(None), InterfaceFocus::Focused).as_deref(),
             Ok(
                 r#"vigie.render({"tabs":[],"address":null,"truncated":false,"notice":null,"focused":true});"#
             )
@@ -955,16 +974,24 @@ mod tests {
 
     #[test]
     fn render_carries_the_focused_flag() {
-        for focused in [true, false] {
-            let out = encode_render(&[], &bar(None), focused).unwrap();
-            assert!(out.contains(&format!(r#""focused":{focused}"#)), "{out}");
+        for (focus, wire) in [
+            (InterfaceFocus::Focused, true),
+            (InterfaceFocus::Unfocused, false),
+        ] {
+            let out = encode_render(&[], &bar(None), focus).unwrap();
+            assert!(out.contains(&format!(r#""focused":{wire}"#)), "{out}");
         }
     }
 
     #[test]
     fn render_maps_fields() {
         let tab = row("Hello", true, false);
-        let out = encode_render(std::slice::from_ref(&tab), &bar(None), true).unwrap();
+        let out = encode_render(
+            std::slice::from_ref(&tab),
+            &bar(None),
+            InterfaceFocus::Focused,
+        )
+        .unwrap();
         let expected = format!(
             r#"vigie.render({{"tabs":[{{"id":"{}","label":"Hello","active":true,"lost":false}}],"address":null,"truncated":false,"notice":null,"focused":true}});"#,
             tab.id.get()
@@ -1352,7 +1379,7 @@ mod tests {
             text: Some(AddressText::from_raw(RAW)),
             notice: None,
         };
-        let out = encode_render(&rows, &bar, true).unwrap();
+        let out = encode_render(&rows, &bar, InterfaceFocus::Focused).unwrap();
         assert_eq!(out.matches(r"a\u2028b\u2029c").count(), 2, "{out}");
         assert_escaped(&out);
     }

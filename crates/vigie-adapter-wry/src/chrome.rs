@@ -23,7 +23,9 @@ use wry::{
 
 use crate::engine::{ViewConfig, bounds};
 use crate::environment::X11Environment;
-use crate::ui_protocol::{UiMessageError, decode, encode_history, encode_keys, encode_render};
+use crate::ui_protocol::{
+    InterfaceFocus, UiMessageError, decode, encode_history, encode_keys, encode_render,
+};
 use crate::view_host::ViewHost;
 
 type Sink = Rc<dyn Fn(Result<UiCommand, UiMessageError>)>;
@@ -188,8 +190,9 @@ impl WryChrome {
     /// [`ChromeError::Encode`] ou [`ChromeError::Script`].
     pub fn render(&self, rows: &[TabRow], bar: &AddressBar) -> Result<(), ChromeError> {
         // A render queued before the page loads keeps the value read now: no draft exists yet.
-        let focused = gtk::prelude::WidgetExt::is_focus(&self.view()?.webview());
-        self.send(Slot::Render, encode_render(rows, bar, focused)?)
+        let focus =
+            InterfaceFocus::from(gtk::prelude::WidgetExt::is_focus(&self.view()?.webview()));
+        self.send(Slot::Render, encode_render(rows, bar, focus)?)
     }
 
     /// Shows the history panel, or closes it with `None`. Before the page has loaded, the last
