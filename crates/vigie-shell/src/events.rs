@@ -311,7 +311,7 @@ mod tests {
         let first = browser.open_blank(&mut engine).unwrap();
         for raw in [
             r#"{"cmd":"new_tab"}"#.to_owned(),
-            format!(r#"{{"cmd":"activate","tab":{}}}"#, first.get()),
+            format!(r#"{{"cmd":"activate","tab":"{}"}}"#, first.get()),
         ] {
             apply(&mut browser, &mut engine, ShellEvent::Ui(decode(&raw))).unwrap();
         }

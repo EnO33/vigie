@@ -1713,12 +1713,12 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
     // Tabs render while typing (same active tab): focus and value untouched.
     render_state(
         ui,
-        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
+        r#"{"tabs":[{"id":"1","label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
     )?;
     draft(ui, "abc")?;
     render_state(
         ui,
-        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
+        r#"{"tabs":[{"id":"1","label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
     )?;
     check(
         chrome_js(&ui.chrome, "document.activeElement.id")? == "\"address\"",
@@ -1923,7 +1923,7 @@ fn address_limits(ui: &Ui) -> Result<(), String> {
 fn tab_change_resets_draft(ui: &Ui) -> Result<(), String> {
     let at = |id: u32, address: &str| {
         format!(
-            r#"{{"tabs":[{{"id":{id},"label":"t","active":true,"lost":false}}],"address":{address},"focused":true,"truncated":false,"notice":null}}"#
+            r#"{{"tabs":[{{"id":"{id}","label":"t","active":true,"lost":false}}],"address":{address},"focused":true,"truncated":false,"notice":null}}"#
         )
     };
     render_state(ui, &at(1, "\"https://a.test/\""))?;
@@ -2053,19 +2053,19 @@ fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
     // Statuses: message shown, list empty even when the view still carries entries.
     for (state, text) in [
         (
-            "{open:true,status:'disabled',reason:null,rows:[{id:9,url:'https://old.example/',label:'old'}]}",
+            "{open:true,status:'disabled',reason:null,rows:[{id:'9',url:'https://old.example/',label:'old'}]}",
             "Historique désactivé",
         ),
         (
-            "{open:true,status:'unavailable',reason:'corrupt',rows:[{id:9,url:'https://old.example/',label:'old'}]}",
+            "{open:true,status:'unavailable',reason:'corrupt',rows:[{id:'9',url:'https://old.example/',label:'old'}]}",
             "Historique indisponible : fichier endommagé",
         ),
         (
-            "{open:true,status:'unavailable',reason:'busy',rows:[{id:9,url:'https://old.example/',label:'old'}]}",
+            "{open:true,status:'unavailable',reason:'busy',rows:[{id:'9',url:'https://old.example/',label:'old'}]}",
             "Historique indisponible : base occupée par une autre instance",
         ),
         (
-            "{open:true,status:'unavailable',reason:'<i>x</i>',rows:[{id:9,url:'https://old.example/',label:'old'}]}",
+            "{open:true,status:'unavailable',reason:'<i>x</i>',rows:[{id:'9',url:'https://old.example/',label:'old'}]}",
             "Historique indisponible",
         ),
     ] {
@@ -2263,7 +2263,7 @@ fn history_recovery_resets(ui: &Ui) -> Result<(), String> {
     for action in [
         "document.getElementById('history-close').click()",
         "document.getElementById('history-clear').click()",
-        "entryCommand('history_remove', 1)",
+        "entryCommand('history_remove', '1')",
         "var q = document.getElementById('history-query'); q.value = 'a'; q.dispatchEvent(new Event('input'))",
     ] {
         render("'offered'", true)?;
@@ -2301,8 +2301,8 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         "tab list hidden",
     )?;
     let hostile = "{open:true,status:'enabled',reason:null,rows:[\
-        {id:7,url:'https://xn--bcher-kva.example/',label:'<img src=x onerror=alert(1)>'},\
-        {id:8,url:'https://a.example/',label:'\\u202e<b>x</b>'}]}";
+        {id:'7',url:'https://xn--bcher-kva.example/',label:'<img src=x onerror=alert(1)>'},\
+        {id:'8',url:'https://a.example/',label:'\\u202e<b>x</b>'}]}";
     eval_ok(ui, &format!("vigie.renderHistory({hostile}); 1"))?;
     check(dom_count(ui, "img,b")? == "0", "element built from a label")?;
     check(dom_count(ui, "#history-rows li")? == "2", "two rows")?;
@@ -2373,7 +2373,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
 /// `renderHistory` script for `n` rows (ids 1..=n).
 fn history_rows(n: u32) -> String {
     let items: Vec<String> = (1..=n)
-        .map(|i| format!("{{id:{i},url:'https://a.example/{i}',label:'r{i}'}}"))
+        .map(|i| format!("{{id:'{i}',url:'https://a.example/{i}',label:'r{i}'}}"))
         .collect();
     format!(
         "vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[{}]}}); 1",
@@ -2388,7 +2388,7 @@ fn history_gesture_guards(ui: &Ui) -> Result<(), String> {
     eval_ok(ui, &rows(3))?;
     eval_ok(
         ui,
-        "var b = document.querySelector('#history-rows button.remove'); b.dispatchEvent(new MouseEvent('click', {detail: 1, bubbles: true})); vigie.renderHistory({open:true,status:'enabled',reason:null,rows:[{id:2,url:'https://a.example/2',label:'r2'},{id:3,url:'https://a.example/3',label:'r3'}]}); document.querySelector('#history-rows button.remove').dispatchEvent(new MouseEvent('click', {detail: 2, bubbles: true})); 1",
+        "var b = document.querySelector('#history-rows button.remove'); b.dispatchEvent(new MouseEvent('click', {detail: 1, bubbles: true})); vigie.renderHistory({open:true,status:'enabled',reason:null,rows:[{id:'2',url:'https://a.example/2',label:'r2'},{id:'3',url:'https://a.example/3',label:'r3'}]}); document.querySelector('#history-rows button.remove').dispatchEvent(new MouseEvent('click', {detail: 2, bubbles: true})); 1",
     )?;
     expect_sent(
         ui,
