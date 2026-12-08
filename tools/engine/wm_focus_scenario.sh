@@ -58,9 +58,12 @@ stop_shell() { kill "$shell_pid" 2>/dev/null || true; wait "$shell_pid" 2>/dev/n
 
 click() { xin click "$1" "$2"; sleep "${3:-0.4}"; }
 settle() { sleep 0.7; }  # the probe page republishes its title every 100 ms
+# Polled, not read once: a late title and a lost key look the same in one read, but a lost key never shows up. The
+# settle first keeps the empty case honest: a stray key must have time to arrive before "in=|" is accepted.
+title_starts() { probe title | grep -q "^in=$1|"; }
 expect_input() { # VALUE: the page <input> holds exactly VALUE
-  local title; settle; title=$(probe title)
-  grep -q "^in=$1|" <<<"$title" || fail "page input should hold '$1', title is '$title'"
+  settle
+  poll title_starts "$1" || fail "page input should hold '$1', title is '$(probe title)'"
 }
 page_focus() { probe title | grep -q "|f=$1$"; }  # true|false
 # await_focus true|false: the page reports that document.hasFocus() state within the poll bound.
@@ -94,7 +97,7 @@ run_case() {
   stop_shell
 }
 
-# bar_types: after a bar click, type: the bar changes. Callers click and, where the page had the focus, await it leaving.
+# bar_types: after a bar click, type: the bar changes. Callers click first; it samples the bar before typing.
 bar_types() {
   local region before; region=$(BAR_REGION)
   before=$(digests $region) || { fail "pixel probe failed"; return 1; }
@@ -105,17 +108,18 @@ c_bar_types()       { click "$BAR_X" "$BAR_Y" 0.05; bar_types; expect_input ""; 
 c_input_then_type() { click "$INPUT_X" "$INPUT_Y"; xin type abc; expect_input abc
   settle; page_focus true || fail "document.hasFocus() is not true: '$(probe title)'"; }
 c_page_then_bar()   { click "$INPUT_X" "$INPUT_Y" 0.05
-  # The page starts unfocused: without this, a stale f=false could satisfy the unfocused poll in bar_types.
+  # The page starts unfocused: without this, a stale f=false could satisfy the unfocused poll after the bar click.
   await_focus true
+  # Keys are typed without waiting for the page to learn it lost the focus (document.hasFocus() is an
+  # asynchronous echo, not the routing). bar_types samples the bar first, so typing is not instant.
   click "$BAR_X" "$BAR_Y" 0.05
-  # What is proven is that a bar click takes the focus from the page, not that a key within 1 s of it is kept.
-  await_focus false
-  bar_types; expect_input ""; }
+  bar_types; expect_input ""
+  await_focus false; expect_input ""; }
 c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05
   # Without this, an f=true title from before the bar click could satisfy the poll below.
   await_focus false
   click "$INPUT_X" "$INPUT_Y" 0.05
-  # What is proven is that the click moves the focus to the page, not that a key within 50 ms of it is kept (#530).
+  # Unlike page-then-bar, this waits: a key within 50 ms of the click is lost here (#530).
   await_focus true
   xin type abc; expect_input abc; }
 c_outside_field()   { local region before after; region=$(BAR_REGION)
