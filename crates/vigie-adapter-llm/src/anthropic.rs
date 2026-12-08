@@ -88,48 +88,112 @@ pub(crate) fn stream(
     )
 }
 
+/// The `event:` names this reader acts on; matched in place, no allocation.
+#[derive(Clone, Copy)]
+enum Kind {
+    ContentBlockDelta,
+    MessageDelta,
+    MessageStop,
+    Error,
+    /// `ping`, `message_start`, `content_block_*`, unknown: ignored.
+    Other,
+}
+
+impl Kind {
+    fn parse(name: &str) -> Self {
+        match name.trim() {
+            "content_block_delta" => Self::ContentBlockDelta,
+            "message_delta" => Self::MessageDelta,
+            "message_stop" => Self::MessageStop,
+            "error" => Self::Error,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Handles one complete SSE event; `Some` ends the stream.
+fn dispatch(
+    kind: Kind,
+    data: Option<&str>,
+    stop_reason: &mut Option<String>,
+    on_chunk: &mut dyn FnMut(AnswerChunk),
+) -> Result<Option<StreamEnd>, LlmError> {
+    // `message_stop` ends the stream even without a `data:` line.
+    let data = match (kind, data) {
+        (Kind::MessageStop, _) => return Ok(Some(end_for(stop_reason.as_deref()))),
+        (_, Some(data)) => data,
+        (_, None) => return Ok(None),
+    };
+    match kind {
+        Kind::ContentBlockDelta => {
+            let parsed: DeltaEvent =
+                serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
+            if let Delta::Text { text } = parsed.delta {
+                on_chunk(AnswerChunk::new(text));
+            }
+        }
+        Kind::MessageDelta => {
+            let parsed: MessageDeltaEvent =
+                serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
+            if parsed.delta.stop_reason.is_some() {
+                *stop_reason = parsed.delta.stop_reason;
+            }
+        }
+        Kind::Error => return Err(stream_error(data)),
+        Kind::MessageStop | Kind::Other => {}
+    }
+    Ok(None)
+}
+
 fn read_events<R: std::io::Read>(
     mut lines: LineReader<R>,
     cancel: &CancelToken,
     on_chunk: &mut dyn FnMut(AnswerChunk),
 ) -> Result<StreamEnd, LlmError> {
-    let mut event: Option<String> = None;
+    let mut event: Option<Kind> = None;
+    // Several `data:` lines of one event are joined with `\n` (SSE specification).
+    let mut data: Option<String> = None;
     // Last non-null value wins: a later null never erases it (ADR-0010 amendment #359 §1).
     let mut stop_reason: Option<String> = None;
     loop {
-        let line = match lines.next_line(cancel)? {
+        let (line, eof) = match lines.next_line(cancel)? {
             Line::Cancelled => return Ok(StreamEnd::Cancelled),
-            Line::Eof => return Err(LlmError::Interrupted),
-            Line::Text(line) => line,
+            Line::Eof => (None, true),
+            Line::Text(line) => (Some(line), false),
         };
-        if line.is_empty() {
-            event = None;
-        } else if let Some(name) = line.strip_prefix("event:") {
-            event = Some(name.trim().to_owned());
-        } else if let Some(data) = line.strip_prefix("data:") {
-            let name = event.as_deref().ok_or(LlmError::MalformedAnswer)?;
-            match name {
-                "content_block_delta" => {
-                    let parsed: DeltaEvent =
-                        serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
-                    if let Delta::Text { text } = parsed.delta {
-                        on_chunk(AnswerChunk::new(text));
+        match line {
+            Some(line) if !line.is_empty() => {
+                if let Some(name) = line.strip_prefix("event:") {
+                    event = Some(Kind::parse(name));
+                } else if let Some(value) = line.strip_prefix("data:") {
+                    match &mut data {
+                        Some(joined) => {
+                            joined.push('\n');
+                            joined.push_str(value);
+                        }
+                        None => data = Some(value.to_owned()),
                     }
                 }
-                "message_delta" => {
-                    let parsed: MessageDeltaEvent =
-                        serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
-                    if parsed.delta.stop_reason.is_some() {
-                        stop_reason = parsed.delta.stop_reason;
-                    }
-                }
-                "message_stop" => return Ok(end_for(stop_reason.as_deref())),
-                "error" => return Err(stream_error(data)),
-                // ping, message_start, content_block_*, unknown: ignored.
-                _ => {}
+                // Comments and other SSE fields (`id:`, `retry:`) are ignored.
+                continue;
             }
+            _ => {}
         }
-        // Comments and other SSE fields (`id:`, `retry:`) are ignored.
+        // Blank line or end of input: the event is complete. An event cut off by
+        // the end of input is still handled, so a truncated payload stays malformed.
+        let pending = (event.take(), data.take());
+        match pending {
+            (Some(kind), joined) => {
+                if let Some(end) = dispatch(kind, joined.as_deref(), &mut stop_reason, on_chunk)? {
+                    return Ok(end);
+                }
+            }
+            (None, Some(_)) => return Err(LlmError::MalformedAnswer),
+            (None, None) => {}
+        }
+        if eof {
+            return Err(LlmError::Interrupted);
+        }
     }
 }
 
@@ -332,6 +396,32 @@ mod tests {
             );
             assert_eq!(run(sse(&body), &CancelToken::default()).0, Err(expected));
         }
+    }
+
+    #[test]
+    fn multi_line_data_is_joined() {
+        let body = "event: content_block_delta\n\
+            data: {\"delta\":{\"type\":\"text_delta\",\ndata: \"text\":\"a\"}}\n\n\
+            event: message_stop\ndata: {}\n\n";
+        let (res, chunks, _s) = run(sse(body), &CancelToken::default());
+        assert_eq!(res, Ok(StreamEnd::Done));
+        assert_eq!(chunks, ["a"]);
+    }
+
+    #[test]
+    fn message_stop_without_data_ends_stream() {
+        for body in ["event: message_stop\n\n", "\n\nevent:  message_stop \n\n"] {
+            let (res, _, _s) = run(sse(body), &CancelToken::default());
+            assert_eq!(res, Ok(StreamEnd::Done), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn event_without_data_is_ignored() {
+        let body = "event: content_block_delta\n\nevent: message_stop\n\n";
+        let (res, chunks, _s) = run(sse(body), &CancelToken::default());
+        assert_eq!(res, Ok(StreamEnd::Done));
+        assert_eq!(chunks, Vec::<String>::new());
     }
 
     #[test]
