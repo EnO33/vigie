@@ -1,26 +1,14 @@
 //! Local Ollama `/api/chat`, streamed as NDJSON (ADR-0010 §2, §7; wire facts L1-L6).
 //! No key, no auth header. Nothing from the request or the answer is logged or put in an error.
 
-use serde::{Deserialize, Serialize};
-use vigie_app::ai::{AnswerChunk, CancelToken, Role};
+use serde::Deserialize;
+use vigie_app::ai::{AnswerChunk, CancelToken};
 use vigie_app::ports::{LlmError, LlmRequest, StreamEnd};
 use vigie_domain::OllamaEndpoint;
 
 use crate::http::{after_send, map_status};
 use crate::line_reader::{Line, LineReader};
-
-#[derive(Serialize)]
-struct Body<'a> {
-    model: &'a str,
-    stream: bool,
-    messages: Vec<WireMessage<'a>>,
-}
-
-#[derive(Serialize)]
-struct WireMessage<'a> {
-    role: &'static str,
-    content: &'a str,
-}
+use crate::wire::body;
 
 /// One NDJSON line: a chunk, or `{"error": "…"}` (L5).
 #[derive(Deserialize)]
@@ -50,28 +38,6 @@ fn local_name(model: &str) -> String {
     }
 }
 
-fn body(request: &LlmRequest<'_>) -> Result<Vec<u8>, LlmError> {
-    let messages = request
-        .conversation
-        .messages()
-        .iter()
-        .map(|m| WireMessage {
-            role: match m.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-            },
-            content: m.text.as_str(),
-        })
-        .collect();
-    let model = local_name(request.model.as_str());
-    serde_json::to_vec(&Body {
-        model: &model,
-        stream: true,
-        messages,
-    })
-    .map_err(|_| LlmError::Rejected)
-}
-
 /// Streams one answer from the local server at `endpoint`.
 pub(crate) fn stream(
     agent: &ureq::Agent,
@@ -84,7 +50,7 @@ pub(crate) fn stream(
     if request.key.is_some() {
         return Err(LlmError::Rejected);
     }
-    let payload = body(request)?;
+    let payload = body(request, &local_name(request.model.as_str()), None)?;
     let response = agent
         .post(endpoint.chat_url().as_str())
         .header("content-type", "application/json")
@@ -106,6 +72,21 @@ pub(crate) fn stream(
     )
 }
 
+/// The two documented forms (L4): `model 'x' not found` and
+/// `model "x" not found, try pulling it first`. Case-sensitive on purpose: the wording is fixed
+/// by the server, and a looser match would take an unrelated "not found" for an unknown model.
+fn names_unknown_model(error: &str) -> bool {
+    let Some(rest) = error.strip_prefix("model ") else {
+        return false;
+    };
+    let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+        return false;
+    };
+    rest.strip_prefix(quote)
+        .and_then(|r| r.split_once(quote))
+        .is_some_and(|(_, after)| after.starts_with(" not found"))
+}
+
 fn read_lines<R: std::io::Read>(
     mut lines: LineReader<R>,
     cancel: &CancelToken,
@@ -124,7 +105,7 @@ fn read_lines<R: std::io::Read>(
         let chunk: Chunk = serde_json::from_str(line).map_err(|_| LlmError::MalformedAnswer)?;
         if let Some(error) = chunk.error {
             // Wording from `server/routes.go` (L4): the text is only classified, then dropped.
-            return Err(if error.contains("not found") {
+            return Err(if names_unknown_model(&error) {
                 LlmError::ModelUnknown
             } else {
                 LlmError::ProviderFailure
@@ -151,11 +132,11 @@ fn read_lines<R: std::io::Read>(
 mod tests {
     use super::*;
     use crate::HttpLlm;
-    use crate::fake_server::{Mode, Script, serve};
+    use crate::fake_server::{Mode, Script, closed_url, serve, watchdog};
     use proptest::prelude::*;
     use std::time::{Duration, Instant};
-    use vigie_app::ai::ProviderKind;
     use vigie_app::ai::{ApiKey, Conversation, Message as ChatMessage, MessageText, ModelName};
+    use vigie_app::ai::{ProviderKind, Role};
     use vigie_app::ports::LlmProvider;
 
     const OK: &str = include_str!("../../../docs/knowledge/llm/fixtures/ollama-chat-ok.ndjson");
@@ -292,10 +273,9 @@ mod tests {
 
     #[test]
     fn nothing_listening_is_unreachable() {
-        // Port 9 (discard) is closed on the test host: the connection is refused.
         let llm = HttpLlm::new();
         let started = Instant::now();
-        let res = request_with(None, "http://127.0.0.1:9", |req| {
+        let res = request_with(None, &closed_url(), |req| {
             llm.stream(req, &CancelToken::default(), &mut |_| {})
         });
         assert_eq!(res, Err(LlmError::Unreachable));
@@ -318,6 +298,24 @@ mod tests {
             let (res, chunks, _server) = run(script, &CancelToken::default());
             assert_eq!(res, Err(expected));
             assert_eq!(chunks.len(), emitted);
+        }
+    }
+
+    #[test]
+    fn unknown_model_wording_table() {
+        let table = [
+            ("model 'nope' not found", true),
+            ("model \"nope\" not found, try pulling it first", true),
+            ("Model 'nope' not found", false),
+            ("MODEL 'NOPE' NOT FOUND", false),
+            ("model 'nope' NOT FOUND", false),
+            ("template file not found", false),
+            ("model runner crashed: file not found", false),
+            ("model nope not found", false),
+            ("", false),
+        ];
+        for (error, expected) in table {
+            assert_eq!(names_unknown_model(error), expected, "{error}");
         }
     }
 
@@ -366,11 +364,7 @@ mod tests {
         let cancel = CancelToken::default();
         let mut at = None;
         // Watchdog: an endless stream that never delivers must still fail fast.
-        let (res, took) = std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                cancel.cancel();
-            });
+        let (res, took) = watchdog(&cancel, || {
             let res = request_with(None, &server.url(""), |req| {
                 llm.stream(req, &cancel, &mut |_| {
                     cancel.cancel();

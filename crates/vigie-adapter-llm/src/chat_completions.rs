@@ -2,27 +2,15 @@
 //! M1-M4). Nothing from the request or the answer is ever logged or put in an error: `OpenAI`
 //! echoes a masked key in its error bodies, so an error body is never read.
 
-use serde::{Deserialize, Serialize};
-use vigie_app::ai::{AnswerChunk, CancelToken, Role};
+use serde::Deserialize;
+use vigie_app::ai::{AnswerChunk, CancelToken};
 use vigie_app::ports::{LlmError, LlmRequest, StreamEnd};
 
 use crate::http::{after_send, map_status};
 use crate::line_reader::{Line, LineReader};
+use crate::wire::body;
 
 const PATH: &str = "/v1/chat/completions";
-
-#[derive(Serialize)]
-struct Body<'a> {
-    model: &'a str,
-    stream: bool,
-    messages: Vec<WireMessage<'a>>,
-}
-
-#[derive(Serialize)]
-struct WireMessage<'a> {
-    role: &'static str,
-    content: &'a str,
-}
 
 /// One data line. A top-level `error` marks a mid-stream error (shape not verified, O4).
 #[derive(Deserialize)]
@@ -74,27 +62,6 @@ impl Content {
     }
 }
 
-fn body(request: &LlmRequest<'_>) -> Result<Vec<u8>, LlmError> {
-    let messages = request
-        .conversation
-        .messages()
-        .iter()
-        .map(|m| WireMessage {
-            role: match m.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-            },
-            content: m.text.as_str(),
-        })
-        .collect();
-    serde_json::to_vec(&Body {
-        model: request.model.as_str(),
-        stream: true,
-        messages,
-    })
-    .map_err(|_| LlmError::Rejected)
-}
-
 /// Streams one answer from `base` (the provider host in production).
 pub(crate) fn stream(
     agent: &ureq::Agent,
@@ -104,7 +71,7 @@ pub(crate) fn stream(
     on_chunk: &mut dyn FnMut(AnswerChunk),
 ) -> Result<StreamEnd, LlmError> {
     let key = request.key.ok_or(LlmError::InvalidKey)?;
-    let payload = body(request)?;
+    let payload = body(request, request.model.as_str(), None)?;
     let response = agent
         .post(format!("{base}{PATH}"))
         .header("authorization", format!("Bearer {}", key.expose()))
@@ -182,10 +149,12 @@ fn read_events<R: std::io::Read>(
 mod tests {
     use super::*;
     use crate::HttpLlm;
-    use crate::fake_server::{Mode, Script, serve};
+    use crate::fake_server::{Mode, Script, closed_url, serve, watchdog};
     use proptest::prelude::*;
     use std::time::{Duration, Instant};
-    use vigie_app::ai::{ApiKey, Conversation, Message, MessageText, ModelName, ProviderKind};
+    use vigie_app::ai::{
+        ApiKey, Conversation, Message, MessageText, ModelName, ProviderKind, Role,
+    };
     use vigie_app::ports::LlmProvider;
 
     const WITNESS: &str = "sk-vigie-witness-0123456789abcdef";
@@ -513,11 +482,7 @@ mod tests {
             let cancel = CancelToken::default();
             let mut at = None;
             // Watchdog: an endless stream that never delivers must still fail fast.
-            let (res, took) = std::thread::scope(|s| {
-                s.spawn(|| {
-                    std::thread::sleep(Duration::from_secs(3));
-                    cancel.cancel();
-                });
+            let (res, took) = watchdog(&cancel, || {
                 let res = request_for(provider, Some(WITNESS), |req| {
                     llm.stream(req, &cancel, &mut |_| {
                         cancel.cancel();
@@ -533,7 +498,7 @@ mod tests {
 
     #[test]
     fn missing_key_is_invalid_key() {
-        let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
+        let llm = HttpLlm::for_test(closed_url());
         for (provider, _) in PROVIDERS {
             let res = request_for(provider, None, |req| {
                 llm.stream(req, &CancelToken::default(), &mut |_| {})
