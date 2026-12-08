@@ -76,6 +76,8 @@ fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError>;
   not for encoding (§3), where hand-escaping a hostile title into a JavaScript literal is the main
   risk (rank 2).
 
+**Amended (#100):** ids (`TabId`, `HistoryEntryId`) are encoded as decimal strings on the wire, because a JS number is exact only up to 2^53 (#100).
+
 ### 3. Core → interface: untrusted data rendered as text
 
 - `vigie-app` projects the state: `Browser::tab_bar() -> Vec<TabRow>` with `TabRow { id, label,

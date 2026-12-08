@@ -50,16 +50,38 @@ pub enum UiMessageError {
     Encode,
 }
 
+/// Ids (`TabId`, `HistoryEntryId`) cross the wire as decimal strings: a JS number is exact only
+/// up to 2^53 (#100). Parsing is `str::parse::<u64>`, so a JSON number is refused.
+mod id_string {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub(super) fn serialize<T: std::fmt::Display, S: Serializer>(
+        id: &T,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(id)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(D::Error::custom)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum WireCommand {
     Activate {
+        #[serde(with = "id_string")]
         tab: u64,
     },
     Close {
+        #[serde(with = "id_string")]
         tab: u64,
     },
     Reload {
+        #[serde(with = "id_string")]
         tab: u64,
     },
     NewTab {},
@@ -70,9 +92,11 @@ enum WireCommand {
         query: String,
     },
     HistoryOpen {
+        #[serde(with = "id_string")]
         entry: u64,
     },
     HistoryRemove {
+        #[serde(with = "id_string")]
         entry: u64,
     },
     HistoryClear {},
@@ -155,6 +179,7 @@ struct WireRender<'a> {
 
 #[derive(Serialize)]
 struct WireRow<'a> {
+    #[serde(with = "id_string")]
     id: u64,
     label: &'a str,
     active: bool,
@@ -349,6 +374,7 @@ struct WireHistory<'a> {
 
 #[derive(Serialize)]
 struct WireHistoryRow<'a> {
+    #[serde(with = "id_string")]
     id: u64,
     url: &'a str,
     label: &'a str,
@@ -592,13 +618,49 @@ mod tests {
     #[test]
     fn valid_messages_decode() {
         let cases = [
-            (r#"{"cmd":"activate","tab":3}"#, UiCommand::Activate(id(3))),
-            (r#"{"cmd":"close","tab":4}"#, UiCommand::Close(id(4))),
-            (r#"{"cmd":"reload","tab":5}"#, UiCommand::Reload(id(5))),
+            (
+                r#"{"cmd":"activate","tab":"3"}"#,
+                UiCommand::Activate(id(3)),
+            ),
+            (r#"{"cmd":"close","tab":"4"}"#, UiCommand::Close(id(4))),
+            (r#"{"cmd":"reload","tab":"5"}"#, UiCommand::Reload(id(5))),
             (r#"{"cmd":"new_tab"}"#, UiCommand::NewTab),
         ];
         for (raw, expected) in cases {
             assert_eq!(decode(raw), Ok(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn ids_beyond_2_pow_53_survive_in_both_directions() {
+        for n in [(1u64 << 53) + 1, u64::MAX] {
+            for cmd in ["activate", "close", "reload"] {
+                let raw = format!(r#"{{"cmd":"{cmd}","tab":"{n}"}}"#);
+                let expected = match cmd {
+                    "activate" => UiCommand::Activate(id(n)),
+                    "close" => UiCommand::Close(id(n)),
+                    _ => UiCommand::Reload(id(n)),
+                };
+                assert_eq!(decode(&raw), Ok(expected), "{raw}");
+            }
+        }
+        let tab = TabRow {
+            id: id((1 << 53) + 1),
+            ..row("a", true, false)
+        };
+        let out = encode_render(&[tab], &bar(None), true).unwrap();
+        assert!(out.contains(r#""id":"9007199254740993""#), "{out}");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_id_round_trips_as_a_string(n in proptest::prelude::any::<u64>()) {
+            let raw = format!(r#"{{"cmd":"activate","tab":"{n}"}}"#);
+            proptest::prop_assert_eq!(decode(&raw), Ok(UiCommand::Activate(id(n))));
+            let tab = TabRow { id: id(n), ..row("a", true, false) };
+            let out = encode_render(&[tab], &bar(None), true).unwrap();
+            let needle = format!(r#""id":"{n}""#);
+            proptest::prop_assert!(out.contains(&needle));
         }
     }
 
@@ -611,8 +673,14 @@ mod tests {
             "[]",
             r#"{"cmd":"activate"}"#,
             r#"{"cmd":"activate","tab":-1}"#,
-            r#"{"cmd":"activate","tab":"3"}"#,
+            r#"{"cmd":"activate","tab":3}"#,
             r#"{"cmd":"activate","tab":1e3}"#,
+            r#"{"cmd":"activate","tab":"18446744073709551616"}"#,
+            r#"{"cmd":"activate","tab":"-1"}"#,
+            r#"{"cmd":"activate","tab":""}"#,
+            r#"{"cmd":"activate","tab":"1e3"}"#,
+            r#"{"cmd":"activate","tab":" 3"}"#,
+            r#"{"cmd":"activate","tab":"0x3"}"#,
         ];
         for raw in cases {
             assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
@@ -625,7 +693,7 @@ mod tests {
             (r#"{"cmd":"eval","js":"alert(1)"}"#, UiMessageError::Unknown),
             (r#"{"cmd":"NEW_TAB"}"#, UiMessageError::Unknown),
             (
-                r#"{"cmd":"activate","tab":3,"x":1}"#,
+                r#"{"cmd":"activate","tab":"3","x":1}"#,
                 UiMessageError::Malformed,
             ),
             (r#"{"cmd":"new_tab","x":1}"#, UiMessageError::Malformed),
@@ -840,6 +908,7 @@ mod tests {
 
     #[derive(Deserialize, PartialEq, Debug)]
     struct OwnedRow {
+        #[serde(with = "id_string")]
         id: u64,
         label: String,
         active: bool,
@@ -869,7 +938,7 @@ mod tests {
         let tab = row("Hello", true, false);
         let out = encode_render(std::slice::from_ref(&tab), &bar(None), true).unwrap();
         let expected = format!(
-            r#"vigie.render({{"tabs":[{{"id":{},"label":"Hello","active":true,"lost":false}}],"address":null,"truncated":false,"notice":null,"focused":true}});"#,
+            r#"vigie.render({{"tabs":[{{"id":"{}","label":"Hello","active":true,"lost":false}}],"address":null,"truncated":false,"notice":null,"focused":true}});"#,
             tab.id.get()
         );
         assert_eq!(out, expected);
@@ -920,15 +989,15 @@ mod tests {
                 UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
             ),
             (
-                r#"{"cmd":"history_open","entry":3}"#,
+                r#"{"cmd":"history_open","entry":"3"}"#,
                 UiCommand::HistoryOpen(entry(3)),
             ),
             (
-                r#"{"cmd":"history_remove","entry":4}"#,
+                r#"{"cmd":"history_remove","entry":"4"}"#,
                 UiCommand::HistoryRemove(entry(4)),
             ),
             (
-                r#"{"cmd":"history_open","entry":18446744073709551615}"#,
+                r#"{"cmd":"history_open","entry":"18446744073709551615"}"#,
                 UiCommand::HistoryOpen(entry(u64::MAX)),
             ),
             (r#"{"cmd":"history_clear"}"#, UiCommand::HistoryClear),
@@ -945,10 +1014,10 @@ mod tests {
         for raw in [
             r#"{"cmd":"history_open"}"#,
             r#"{"cmd":"history_open","entry":-1}"#,
-            r#"{"cmd":"history_open","entry":"3"}"#,
+            r#"{"cmd":"history_open","entry":3}"#,
             r#"{"cmd":"history_open","entry":1e3}"#,
             r#"{"cmd":"history_open","entry":1.5}"#,
-            r#"{"cmd":"history_open","entry":3,"x":1}"#,
+            r#"{"cmd":"history_open","entry":"3","x":1}"#,
             r#"{"cmd":"history_remove","entry":null}"#,
             r#"{"cmd":"history_remove"}"#,
             r#"{"cmd":"history_search"}"#,
@@ -992,6 +1061,7 @@ mod tests {
 
     #[derive(Deserialize, PartialEq, Debug)]
     struct OwnedHistoryRow {
+        #[serde(with = "id_string")]
         id: u64,
         url: String,
         label: String,
@@ -1132,6 +1202,16 @@ mod tests {
     }
 
     #[test]
+    fn history_row_id_u64_max_is_a_string() {
+        let v = view(
+            HistoryStatus::Enabled,
+            &[entry(u64::MAX, "https://a.test/", None)],
+        );
+        let out = encode_history(Some(&v)).unwrap();
+        assert!(out.contains(r#""id":"18446744073709551615""#), "{out}");
+    }
+
+    #[test]
     fn history_rows_map_fields() {
         let v = view(
             HistoryStatus::Enabled,
@@ -1249,7 +1329,7 @@ mod tests {
         let entries: Vec<_> = (0..200).map(|n| entry(n, &url, Some(&title))).collect();
         let out = encode_history(Some(&view(HistoryStatus::Enabled, &entries))).unwrap();
         // Recorded size: 200 rows of ~1 KiB address and a title of the maximum length.
-        assert_eq!(out.len(), 414_011);
+        assert_eq!(out.len(), 414_411);
         assert!(out.len() < 1 << 20, "{}", out.len());
     }
 
@@ -1257,14 +1337,14 @@ mod tests {
 
     /// The one list of command tags with their real fields (name, valid JSON value).
     const KNOWN: &[(&str, &[(&str, &str)])] = &[
-        ("activate", &[("tab", "7")]),
-        ("close", &[("tab", "7")]),
-        ("reload", &[("tab", "7")]),
+        ("activate", &[("tab", r#""7""#)]),
+        ("close", &[("tab", r#""7""#)]),
+        ("reload", &[("tab", r#""7""#)]),
         ("new_tab", &[]),
         ("go", &[("text", r#""rust""#)]),
         ("history_search", &[("query", r#""rust""#)]),
-        ("history_open", &[("entry", "7")]),
-        ("history_remove", &[("entry", "7")]),
+        ("history_open", &[("entry", r#""7""#)]),
+        ("history_remove", &[("entry", r#""7""#)]),
         ("history_clear", &[]),
         ("history_close", &[]),
         ("history_recover", &[]),
