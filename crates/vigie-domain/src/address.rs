@@ -142,9 +142,9 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         }
         // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
         // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a raw host that `reads_as_host`
-        // or that is letter-led with no empty label (`nas.:80`, `a.1b.:80`, `xn--ls8h.:80`,
-        // `écran.:80`, ADR-0007 decision 4) is `Malformed`.
-        return if reads_as_host(host) || letter_led_without_empty_label(raw, host) {
+        // or has a label that is not all ASCII digits (`nas.:80`, `💩.:80`, `nas..:80`,
+        // ADR-0007 decision 4) is `Malformed`.
+        return if reads_as_host(host) || has_non_numeric_label(raw) {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -369,20 +369,11 @@ fn is_single_label(host: &str) -> bool {
     !label.contains('.') && starts_with_letter(label)
 }
 
-/// Letter-led host with no empty label, one trailing `.` ignored: `nas.`, `a.1b.`, `a.-.`,
-/// `xn--ls8h.` (raw ASCII letter, which `url` reads as a scheme) and `écran.` (mapped Unicode
-/// letter). Versions and times start with a digit; `example..com` keeps its empty label.
-fn letter_led_without_empty_label(raw: &str, host: &str) -> bool {
-    (raw.starts_with(|c: char| c.is_ascii_alphabetic()) || starts_with_letter(host))
-        && !has_empty_label(raw)
-}
-
-/// An empty label in the raw host, one trailing `.` ignored.
-fn has_empty_label(host: &str) -> bool {
-    host.strip_suffix('.')
-        .unwrap_or(host)
-        .split('.')
-        .any(str::is_empty)
+/// A raw host label that is neither empty nor made only of ASCII digits (`nas`, `1nas`, `_nas`, `💩`).
+/// Dots are the four separators `host_text` maps. Only all-numeric hosts (times, versions) may be a search.
+fn has_non_numeric_label(raw: &str) -> bool {
+    raw.split(['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'])
+        .any(|l| !l.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
@@ -641,18 +632,21 @@ mod tests {
         check(table);
     }
 
-    /// Invariant for a `Search` query. ADR-0007: the only `host:port` that is a search is one whose raw
-    /// host has an empty label (`example..com:443`), although `Url::parse` reads it as a scheme.
+    /// Invariant for a `Search` query. ADR-0007 (#552): a `host:port` that is a search has every raw host
+    /// label empty or made of ASCII digits (`10:00`, `1.5:80`), although `Url::parse` reads it as a scheme.
     /// Judged on the text `classify` sees.
     fn search_is_not_a_url(q: &str) -> bool {
         let core = q.trim_end_matches(edge);
-        host_port_host(core.trim_start_matches('/'), has_blank(core)).is_some_and(has_empty_label)
-            || (Url::parse(core).is_err() && refused_scheme(core).is_none())
+        // Own definition, independent of the classifier: every label empty or ASCII digits.
+        host_port_host(core.trim_start_matches('/'), has_blank(core)).is_some_and(|h| {
+            h.split(['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'])
+                .all(|l| l.bytes().all(|b| b.is_ascii_digit()))
+        }) || (Url::parse(core).is_err() && refused_scheme(core).is_none())
     }
 
     #[test]
     fn search_invariant_holds_with_trailing_invisibles() {
-        let text = "example..com:443\u{200b}";
+        let text = "10:00\u{200b}";
         let input = AddressInput::new(text).unwrap();
         let Ok(Destination::Search(q)) = classify(&input) else {
             panic!("{text:?} is not a search");
@@ -660,7 +654,7 @@ mod tests {
         assert!(search_is_not_a_url(q.as_str()), "{text:?}");
     }
 
-    /// ADR-0007 decision 4 (#547): a letter-led `host:port` never reaches the search engine.
+    /// ADR-0007 decision 4 (#547): a `host:port` with a non-numeric raw label (letter-led, emoji, `_`, digit-led or empty label) never reaches the search engine.
     #[test]
     fn letter_led_host_port_table() {
         let m = AddressError::Malformed;
@@ -678,10 +672,23 @@ mod tests {
             ("xn--ls8h.:8080/private/path", Want::Err(m)),
             ("écran.:8080/private/path", Want::Err(m)),
             ("ñas.:80", Want::Err(m)),
-            ("१०.:80", Search),
-            ("example..com:443", Search),
+            ("१०.:80", Want::Err(m)),
+            ("example..com:443", Want::Err(m)),
+            ("💩.:8080/private/path", Want::Err(m)),
+            ("1nas.:80", Want::Err(m)),
+            ("_nas.:80", Want::Err(m)),
+            ("nas..:8080/x", Want::Err(m)),
+            (".nas:80", Want::Err(m)),
+            ("nas..com:80", Want::Err(m)),
+            ("nas。。com:80", Want::Err(m)),
+            ("10:00", Search),
+            ("10:30", Search),
+            ("3:16", Search),
             ("1.5:80", Search),
+            ("3.14:80", Search),
+            ("0127.0.0.1:80", Search),
             ("nas:8080", Page("https://nas:8080/")),
+            ("127.0.0.1:8080", Page("https://127.0.0.1:8080/")),
             ("javascript:1", Page("https://javascript:1/")),
             ("nas:443", Page("https://nas/")),
         ]);
@@ -741,7 +748,7 @@ mod tests {
             ("10:30", Search),
             ("example..com", Search),
             ("a..b.c/x", Search),
-            ("example..com:443", Search),
+            ("example..com:443", Want::Err(m)),
             ("a.:0#", Want::Err(m)),
             ("a.:0\u{7}", Want::Err(m)),
             ("\u{1}", Want::Err(AddressError::Empty)),
