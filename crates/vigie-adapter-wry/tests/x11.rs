@@ -2285,7 +2285,51 @@ fn history_recovery_resets(ui: &Ui) -> Result<(), String> {
     Ok(())
 }
 
-/// The history panel of `chrome.html`: hostile content stays text, commands, confirmation, close.
+/// Ids above 2^53 reach the core exactly, for a history entry and for a tab.
+fn ids_above_2_53(ui: &Ui) -> Result<(), String> {
+    eval_ok(
+        ui,
+        "vigie.renderHistory({open:true,status:'enabled',reason:null,rows:[\
+         {id:'9007199254740993',url:'https://a.example/',label:'big'}]}); \
+         document.querySelector('#history-rows button.remove').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(
+            9_007_199_254_740_993,
+        )))],
+        "history_remove above 2^53",
+    )?;
+    // Same for a tab command, rendered from Rust so `encode_render` is covered too.
+    let big = TabId::from_raw(9_007_199_254_740_993);
+    ui.chrome
+        .render(
+            &[TabRow {
+                id: big,
+                label: TabLabel::from_raw("t"),
+                active: false,
+                renderer_lost: false,
+            }],
+            &no_address(),
+        )
+        .map_err(|e| e.to_string())?;
+    wait_js(
+        ui,
+        "document.querySelectorAll('#tabs button.close').length",
+        "1",
+        "big tab not rendered",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelector('#tabs button.close').click(); 1",
+    )?;
+    expect_sent(ui, &[Ok(UiCommand::Close(big))], "close above 2^53")?;
+    // Leave the tab list as the other scenarios expect it (the strip is empty here).
+    ui.chrome
+        .render(&[], &no_address())
+        .map_err(|e| e.to_string())
+}
+
 fn history_panel(ui: &Ui) -> Result<(), String> {
     ui.received.borrow_mut().clear();
     eval_ok(ui, "document.getElementById('history-open').click(); 1")?;
@@ -2346,6 +2390,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         )))],
         "history_open above 2^53",
     )?;
+    ids_above_2_53(ui)?;
     // The entry buttons ignore clicks until the next render.
     eval_ok(ui, &format!("vigie.renderHistory({hostile}); 1"))?;
     // A removal keeps the pending search: the field and the list must agree afterwards.

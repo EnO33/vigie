@@ -170,7 +170,6 @@ ADR-0007 §3): the shell does not open the adapter, so it creates neither direct
   `Browser`): a forged identifier gives `BrowseError::History(NotFound)` without calling the port
   or the engine. Opening happens in the active tab (PO decision 8), in a new tab if there is none,
   like `submit_address`.
-
 - "Clear all" asks for a confirmation **in the interface** (a second click on a
   « Confirmer l'effacement » button); the core receives `HistoryClear` only after that.
 - Projection: `Browser::history_view() -> Option<HistoryView>` with `HistoryView { status, rows }`,
@@ -179,7 +178,7 @@ ADR-0007 §3): the shell does not open the adapter, so it creates neither direct
   (punycode host, non-ASCII percent-encoded); the title is already cleaned (H12). Rendered by
   `vigie.renderHistory(<json>)`, text set through `textContent` only (ADR-0006 §3).
 
-**Amended (#100):** ids are decimal strings on the wire (`"entry":"3"`); a JSON number is refused (`UiMessageError::Malformed`).
+**Amended (#100):** ids are decimal strings on the wire (`"entry":"3"`); a JSON number is refused (`UiMessageError::Malformed`). Non-canonical decimal strings (`"+3"`, `"007"`) stay accepted and decode to the same id as `"3"` / `"7"` (PO decision of #525); this holds for tab ids too.
 
 ### 9. Logging
 
