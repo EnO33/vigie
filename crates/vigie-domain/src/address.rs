@@ -144,7 +144,9 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a raw host that `reads_as_host`
         // or has a label that is not all ASCII digits (`nas.:80`, `💩.:80`, `nas..:80`,
         // ADR-0007 decision 4) is `Malformed`.
-        return if reads_as_host(host) || has_non_numeric_label(raw) {
+        // An all-numeric host with a path, query or fragment is an address too (`192.168.1:8080/admin`).
+        let tail = bare.contains(['/', '?', '#']);
+        return if names_a_host(host) || tail {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -171,9 +173,9 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     let (raw_host, after_host) = split_host(bare);
     let host = host_text(raw_host);
     let host = host.as_deref().unwrap_or_default();
-    // A host followed by `:` reads as an address; after a slash, so does one bare label (`//nas:abc`).
+    // A host followed by `:` reads as an address; after a slash, so does any host rule 3 would refuse (`//nas:abc`, `//1nas:abc`).
     let host_colon = after_host.starts_with(':')
-        && (reads_as_host(host) || (text.starts_with('/') && is_single_label(host)));
+        && (reads_as_host(host) || (text.starts_with('/') && names_a_host(host)));
     let Ok(url) = WebUrl::parse(&format!("https://{bare}")) else {
         // A typed IP literal, or a host `url` accepts followed by `:`, that fails to parse is a bad address, never a search.
         return if is_ip_literal(host) || host_colon {
@@ -362,18 +364,13 @@ fn is_ip_literal(host: &str) -> bool {
             })
 }
 
-/// One label (one trailing `.` ignored) that starts with a letter: `nas`, `a_b`; not `10`, `1nas`.
-/// `url` has already accepted the other characters.
-fn is_single_label(host: &str) -> bool {
-    let label = host.strip_suffix('.').unwrap_or(host);
-    !label.contains('.') && starts_with_letter(label)
-}
-
-/// A raw host label that is neither empty nor made only of ASCII digits (`nas`, `1nas`, `_nas`, `💩`).
-/// Dots are the four separators `host_text` maps. Only all-numeric hosts (times, versions) may be a search.
-fn has_non_numeric_label(raw: &str) -> bool {
-    raw.split(['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'])
-        .any(|l| !l.bytes().all(|b| b.is_ascii_digit()))
+/// Mapped host that reads as a host or has a label that is not all ASCII digits (`nas`, `1nas`,
+/// `_nas`, `💩`, `१०`). Only all-numeric hosts (times, versions) may be a search. Shared by rules 3 and 7.
+fn names_a_host(host: &str) -> bool {
+    reads_as_host(host)
+        || host
+            .split('.')
+            .any(|l| !l.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
@@ -590,7 +587,7 @@ mod tests {
             ("//a_b:abc", Want::Err(m)),
             ("//1%2E2%2E3%2E4:abc", Want::Err(m)),
             ("1%2E2%2E3%2E4:abc", Want::Err(m)),
-            ("//_nas:abc", Search),
+            ("//_nas:abc", Want::Err(m)),
             ("//10:00", Search),
             ("//１０:００", Search),
             ("１０:００", Search),
@@ -598,12 +595,27 @@ mod tests {
             ("120.0.6099.109", Search),
             ("300.1.1.1:abc", Search),
             ("1.2.3.4..", Search),
-            ("//1nas:abc", Search),
+            ("//1nas:abc", Want::Err(m)),
+            ("/1nas:abc", Want::Err(m)),
+            ("1nas:abc", Search),
+            ("10am:standup", Search),
+            ("//xn--nas:abc", Search),
             ("//u@nas:abc", Search),
-            ("//😀:abc", Search),
+            ("//😀:abc", Want::Err(m)),
             ("foo.😀:abc", Search),
-            ("//१०:००", Search),
+            ("//१०:००", Want::Err(m)),
             ("१०.१:x", Search),
+            ("192.168.1:8080/admin/secret", Want::Err(m)),
+            ("192.168.001.010:8080/private/path", Want::Err(m)),
+            ("1.5:80/x", Want::Err(m)),
+            ("10:00?x", Want::Err(m)),
+            ("3.14:80#a", Want::Err(m)),
+            ("10:00", Search),
+            ("1.5:80", Search),
+            ("3.14:80", Search),
+            ("0127.0.0.1:80", Search),
+            ("１０:00", Search),
+            ("1%2E5:80", Search),
             ("//é:abc", Want::Err(m)),
             ("//ünas:abc", Want::Err(m)),
             ("//bücher:abc", Want::Err(m)),
@@ -893,9 +905,26 @@ mod tests {
         }
 
         #[test]
-        fn devanagari_digits_are_a_search(d in "[०-९]{1,4}") {
+        fn devanagari_digits_after_a_slash_are_refused(d in "[०-९]{1,4}") {
             let input = AddressInput::new(&format!("//{d}:{d}")).unwrap();
-            prop_assert!(matches!(classify(&input), Ok(Destination::Search(_))));
+            prop_assert_eq!(classify(&input), Err(AddressError::Malformed));
+        }
+
+        // Privacy: a named host, or an all-numeric host with a tail, never goes to the search engine.
+        #[test]
+        fn named_or_numeric_host_with_tail_is_never_searched(
+            host in "[0-9]{1,3}(\\.[0-9]{1,3}){0,3}|[a-z_][a-z0-9_]{0,5}",
+            port in 1u16..=65535,
+            tail in "[/?#][a-z]{0,4}",
+        ) {
+            let named = host.chars().any(|c| !c.is_ascii_digit() && c != '.');
+            for text in [format!("{host}:{port}{tail}"), format!("//{host}:{port}x")] {
+                let input = AddressInput::new(&text).unwrap();
+                let tailed = !text.starts_with("//") && text.contains(['/', '?', '#']);
+                if named || tailed {
+                    prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
+                }
+            }
         }
 
         #[test]
