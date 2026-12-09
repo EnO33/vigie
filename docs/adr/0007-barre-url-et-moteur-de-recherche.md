@@ -335,3 +335,12 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
 - With no engine configured, the first search shows an explanation and not a result. This is
   accepted (decision 2).
 - Not verified: W1, the XDG rule on relative paths (read by the configuration story), and window managers other than openbox.
+- **Amendment (#579, after #573):** rule 7 refuses more numeric addresses that carry a tail. Each of
+  these is `Malformed`: a `\` after a numeric host, read as `/` (`192.168.1\admin`,
+  `192.168.1:8080\admin`, also a valid IPv4: `1.2.3.4\admin`); userinfo before a numeric host with a tail
+  (`u@192.168.1/admin`, the host is read after the last `@`; `user@host.com` stays a search); a host of three
+  or more labels that `url::Host::parse` reads as IPv4 (`0xC0.0xA8.1/admin`); and a four-label host with an
+  octet above 255 unless the tail is `:` with no `/`, `\`, `?` or `#` (`300.1.1.1:abc` stays a search,
+  `300.1.1.1:abc/secret` and `192.168.0.300:22x/home` are refused). Accepted limits, still searches: hosts of
+  one or two labels (`3232235777/admin`, `192.168/admin`, `10.1/secret`: fractions, dates and versions
+  would become errors), and full-width `／`, `：` and `%2F` after a numeric host (browser behaviour not verified).
