@@ -100,19 +100,13 @@ fn forward<E>(send: impl FnOnce(ShellEvent) -> Result<(), E>, event: ShellEvent)
 }
 
 /// Place la barre et les pages dans la fenêtre ; un échec est signalé sans arrêter le shell.
-fn fit(
-    engine: &mut impl PageEngine,
-    set_chrome: impl FnOnce(PageArea) -> Result<(), ChromeError>,
-    size: PhysicalSize<u32>,
-) {
+fn fit(engine: &mut impl PageEngine, set_chrome: impl FnOnce(PageArea), size: PhysicalSize<u32>) {
     match layout(size.width, size.height) {
         Ok(l) => {
             if let Err(error) = engine.set_page_area(l.pages) {
                 report(&error);
             }
-            if let Err(error) = set_chrome(l.chrome) {
-                report(&error);
-            }
+            set_chrome(l.chrome);
         }
         Err(error) => report(&error),
     }
@@ -435,7 +429,6 @@ mod tests {
             &mut engine,
             |a| {
                 chrome = Some(a);
-                Ok(())
             },
             PhysicalSize::new(1024, 768),
         );
@@ -452,7 +445,6 @@ mod tests {
             &mut engine,
             |_| {
                 called = true;
-                Ok(())
             },
             PhysicalSize::new(200, 768),
         );

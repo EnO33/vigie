@@ -131,8 +131,9 @@ and a unit test checks a configuration struct of the adapter (`WebViewBuilder.at
   (no crash loop), the use case exposes `reload` (which is not a history step);
 - `window.close()`: wry always sets `connect_close(|webview| unsafe { webview.destroy() })`
   (`webkitgtk/mod.rs` l. 474), with no option. A hostile page would destroy the view without an event and the app
-  would believe the tab is alive. The adapter therefore sets its own `connect_close`/`connect_destroy` on
-  `webview()`, which emits `ViewClosed` and **forgets** the view; any later command on that `TabId`
+  would believe the tab is alive. The adapter therefore hooks `destroy` on
+  `webview()` (`engine.rs:298`; no `connect_close` handler: it would never run, since wry's own
+  `connect_close` already destroys the view; see #582), which emits `ViewClosed` and **forgets** the view; any later command on that `TabId`
   returns a typed `PageEngineError` (`UnknownView`), never a panic. The real effect (order of the
   wry/adapter handlers, actual destruction) is **not verified**. `Drop for InnerWebView`
   calls `destroy()` synchronously (`webkitgtk/mod.rs` l. 100-104): `close_view` removes the
@@ -209,7 +210,7 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
 
 ## Amendment 1 (2026-12-04): UI stack moved to wry 0.58 / tao 0.38 / gtk 0.19 / webkit2gtk 3 (#306)
 
-The pins named in this ADR (F1, F2: wry 0.57.4, tao 0.37.3, gtk/gdkx11 0.18.2, webkit2gtk 2.0.2)
+The pins named in this ADR (F1, F2: wry 0.57.3, later 0.57.4 via #276, tao 0.37.3, gtk/gdkx11 0.18.2, webkit2gtk 2.0.2)
 are dated facts and stay as written. They are now:
 
 | crate | pin |
@@ -234,10 +235,16 @@ Facts, read in the crate sources (architect decision on #306):
   `wm_focus_scenario_test.sh` (behaviour), and `net_attribution_test.sh` (parser only, on fixed
   strace lines). Startup, RSS and real-page traffic on wry 0.58.2 are not re-measured (ADR-0004
   next stories).
-- wry 0.58.2 `set_visible(true)` now calls `queue_resize()` itself, so `ViewHost::place`'s
-  `queue_resize()` may be redundant; not verified, a follow-up can test removing it.
-- Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; it is imported from
-  `glib::object`.
+- wry 0.58.2 `set_visible(true)` calls `queue_resize()` itself (`wry-0.58.2/src/webkitgtk/mod.rs`
+  l. 1052-1055). #581 removed the `queue_resize()` from `ViewHost::place` (`view_host.rs:31-38`)
+  and relies on this. Check it again on each wry upgrade.
+- Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; `engine.rs:7`
+  imports it from `gtk::glib::prelude`.
+- Since #581 the engine reaches its views only through `live_views()` (`engine.rs:312`), which
+  prunes destroyed views; `host_closing` (`engine.rs:129`) stays.
+- `Cargo.lock` holds `system-deps` at 7.0.8 and 9.0.1. 7.0.8 comes from `soup3-sys`, a wry 0.58
+  dependency (`cargo tree -i system-deps@7.0.8`; re-check it on upgrade): ignore the `cargo deny`
+  duplicate warning.
 
 ## Amendment 2 (2026-12-04): `<a ping>` goes out, limit accepted by the board (#79)
 

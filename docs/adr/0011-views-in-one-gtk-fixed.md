@@ -117,8 +117,8 @@ now resolves wry **0.57.4** (`Cargo.lock`).
    `default_vbox()`. Views are still built with `build_gtk(&layout)`; per F9 wry adds them with
    `container.add` (position (0, 0)) and leaves their bounds to the adapter.
 2. **The adapter owns all placement.** One helper places a view at a `Rect`:
-   `widget.set_size_request(w, h)` then `layout.move_(widget, x, y)` (plus `queue_resize` if the
-   hidden-view test still needs it). It is used at creation, by `set_page_area` (engine) and
+   `widget.set_size_request(w, h)` then `layout.move_(widget, x, y)` (no `queue_resize`: #581 removed it;
+   wry 0.58.2 `set_visible(true)` does it, `wry-0.58.2/src/webkitgtk/mod.rs` l. 1052-1055, re-check on each wry upgrade). It is used at creation, by `set_page_area` (engine) and
    `set_area` (chrome). `WebView::set_bounds` is no longer relied on (F10, it is a no-op here),
    so the F3 `shortcut:` comment goes away: this is not a workaround of a wry bug any more, it
    is the design. Nothing reads `WebView::bounds()` for placement (F10, position would be 0, 0).

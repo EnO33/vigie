@@ -2251,7 +2251,7 @@ fn notice_not_rewritten(ui: &Ui) -> Result<(), String> {
 /// `set_area` change la taille réelle de la vue (lue dans la page).
 fn set_area_resizes(ui: &Ui) -> Result<(), String> {
     let area = PageArea::new(0, 0, 250, 400).map_err(|e| e.to_string())?;
-    ui.chrome.set_area(area).map_err(|e| e.to_string())?;
+    ui.chrome.set_area(area);
     let start = Instant::now();
     while chrome_js(&ui.chrome, "innerWidth + 'x' + innerHeight")? != "\"250x400\"" {
         check(start.elapsed() < TIMEOUT, "taille de la vue après set_area")?;
