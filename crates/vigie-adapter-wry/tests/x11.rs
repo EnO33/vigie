@@ -251,7 +251,13 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     adversarial(&mut fx)?;
     downloads_refused(&mut fx)?;
     hardening(&mut fx)?;
+    let mask = fatal_mask();
     self_closed_view(&mut fx)?;
+    check(
+        fatal_mask() == mask,
+        "self_closed_view left the fatal mask changed",
+    )?;
+    fatal_mask_restored()?;
     visibility_and_area(&mut fx)?;
     hosted_in_one_layout(&mut fx)?;
     closed_view(&mut fx)
@@ -734,7 +740,7 @@ fn adversarial(fx: &mut Fx) -> Result<(), String> {
     ok(engine.load(t, &url(*port, "/refused")?))?;
     check(
         pump(TIMEOUT, || has(events, &PageEventKind::LoadFinished)),
-        "page /refused",
+        "page /refused did not finish loading",
     )?;
     // La navigation vers une cible refusée ne démarre aucun second chargement ;
     // la vue reste sur la page (son `location.href`, recopié dans le titre).
@@ -743,7 +749,7 @@ fn adversarial(fx: &mut Fx) -> Result<(), String> {
         pump(TIMEOUT, || {
             has(events, &PageEventKind::TitleChanged(here.clone()))
         }),
-        "la vue a quitté la page /refused",
+        "view left page /refused",
     )?;
     check(
         count(events, &PageEventKind::LoadStarted) == 1,
@@ -797,7 +803,8 @@ fn webviews() -> Vec<webkit2gtk::WebView> {
     out
 }
 
-/// `comm` est tronqué à 15 caractères par le noyau (`WebKitWebProces`).
+/// Kills the web process; fails unless exactly one exists (`web_pids` matches the truncated
+/// kernel `comm`).
 fn kill_web_process() -> Result<(), String> {
     let pids = web_pids()?;
     // WebKitGTK exposes no per-view pid: killing is only safe when there is exactly one.
@@ -980,8 +987,6 @@ fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
     ok(fx.engine.close_view(t))
 }
 
-/// A page that closes itself (`window.close()`, wry destroys the view): exactly one `ViewClosed`,
-/// then `UnknownView` on every command, and no `GLib` CRITICAL (fatal here).
 /// Makes `GLib` ERROR/CRITICAL fatal and restores the previous mask on drop.
 struct FatalMask(LogLevels);
 
@@ -997,6 +1002,39 @@ impl Drop for FatalMask {
     }
 }
 
+/// The `GLib` always-fatal mask currently in force.
+fn fatal_mask() -> LogLevels {
+    let current = log_set_always_fatal(LogLevels::LEVEL_ERROR);
+    log_set_always_fatal(current);
+    current
+}
+
+/// `FatalMask` restores the mask it found, on success and on an early `?` return.
+fn fatal_mask_restored() -> Result<(), String> {
+    let before = fatal_mask();
+    let fatal = LogLevels::LEVEL_ERROR | LogLevels::LEVEL_CRITICAL;
+    let during = {
+        let _mask = FatalMask::set(fatal);
+        fatal_mask()
+    };
+    check(
+        during.contains(fatal),
+        "FatalMask did not make the levels fatal",
+    )?;
+    check(fatal_mask() == before, "mask not restored after drop")?;
+    let early = || -> Result<(), String> {
+        let _mask = FatalMask::set(fatal);
+        Err("early return".to_owned())
+    };
+    check(early().is_err(), "early return expected")?;
+    check(
+        fatal_mask() == before,
+        "mask not restored after early return",
+    )
+}
+
+/// A page that closes itself (`window.close()`, wry destroys the view): exactly one `ViewClosed`,
+/// then `UnknownView` on every command, and no `GLib` CRITICAL (fatal here).
 fn self_closed_view(fx: &mut Fx) -> Result<(), String> {
     // Deux ouvertures : le second identifiant diffère de celui de `fx.t`.
     let mut strip = TabStrip::new();
@@ -1087,7 +1125,7 @@ fn in_tao_window(w: &webkit2gtk::WebView, window: &Window) -> bool {
         == Some(window.gtk_window().clone().upcast::<gtk::Widget>())
 }
 
-/// Number of views `run_engine` keeps open: ids 0 to `FX_VIEWS - 1`.
+/// Ids already used by the other cases (`fx.t` is id 0): a fresh strip skips them.
 const FX_VIEWS: usize = 3;
 
 /// A strip whose next ids do not collide with the views `run_engine` keeps open.
@@ -1281,11 +1319,7 @@ fn visibility_and_area(fx: &mut Fx) -> Result<(), String> {
 
 /// `show_view(a)`, `hide_view(a)`, `show_view(b)` : seule `b` reste visible.
 fn show_one_of_two(fx: &mut Fx) -> Result<(), String> {
-    // Les deux premiers identifiants sont ceux de `fx.t` et de la vue précédente.
-    let mut strip = TabStrip::new();
-    for _ in 0..2 {
-        strip.open(url(fx.port, "/")?).map_err(|e| e.to_string())?;
-    }
+    let mut strip = strip_after_fx()?;
     let a = strip.open(url(fx.port, "/")?).map_err(|e| e.to_string())?;
     let b = strip.open(url(fx.port, "/b")?).map_err(|e| e.to_string())?;
     let wa = new_view(fx, a)?;
@@ -1294,12 +1328,11 @@ fn show_one_of_two(fx: &mut Fx) -> Result<(), String> {
     ok(engine.show_view(a))?;
     ok(engine.hide_view(a))?;
     ok(engine.show_view(b))?;
-    let shown = |w: &webkit2gtk::WebView| {
-        gtk::prelude::WidgetExt::is_visible(w) && gtk::prelude::WidgetExt::is_mapped(w)
-    };
+    let visible = gtk::prelude::WidgetExt::is_visible;
+    let mapped = gtk::prelude::WidgetExt::is_mapped;
     check(
-        pump(TIMEOUT, || shown(&wb)) && !shown(&wa),
-        "seule b doit être visible et mappée",
+        pump(TIMEOUT, || visible(&wb) && mapped(&wb)) && !visible(&wa) && !mapped(&wa),
+        "only b must be visible and mapped",
     )?;
     ok(engine.close_view(a))?;
     ok(engine.close_view(b))
