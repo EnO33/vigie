@@ -440,8 +440,8 @@ fn escape_script_unsafe(json: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// The single path to the interface view: serialises `wire`, escapes line separators and formats
-/// `vigie.<name>(<json>);`. Every encoder, present and future (model output included), uses it.
+/// The single path to the interface view: serialises `wire`, escapes line separators and `<`, and
+/// formats `vigie.<name>(<json>);`. Every encoder, present and future (model output included), uses it.
 fn encode_call(name: &str, wire: &impl Serialize) -> Result<String, UiMessageError> {
     let json = serde_json::to_string(wire).map_err(|_| UiMessageError::Encode)?;
     Ok(format!("vigie.{name}({});", escape_script_unsafe(&json)))
