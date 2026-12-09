@@ -1613,6 +1613,7 @@ fn run_chrome_drop_disconnects(env: &X11Environment) -> Result<(), String> {
     kill_new_web_process(&mut known)?;
     pump(Duration::from_secs(2), || false);
     drop((window, host));
+    pump(Duration::from_millis(500), || false);
     check(
         lost.get() == 0,
         "ChromeLost after the interface was dropped",
@@ -1718,8 +1719,8 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
         .render(&other, &no_address())
         .map_err(|e| e.to_string())?;
     replay(&mut ui, "a")?;
-    // A keys answer for an opening of the dead page: kept, then dropped by the new page, which
-    // has not been opened on the keys view (`keysShown` is false, so `renderKeys` returns early).
+    // A keys answer for an opening of the dead page: kept, then dropped by the new page (it is
+    // not on the keys view, or its opening differs): either way no row is shown.
     ui.chrome
         .render_keys(
             &keys_view_of(KeychainState::Available, KeyState::Configured, None),

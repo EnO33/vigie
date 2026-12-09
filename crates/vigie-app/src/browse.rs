@@ -2107,6 +2107,13 @@ mod tests {
         }
 
         #[test]
+        fn view_carries_the_cleaned_query() {
+            let (mut b, mut fake, _, _, _) = rig();
+            b.handle(&mut fake, q("  rust  ")).unwrap();
+            assert_eq!(b.history_view().unwrap().query.as_str(), "rust");
+        }
+
+        #[test]
         fn recovered_status_reloads_the_rows_of_an_open_panel() {
             // A failed search leaves no rows; the next success must not claim "no entry".
             let (mut b, mut e, t, h, _) = rig();
