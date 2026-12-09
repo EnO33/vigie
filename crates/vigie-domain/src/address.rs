@@ -166,6 +166,11 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     if has_raw_credentials(text) {
         return Err(AddressError::Malformed);
     }
+    // #573, #579: a numeric address followed by `:`, `/`, `\\`, `?` or `#` is never a search
+    // (`192.168.1/admin`, `192.168.1\\admin`, `u@192.168.1/admin`). A blank (whitespace) text is a query.
+    if !text.contains(char::is_whitespace) && numeric_address_with_tail(bare) {
+        return Err(AddressError::Malformed);
+    }
     if blank {
         return Ok(search(text));
     }
@@ -173,12 +178,6 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     let (raw_host, after_host) = split_host(bare);
     let host = host_text(raw_host);
     let host = host.as_deref().unwrap_or_default();
-    // #573: a numeric address followed by `:`, `/`, `?` or `#` is never a search (`192.168.1/admin`).
-    // A valid IPv4 goes on to the URL parse below; only a version-like quad with an octet above 255 and a `:` tail stays a search (`300.1.1.1:abc`, ADR-0007 #559).
-    let version_quad = after_host.starts_with(':') && is_plain_quad(host);
-    if !after_host.is_empty() && is_numeric_address(host) && !version_quad && !is_ip_literal(host) {
-        return Err(AddressError::Malformed);
-    }
     // A host followed by `:` reads as an address; after a slash, so does any host rule 3 would refuse (`//nas:abc`, `//1nas:abc`).
     let host_colon = after_host.starts_with(':')
         && if text.starts_with('/') {
@@ -300,7 +299,7 @@ fn split_host(text: &str) -> (&str, &str) {
     let end = if text.starts_with('[') {
         text.find(']').map_or(text.len(), |i| i.saturating_add(1))
     } else {
-        text.find([':', '/', '?', '#']).unwrap_or(text.len())
+        text.find([':', '/', '\\', '?', '#']).unwrap_or(text.len())
     };
     text.split_at(end)
 }
@@ -386,21 +385,40 @@ fn all_digit_labels(host: &str) -> bool {
         .all(|l| l.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Mapped all-numeric host with three or more dotted labels (empty ones count): an address, never a query
-/// once a port, path, query or fragment follows. Shared by rules 3 and 7 (ADR-0007 #564, #573).
+/// Mapped host with three or more dotted labels (empty ones count) that is all digits or that a browser
+/// reads as IPv4 (`0xC0.0xA8.1`): an address, never a query once a port, path, query or fragment
+/// follows. Shared by rules 3 and 7 (ADR-0007 #564, #573, #579).
 fn is_numeric_address(host: &str) -> bool {
-    all_digit_labels(host) && host.split('.').count() >= 3
+    host.split('.').count() >= 3
+        && (all_digit_labels(host) || matches!(Host::parse(host), Ok(Host::Ipv4(_))))
+}
+
+/// Rule 7 check on the text after its leading slashes: the host (read after the last `@`) is a numeric
+/// address followed by something. A valid IPv4 before `:` or `/` goes on to the URL parse; before `\`
+/// it does not (a browser reads `\` as `/`). Only a version-like quad with an octet above 255 and a
+/// `:` tail with no path, query or fragment stays a search (`300.1.1.1:abc`, ADR-0007 #559, #579).
+fn numeric_address_with_tail(bare: &str) -> bool {
+    let (raw, after) = split_host(bare);
+    let raw = raw.rsplit_once('@').map_or(raw, |(_, host)| host);
+    let Some(host) = host_text(raw) else {
+        return false;
+    };
+    !after.is_empty()
+        && is_numeric_address(&host)
+        && !(after.starts_with(':')
+            && !after.contains(['/', '\\', '?', '#'])
+            && is_plain_quad(&host))
+        && (!is_ip_literal(&host) || after.starts_with('\\'))
 }
 
 /// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
 /// those as octal). A valid IPv4 among them is refused later, so only `300.1.1.1:abc` is left a search.
 fn is_plain_quad(host: &str) -> bool {
-    let labels: Vec<&str> = host.split('.').collect();
-    labels.len() == 4
-        && labels.iter().all(|l| {
+    host.split('.').count() == 4
+        && host.split('.').all(|l| {
             l.bytes().all(|b| b.is_ascii_digit())
                 && !l.is_empty()
-                && (*l == "0" || !l.starts_with('0'))
+                && (l == "0" || !l.starts_with('0'))
         })
 }
 
@@ -599,6 +617,22 @@ mod tests {
             ("1.2/x", Search),
             ("v1.2.3/notes", Search),
             ("12.03.2026 14:00", Search),
+            // #579
+            ("192.168.1\\admin", Want::Err(m)),
+            ("192.168.1:8080\\admin", Want::Err(m)),
+            ("1.2.3.4\\admin", Want::Err(m)),
+            ("u@192.168.1/admin", Want::Err(m)),
+            ("0xC0.0xA8.1/admin", Want::Err(m)),
+            ("300.1.1.1:abc/secret", Want::Err(m)),
+            ("192.168.0.300:22x/home", Want::Err(m)),
+            ("192.168/admin", Search),
+            ("10.1/secret", Search),
+            ("3232235777/admin", Search),
+            ("user@host.com", Search),
+            ("192.168.1／admin", Search),
+            ("192.168.1：8080", Search),
+            ("192.168.1 admin\\x", Search),
+            ("evil.test\\banque.test", Search),
         ]);
     }
 
@@ -735,6 +769,7 @@ mod tests {
         let n = host.split(dots).count();
         let labels: Vec<&str> = host.split(dots).collect();
         let version_quad = after.starts_with(':')
+            && !after.contains(['/', '\\', '?', '#'])
             && n == 4
             && labels
                 .iter()
@@ -742,7 +777,12 @@ mod tests {
             && labels
                 .iter()
                 .any(|l| !l.parse::<u16>().is_ok_and(|v| v <= 255));
-        if !has_blank(core) && numeric(host) && n >= 3 && !version_quad && !after.is_empty() {
+        if !core.contains(char::is_whitespace)
+            && numeric(host)
+            && n >= 3
+            && !version_quad
+            && !after.is_empty()
+        {
             return false;
         }
         host_port_host(core.trim_start_matches('/'), has_blank(core))
@@ -1013,7 +1053,7 @@ mod tests {
         ) {
             let named = host.chars().any(|c| !c.is_ascii_digit() && c != '.');
             let labels: Vec<&str> = host.split('.').collect();
-            // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail.
+            // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail without a path.
             let version_quad = labels.len() == 4
                 && labels.iter().all(|l| *l == "0" || !l.starts_with('0'))
                 && labels.iter().any(|l| !l.parse::<u16>().is_ok_and(|n| n <= 255));
@@ -1028,7 +1068,7 @@ mod tests {
             for text in texts {
                 let input = AddressInput::new(&text).unwrap();
                 let tailed = text.trim_start_matches('/').contains(['/', '?', '#']);
-                let exempt = version_quad && !tailed;
+                let exempt = version_quad && text.ends_with('x') && !tailed;
                 if named || tailed || (long && !exempt) {
                     prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
                 }
