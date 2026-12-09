@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-l4brUoEQwkxRXC+1QRPmwGL0057TkHzTqvu4eSQAke8='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-dlEqYbp96C1aJnCHbW+7vyqqqwSIb2FQD34ng4BZeA0='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -119,6 +119,10 @@ window.vigie = {
     const notice = known(NOTICES, state.notice) ?? "";
     if (noticeLine.textContent !== notice) noticeLine.textContent = notice;
     const list = document.getElementById("tabs");
+    // Focus on a row button survives the rebuild: same kind, same row (clamped); else the row's tab button.
+    const was = list.contains(document.activeElement) && document.activeElement.closest("li")
+      ? { kind: document.activeElement.className, index: [...list.children].indexOf(document.activeElement.closest("li")) }
+      : null;
     list.replaceChildren();
     for (const row of state.tabs) {
       const item = document.createElement("li");
@@ -136,6 +140,10 @@ window.vigie = {
       }
       item.appendChild(button("Fermer", () => send("close", row.id), "close", "Fermer " + row.label));
       list.appendChild(item);
+    }
+    if (was !== null && list.children.length > 0) {
+      const row = list.children[Math.min(was.index, list.children.length - 1)];
+      (row.querySelector("button." + was.kind) ?? row.querySelector("button.tab")).focus();
     }
   },
 };
@@ -330,6 +338,10 @@ const entryCommand = (cmd, entry, event) => {
   resetRecover();
   post({ cmd, entry });
 };
+// One command per gesture: a held Enter must not chain onto the row focus lands on after a render.
+tabsList.addEventListener("keydown", (event) => {
+  if (event.repeat && event.key === "Enter") event.preventDefault();
+});
 rowsList.addEventListener("keydown", (event) => {
   if (event.repeat && event.key === "Enter") event.preventDefault();
 });

@@ -2596,6 +2596,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         chrome_js(&ui.chrome, "String(document.getElementById('tabs').hidden)")? == "\"false\"",
         "tab list back",
     )?;
+    tab_row_focus(ui)?;
     check(
         chrome_js(
             &ui.chrome,
@@ -2688,6 +2689,105 @@ fn history_gesture_guards(ui: &Ui) -> Result<(), String> {
         )? == "\"false\"",
         "panel open after IME Escape",
     )?;
+    Ok(())
+}
+
+/// Focus on a tab-row button survives a render (issue #568).
+fn tab_row_focus(ui: &Ui) -> Result<(), String> {
+    let tabs = |n: u32, lost_last: bool| {
+        let rows: Vec<String> = (1..=n)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"{i}","label":"t{i}","active":{},"lost":{}}}"#,
+                    i == 1,
+                    lost_last && i == n
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"tabs":[{}],"address":null,"focused":true,"truncated":false,"notice":null}}"#,
+            rows.join(",")
+        )
+    };
+    let active = "document.activeElement.className + '|' + (document.activeElement.closest('#tabs li') ? [...document.querySelectorAll('#tabs li')].indexOf(document.activeElement.closest('li')) : '')";
+    // 1. Same rows: same kind on the same row.
+    render_state(ui, &tabs(3, false))?;
+    eval_ok(
+        ui,
+        "document.querySelectorAll('#tabs button.close')[1].focus(); 1",
+    )?;
+    render_state(ui, &tabs(3, false))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"close|1\"",
+        "close focus kept on row 1",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelectorAll('#tabs button.tab')[2].focus(); 1",
+    )?;
+    render_state(ui, &tabs(3, false))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"tab|2\"",
+        "tab focus kept on row 2",
+    )?;
+    render_state(ui, &tabs(3, true))?;
+    eval_ok(
+        ui,
+        "document.querySelector('#tabs button.reload').focus(); 1",
+    )?;
+    render_state(ui, &tabs(3, true))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"reload|2\"",
+        "reload focus kept on row 2",
+    )?;
+    // 2. One row fewer: clamped; no reload left: that row's tab button.
+    render_state(ui, &tabs(2, false))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"tab|1\"",
+        "reload falls back to the tab button of the clamped row",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelectorAll('#tabs button.close')[1].focus(); 1",
+    )?;
+    render_state(ui, &tabs(1, false))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"close|0\"",
+        "close focus clamped to the last row",
+    )?;
+    // 3. Focus outside the list does not move.
+    eval_ok(ui, "document.getElementById('address').focus(); 1")?;
+    render_state(ui, &tabs(2, false))?;
+    check(
+        chrome_js(&ui.chrome, "document.activeElement.id")? == "\"address\"",
+        "address focus untouched",
+    )?;
+    // Held Enter on a tab-row button must not repeat the click (one command per gesture).
+    render_state(ui, &tabs(2, true))?;
+    let key = |name: &str, repeat: bool| {
+        format!(
+            "var e = new KeyboardEvent('keydown', {{key: '{name}', repeat: {repeat}, bubbles: true, cancelable: true}}); document.querySelector('#tabs button.close').dispatchEvent(e); String(e.defaultPrevented)"
+        )
+    };
+    check(
+        chrome_js(&ui.chrome, &key("Enter", true))? == "\"true\"",
+        "repeated Enter on a tab-row button suppressed",
+    )?;
+    check(
+        chrome_js(&ui.chrome, &key("Tab", true))? == "\"false\"",
+        "repeated Tab on a tab row not suppressed",
+    )?;
+    check(
+        chrome_js(&ui.chrome, &key("Enter", false))? == "\"false\"",
+        "fresh Enter on a tab row not suppressed",
+    )?;
+    // Adversarial: zero rows with a close button focused must not throw.
+    eval_ok(
+        ui,
+        "document.querySelector('#tabs button.close').focus(); 1",
+    )?;
+    render_state(ui, &tabs(0, false))?;
+    eval_ok(ui, "1")?;
     Ok(())
 }
 
