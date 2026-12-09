@@ -401,6 +401,8 @@ struct WireHistory<'a> {
     status: Option<WireHistoryStatus>,
     reason: Option<WireReason>,
     rows: Vec<WireHistoryRow<'a>>,
+    /// `HistoryView::searched`: tells "no entry" from "no match".
+    searched: bool,
     recovery: WireRecovery,
     /// `RecoveryOffer::button_shown`: the chrome does not rebuild the table.
     recovery_button: bool,
@@ -454,6 +456,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
             status: None,
             reason: None,
             rows: Vec::new(),
+            searched: false,
             recovery: WireRecovery::Code(WireRecoveryCode::Hidden),
             recovery_button: false,
         },
@@ -478,6 +481,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
                         label: row.label.as_str(),
                     })
                     .collect(),
+                searched: view.searched,
                 recovery: view.recovery.into(),
                 recovery_button: view.recovery.button_shown(),
             }
@@ -1123,6 +1127,7 @@ mod tests {
         status: Option<String>,
         reason: Option<String>,
         rows: Vec<OwnedHistoryRow>,
+        searched: bool,
     }
 
     #[derive(Deserialize, PartialEq, Debug)]
@@ -1156,6 +1161,7 @@ mod tests {
         HistoryView {
             status,
             rows: entries.iter().map(HistoryRow::from).collect(),
+            searched: false,
             recovery: RecoveryOffer::Hidden,
         }
     }
@@ -1211,7 +1217,7 @@ mod tests {
         assert_eq!(
             encode_history(None).as_deref(),
             Ok(
-                r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[],"recovery":"hidden","recovery_button":false});"#
+                r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[],"searched":false,"recovery":"hidden","recovery_button":false});"#
             )
         );
     }
@@ -1274,6 +1280,15 @@ mod tests {
         );
         let out = encode_history(Some(&v)).unwrap();
         assert!(out.contains(r#""id":"18446744073709551615""#), "{out}");
+    }
+
+    #[test]
+    fn searched_flag_reaches_the_wire() {
+        let mut v = view(HistoryStatus::Enabled, &[]);
+        assert!(!history_back(Some(&v)).1.searched);
+        v.searched = true;
+        assert!(history_back(Some(&v)).1.searched);
+        assert!(!history_back(None).1.searched);
     }
 
     #[test]
@@ -1388,6 +1403,7 @@ mod tests {
         let view = HistoryView {
             status: HistoryStatus::Enabled,
             rows: vec![row],
+            searched: false,
             recovery: RecoveryOffer::Hidden,
         };
         let out = encode_history(Some(&view)).unwrap();
@@ -1402,7 +1418,7 @@ mod tests {
         let entries: Vec<_> = (0..200).map(|n| entry(n, &url, Some(&title))).collect();
         let out = encode_history(Some(&view(HistoryStatus::Enabled, &entries))).unwrap();
         // Recorded size: 200 rows of ~1 KiB address and a title of the maximum length.
-        assert_eq!(out.len(), 414_411);
+        assert_eq!(out.len(), 414_428);
         assert!(out.len() < 1 << 20, "{}", out.len());
     }
 

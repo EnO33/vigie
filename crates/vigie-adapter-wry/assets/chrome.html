@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-GzhLRLBCO2woNX8/451L+h3wJll/n+aJ5X1pK0sd0oE='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-MHOjSthiJUa8WJCWBdX2wsa+Tlh6d2TYg0XUIHVsPNs='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -102,7 +102,7 @@ document.getElementById("bar").addEventListener("submit", (event) => {
   if (truncated && input.value === lastAddress) return;
   sent = true;
   sentText = input.value;
-  window.ipc.postMessage(JSON.stringify({ cmd: "go", text: input.value.toWellFormed() }));
+  post({ cmd: "go", text: input.value.toWellFormed() });
 });
 // Leaving the field abandons the submit: a go that triggers no render must not leave `sent` set.
 input.addEventListener("blur", () => { sent = false; });
@@ -199,7 +199,7 @@ const statusText = (state) => {
   if (state.status === "disabled") return "Historique désactivé";
   if (state.status === "enabled") {
     if ((state.rows ?? []).length > 0) return "";
-    return query.value.trim() === "" ? "Aucun historique." : "Aucun résultat.";
+    return state.searched === true ? "Aucun résultat." : "Aucun historique.";
   }
   if (state.status !== "unavailable") return "";
   return known(REASONS, state.reason) ?? REASONS.unavailable;

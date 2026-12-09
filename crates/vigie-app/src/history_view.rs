@@ -112,6 +112,8 @@ pub struct HistoryView {
     pub status: HistoryStatus,
     /// Matches, most recent first.
     pub rows: Vec<HistoryRow>,
+    /// `true` when the rows answer a non-empty query, `false` for the latest entries.
+    pub searched: bool,
     /// Recovery button and message.
     pub recovery: RecoveryOffer,
 }

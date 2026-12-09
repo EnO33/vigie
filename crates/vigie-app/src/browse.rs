@@ -562,10 +562,11 @@ impl Browser {
     /// History panel projection; `None` when the panel is closed.
     #[must_use]
     pub fn history_view(&self) -> Option<HistoryView> {
-        let (_, entries) = self.history_panel.as_ref()?;
+        let (query, entries) = self.history_panel.as_ref()?;
         Some(HistoryView {
             status: self.history_status,
             rows: entries.iter().map(HistoryRow::from).collect(),
+            searched: !query.is_empty(),
             recovery: self.recovery_offer(),
         })
     }
@@ -2072,9 +2073,26 @@ mod tests {
                 Some(HistoryView {
                     status: HistoryStatus::Disabled,
                     rows: vec![],
+                    searched: false,
                     recovery: RecoveryOffer::Hidden,
                 })
             );
+        }
+
+        #[test]
+        fn view_tells_a_search_from_the_latest_entries() {
+            // Same status, same (empty) rows: only `searched` differs, so the shell re-renders.
+            let (mut b, mut fake, _, _, _) = rig();
+            b.handle(&mut fake, q("")).unwrap();
+            let latest = b.history_view().unwrap();
+            b.handle(&mut fake, q("zzz")).unwrap();
+            let searched = b.history_view().unwrap();
+            assert_eq!((latest.searched, searched.searched), (false, true));
+            assert_eq!(latest.rows, searched.rows);
+            assert_ne!(latest, searched);
+            // A query that cleans to nothing is the empty query, as for the search itself.
+            b.handle(&mut fake, q("\u{200b}")).unwrap();
+            assert!(!b.history_view().unwrap().searched);
         }
 
         #[test]

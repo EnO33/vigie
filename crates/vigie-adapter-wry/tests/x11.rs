@@ -1525,6 +1525,7 @@ fn replay(ui: &mut Ui, marker: &str) -> Result<(), String> {
     let panel = HistoryView {
         status: HistoryStatus::Disabled,
         rows: Vec::new(),
+        searched: false,
         recovery: vigie_app::history_view::RecoveryOffer::Hidden,
     };
     ui.chrome
@@ -2204,12 +2205,13 @@ fn history_long_query(ui: &Ui) -> Result<(), String> {
 /// An enabled panel without rows says why: no history, or no match for the query.
 fn history_empty_states(ui: &Ui) -> Result<(), String> {
     let status = "document.getElementById('history-status').textContent";
-    for (query, text) in [("", "Aucun historique."), ("zzz", "Aucun résultat.")] {
+    // The text follows the view's `searched` flag, not the field: the shell may skip a render.
+    for (searched, text) in [(false, "Aucun historique."), (true, "Aucun résultat.")] {
         eval_ok(
             ui,
             &format!(
-                "document.getElementById('history-query').value = {query:?}; \
-                 vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[]}}); 1"
+                "document.getElementById('history-query').value = 'unrelated'; \
+                 vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[],searched:{searched}}}); 1"
             ),
         )?;
         check(chrome_js(&ui.chrome, status)? == format!("{text:?}"), text)?;
@@ -2880,6 +2882,7 @@ fn history_rendering(ui: &Ui) -> Result<(), String> {
     let open = HistoryView {
         status: HistoryStatus::Disabled,
         rows: Vec::new(),
+        searched: false,
         recovery: vigie_app::history_view::RecoveryOffer::Hidden,
     };
     for (view, js, expected) in [
