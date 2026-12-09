@@ -392,13 +392,16 @@ fn is_numeric_address(host: &str) -> bool {
     all_digit_labels(host) && host.split('.').count() >= 3
 }
 
-/// Mapped host of exactly four non-empty ASCII-digit labels, one of them above 255 (not an IPv4).
+/// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
+/// those as octal), one of them above 255 (not an IPv4).
 fn has_octet_above_255(host: &str) -> bool {
     let labels: Vec<&str> = host.split('.').collect();
     labels.len() == 4
-        && labels
-            .iter()
-            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()))
+        && labels.iter().all(|l| {
+            l.bytes().all(|b| b.is_ascii_digit())
+                && !l.is_empty()
+                && (*l == "0" || !l.starts_with('0'))
+        })
         && labels
             .iter()
             .any(|l| !l.parse::<u16>().is_ok_and(|n| n <= 255))
@@ -583,6 +586,11 @@ mod tests {
             ("//192.168.001.010:8080x", Want::Err(m)),
             ("192.168.1.256/admin", Want::Err(m)),
             ("300.1.1.1/x", Want::Err(m)),
+            ("0300.0250.1.1:abc", Want::Err(m)),
+            ("//0300.0250.1.1:abc", Want::Err(m)),
+            ("192.168.1.0377:abc", Want::Err(m)),
+            ("192.168.1.0377:abc/admin/secret", Want::Err(m)),
+            ("0300.1.1.1:abc", Want::Err(m)),
             ("300.1.1.1:abc", Search),
             ("1.2.:80", Want::Err(m)),
             ("1..:80", Want::Err(m)),
@@ -731,7 +739,9 @@ mod tests {
         let labels: Vec<&str> = host.split(dots).collect();
         let version_quad = after.starts_with(':')
             && n == 4
-            && labels.iter().all(|l| !l.is_empty())
+            && labels
+                .iter()
+                .all(|l| !l.is_empty() && (*l == "0" || !l.starts_with('0')))
             && labels
                 .iter()
                 .any(|l| !l.parse::<u16>().is_ok_and(|v| v <= 255));
@@ -1000,14 +1010,16 @@ mod tests {
         // Privacy: a named host, an all-numeric host with a tail, or three or more numeric labels never go to the search engine.
         #[test]
         fn named_or_numeric_address_is_never_searched(
-            host in "[0-9]{1,3}(\\.[0-9]{1,3}){0,3}|[a-z_][a-z0-9_]{0,5}|[a-zé]{1,3}[.。][a-z]{1,3}",
+            host in "0?[0-9]{1,3}(\\.0?[0-9]{1,3}){0,3}|[a-z_][a-z0-9_]{0,5}|[a-zé]{1,3}[.。][a-z]{1,3}",
             port in 1u16..=65535,
             tail in "[/?#][a-z]{0,4}",
         ) {
             let named = host.chars().any(|c| !c.is_ascii_digit() && c != '.');
             let labels: Vec<&str> = host.split('.').collect();
             // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail.
-            let version_quad = labels.len() == 4 && labels.iter().any(|l| !l.parse::<u16>().is_ok_and(|n| n <= 255));
+            let version_quad = labels.len() == 4
+                && labels.iter().all(|l| *l == "0" || !l.starts_with('0'))
+                && labels.iter().any(|l| !l.parse::<u16>().is_ok_and(|n| n <= 255));
             let long = labels.len() >= 3;
             let texts = [
                 format!("{host}:{port}"),
