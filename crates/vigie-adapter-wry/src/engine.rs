@@ -4,12 +4,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use gtk::glib::prelude::ObjectExt;
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
 use vigie_domain::{TabId, WebUrl};
 use webkit2gtk::glib::SignalHandlerId;
-use webkit2gtk::glib::object::ObjectExt;
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
@@ -30,8 +30,6 @@ pub struct WryPageEngine {
     sink: Sink,
     /// Zone courante ; `None` avant le premier `set_page_area`.
     area: Option<PageArea>,
-    /// Tabs whose page closed its own view (`window.close()`); forgotten on the next engine call.
-    self_closed: Rc<RefCell<Vec<TabId>>>,
 }
 
 /// Ce qui fait avancer le suivi d'URL d'une vue.
@@ -187,7 +185,6 @@ impl WryPageEngine {
             host,
             sink,
             area: None,
-            self_closed: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -205,7 +202,6 @@ impl WryPageEngine {
                 new_window_sink(PageEvent { tab, kind });
                 response
             })
-            .with_bounds(bounds(self.area))
             .build_gtk(self.host.layout())
             .map_err(|e| engine_error(&e))?;
         // wry leaves the bounds of a `Layout` child to the adapter (ADR-0011, amendment 1).
@@ -298,12 +294,10 @@ impl WryPageEngine {
         let destroyed = Rc::clone(&alive);
         let closing = Rc::clone(&host_closing);
         let sink = Rc::clone(&self.sink);
-        let self_closed = Rc::clone(&self.self_closed);
         // Never touches `views`: the host drops a view while it holds the table (ADR-0005 §5).
         gtk::prelude::WidgetExt::connect_destroy(webview, move |_| {
             destroyed.set(false);
             if !closing.get() {
-                self_closed.borrow_mut().push(tab);
                 sink(PageEvent {
                     tab,
                     kind: PageEventKind::ViewClosed,
@@ -313,18 +307,17 @@ impl WryPageEngine {
         (alive, host_closing)
     }
 
-    /// Drops the views their pages closed. A destroyed view has no handler left to disconnect.
-    fn forget_self_closed(&mut self) {
-        let tabs = std::mem::take(&mut *self.self_closed.borrow_mut());
-        for tab in tabs {
-            self.views.remove(&tab);
-        }
+    /// The live views: drops first those their pages closed (`window.close()`). A destroyed view
+    /// has no handler left to disconnect. The one way to reach `views` from the engine methods.
+    fn live_views(&mut self) -> &mut BTreeMap<TabId, View> {
+        self.views.retain(|_, v| v.alive.get());
+        &mut self.views
     }
 
     /// Marks the view's document unvalidated; must precede the wry call (the `uri` notification fires during it).
-    fn host_navigation(&self, tab: TabId) -> Result<&WebView, PageEngineError> {
+    fn host_navigation(&mut self, tab: TabId) -> Result<&WebView, PageEngineError> {
         let v = self
-            .views
+            .live_views()
             .get(&tab)
             .ok_or(PageEngineError::UnknownView(tab))?;
         v.tracker
@@ -333,8 +326,8 @@ impl WryPageEngine {
         Ok(&v.webview)
     }
 
-    fn view(&self, tab: TabId) -> Result<&WebView, PageEngineError> {
-        self.views
+    fn view(&mut self, tab: TabId) -> Result<&WebView, PageEngineError> {
+        self.live_views()
             .get(&tab)
             .map(|v| &v.webview)
             .ok_or(PageEngineError::UnknownView(tab))
@@ -343,24 +336,21 @@ impl WryPageEngine {
 
 impl PageEngine for WryPageEngine {
     fn create_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
-        if self.views.contains_key(&tab) {
+        if self.live_views().contains_key(&tab) {
             return Err(PageEngineError::ViewAlreadyExists(tab));
         }
         let view = self.build_view(tab)?;
-        self.views.insert(tab, view);
+        self.live_views().insert(tab, view);
         Ok(())
     }
 
     fn load(&mut self, tab: TabId, url: &WebUrl) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         self.host_navigation(tab)?
             .load_url(url.as_str())
             .map_err(|e| engine_error(&e))
     }
 
     fn history(&mut self, tab: TabId, step: HistoryStep) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         // wry's `go_back`/`go_forward` return `Ok` even with no entry (wry 0.58.2, webkitgtk/mod.rs),
         // so ask first; before `host_navigation`, which marks the document unvalidated.
         let probe = self.view(tab)?;
@@ -381,41 +371,37 @@ impl PageEngine for WryPageEngine {
     }
 
     fn reload(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         self.view(tab)?.reload().map_err(|e| engine_error(&e))
     }
 
     fn close_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         // Retirée de la table avant le drop : `Drop` détruit la vue de façon synchrone (ADR-0005 §5).
-        self.views
+        self.live_views()
             .remove(&tab)
             .map(drop)
             .ok_or(PageEngineError::UnknownView(tab))
     }
 
     fn show_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         self.view(tab)?
             .set_visible(true)
             .map_err(|e| engine_error(&e))
     }
 
     fn hide_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         self.view(tab)?
             .set_visible(false)
             .map_err(|e| engine_error(&e))
     }
 
     fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         if !area_changed(self.area, area) {
             return Ok(());
         }
         let rect = bounds(Some(area));
-        for v in self.views.values() {
-            self.host.place(&v.webview, rect);
+        let host = self.host.clone();
+        for v in self.live_views().values() {
+            host.place(&v.webview, rect);
         }
         // Stored once placed.
         self.area = Some(area);

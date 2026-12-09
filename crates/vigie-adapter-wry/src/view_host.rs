@@ -35,7 +35,5 @@ impl ViewHost {
         let (x, y): (i32, i32) = rect.position.to_logical::<i32>(scale).into();
         widget.set_size_request(width, height);
         self.0.move_(&widget, x, y);
-        // A hidden view keeps its old allocation when shown, unless a relayout is requested.
-        widget.queue_resize();
     }
 }
