@@ -130,14 +130,17 @@ and a unit test checks a configuration struct of the adapter (`WebViewBuilder.at
 - `connect_web_process_terminated` emits `RendererLost` for `Crashed` and `ExceededMemoryLimit`; `TerminatedByApi` (`webkit2gtk-2.0.2/src/auto/enums.rs` l. 4365) is requested by the application and emits nothing: to be confirmed in the story (F3); no automatic reload
   (no crash loop), the use case exposes `reload` (which is not a history step);
 - `window.close()`: wry always sets `connect_close(|webview| unsafe { webview.destroy() })`
-  (`webkitgtk/mod.rs` l. 474), with no option. A hostile page would destroy the view without an event and the app
-  would believe the tab is alive. The adapter therefore sets its own `connect_close`/`connect_destroy` on
-  `webview()`, which emits `ViewClosed` and **forgets** the view; any later command on that `TabId`
+  (`webkitgtk/mod.rs` l. 478 in wry 0.58.2), with no option. A hostile page would destroy the view without an event and the app
+  would believe the tab is alive. The adapter therefore hooks `destroy` on
+  `webview()` (`watch_destroy`, `engine.rs:298`). It adds no `connect_close` handler (not verified:
+  the assumption is that wry's own `connect_close` already destroys the view, so ours would add nothing).
+  The handler sets `alive = false` and emits `ViewClosed`; it never touches `views`. `live_views()`
+  drops the dead view at the next engine call; any later command on that `TabId`
   returns a typed `PageEngineError` (`UnknownView`), never a panic. The real effect (order of the
   wry/adapter handlers, actual destruction) is **not verified**. `Drop for InnerWebView`
-  calls `destroy()` synchronously (`webkitgtk/mod.rs` l. 100-104): `close_view` removes the
-  view from the adapter's state, **releases the borrow**, then drops it; the `destroy` handler
-  copes with a view that is already gone (no `borrow_mut` during the drop) and emits `ViewClosed` only once.
+  calls `destroy()` synchronously (`webkitgtk/mod.rs` l. 101-105): `close_view` drops the
+  view, and `Drop for View` sets `host_closing` first, so a host close (`close_view`) emits no
+  `ViewClosed`.
 
 Adapter dependencies, pinned exactly to freeze the direct versions (wry pins `webkit2gtk =2.0.2`, `webkit2gtk-sys =2.0.2` and `javascriptcore-rs =1.1.2`, `wry-0.57.3/Cargo.toml` l. 208-209, 225-226; `gtk` and `gdkx11` are at `"0.18"`, F2). Pinning does **not** avoid wry/gtk's transitive duplicates (see Consequences, issue #53):
 `wry = "=0.57.3"`, `webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }`, `gtk = "=0.18.2"`,
@@ -209,7 +212,7 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
 
 ## Amendment 1 (2026-12-04): UI stack moved to wry 0.58 / tao 0.38 / gtk 0.19 / webkit2gtk 3 (#306)
 
-The pins named in this ADR (F1, F2: wry 0.57.4, tao 0.37.3, gtk/gdkx11 0.18.2, webkit2gtk 2.0.2)
+The pins named in this ADR (F1, F2: wry 0.57.3, later 0.57.4 via #276, tao 0.37.3, gtk/gdkx11 0.18.2, webkit2gtk 2.0.2)
 are dated facts and stay as written. They are now:
 
 | crate | pin |
@@ -234,10 +237,16 @@ Facts, read in the crate sources (architect decision on #306):
   `wm_focus_scenario_test.sh` (behaviour), and `net_attribution_test.sh` (parser only, on fixed
   strace lines). Startup, RSS and real-page traffic on wry 0.58.2 are not re-measured (ADR-0004
   next stories).
-- wry 0.58.2 `set_visible(true)` now calls `queue_resize()` itself, so `ViewHost::place`'s
-  `queue_resize()` may be redundant; not verified, a follow-up can test removing it.
-- Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; it is imported from
-  `glib::object`.
+- wry 0.58.2 `set_visible(true)` calls `queue_resize()` itself (`wry-0.58.2/src/webkitgtk/mod.rs`
+  l. 1052-1055). #581 removed the `queue_resize()` from `ViewHost::place` (`view_host.rs:31-38`)
+  and relies on this. Check it again on each wry upgrade.
+- Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; `engine.rs:7`
+  imports it from `gtk::glib::prelude`.
+- Since #581 the engine reaches its views only through `live_views()` (`engine.rs:312`), which
+  prunes destroyed views; `host_closing` (`engine.rs:129`) stays.
+- `Cargo.lock` holds `system-deps` at 7.0.8 and 9.0.1. 7.0.8 comes from `soup3-sys`, a `webkit2gtk` 3 dependency
+  (direct and through wry 0.58; `cargo tree -i system-deps@7.0.8`; re-check it on upgrade): ignore the `cargo deny`
+  duplicate warning.
 
 ## Amendment 2 (2026-12-04): `<a ping>` goes out, limit accepted by the board (#79)
 

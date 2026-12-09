@@ -297,14 +297,9 @@ impl WryChrome {
             .map_err(|e| script_error(&e))
     }
 
-    /// Places the interface view; never fails today, the `Result` keeps the signature stable.
-    ///
-    /// # Errors
-    ///
-    /// Never returns an error.
-    pub fn set_area(&self, area: PageArea) -> Result<(), ChromeError> {
+    /// Places the interface view.
+    pub fn set_area(&self, area: PageArea) {
         self.host.place(&self.view, bounds(Some(area)));
-        Ok(())
     }
 }
 
