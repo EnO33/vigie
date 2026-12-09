@@ -1218,6 +1218,32 @@ mod tests {
     }
 
     #[test]
+    fn query_is_encoded() {
+        let mut v = view(HistoryStatus::Enabled, &[]);
+        v.query = HistoryQuery::new("rust").unwrap();
+        let out = encode_history(Some(&v)).unwrap();
+        assert!(out.contains(r#""query":"rust""#), "{out}");
+    }
+
+    #[test]
+    fn hostile_query_round_trips() {
+        #[derive(serde::Deserialize)]
+        struct Back {
+            query: String,
+        }
+        let hostile = "\"\\<</script>";
+        let mut v = view(HistoryStatus::Enabled, &[]);
+        v.query = HistoryQuery::new(hostile).unwrap();
+        let out = encode_history(Some(&v)).unwrap();
+        let json = out
+            .strip_prefix("vigie.renderHistory(")
+            .and_then(|s| s.strip_suffix(");"))
+            .unwrap();
+        let back: Back = serde_json::from_str(json).unwrap();
+        assert_eq!(back.query, hostile, "{out}");
+    }
+
+    #[test]
     fn closed_panel_encodes_empty() {
         assert_eq!(
             encode_history(None).as_deref(),
