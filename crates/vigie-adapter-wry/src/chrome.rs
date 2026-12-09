@@ -183,7 +183,6 @@ impl WryChrome {
             .with_ipc_handler(move |request| {
                 sink(decode(request.body()));
             })
-            .with_bounds(bounds(Some(area)))
             .build_gtk(host.layout())
             .map_err(|e| build_error(&e))?;
         host.place(&view, bounds(Some(area)));
@@ -298,11 +297,11 @@ impl WryChrome {
             .map_err(|e| script_error(&e))
     }
 
-    /// Place la vue d'interface.
+    /// Places the interface view; never fails today, the `Result` keeps the signature stable.
     ///
     /// # Errors
     ///
-    /// [`ChromeError::Build`] si wry échoue.
+    /// Never returns an error.
     pub fn set_area(&self, area: PageArea) -> Result<(), ChromeError> {
         self.host.place(&self.view, bounds(Some(area)));
         Ok(())
