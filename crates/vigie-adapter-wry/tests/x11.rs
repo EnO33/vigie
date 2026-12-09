@@ -1459,13 +1459,18 @@ fn no_message(ui: &Ui, what: &str) -> Result<(), String> {
 
 /// Serves the test pages and opens the interface window.
 fn open_ui(env: &X11Environment) -> Result<(Ui, u16), String> {
+    open_ui_with(env, Rc::new(|| {}))
+}
+
+/// Like `open_ui`, with the callback run when the interface's web process dies.
+fn open_ui_with(env: &X11Environment, on_lost: OnLost) -> Result<(Ui, u16), String> {
     let port = serve()?;
     let received: Received = Rc::default();
     let sink = Rc::clone(&received);
     let (chrome, window, host) = open_chrome(
         env.clone(),
         Rc::new(move |m| sink.borrow_mut().push(m)),
-        Rc::new(|| {}),
+        on_lost,
     )?;
     let ui = Ui {
         chrome,
@@ -1507,12 +1512,11 @@ fn web_pids() -> Result<Vec<u32>, String> {
 
 /// Pre-kill state: two tabs (the second active), an address, the history panel open.
 fn replay(ui: &mut Ui, marker: &str) -> Result<(), String> {
-    let rows = [row(&mut ui.strip, marker)?, row(&mut ui.strip, "b")?];
     let rows = [
-        rows[0].clone(),
+        row(&mut ui.strip, marker)?,
         TabRow {
             active: true,
-            ..rows[1].clone()
+            ..row(&mut ui.strip, "b")?
         },
     ];
     let bar = AddressBar {
@@ -1544,32 +1548,25 @@ fn replayed(ui: &Ui) -> Result<bool, String> {
 
 /// An interface that counts its `on_lost` calls.
 fn open_counting(env: &X11Environment) -> Result<(Ui, Rc<std::cell::Cell<u32>>), String> {
-    let received: Received = Rc::default();
     let lost = Rc::new(std::cell::Cell::new(0_u32));
-    let (sink, count) = (Rc::clone(&received), Rc::clone(&lost));
-    let (chrome, window, host) = open_chrome(
-        env.clone(),
-        Rc::new(move |m| sink.borrow_mut().push(m)),
+    let count = Rc::clone(&lost);
+    let (ui, _) = open_ui_with(
+        env,
         Rc::new(move || count.set(count.get().saturating_add(1))),
     )?;
-    let ui = Ui {
-        chrome,
-        received,
-        window,
-        host,
-        strip: TabStrip::new(),
-    };
     Ok((ui, lost))
 }
 
-/// Waits for a web process that is not in `known`, then `kill -9`s it.
-fn kill_new_web_process(known: &[u32]) -> Result<(), String> {
+/// Waits for a web process that is not in `known`, then `kill -9`s it and adds it to `known`
+/// (a zombie victim stays listed in `/proc` and must not be picked again).
+fn kill_new_web_process(known: &mut Vec<u32>) -> Result<(), String> {
     let mut victim = None;
     wait_until("no new web process", || {
         victim = web_pids()?.into_iter().find(|p| !known.contains(p));
         Ok(victim.is_some())
     })?;
     let pid = victim.ok_or("no victim")?;
+    known.push(pid);
     let status = std::process::Command::new("kill")
         .args(["-9", &pid.to_string()])
         .status()
@@ -1579,16 +1576,16 @@ fn kill_new_web_process(known: &[u32]) -> Result<(), String> {
 
 /// Adversarial: a crash during the initial load, then a second one right after the reload.
 fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
-    let known = web_pids()?;
+    let mut known = web_pids()?;
     let (mut ui, lost) = open_counting(env)?;
     replay(&mut ui, "a")?;
     // Before `Finished`: the process exists, the page is not rendered yet.
-    kill_new_web_process(&known)?;
+    kill_new_web_process(&mut known)?;
     check(pump(TIMEOUT, || lost.get() == 1), "first ChromeLost")?;
     replay(&mut ui, "a")?;
     ui.chrome.reload().map_err(|e| e.to_string())?;
     // The reloaded process dies at once, possibly before `Finished`.
-    kill_new_web_process(&known)?;
+    kill_new_web_process(&mut known)?;
     check(pump(TIMEOUT, || lost.get() == 2), "second ChromeLost")?;
     replay(&mut ui, "a")?;
     ui.chrome.reload().map_err(|e| e.to_string())?;
@@ -1597,14 +1594,14 @@ fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
 
 /// ADR-0012: a real `kill -9` of the interface's web process; the page comes back.
 fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
-    let known = web_pids()?;
+    let mut known = web_pids()?;
     let (mut ui, lost) = open_counting(env)?;
     replay(&mut ui, "a")?;
     wait_rows(&ui, 2)?;
     check(replayed(&ui)?, "state before the kill")?;
     // Proof of a new page: the old one carries a marker.
     eval_ok(&ui, "window.oldPage = 1; 1")?;
-    kill_new_web_process(&known)?;
+    kill_new_web_process(&mut known)?;
     check(
         pump(TIMEOUT, || lost.get() > 0),
         "ChromeLost never reported",

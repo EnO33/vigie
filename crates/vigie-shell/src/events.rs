@@ -256,11 +256,13 @@ impl Shown {
         }
     }
 
-    /// Forgets what the interface shows, so the next refreshes replay it in full (a rebuilt
-    /// page is blank). The history status stays: a rebuild is not a new failure to log.
+    /// Forgets what the page shows, so the next refreshes replay it in full (a rebuilt page is
+    /// blank). The history status stays: a rebuild is not a new failure to log. The title stays
+    /// too: it belongs to the window, which a rebuild does not touch.
     pub(crate) fn reset(&mut self) {
-        let status = self.status;
+        let (status, title) = (self.status, self.title.take());
         *self = Self {
+            title,
             status,
             ..Self::default()
         };
@@ -728,7 +730,7 @@ mod tests {
         assert_eq!((renders.get(), titles.get(), statuses.get()), (1, 1, 1));
         shown.reset();
         refresh(&mut shown);
-        assert_eq!((renders.get(), titles.get()), (2, 2));
+        assert_eq!((renders.get(), titles.get()), (2, 1));
         // The status line is not logged again by a rebuild.
         assert_eq!(statuses.get(), 1);
     }

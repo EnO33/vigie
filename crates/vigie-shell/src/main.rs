@@ -403,6 +403,14 @@ mod tests {
     }
 
     #[test]
+    fn interface_lost_exits_with_failure() {
+        assert_eq!(
+            format!("{:?}", ShellError::InterfaceLost.exit_code()),
+            format!("{:?}", ExitCode::FAILURE)
+        );
+    }
+
+    #[test]
     fn interface_lost_message_has_no_page_data() {
         assert_eq!(
             ShellError::InterfaceLost.to_string(),
