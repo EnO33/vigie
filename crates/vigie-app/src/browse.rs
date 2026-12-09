@@ -567,6 +567,7 @@ impl Browser {
             status: self.history_status,
             rows: entries.iter().map(HistoryRow::from).collect(),
             searched: !query.is_empty(),
+            query: query.clone(),
             recovery: self.recovery_offer(),
         })
     }
@@ -2083,6 +2084,7 @@ mod tests {
                     status: HistoryStatus::Disabled,
                     rows: vec![],
                     searched: false,
+                    query: HistoryQuery::new("").unwrap(),
                     recovery: RecoveryOffer::Hidden,
                 })
             );
@@ -2102,6 +2104,13 @@ mod tests {
             // A query that cleans to nothing is the empty query, as for the search itself.
             b.handle(&mut fake, q("\u{200b}")).unwrap();
             assert!(!b.history_view().unwrap().searched);
+        }
+
+        #[test]
+        fn view_carries_the_cleaned_query() {
+            let (mut b, mut fake, _, _, _) = rig();
+            b.handle(&mut fake, q("  rust  ")).unwrap();
+            assert_eq!(b.history_view().unwrap().query.as_str(), "rust");
         }
 
         #[test]

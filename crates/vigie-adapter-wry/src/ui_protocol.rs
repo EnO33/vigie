@@ -403,6 +403,8 @@ struct WireHistory<'a> {
     rows: Vec<WireHistoryRow<'a>>,
     /// `HistoryView::searched`: tells "no entry" from "no match".
     searched: bool,
+    /// `HistoryView::query`: the field shows it again after a rebuild.
+    query: &'a str,
     recovery: WireRecovery,
     /// `RecoveryOffer::button_shown`: the chrome does not rebuild the table.
     recovery_button: bool,
@@ -457,6 +459,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
             reason: None,
             rows: Vec::new(),
             searched: false,
+            query: "",
             recovery: WireRecovery::Code(WireRecoveryCode::Hidden),
             recovery_button: false,
         },
@@ -482,6 +485,7 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
                     })
                     .collect(),
                 searched: view.searched,
+                query: view.query.as_str(),
                 recovery: view.recovery.into(),
                 recovery_button: view.recovery.button_shown(),
             }
@@ -1162,6 +1166,7 @@ mod tests {
             status,
             rows: entries.iter().map(HistoryRow::from).collect(),
             searched: false,
+            query: HistoryQuery::new("").unwrap(),
             recovery: RecoveryOffer::Hidden,
         }
     }
@@ -1217,7 +1222,7 @@ mod tests {
         assert_eq!(
             encode_history(None).as_deref(),
             Ok(
-                r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[],"searched":false,"recovery":"hidden","recovery_button":false});"#
+                r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[],"searched":false,"query":"","recovery":"hidden","recovery_button":false});"#
             )
         );
     }
@@ -1404,6 +1409,7 @@ mod tests {
             status: HistoryStatus::Enabled,
             rows: vec![row],
             searched: false,
+            query: HistoryQuery::new("").unwrap(),
             recovery: RecoveryOffer::Hidden,
         };
         let out = encode_history(Some(&view)).unwrap();
@@ -1418,7 +1424,7 @@ mod tests {
         let entries: Vec<_> = (0..200).map(|n| entry(n, &url, Some(&title))).collect();
         let out = encode_history(Some(&view(HistoryStatus::Enabled, &entries))).unwrap();
         // Recorded size: 200 rows of ~1 KiB address and a title of the maximum length.
-        assert_eq!(out.len(), 414_428);
+        assert_eq!(out.len(), 414_439);
         assert!(out.len() < 1 << 20, "{}", out.len());
     }
 
