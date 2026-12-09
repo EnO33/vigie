@@ -344,3 +344,11 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   `300.1.1.1:abc/secret` and `192.168.0.300:22x/home` are refused). Accepted limits, still searches: hosts of
   one or two labels (`3232235777/admin`, `192.168/admin`, `10.1/secret`: fractions, dates and versions
   would become errors), and full-width `／`, `：` and `%2F` after a numeric host (browser behaviour not verified).
+- **Amendment (#584, after #579):** three more inputs without whitespace are `Malformed`, never searched
+  (VISION principle 1). (1) A bracketed IPv6 literal after `user@`, followed by `/`, `:`, `?`, `#` or `\`
+  (`u@[fd00::1]/admin`, `u@[::1]:8080/x`). (2) A `\` anywhere in the tail of an IPv4 or bracketed IPv6
+  literal (`[::1]\x`, `1.2.3.4:80/a\b`, `1.2.3.4?a\b`); this widens #579 point 1. (3) A `\` after a
+  `host:port` that rule 3 reads as a host (`nas:8080\admin`, `example.com:443\x`); this input was a
+  `ForbiddenScheme` or a search before, never a page. The userinfo is now stripped before the host is split.
+  Accepted limits, unchanged: a named host without a port followed by `\` (`example.com\x`, file-like text),
+  `user@host.com`, any text with whitespace, and `C:\Users\me` (`ForbiddenScheme`, as before).
