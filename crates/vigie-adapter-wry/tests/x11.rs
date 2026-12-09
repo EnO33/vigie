@@ -1501,7 +1501,11 @@ fn web_pids() -> Result<Vec<u32>, String> {
         let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else {
             continue;
         };
-        let parent = rest.split_whitespace().nth(1);
+        let mut fields = rest.split_whitespace();
+        let (state, parent) = (fields.next(), fields.next());
+        if state == Some("Z") {
+            continue;
+        }
         let comm = stat.split_once('(').map_or("", |(_, r)| r);
         if parent == Some(me.as_str()) && comm.starts_with("WebKitWebProces") {
             out.push(pid);
@@ -1579,7 +1583,7 @@ fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
     let mut known = web_pids()?;
     let (mut ui, lost) = open_counting(env)?;
     replay(&mut ui, "a")?;
-    // Before `Finished`: the process exists, the page is not rendered yet.
+    // Not enforced: the kill fires once the pid appears; a fast machine may already have finished.
     kill_new_web_process(&mut known)?;
     check(pump(TIMEOUT, || lost.get() == 1), "first ChromeLost")?;
     replay(&mut ui, "a")?;

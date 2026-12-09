@@ -65,10 +65,10 @@ enum ShellError {
 }
 
 impl ShellError {
-    fn exit_code(&self) -> ExitCode {
+    fn exit_status(&self) -> u8 {
         match self {
-            Self::Args(_) => ExitCode::from(2),
-            Self::Environment(_) => ExitCode::from(3),
+            Self::Args(_) => 2,
+            Self::Environment(_) => 3,
             Self::Window(_)
             | Self::NoWindowBox
             | Self::Browse(_)
@@ -76,8 +76,12 @@ impl ShellError {
             | Self::Chrome(_)
             | Self::Layout(_)
             | Self::Signals(_)
-            | Self::InterfaceLost => ExitCode::FAILURE,
+            | Self::InterfaceLost => 1,
         }
+    }
+
+    fn exit_code(&self) -> ExitCode {
+        ExitCode::from(self.exit_status())
     }
 }
 
@@ -269,7 +273,7 @@ fn main() -> ExitCode {
         } else if matches!(event, Event::UserEvent(ShellEvent::ChromeLost)) {
             if let Err(error) = rebuild_chrome(&mut budget, || chrome.reload()) {
                 report(&error);
-                *flow = ControlFlow::ExitWithCode(1);
+                *flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
                 return;
             }
             keys_gate.reloaded();
@@ -404,10 +408,8 @@ mod tests {
 
     #[test]
     fn interface_lost_exits_with_failure() {
-        assert_eq!(
-            format!("{:?}", ShellError::InterfaceLost.exit_code()),
-            format!("{:?}", ExitCode::FAILURE)
-        );
+        assert_eq!(ShellError::InterfaceLost.exit_code(), ExitCode::FAILURE);
+        assert_eq!(ShellError::InterfaceLost.exit_status(), 1);
     }
 
     #[test]

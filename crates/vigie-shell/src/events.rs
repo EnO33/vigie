@@ -699,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_makes_refresh_all_replay_everything_but_not_the_history_status() {
+    fn reset_replays_the_page_but_not_the_window_title_or_the_history_status() {
         let (mut engine, mut shown) = (Fake, Shown::default());
         let mut browser = Browser::new().with_history_unavailable(HistoryError::Corrupt);
         browser.open_blank(&mut engine).unwrap();
