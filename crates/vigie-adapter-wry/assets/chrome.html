@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-dlEqYbp96C1aJnCHbW+7vyqqqwSIb2FQD34ng4BZeA0='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-MHOjSthiJUa8WJCWBdX2wsa+Tlh6d2TYg0XUIHVsPNs='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -70,7 +70,9 @@
 </section>
 <script data-vigie>
 "use strict";
-const send = (cmd, tab) => window.ipc.postMessage(JSON.stringify(tab === undefined ? { cmd } : { cmd, tab }));
+const post = (payload) => window.ipc.postMessage(JSON.stringify(payload));
+const send = (cmd, tab) => post(tab === undefined ? { cmd } : { cmd, tab });
+const encoder = new TextEncoder();
 const button = (text, onclick, className, name) => {
   const b = document.createElement("button");
   b.type = "button";
@@ -100,7 +102,7 @@ document.getElementById("bar").addEventListener("submit", (event) => {
   if (truncated && input.value === lastAddress) return;
   sent = true;
   sentText = input.value;
-  window.ipc.postMessage(JSON.stringify({ cmd: "go", text: input.value.toWellFormed() }));
+  post({ cmd: "go", text: input.value.toWellFormed() });
 });
 // Leaving the field abandons the submit: a go that triggers no render must not leave `sent` set.
 input.addEventListener("blur", () => { sent = false; });
@@ -195,10 +197,13 @@ const REASONS = {
 };
 const statusText = (state) => {
   if (state.status === "disabled") return "Historique désactivé";
+  if (state.status === "enabled") {
+    if ((state.rows ?? []).length > 0) return "";
+    return state.searched === true ? "Aucun résultat." : "Aucun historique.";
+  }
   if (state.status !== "unavailable") return "";
   return known(REASONS, state.reason) ?? REASONS.unavailable;
 };
-const post = (payload) => window.ipc.postMessage(JSON.stringify(payload));
 const keysPanel = document.getElementById("keys");
 const keysOpenButton = document.getElementById("keys-open");
 let keysShown = false;
@@ -221,7 +226,7 @@ const showPanel = (open) => {
 // Last status written by renderHistory: the shell skips unchanged views, so restore it ourselves.
 let shownStatus = "";
 const sendSearch = () => {
-  if (new TextEncoder().encode(query.value).length > MAX_QUERY_BYTES) {
+  if (encoder.encode(query.value).length > MAX_QUERY_BYTES) {
     statusLine.textContent = "Recherche trop longue.";
     return;
   }
@@ -448,7 +453,7 @@ const keysWorking = () => {
 const saveKey = (provider, field) => {
   const value = field.value;
   field.value = "";
-  if (new TextEncoder().encode(value.trim()).length > MAX_KEY_BYTES) {
+  if (encoder.encode(value.trim()).length > MAX_KEY_BYTES) {
     keysNotice.textContent = KEY_TOO_LONG;
     return;
   }

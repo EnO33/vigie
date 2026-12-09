@@ -1525,6 +1525,7 @@ fn replay(ui: &mut Ui, marker: &str) -> Result<(), String> {
     let panel = HistoryView {
         status: HistoryStatus::Disabled,
         rows: Vec::new(),
+        searched: false,
         recovery: vigie_app::history_view::RecoveryOffer::Hidden,
     };
     ui.chrome
@@ -2145,6 +2146,7 @@ fn set_area_resizes(ui: &Ui) -> Result<(), String> {
 }
 
 /// Waits until the interface sent exactly `expected`, then clears the sink.
+/// The fixed 300 ms pump is deliberate: it proves no extra command follows, which no condition can.
 fn expect_sent(
     ui: &Ui,
     expected: &[Result<UiCommand, UiMessageError>],
@@ -2198,6 +2200,24 @@ fn history_long_query(ui: &Ui) -> Result<(), String> {
         chrome_js(&ui.chrome, status)? == "\"Historique indisponible : fichier endommagé\"",
         "status restored",
     )
+}
+
+/// An enabled panel without rows says why: no history, or no match for the query.
+fn history_empty_states(ui: &Ui) -> Result<(), String> {
+    let status = "document.getElementById('history-status').textContent";
+    // The text follows the view's `searched` flag, not the field: the shell may skip a render.
+    for (searched, text) in [(false, "Aucun historique."), (true, "Aucun résultat.")] {
+        eval_ok(
+            ui,
+            &format!(
+                "document.getElementById('history-query').value = 'unrelated'; \
+                 vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[],searched:{searched}}}); 1"
+            ),
+        )?;
+        check(chrome_js(&ui.chrome, status)? == format!("{text:?}"), text)?;
+        check(dom_count(ui, "#history-rows li")? == "0", "list not empty")?;
+    }
+    eval_ok(ui, "document.getElementById('history-query').value = ''; 1")
 }
 
 /// Two-step clear confirmation, then the status messages.
@@ -2589,6 +2609,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
     history_gesture_guards(ui)?;
     history_long_query(ui)?;
     history_clear_and_statuses(ui)?;
+    history_empty_states(ui)?;
     history_recovery_panel(ui)?;
     eval_ok(ui, "document.getElementById('history-close').click(); 1")?;
     expect_sent(ui, &[Ok(UiCommand::HistoryClose)], "history_close")?;
@@ -2861,6 +2882,7 @@ fn history_rendering(ui: &Ui) -> Result<(), String> {
     let open = HistoryView {
         status: HistoryStatus::Disabled,
         rows: Vec::new(),
+        searched: false,
         recovery: vigie_app::history_view::RecoveryOffer::Hidden,
     };
     for (view, js, expected) in [

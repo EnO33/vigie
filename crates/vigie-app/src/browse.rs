@@ -562,10 +562,11 @@ impl Browser {
     /// History panel projection; `None` when the panel is closed.
     #[must_use]
     pub fn history_view(&self) -> Option<HistoryView> {
-        let (_, entries) = self.history_panel.as_ref()?;
+        let (query, entries) = self.history_panel.as_ref()?;
         Some(HistoryView {
             status: self.history_status,
             rows: entries.iter().map(HistoryRow::from).collect(),
+            searched: !query.is_empty(),
             recovery: self.recovery_offer(),
         })
     }
@@ -708,10 +709,19 @@ impl Browser {
         let attempted = op(history.as_mut(), clock.as_ref());
         if let Some(result) = attempted {
             self.forget_retryable_failure();
+            let was_unavailable = matches!(self.history_status, HistoryStatus::Unavailable(_));
             self.history_status = match result {
                 Ok(()) => HistoryStatus::Enabled,
                 Err(error) => HistoryStatus::Unavailable(error),
             };
+            // The rows of an open panel come from a search that failed: load them again,
+            // so an empty panel never claims "no entry" about a search that never answered.
+            if was_unavailable
+                && result.is_ok()
+                && let Some((query, _)) = self.history_panel.clone()
+            {
+                self.search_history(&query);
+            }
         }
         attempted.is_some()
     }
@@ -2072,9 +2082,48 @@ mod tests {
                 Some(HistoryView {
                     status: HistoryStatus::Disabled,
                     rows: vec![],
+                    searched: false,
                     recovery: RecoveryOffer::Hidden,
                 })
             );
+        }
+
+        #[test]
+        fn view_tells_a_search_from_the_latest_entries() {
+            // Same status, same (empty) rows: only `searched` differs, so the shell re-renders.
+            let (mut b, mut fake, _, _, _) = rig();
+            b.handle(&mut fake, q("")).unwrap();
+            let latest = b.history_view().unwrap();
+            b.handle(&mut fake, q("zzz")).unwrap();
+            let searched = b.history_view().unwrap();
+            assert_eq!((latest.searched, searched.searched), (false, true));
+            assert_eq!(latest.rows, searched.rows);
+            assert_ne!(latest, searched);
+            // A query that cleans to nothing is the empty query, as for the search itself.
+            b.handle(&mut fake, q("\u{200b}")).unwrap();
+            assert!(!b.history_view().unwrap().searched);
+        }
+
+        #[test]
+        fn recovered_status_reloads_the_rows_of_an_open_panel() {
+            // A failed search leaves no rows; the next success must not claim "no entry".
+            let (mut b, mut e, t, h, _) = rig();
+            send(
+                &mut b,
+                &mut e,
+                t,
+                PageEventKind::UrlChanged(url("https://a.test/")),
+            );
+            h.borrow().fail_next(HistoryError::Busy);
+            b.handle(&mut e, q("")).unwrap();
+            assert_eq!(
+                b.history_view().unwrap().status,
+                HistoryStatus::Unavailable(HistoryError::Busy)
+            );
+            send(&mut b, &mut e, t, PageEventKind::TitleChanged(title("A")));
+            let view = b.history_view().unwrap();
+            assert_eq!(view.status, HistoryStatus::Enabled);
+            assert_eq!(view.rows.len(), 1);
         }
 
         #[test]
