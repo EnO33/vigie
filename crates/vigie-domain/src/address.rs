@@ -294,7 +294,7 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-/// Splits `host` / rest: IPv6 brackets included, otherwise up to the first `:`, `/`, `?` or `#`.
+/// Splits `host` / rest: IPv6 brackets included, otherwise up to the first `:`, `/`, `\`, `?` or `#`.
 fn split_host(text: &str) -> (&str, &str) {
     let end = if text.starts_with('[') {
         text.find(']').map_or(text.len(), |i| i.saturating_add(1))
@@ -394,21 +394,28 @@ fn is_numeric_address(host: &str) -> bool {
 }
 
 /// Rule 7 check on the text after its leading slashes: the host (read after the last `@`) is a numeric
-/// address followed by something. A valid IPv4 before `:` or `/` goes on to the URL parse; before `\`
-/// it does not (a browser reads `\` as `/`). Only a version-like quad with an octet above 255 and a
-/// `:` tail with no path, query or fragment stays a search (`300.1.1.1:abc`, ADR-0007 #559, #579).
+/// address followed by something. A valid IPv4 before `:` or `/` goes on to the URL parse; with a `\`
+/// in the first tail segment (a browser reads `\` as `/`) or after a `user@` it does not, since rule 7
+/// would turn it into a search. Only a version-like quad with an octet above 255 and a `:` tail with no
+/// path, query or fragment stays a search (`300.1.1.1:abc`, ADR-0007 #559, #579).
 fn numeric_address_with_tail(bare: &str) -> bool {
     let (raw, after) = split_host(bare);
-    let raw = raw.rsplit_once('@').map_or(raw, |(_, host)| host);
+    let (userinfo, raw) = raw
+        .rsplit_once('@')
+        .map_or((false, raw), |(_, h)| (true, h));
     let Some(host) = host_text(raw) else {
         return false;
     };
+    let backslash = after
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|first| first.contains('\\'));
     !after.is_empty()
         && is_numeric_address(&host)
         && !(after.starts_with(':')
             && !after.contains(['/', '\\', '?', '#'])
             && is_plain_quad(&host))
-        && (!is_ip_literal(&host) || after.starts_with('\\'))
+        && (!is_ip_literal(&host) || backslash || userinfo)
 }
 
 /// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
@@ -621,6 +628,10 @@ mod tests {
             ("192.168.1\\admin", Want::Err(m)),
             ("192.168.1:8080\\admin", Want::Err(m)),
             ("1.2.3.4\\admin", Want::Err(m)),
+            ("1.2.3.4:8080\\admin", Want::Err(m)),
+            ("u@1.2.3.4/admin", Want::Err(m)),
+            ("u@1.2.3.4:80/x", Want::Err(m)),
+            ("u@1.2.3.4?x", Want::Err(m)),
             ("u@192.168.1/admin", Want::Err(m)),
             ("0xC0.0xA8.1/admin", Want::Err(m)),
             ("300.1.1.1:abc/secret", Want::Err(m)),
@@ -1045,31 +1056,37 @@ mod tests {
         }
 
         // Privacy: a named host, an all-numeric host with a tail, or three or more numeric labels never go to the search engine.
+        // Judged on the mapped host, as `classify` does; tails include `\` and numeric hosts may carry `u@`.
         #[test]
         fn named_or_numeric_address_is_never_searched(
-            host in "0?[0-9]{1,3}(\\.0?[0-9]{1,3}){0,3}|[a-z_][a-z0-9_]{0,5}|[a-zé]{1,3}[.。][a-z]{1,3}",
+            host in "[0-9０-９]{1,3}(\\.[0-9０-９]{1,3}){0,3}|0?[0-9]{1,3}(\\.0?[0-9]{1,3}){0,3}|[a-z_][a-z0-9_]{0,5}|[a-zé]{1,3}[.。][a-z]{1,3}",
             port in 1u16..=65535,
-            tail in "[/?#][a-z]{0,4}",
+            tail in "[/?#\\\\][a-z]{0,4}",
+            user in "(u@)?",
         ) {
-            let named = host.chars().any(|c| !c.is_ascii_digit() && c != '.');
-            let labels: Vec<&str> = host.split('.').collect();
+            let mapped = host_text(&host).map_or_default(Cow::into_owned);
+            let named = mapped.chars().any(|c| !c.is_ascii_digit() && c != '.');
+            let labels: Vec<&str> = mapped.split('.').collect();
             // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail without a path.
-            let version_quad = labels.len() == 4
-                && labels.iter().all(|l| *l == "0" || !l.starts_with('0'))
-                && labels.iter().any(|l| !l.parse::<u16>().is_ok_and(|n| n <= 255));
+            let version_quad = is_plain_quad(&mapped) && !is_ip_literal(&mapped);
             let long = labels.len() >= 3;
+            let user = if named || !long { "" } else { user.as_str() };
             let texts = [
-                format!("{host}:{port}"),
-                format!("{host}:{port}{tail}"),
-                format!("//{host}:{port}{tail}"),
-                format!("/{host}:{port}{tail}"),
-                format!("//{host}:{port}x"),
+                format!("{user}{host}:{port}"),
+                format!("{user}{host}:{port}{tail}"),
+                // No port: a short or named host with a bare tail is a search (`nas/x`).
+                if long && !named { format!("{user}{host}{tail}") } else { String::new() },
+                format!("//{user}{host}:{port}{tail}"),
+                format!("/{user}{host}:{port}{tail}"),
+                format!("//{user}{host}:{port}x"),
             ];
-            for text in texts {
+            for text in texts.into_iter().filter(|t| !t.is_empty()) {
                 let input = AddressInput::new(&text).unwrap();
-                let tailed = text.trim_start_matches('/').contains(['/', '?', '#']);
-                let exempt = version_quad && text.ends_with('x') && !tailed;
-                if named || tailed || (long && !exempt) {
+                // `\` only counts on a numeric host of 3+ labels: elsewhere it keeps today's behaviour (#579 point 1).
+                let rest = text.trim_start_matches('/');
+                let tailed = rest.contains(['/', '?', '#']) || (long && rest.contains('\\'));
+                let exempt = version_quad && text.ends_with('x');
+                if (named && !text.contains('\\')) || tailed || (long && !exempt && !text.contains('@')) {
                     prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
                 }
             }
