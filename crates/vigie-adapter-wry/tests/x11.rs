@@ -988,6 +988,8 @@ fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
 }
 
 /// Makes `GLib` ERROR/CRITICAL fatal and restores the previous mask on drop.
+/// Limit: glib-rs truncates the saved mask to the bits `LogLevels` names, so
+/// `G_LOG_FLAG_RECURSION` is not restored (not verified to matter).
 struct FatalMask(LogLevels);
 
 impl FatalMask {
@@ -1161,7 +1163,7 @@ fn new_view(fx: &mut Fx, tab: TabId) -> Result<webkit2gtk::WebView, String> {
     webviews()
         .into_iter()
         .find(|w| !known.contains(w))
-        .ok_or_else(|| "view not found".to_owned())
+        .ok_or_else(|| format!("view {tab:?} not found"))
 }
 
 /// Views live in the tao window and keep their bounds across a window resize and `set_page_area`.
