@@ -2762,6 +2762,25 @@ fn tab_row_focus(ui: &Ui) -> Result<(), String> {
         chrome_js(&ui.chrome, "document.activeElement.id")? == "\"address\"",
         "address focus untouched",
     )?;
+    // Held Enter on a tab-row button must not repeat the click (one command per gesture).
+    render_state(ui, &tabs(2, true))?;
+    let key = |name: &str, repeat: bool| {
+        format!(
+            "var e = new KeyboardEvent('keydown', {{key: '{name}', repeat: {repeat}, bubbles: true, cancelable: true}}); document.querySelector('#tabs button.close').dispatchEvent(e); String(e.defaultPrevented)"
+        )
+    };
+    check(
+        chrome_js(&ui.chrome, &key("Enter", true))? == "\"true\"",
+        "repeated Enter on a tab-row button suppressed",
+    )?;
+    check(
+        chrome_js(&ui.chrome, &key("Tab", true))? == "\"false\"",
+        "repeated Tab on a tab row not suppressed",
+    )?;
+    check(
+        chrome_js(&ui.chrome, &key("Enter", false))? == "\"false\"",
+        "fresh Enter on a tab row not suppressed",
+    )?;
     // Adversarial: zero rows with a close button focused must not throw.
     eval_ok(
         ui,
