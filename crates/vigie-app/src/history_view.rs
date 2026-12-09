@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use vigie_domain::{HistoryEntry, HistoryEntryId, PageTitle};
+use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, PageTitle};
 
 use crate::address_bar::AddressText;
 use crate::browse::HistoryStatus;
@@ -114,6 +114,8 @@ pub struct HistoryView {
     pub rows: Vec<HistoryRow>,
     /// `true` when the rows answer a non-empty query, `false` for the latest entries.
     pub searched: bool,
+    /// The query the rows answer; the interface shows it again after a rebuild.
+    pub query: HistoryQuery,
     /// Recovery button and message.
     pub recovery: RecoveryOffer,
 }

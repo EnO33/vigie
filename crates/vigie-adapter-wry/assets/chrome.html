@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-MHOjSthiJUa8WJCWBdX2wsa+Tlh6d2TYg0XUIHVsPNs='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-/t8IyWRARv9gP66ruPS5GHgCb72SQWA/rGlpp/ltLbg='">
 <title>Vigie</title>
 <style>
   body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -235,7 +235,11 @@ const sendSearch = () => {
   post({ cmd: "history_search", query: query.value });
 };
 let debounce;
+// The browser's query is shown only while the user has not typed in this page: a rebuilt page
+// starts untouched, so it gets the query back, and a late render never overwrites typing.
+let queryTouched = false;
 query.addEventListener("input", () => {
+  queryTouched = true;
   clearTimeout(debounce);
   debounce = setTimeout(sendSearch, DEBOUNCE_MS);
 });
@@ -380,6 +384,7 @@ window.vigie.renderHistory = (state) => {
     return;
   }
   showPanel(true);
+  if (!queryTouched && typeof state.query === "string") query.value = state.query;
   shownStatus = statusText(state);
   statusLine.textContent = shownStatus;
   showRecovery(state.recovery, state.recovery_button);

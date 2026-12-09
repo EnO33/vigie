@@ -20,7 +20,7 @@ use vigie_adapter_wry::{
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::ProviderKind;
 use vigie_app::browse::HistoryStatus;
-use vigie_app::history_view::HistoryView;
+use vigie_app::history_view::{HistoryLabel, HistoryRow, HistoryView};
 use vigie_app::keys_view::{KeyNotice, KeyRow, KeyState, KeychainState, KeysView};
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
@@ -1534,6 +1534,7 @@ fn replay(ui: &mut Ui, marker: &str) -> Result<(), String> {
         status: HistoryStatus::Disabled,
         rows: Vec::new(),
         searched: false,
+        query: HistoryQuery::new("").map_err(|e| e.to_string())?,
         recovery: vigie_app::history_view::RecoveryOffer::Hidden,
     };
     ui.chrome
@@ -1551,14 +1552,14 @@ fn replayed(ui: &Ui) -> Result<bool, String> {
 }
 
 /// An interface that counts its `on_lost` calls.
-fn open_counting(env: &X11Environment) -> Result<(Ui, Rc<std::cell::Cell<u32>>), String> {
+fn open_counting(env: &X11Environment) -> Result<(Ui, Rc<std::cell::Cell<u32>>, u16), String> {
     let lost = Rc::new(std::cell::Cell::new(0_u32));
     let count = Rc::clone(&lost);
-    let (ui, _) = open_ui_with(
+    let (ui, port) = open_ui_with(
         env,
         Rc::new(move || count.set(count.get().saturating_add(1))),
     )?;
-    Ok((ui, lost))
+    Ok((ui, lost, port))
 }
 
 /// Waits for a web process that is not in `known`, then `kill -9`s it and adds it to `known`
@@ -1581,7 +1582,7 @@ fn kill_new_web_process(known: &mut Vec<u32>) -> Result<(), String> {
 /// Adversarial: a crash during the initial load, then a second one right after the reload.
 fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
     let mut known = web_pids()?;
-    let (mut ui, lost) = open_counting(env)?;
+    let (mut ui, lost, _) = open_counting(env)?;
     replay(&mut ui, "a")?;
     // Not enforced: the kill fires once the pid appears; a fast machine may already have finished.
     kill_new_web_process(&mut known)?;
@@ -1597,9 +1598,71 @@ fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
 }
 
 /// ADR-0012: a real `kill -9` of the interface's web process; the page comes back.
+/// #576: no `web-process-terminated` handler disconnect is needed for the interface view. Run
+/// proof: after the `WryChrome` is dropped, `kill -9` of its web process, and the drop itself,
+/// do not call `on_lost` (a late call would reach a shell that is gone).
+fn run_chrome_drop_disconnects(env: &X11Environment) -> Result<(), String> {
+    let mut known = web_pids()?;
+    let (ui, lost, _) = open_counting(env)?;
+    let Ui {
+        chrome,
+        window,
+        host,
+        ..
+    } = ui;
+    drop(chrome);
+    kill_new_web_process(&mut known)?;
+    pump(Duration::from_secs(2), || false);
+    drop((window, host));
+    check(
+        lost.get() == 0,
+        "ChromeLost after the interface was dropped",
+    )
+}
+
+/// The history panel open on the query `rust`: after a rebuild the field shows `rust` again and
+/// the rows are the ones for `rust`, not the latest entries under an empty-looking field.
+fn run_chrome_history_query_recovery(env: &X11Environment) -> Result<(), String> {
+    let mut known = web_pids()?;
+    let (ui, lost, _) = open_counting(env)?;
+    let panel = HistoryView {
+        status: HistoryStatus::Enabled,
+        rows: vec![HistoryRow {
+            id: HistoryEntryId::from_raw(1),
+            url: vigie_app::address_bar::AddressText::from_raw("https://rust.example/"),
+            label: HistoryLabel::from_raw("rust"),
+        }],
+        searched: true,
+        query: HistoryQuery::new("rust").map_err(|e| e.to_string())?,
+        recovery: vigie_app::history_view::RecoveryOffer::Hidden,
+    };
+    let shown = |page: &Ui| -> Result<bool, String> {
+        let dom = chrome_js(
+            &page.chrome,
+            "document.getElementById('history-query').value + '|' + document.querySelectorAll('#history-rows li').length",
+        )?;
+        Ok(dom == "\"rust|1\"")
+    };
+    ui.chrome
+        .render_history(Some(&panel))
+        .map_err(|e| e.to_string())?;
+    wait_until("query shown before the kill", || shown(&ui))?;
+    kill_new_web_process(&mut known)?;
+    check(
+        pump(TIMEOUT, || lost.get() == 1),
+        "ChromeLost never reported",
+    )?;
+    // The shell replays the browser's view after the rebuild.
+    ui.chrome
+        .render_history(Some(&panel))
+        .map_err(|e| e.to_string())?;
+    ui.chrome.reload().map_err(|e| e.to_string())?;
+    wait_until("query restored after the rebuild", || shown(&ui))
+}
+
 fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
     let mut known = web_pids()?;
-    let (mut ui, lost) = open_counting(env)?;
+    let (mut ui, lost, port) = open_counting(env)?;
     replay(&mut ui, "a")?;
     wait_rows(&ui, 2)?;
     check(replayed(&ui)?, "state before the kill")?;
@@ -1618,6 +1681,14 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
         .render(&other, &no_address())
         .map_err(|e| e.to_string())?;
     replay(&mut ui, "a")?;
+    // A keys answer for an opening of the dead page: kept, then dropped by the new page, which
+    // has not been opened on the keys view (`opening` no longer matches).
+    ui.chrome
+        .render_keys(
+            &keys_view_of(KeychainState::Available, KeyState::Configured, None),
+            1,
+        )
+        .map_err(|e| e.to_string())?;
     check(
         ui.chrome.evaluate_with_callback("1", |_| {}).is_err(),
         "evaluate refused while the page is gone",
@@ -1629,12 +1700,17 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
         "the old page is still there",
     )?;
     check(lost.get() == 1, "no second ChromeLost")?;
+    check(
+        dom_count(&ui, "#keys-rows li")? == "0",
+        "a keys answer from the dead page was shown",
+    )?;
     // Criterion 3: IPC works again.
     ui.received.borrow_mut().clear();
     eval_ok(&ui, "document.getElementById('new').click(); 1")?;
     expect_sent(&ui, &[Ok(UiCommand::NewTab)], "new tab after the reload")?;
     // Criterion 4: the page still cannot navigate by itself.
-    eval_ok(&ui, "location = \"https://a.test/\"; 1")?;
+    // A local address: nothing leaves the machine, and a request would show in the server.
+    eval_ok(&ui, &format!("location = \"http://127.0.0.1:{port}/\"; 1"))?;
     pump(Duration::from_secs(1), || false);
     check(
         chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
@@ -2884,6 +2960,7 @@ fn history_rendering(ui: &Ui) -> Result<(), String> {
         status: HistoryStatus::Disabled,
         rows: Vec::new(),
         searched: false,
+        query: HistoryQuery::new("").map_err(|e| e.to_string())?,
         recovery: vigie_app::history_view::RecoveryOffer::Hidden,
     };
     for (view, js, expected) in [
@@ -3743,6 +3820,8 @@ fn main() -> ExitCode {
         }
         (Ok(env), true) => match run_chrome(&env)
             .and_then(|()| run_chrome_recovery(&env))
+            .and_then(|()| run_chrome_history_query_recovery(&env))
+            .and_then(|()| run_chrome_drop_disconnects(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
         {
             Ok(()) => finish("scénario moteur en échec :", run_engine(env)),

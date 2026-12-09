@@ -567,6 +567,7 @@ impl Browser {
             status: self.history_status,
             rows: entries.iter().map(HistoryRow::from).collect(),
             searched: !query.is_empty(),
+            query: query.clone(),
             recovery: self.recovery_offer(),
         })
     }
@@ -2083,6 +2084,7 @@ mod tests {
                     status: HistoryStatus::Disabled,
                     rows: vec![],
                     searched: false,
+                    query: HistoryQuery::new("").unwrap(),
                     recovery: RecoveryOffer::Hidden,
                 })
             );
