@@ -175,7 +175,7 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     let host = host.as_deref().unwrap_or_default();
     // #573: a numeric address followed by `:`, `/`, `?` or `#` is never a search (`192.168.1/admin`).
     // A valid IPv4 goes on to the URL parse below; only a version-like quad with an octet above 255 and a `:` tail stays a search (`300.1.1.1:abc`, ADR-0007 #559).
-    let version_quad = after_host.starts_with(':') && has_octet_above_255(host);
+    let version_quad = after_host.starts_with(':') && is_plain_quad(host);
     if !after_host.is_empty() && is_numeric_address(host) && !version_quad && !is_ip_literal(host) {
         return Err(AddressError::Malformed);
     }
@@ -393,8 +393,8 @@ fn is_numeric_address(host: &str) -> bool {
 }
 
 /// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
-/// those as octal), one of them above 255 (not an IPv4).
-fn has_octet_above_255(host: &str) -> bool {
+/// those as octal). A valid IPv4 among them is refused later, so only `300.1.1.1:abc` is left a search.
+fn is_plain_quad(host: &str) -> bool {
     let labels: Vec<&str> = host.split('.').collect();
     labels.len() == 4
         && labels.iter().all(|l| {
@@ -402,9 +402,6 @@ fn has_octet_above_255(host: &str) -> bool {
                 && !l.is_empty()
                 && (*l == "0" || !l.starts_with('0'))
         })
-        && labels
-            .iter()
-            .any(|l| !l.parse::<u16>().is_ok_and(|n| n <= 255))
 }
 
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
