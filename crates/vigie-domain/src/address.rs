@@ -410,16 +410,18 @@ fn numeric_address_with_tail(bare: &str) -> bool {
         .split(['/', '?', '#'])
         .next()
         .is_some_and(|first| first.contains('\\'));
+    let version_quad = after.starts_with(':')
+        && !after.contains(['/', '\\', '?', '#'])
+        && is_plain_quad(&host)
+        && !is_ip_literal(&host);
     !after.is_empty()
         && is_numeric_address(&host)
-        && !(after.starts_with(':')
-            && !after.contains(['/', '\\', '?', '#'])
-            && is_plain_quad(&host))
+        && !version_quad
         && (!is_ip_literal(&host) || backslash || userinfo)
 }
 
 /// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
-/// those as octal). A valid IPv4 among them is refused later, so only `300.1.1.1:abc` is left a search.
+/// those as octal). Callers exempt it only when it is not a valid IPv4 (`300.1.1.1:abc`).
 fn is_plain_quad(host: &str) -> bool {
     host.split('.').count() == 4
         && host.split('.').all(|l| {
@@ -632,6 +634,8 @@ mod tests {
             ("u@1.2.3.4/admin", Want::Err(m)),
             ("u@1.2.3.4:80/x", Want::Err(m)),
             ("u@1.2.3.4?x", Want::Err(m)),
+            ("u@1.2.3.4:80", Want::Err(m)),
+            ("u@192.168.1.1:8080", Want::Err(m)),
             ("u@192.168.1/admin", Want::Err(m)),
             ("0xC0.0xA8.1/admin", Want::Err(m)),
             ("300.1.1.1:abc/secret", Want::Err(m)),
@@ -1085,8 +1089,8 @@ mod tests {
                 // `\` only counts on a numeric host of 3+ labels: elsewhere it keeps today's behaviour (#579 point 1).
                 let rest = text.trim_start_matches('/');
                 let tailed = rest.contains(['/', '?', '#']) || (long && rest.contains('\\'));
-                let exempt = version_quad && text.ends_with('x');
-                if (named && !text.contains('\\')) || tailed || (long && !exempt && !text.contains('@')) {
+                let exempt = version_quad && !rest.contains(['/', '?', '#', '\\']);
+                if (named && !text.contains('\\')) || tailed || (long && !exempt) {
                     prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
                 }
             }
