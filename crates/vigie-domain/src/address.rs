@@ -143,10 +143,10 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
         // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a mapped host that `reads_as_host`
         // or has a label that is not all ASCII digits (`nas.:80`, `💩.:80`, `nas..:80`,
-        // ADR-0007 decision 4) is `Malformed`.
-        // An all-numeric host with a path, query or fragment is an address too (`192.168.1:8080/admin`),
-        // and so is one with three or more labels (`192.168.1:8080`, ADR-0007 #564).
-        return if names_a_host(host) || !tail.is_empty() || host.split('.').count() >= 3 {
+        // ADR-0007 decision 4) is `Malformed`. So is any all-numeric host with a path, query or
+        // fragment (`192.168.1:8080/admin`), and any with three or more labels, empty ones
+        // included (`192.168.1:8080`, `1.2.:80`, ADR-0007 #564, #573). Everything else is a search.
+        return if names_a_host(host) || !tail.is_empty() || is_numeric_address(host) {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -173,6 +173,12 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     let (raw_host, after_host) = split_host(bare);
     let host = host_text(raw_host);
     let host = host.as_deref().unwrap_or_default();
+    // #573: a numeric address followed by `:`, `/`, `?` or `#` is never a search (`192.168.1/admin`).
+    // Four non-empty labels are left to the IPv4 handling below, which pins `300.1.1.1:abc` as a search.
+    let quad = host.split('.').count() == 4 && host.split('.').all(|l| !l.is_empty());
+    if !after_host.is_empty() && is_numeric_address(host) && !quad {
+        return Err(AddressError::Malformed);
+    }
     // A host followed by `:` reads as an address; after a slash, so does any host rule 3 would refuse (`//nas:abc`, `//1nas:abc`).
     let host_colon = after_host.starts_with(':')
         && if text.starts_with('/') {
@@ -371,10 +377,19 @@ fn is_ip_literal(host: &str) -> bool {
 /// Mapped host that reads as a host or has a label that is not all ASCII digits (`nas`, `1nas`,
 /// `_nas`, `💩`, `१०`). Only all-numeric hosts (times, versions) may be a search. Shared by rules 3 and 7.
 fn names_a_host(host: &str) -> bool {
-    reads_as_host(host)
-        || host
-            .split('.')
-            .any(|l| !l.bytes().all(|b| b.is_ascii_digit()))
+    reads_as_host(host) || !all_digit_labels(host)
+}
+
+/// Every dotted label is empty or made of ASCII digits.
+fn all_digit_labels(host: &str) -> bool {
+    host.split('.')
+        .all(|l| l.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Mapped all-numeric host with three or more dotted labels (empty ones count): an address, never a query
+/// once a port, path, query or fragment follows. Shared by rules 3 and 7 (ADR-0007 #564, #573).
+fn is_numeric_address(host: &str) -> bool {
+    all_digit_labels(host) && host.split('.').count() >= 3
 }
 
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
@@ -533,6 +548,33 @@ mod tests {
         }
     }
 
+    /// ADR-0007 amendment (#573): rule 7 shares the #564 rule.
+    #[test]
+    fn numeric_address_with_tail_is_malformed_table() {
+        let m = AddressError::Malformed;
+        check(vec![
+            ("192.168.1/admin/secret", Want::Err(m)),
+            ("10.0.0/admin", Want::Err(m)),
+            ("192.168.1?x", Want::Err(m)),
+            ("192.168.1#x", Want::Err(m)),
+            ("192.168.1:8080x", Want::Err(m)),
+            ("//192.168.1:8080x", Want::Err(m)),
+            ("192.168.1:123456", Want::Err(m)),
+            ("//192.168.1:abc", Want::Err(m)),
+            ("1.2.3.4:8080x", Want::Err(m)),
+            ("1.2.:80", Want::Err(m)),
+            ("1..:80", Want::Err(m)),
+            ("12.03.2026:1400", Want::Err(m)),
+            ("1.2.3:4", Want::Err(m)),
+            ("1。2。3:80", Want::Err(m)),
+            ("1.2.3", Search),
+            ("10.0.1", Search),
+            ("1.2/x", Search),
+            ("v1.2.3/notes", Search),
+            ("12.03.2026 14:00", Search),
+        ]);
+    }
+
     #[test]
     fn host_port_refusal_table() {
         let f = AddressError::ForbiddenScheme;
@@ -652,16 +694,25 @@ mod tests {
         check(table);
     }
 
-    /// Invariant for a `Search` query. ADR-0007 (#552): a `host:port` that is a search has every raw host
-    /// label empty or made of ASCII digits (`10:00`, `1.5:80`), although `Url::parse` reads it as a scheme.
+    /// Invariant for a `Search` query. ADR-0007 (#552, #564, #573): a search never shows an address.
+    /// A `host:port` that is a search has every raw host label empty or made of ASCII digits (`10:00`,
+    /// `1.5:80`), at most two labels and no tail, although `Url::parse` reads it as a scheme; no
+    /// all-numeric host of three or more labels is followed by `:`, `/`, `?` or `#`.
     /// Judged on the text `classify` sees.
     fn search_is_not_a_url(q: &str) -> bool {
         let core = q.trim_end_matches(edge);
-        // Own definition, independent of the classifier: every label empty or ASCII digits.
-        host_port_host(core.trim_start_matches('/'), has_blank(core)).is_some_and(|(h, _)| {
-            h.split(['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'])
-                .all(|l| l.bytes().all(|b| b.is_ascii_digit()))
-        }) || (Url::parse(core).is_err() && refused_scheme(core).is_none())
+        // Own definition, independent of the classifier.
+        let dots = ['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'];
+        let numeric = |h: &str| h.split(dots).all(|l| l.bytes().all(|b| b.is_ascii_digit()));
+        let (host, after) = split_host(core.trim_start_matches('/'));
+        let n = host.split(dots).count();
+        let quad = n == 4 && host.split(dots).all(|l| !l.is_empty());
+        if !has_blank(core) && numeric(host) && n >= 3 && !quad && !after.is_empty() {
+            return false;
+        }
+        host_port_host(core.trim_start_matches('/'), has_blank(core))
+            .is_some_and(|(h, tail)| tail.is_empty() && numeric(h) && h.split(dots).count() < 3)
+            || (Url::parse(core).is_err() && refused_scheme(core).is_none())
     }
 
     #[test]
@@ -918,15 +969,18 @@ mod tests {
             prop_assert_eq!(classify(&input), Err(AddressError::Malformed));
         }
 
-        // Privacy: a named host, or an all-numeric host with a tail, never goes to the search engine.
+        // Privacy: a named host, an all-numeric host with a tail, or three or more numeric labels never go to the search engine.
         #[test]
-        fn named_or_numeric_host_with_tail_is_never_searched(
+        fn named_or_numeric_address_is_never_searched(
             host in "[0-9]{1,3}(\\.[0-9]{1,3}){0,3}|[a-z_][a-z0-9_]{0,5}|[a-zé]{1,3}[.。][a-z]{1,3}",
             port in 1u16..=65535,
             tail in "[/?#][a-z]{0,4}",
         ) {
             let named = host.chars().any(|c| !c.is_ascii_digit() && c != '.');
+            // Four labels are IPv4-shaped: `300.1.1.1:abc` stays a search (ADR-0007 #559).
+            let long = host.split('.').count() >= 3 && host.split('.').count() != 4;
             let texts = [
+                format!("{host}:{port}"),
                 format!("{host}:{port}{tail}"),
                 format!("//{host}:{port}{tail}"),
                 format!("/{host}:{port}{tail}"),
@@ -934,9 +988,7 @@ mod tests {
             ];
             for text in texts {
                 let input = AddressInput::new(&text).unwrap();
-                let tailed = !text.starts_with("//") && text.contains(['/', '?', '#']);
-                // Three or more numeric labels with a port, as `192.168.1:8080`.
-                let long = !text.starts_with('/') && host.split('.').count() >= 3;
+                let tailed = text.contains(['/', '?', '#']) && !text.starts_with("//") || text.trim_start_matches('/').contains(['/', '?', '#']);
                 if named || tailed || long {
                     prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
                 }
