@@ -174,9 +174,9 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     let host = host_text(raw_host);
     let host = host.as_deref().unwrap_or_default();
     // #573: a numeric address followed by `:`, `/`, `?` or `#` is never a search (`192.168.1/admin`).
-    // Four non-empty labels are left to the IPv4 handling below, which pins `300.1.1.1:abc` as a search.
-    let quad = host.split('.').count() == 4 && host.split('.').all(|l| !l.is_empty());
-    if !after_host.is_empty() && is_numeric_address(host) && !quad {
+    // A valid IPv4 goes on to the URL parse below; only a version-like quad with an octet above 255 and a `:` tail stays a search (`300.1.1.1:abc`, ADR-0007 #559).
+    let version_quad = after_host.starts_with(':') && has_octet_above_255(host);
+    if !after_host.is_empty() && is_numeric_address(host) && !version_quad && !is_ip_literal(host) {
         return Err(AddressError::Malformed);
     }
     // A host followed by `:` reads as an address; after a slash, so does any host rule 3 would refuse (`//nas:abc`, `//1nas:abc`).
@@ -392,6 +392,18 @@ fn is_numeric_address(host: &str) -> bool {
     all_digit_labels(host) && host.split('.').count() >= 3
 }
 
+/// Mapped host of exactly four non-empty ASCII-digit labels, one of them above 255 (not an IPv4).
+fn has_octet_above_255(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() == 4
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()))
+        && labels
+            .iter()
+            .any(|l| !l.parse::<u16>().is_ok_and(|n| n <= 255))
+}
+
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
 /// starts with a letter (versions and times end in a number). One trailing dot is ignored.
 fn reads_as_host(host: &str) -> bool {
@@ -562,6 +574,16 @@ mod tests {
             ("192.168.1:123456", Want::Err(m)),
             ("//192.168.1:abc", Want::Err(m)),
             ("1.2.3.4:8080x", Want::Err(m)),
+            ("192.168.001.010/private/path", Want::Err(m)),
+            ("0127.0.0.1/admin", Want::Err(m)),
+            ("192.168.01.1?x", Want::Err(m)),
+            ("10.0.0.01#x", Want::Err(m)),
+            ("192.168.001.010:abc", Want::Err(m)),
+            ("010.0.0.1:abc", Want::Err(m)),
+            ("//192.168.001.010:8080x", Want::Err(m)),
+            ("192.168.1.256/admin", Want::Err(m)),
+            ("300.1.1.1/x", Want::Err(m)),
+            ("300.1.1.1:abc", Search),
             ("1.2.:80", Want::Err(m)),
             ("1..:80", Want::Err(m)),
             ("12.03.2026:1400", Want::Err(m)),
@@ -701,13 +723,19 @@ mod tests {
     /// Judged on the text `classify` sees.
     fn search_is_not_a_url(q: &str) -> bool {
         let core = q.trim_end_matches(edge);
-        // Own definition, independent of the classifier.
+        // Own host-shape definition; only the host split is shared with the classifier.
         let dots = ['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'];
         let numeric = |h: &str| h.split(dots).all(|l| l.bytes().all(|b| b.is_ascii_digit()));
         let (host, after) = split_host(core.trim_start_matches('/'));
         let n = host.split(dots).count();
-        let quad = n == 4 && host.split(dots).all(|l| !l.is_empty());
-        if !has_blank(core) && numeric(host) && n >= 3 && !quad && !after.is_empty() {
+        let labels: Vec<&str> = host.split(dots).collect();
+        let version_quad = after.starts_with(':')
+            && n == 4
+            && labels.iter().all(|l| !l.is_empty())
+            && labels
+                .iter()
+                .any(|l| !l.parse::<u16>().is_ok_and(|v| v <= 255));
+        if !has_blank(core) && numeric(host) && n >= 3 && !version_quad && !after.is_empty() {
             return false;
         }
         host_port_host(core.trim_start_matches('/'), has_blank(core))
@@ -977,8 +1005,10 @@ mod tests {
             tail in "[/?#][a-z]{0,4}",
         ) {
             let named = host.chars().any(|c| !c.is_ascii_digit() && c != '.');
-            // Four labels are IPv4-shaped: `300.1.1.1:abc` stays a search (ADR-0007 #559).
-            let long = host.split('.').count() >= 3 && host.split('.').count() != 4;
+            let labels: Vec<&str> = host.split('.').collect();
+            // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail.
+            let version_quad = labels.len() == 4 && labels.iter().any(|l| !l.parse::<u16>().is_ok_and(|n| n <= 255));
+            let long = labels.len() >= 3;
             let texts = [
                 format!("{host}:{port}"),
                 format!("{host}:{port}{tail}"),
@@ -988,8 +1018,9 @@ mod tests {
             ];
             for text in texts {
                 let input = AddressInput::new(&text).unwrap();
-                let tailed = text.contains(['/', '?', '#']) && !text.starts_with("//") || text.trim_start_matches('/').contains(['/', '?', '#']);
-                if named || tailed || long {
+                let tailed = text.trim_start_matches('/').contains(['/', '?', '#']);
+                let exempt = version_quad && !tailed;
+                if named || tailed || (long && !exempt) {
                     prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
                 }
             }
