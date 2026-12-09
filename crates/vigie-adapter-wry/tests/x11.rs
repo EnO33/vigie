@@ -1597,7 +1597,6 @@ fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
     wait_until("state replayed after two crashes", || replayed(&ui))
 }
 
-/// ADR-0012: a real `kill -9` of the interface's web process; the page comes back.
 /// #576: no `web-process-terminated` handler disconnect is needed for the interface view. Run
 /// proof: after the `WryChrome` is dropped, `kill -9` of its web process, and the drop itself,
 /// do not call `on_lost` (a late call would reach a shell that is gone).
@@ -1660,6 +1659,44 @@ fn run_chrome_history_query_recovery(env: &X11Environment) -> Result<(), String>
     wait_until("query restored after the rebuild", || shown(&ui))
 }
 
+/// #576: a render that arrives after the user typed in the field never overwrites the typing.
+fn run_chrome_history_query_keeps_typing(env: &X11Environment) -> Result<(), String> {
+    let (ui, _, _) = open_counting(env)?;
+    let panel = |query: &str| -> Result<HistoryView, String> {
+        Ok(HistoryView {
+            status: HistoryStatus::Enabled,
+            rows: Vec::new(),
+            searched: true,
+            query: HistoryQuery::new(query).map_err(|e| e.to_string())?,
+            recovery: vigie_app::history_view::RecoveryOffer::Hidden,
+        })
+    };
+    let field = |page: &Ui| {
+        chrome_js(
+            &page.chrome,
+            "document.getElementById('history-query').value",
+        )
+    };
+    ui.chrome
+        .render_history(Some(&panel("rus")?))
+        .map_err(|e| e.to_string())?;
+    wait_until("query shown", || Ok(field(&ui)? == "\"rus\""))?;
+    eval_ok(
+        &ui,
+        "var q = document.getElementById('history-query'); q.value = 'rust'; q.dispatchEvent(new Event('input')); 1",
+    )?;
+    // The late render for the older query `rus`.
+    ui.chrome
+        .render_history(Some(&panel("rus")?))
+        .map_err(|e| e.to_string())?;
+    pump(Duration::from_secs(1), || false);
+    check(
+        field(&ui)? == "\"rust\"",
+        "typing overwritten by a late render",
+    )
+}
+
+/// ADR-0012: a real `kill -9` of the interface's web process; the page comes back.
 fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
     let mut known = web_pids()?;
     let (mut ui, lost, port) = open_counting(env)?;
@@ -1682,7 +1719,7 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     replay(&mut ui, "a")?;
     // A keys answer for an opening of the dead page: kept, then dropped by the new page, which
-    // has not been opened on the keys view (`opening` no longer matches).
+    // has not been opened on the keys view (`keysShown` is false, so `renderKeys` returns early).
     ui.chrome
         .render_keys(
             &keys_view_of(KeychainState::Available, KeyState::Configured, None),
@@ -1709,7 +1746,7 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
     eval_ok(&ui, "document.getElementById('new').click(); 1")?;
     expect_sent(&ui, &[Ok(UiCommand::NewTab)], "new tab after the reload")?;
     // Criterion 4: the page still cannot navigate by itself.
-    // A local address: nothing leaves the machine, and a request would show in the server.
+    // A local address: nothing leaves the machine.
     eval_ok(&ui, &format!("location = \"http://127.0.0.1:{port}/\"; 1"))?;
     pump(Duration::from_secs(1), || false);
     check(
@@ -3821,6 +3858,7 @@ fn main() -> ExitCode {
         (Ok(env), true) => match run_chrome(&env)
             .and_then(|()| run_chrome_recovery(&env))
             .and_then(|()| run_chrome_history_query_recovery(&env))
+            .and_then(|()| run_chrome_history_query_keeps_typing(&env))
             .and_then(|()| run_chrome_drop_disconnects(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
         {
