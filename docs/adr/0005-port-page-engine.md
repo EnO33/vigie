@@ -319,3 +319,52 @@ Consequences: the "not verified" item "effect of the deprecated settings (F4)" i
 settled for hyperlink auditing (no effect, accepted). DNS prefetch stays not verified. No user-side
 mitigation exists short of not visiting the page. A known-limits page for users is out of scope
 here.
+
+## Amendment 3 (2026-12-09): termination reasons and handlers during `destroy` (#78)
+
+Decision 5 says `TerminatedByApi` "emits nothing: to be confirmed in the story". The code emits
+`RendererLost` for every reason (`crates/vigie-adapter-wry/src/engine.rs` l. 268-276). #78 also asks
+whether the other handlers must be disconnected before the view is destroyed.
+
+Facts (checked 2026-12-09):
+
+- `TerminatedByApi` is only produced by `webkit_web_view_terminate_web_process`
+  (`webkit2gtk-3.0.0/src/auto/web_view.rs` l. 2051-2054). Nothing calls it: `grep -rn
+  terminate_web_process` finds no match in `crates/`, `tools/` or `wry-0.58.2/src`.
+- `View::drop` disconnects `web-process-terminated` before the view is destroyed
+  (`engine.rs` l. 133-139). `load-changed`, `notify::uri`, `notify::is-loading`, `notify::title`
+  and the new-window handler stay connected while `destroy()` runs.
+- The shell's page sink only queues an event on the tao event loop (`EventLoopProxy::send_event`,
+  `crates/vigie-shell/src/main.rs` l. 184-186). No handler runs `Browser` code synchronously.
+- No handler touches `views`. The closures only borrow their own `RefCell<UrlTracker>`, and
+  `View::drop` holds no borrow on it.
+- `Browser::on_page_event` ignores any event for a tab it does not know (`crates/vigie-app/src/browse.rs`
+  l. 389-391). `TabId` comes from a counter that is never reused (`crates/vigie-domain/src/tab.rs`
+  l. 231-233).
+- What WebKit actually emits during `destroy()` is **not verified**.
+
+Decision:
+
+1. **Every termination reason emits `RendererLost`, `TerminatedByApi` included.** This replaces the
+   `TerminatedByApi` sentence of decision 5. The reason is unreachable today, so the uniform mapping
+   costs nothing. It is also the safe default: a view whose web process is gone and that emits
+   nothing is a silent dead tab, the same failure mode decision 5 rules out for `window.close()`.
+   ADR-0012 (PR #567) maps the interface view the same way. If Vigie ever calls
+   `terminate_web_process` (memory policy, for example), that story revisits this point in an ADR.
+2. **The other handlers stay connected during `destroy()`.** Disconnecting them adds code and
+   state for no gain. An event emitted during a host close (`close_view`) reaches `Browser` after
+   the tab is removed and is ignored. An event emitted during a page close (`window.close()`)
+   is applied before or after `ViewClosed`: before, it updates a tab about to be removed; after,
+   it is ignored. On that path the handlers are already gone when the engine next runs, so
+   they cannot be disconnected anyway (`alive`, `engine.rs` l. 125-127). The invariant to keep:
+   **no page-view handler touches `views` or calls `Browser` synchronously.** A story that breaks it
+   (a synchronous sink, a handler that edits `views`) must disconnect every handler in
+   `View::drop` first.
+3. **The `/iso` `postMessage` effect is not observed, by design.** That fixture checks that the page
+   sees neither `window.ipc` nor `window.webkit.messageHandlers` (its title). A same-window
+   `postMessage` reaches nothing in the host; no story is opened.
+
+Consequences: the uniform mapping is now the documented behaviour, no code change. The French comment
+"La raison … n'est pas remontée" (`engine.rs` l. 268) and the `x11.rs` comment "la valeur attendue
+relève de l'architecte (#49, critère 3)" (l. 849, settled by Amendment 2) can be updated by the next
+story that touches those files.
