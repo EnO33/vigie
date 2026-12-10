@@ -92,17 +92,29 @@ utf16le_pcre() {
   sed 's/../\\x&/g' <<<"$hex"
 }
 
+# text_grep <-l|-c> <dir> <text> : grep output for <text> in ASCII/UTF-8, then in UTF-16LE. Only grep's exit 1
+# ("no match") is tolerated: exit 2 (unreadable path, no PCRE) fails, so an error is never read as "0 occurrences".
+text_grep() {
+  local mode="$1" pcre rc=0
+  pcre=$(utf16le_pcre "$3") || return 1
+  grep -raFh "$mode" -- "$3" "$2" || rc=$?
+  [ "$rc" -le 1 ] || return "$rc"
+  rc=0
+  LC_ALL=C grep -raPh "$mode" -- "$pcre" "$2" || rc=$?
+  [ "$rc" -le 1 ]
+}
+
 # count_text_files <dir> <text> : number of files under <dir> containing <text> in ASCII/UTF-8 or UTF-16LE.
 count_text_files() {
-  local pcre
-  pcre=$(utf16le_pcre "$2") || return 1
-  { grep -rlF -- "$2" "$1" || true; LC_ALL=C grep -rlaP -- "$pcre" "$1" || true; } | sort -u | wc -l
+  local out
+  out=$(text_grep -l "$@") || return 1
+  sort -u <<<"$out" | awk 'NF' | wc -l
 }
 
 # data_hits <dir> <text> : occurrences (matching lines) of <text> in every file under <dir> (database, journal, WAL),
 # in ASCII/UTF-8 and in UTF-16LE.
 data_hits() {
-  local pcre
-  pcre=$(utf16le_pcre "$2") || return 1
-  { grep -rachF -- "$2" "$1" || true; LC_ALL=C grep -rcahP -- "$pcre" "$1" || true; } | awk '{ s += $1 } END { print s + 0 }'
+  local out
+  out=$(text_grep -c "$@") || return 1
+  awk '{ s += $1 } END { print s + 0 }' <<<"$out"
 }

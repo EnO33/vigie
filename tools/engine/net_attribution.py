@@ -40,7 +40,7 @@ def read_name(msg, pos):
 
 
 def answers(msg):
-    """(nom demandé, [adresses]) d'une réponse DNS ; lève si le message est tronqué."""
+    """(requested name, [(address, owner name)]) of a DNS answer; raises if the message is truncated."""
     qd, an = int.from_bytes(msg[4:6], "big"), int.from_bytes(msg[6:8], "big")
     pos, qname = 12, None
     for _ in range(qd):
@@ -49,12 +49,12 @@ def answers(msg):
         pos += 4
     ips = []
     for _ in range(an):
-        _, pos = read_name(msg, pos)
+        owner, pos = read_name(msg, pos)
         rtype = int.from_bytes(msg[pos : pos + 2], "big")
         rdlen = int.from_bytes(msg[pos + 8 : pos + 10], "big")
         rdata = msg[pos + 10 : pos + 10 + rdlen]
         if rtype in (1, 28) and len(rdata) == rdlen:
-            ips.append(str(ipaddress.ip_address(rdata)))
+            ips.append((str(ipaddress.ip_address(rdata)), owner))
         pos += 10 + rdlen
     return qname, ips
 
@@ -69,9 +69,10 @@ def main(path):
                     qname, ips = answers(ast.literal_eval("b" + m.group(1)))
                 except (ValueError, IndexError, SyntaxError):
                     continue
-                for ip in ips:
-                    if qname:  # QDCOUNT=0: the answer carries no name
-                        names.setdefault(ip, {})[qname] = None
+                for ip, owner in ips:
+                    name = qname or owner  # QDCOUNT=0: fall back to the record's owner name
+                    if name:
+                        names.setdefault(ip, {})[name] = None
                 continue
             if not SEND.match(line):
                 continue

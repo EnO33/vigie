@@ -17,7 +17,7 @@
 #   measure-scenarios.sh history-search    recherche dans 10 000 entrées, médiane sur 10 (release)
 #   measure-scenarios.sh history-record    100 enregistrements de visite, p95 (release)
 #   measure-scenarios.sh iframes            iframes file: et data: dans une page locale
-# Prérequis : cargo build --release -p vigie-shell ; xvfb-run, strace, python3. Lancé depuis la racine du dépôt.
+# Prérequis : cargo build --release -p vigie-shell ; xvfb-run, dbus-run-session, strace, python3. Lancé depuis la racine du dépôt.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -28,21 +28,45 @@ TMP=""
 
 if [ "${1:-}" != --inner ]; then
   [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
-  exec xvfb-run -a "$ROOT/tools/engine/measure-scenarios.sh" --inner "$@"
+  # A bus without activatable services: nothing can auto-start gnome-keyring on the developer's real keyring
+  # (same config as measure-keychain.sh "absent"). The inner run removes the file.
+  NOSVC_CONF=$(mktemp)
+  cat >"$NOSVC_CONF" <<'XML'
+<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
+XML
+  export NOSVC_CONF
+  exec xvfb-run -a dbus-run-session --config-file="$NOSVC_CONF" -- "$ROOT/tools/engine/measure-scenarios.sh" --inner "$@"
 fi
 shift
 
 cleanup() {
-  # No background job (shell, strace, server, helper) may outlive the script, whatever the exit path.
-  jobs -p | xargs -r kill 2>/dev/null || true
+  # No background job (shell, strace, server, helper) nor its descendants (WebKit, tracees) may outlive the script,
+  # whatever the exit path: TERM, a bounded wait, then kill -9. The exit status is the caller's.
+  local tree p i alive
+  tree_of_jobs() { for p in $(jobs -p); do descendants "$p"; done; }
+  # shellcheck disable=SC2046
+  kill $(tree_of_jobs) 2>/dev/null || true
+  for i in $(seq 50); do
+    alive=0
+    for p in $(tree_of_jobs); do ! proc_alive "$p" || alive=1; done
+    [ "$alive" = 0 ] && break
+    sleep 0.1
+  done
+  # Recomputed: children forked after the TERM are covered; only live pids are killed (no reuse risk).
+  for p in $(tree_of_jobs); do ! proc_alive "$p" || kill -9 "$p" 2>/dev/null || true; done
+  [ -z "${NOSVC_CONF:-}" ] || rm -f "$NOSVC_CONF"
   wait 2>/dev/null || true # a killed shell may still write to $TMP/data: let it end before rm
   [ -z "$TMP" ] || rm -rf "$TMP"
 }
 trap cleanup EXIT
 TMP=$(mktemp -d)
-mkdir "$TMP/site" "$TMP/data" "$TMP/config"
-# Every scenario runs on an empty profile: never the developer's history or config.toml.
-export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config"
+mkdir "$TMP/site" "$TMP/data" "$TMP/config" "$TMP/cache" "$TMP/state"
+# Every scenario runs on an empty XDG profile (data, config, cache, state): never the developer's history or
+# config.toml. Scenarios run under their own dbus-run-session with a service-less bus (see the exec above): no
+# activatable Secret Service, so the shell cannot start the developer's keyring (measure-keychain.sh covers that path).
+export ORIG_XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" # provenance() runs git with the caller's value
+export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
 
 # serve : sert $TMP/site sur 127.0.0.1 ; PORT reçoit le port.
 serve() {
@@ -67,7 +91,7 @@ M=tools/engine/measure-shell.sh
 # start_ui : sert une page de fond rouge, lance le shell dessus (SHELL_PID) et attend le marqueur.
 start_ui() {
   printf '<title>Vigie rouge</title><body style="margin:0;background:#f00">' >"$TMP/site/red.html"; serve
-  provenance Cargo.lock XDG_DATA_HOME=\$tmp/data XDG_CONFIG_HOME=\$tmp/config "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html"
+  provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html"
   "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html" >"$TMP/out" 2>"$TMP/err" &
   SHELL_PID=$!
   wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; cat "$TMP/err" >&2; exit 1; }
@@ -120,11 +144,14 @@ case "$1" in
     shell=$!
     wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
     sleep 2
-    echo "temoin=$witness avant_effacement=$(data_hits "$TMP/data" "$witness") entrees_filler_avant=$(data_hits "$TMP/data" filler)"
+    # Plain assignments, so a grep error fails the scenario (inside echo "$(...)" it would be masked).
+    before=$(data_hits "$TMP/data" "$witness"); filler_before=$(data_hits "$TMP/data" filler)
+    echo "temoin=$witness avant_effacement=$before entrees_filler_avant=$filler_before"
     python3 -I tools/engine/ui_drive.py history || { echo "pilote en échec" >&2; exit 1; }
     kill "$shell" 2>/dev/null || true; wait "$shell" 2>/dev/null || true
-    echo "commande=grep -rac $witness \$XDG_DATA_HOME (somme, ASCII et UTF-16LE), après « Tout effacer » et fermeture"
-    echo "occurrences_apres=$(data_hits "$TMP/data" "$witness") filler_apres=$(data_hits "$TMP/data" filler)" ;;
+    echo "commande=grep -raFhc $witness \$XDG_DATA_HOME plus LC_ALL=C grep -raPhc <UTF-16LE bytes of $witness> \$XDG_DATA_HOME (sum of both), after \"Tout effacer\" and close"
+    after=$(data_hits "$TMP/data" "$witness"); filler_after=$(data_hits "$TMP/data" filler)
+    echo "occurrences_apres=$after filler_apres=$filler_after" ;;
   history-perms)
     history_page
     umask 022 # un umask restrictif masquerait un `.mode(0o600)` oublié
@@ -178,20 +205,20 @@ case "$1" in
     out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 60 -- tools/engine/shell_drive.sh typing 62)
     echo "$out"; drive_verdict "$state" "$out" ;;
   search-unconfigured)
-    # XDG_CONFIG_HOME absolu et vide (exported above) : config_path ignore un chemin relatif et lirait alors $HOME/.config.
+    # XDG_CONFIG_HOME is absolute and empty (exported above): config_path ignores a relative path and would read $HOME/.config.
     state="$TMP/driven"
     out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 10 -- tools/engine/shell_drive.sh search "recette pâtes")
     echo "$out"; drive_verdict "$state" "$out" ;;
   real)
     [ $# -eq 2 ] || { echo "usage: real <url>" >&2; exit 2; }
-    provenance Cargo.lock XDG_DATA_HOME=\$tmp/data XDG_CONFIG_HOME=\$tmp/config strace -f -e trace=network -s 512 -o TRACE timeout -s INT 60 "$BIN" --ready-marker "$2"
+    provenance Cargo.lock strace -f -e trace=network -s 512 -o TRACE timeout -s INT 60 "$BIN" --ready-marker "$2"
     strace -f -e trace=network -s 512 -o "$TMP/trace" timeout -s INT 60 "$BIN" --ready-marker "$2" >"$TMP/out" 2>/dev/null || true
     grep -qxF VIGIE_SPIKE_READY "$TMP/out" || { echo "page non chargée (pas de marqueur)" >&2; exit 1; }
     python3 -I tools/engine/net_attribution.py "$TMP/trace" ;;
   crash)
     # The page alternates its title, so a frozen title after the kill means the page's web process died.
     printf '<title>Vigie crash</title><script>var t = 0; setInterval(function () { document.title = (t = !t) ? "Vigie crash" : "Vigie crash +"; }, 200);</script>' >"$TMP/site/index.html"; serve
-    provenance Cargo.lock XDG_DATA_HOME=\$tmp/data XDG_CONFIG_HOME=\$tmp/config "$BIN" --ready-marker "http://127.0.0.1:$PORT/"
+    provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/"
     "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>"$TMP/err" &
     shell=$!
     wait_ready "$TMP/out" && { has_title "Vigie crash" || has_title "Vigie crash +"; } || { echo "démarrage en échec" >&2; exit 1; }
@@ -232,8 +259,10 @@ case "$1" in
     echo "env_command=HOME=\$tmp XDG_{CONFIG,DATA,CACHE,STATE}_HOME=\$tmp/… $BIN --ready-marker http://127.0.0.1:PORT/ puis kill (SIGTERM)"
     echo "fichiers_crees=$(find "$home" -type f | wc -l)"
     find "$home" -type f | sed "s|^$home|\$HOME|; s/^/fichier=/"
-    echo "cookie_en_clair=$(count_text_files "$home" "$cookie")"
-    echo "localstorage_en_clair=$(count_text_files "$home" "$ls_value")" ;;
+    # Plain assignments: a grep error must fail the scenario (inside echo "$(...)" it would be masked).
+    cookie_hits=$(count_text_files "$home" "$cookie"); ls_hits=$(count_text_files "$home" "$ls_value")
+    echo "cookie_en_clair=$cookie_hits"
+    echo "localstorage_en_clair=$ls_hits" ;;
   switch)
     start_ui
     echo "driver_command=python3 -I tools/engine/ui_drive.py switch 10 20"

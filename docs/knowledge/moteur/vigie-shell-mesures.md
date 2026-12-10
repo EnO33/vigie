@@ -209,7 +209,7 @@ tao 0.37.3, `rusqlite` 0.43.0. Each scenario runs from the root; the shell is st
 | Startup, 10,000 entries | `tools/engine/measure-scenarios.sh startup-history` | `startup_median_ms=295`, `startup_min_ms=283`, `startup_max_ms=1317` (10 runs) | median < 1 s | **met** (one 1.3 s outlier, not explained) |
 | Search, 10,000 entries | `tools/engine/measure-scenarios.sh history-search` (runs `cargo test --release -p vigie-adapter-sqlite --test history -- --ignored --nocapture search_timing`) | `median_us=2225 min_us=2182 max_us=2375` (10 runs, query `filler 99`, limit 200) | median < 100 ms | **met** (2.2 ms) |
 | `record_visit` | `tools/engine/measure-scenarios.sh history-record` | `record_visits=100 record_min_us=3857 record_p95_us=5386 record_max_us=7150` (new rows, 10,000-entry base) | p95 < 16 ms | **met** (5.4 ms): no "write thread" issue |
-| Witness URL after "Clear all" + close | `tools/engine/measure-scenarios.sh history-clear` | `avant_effacement=2`, then `occurrences_apres=0 filler_apres=0` (`grep -rach` summed over the data directory, database, journal and WAL) | 0 occurrences | **met** |
+| Witness URL after "Clear all" + close | `tools/engine/measure-scenarios.sh history-clear` | `avant_effacement=2`, then `occurrences_apres=0 filler_apres=0` (`grep -raFhc` for ASCII/UTF-8 plus `LC_ALL=C grep -raPhc` for UTF-16LE, summed over the data directory: database, journal and WAL; a grep exit status above 1 fails the scenario instead of counting 0) | 0 occurrences | **met** |
 | Permissions | `tools/engine/measure-scenarios.sh history-perms` | `repertoire mode=700 attendu=700 tenu`, `fichier mode=600 attendu=600 tenu` (`stat -c %a`, created by the shell) | `0600` / `0700` | **met** |
 | No panic: absent, corrupt, locked, read-only | `tools/engine/measure-scenarios.sh history-robust` | every case: `demarre_et_navigue=oui panics=0 sortie=143` (the second instance opens its own page `two.html` and the check waits for its own title "Vigie seconde"; SIGTERM sent by the script); logs: `historique corrompu`, `historique occupé`, `historique en lecture seule`; nothing for absent and for the second instance | 0 panics, Vigie starts and navigates | **met** |
 
@@ -380,3 +380,14 @@ One criterion was not met in §10 at measurement time (exit code 0 at the end of
 
 `ui_drive.py switch` polls the pixel with a 1 ms sleep between reads (`wait_pixel`), so each `page` / `vide` figure
 carries up to about 1 ms of sampling delay. Keep it in mind if the figures are republished.
+
+## Note: scenario profile and provenance
+
+- Every `measure-scenarios.sh` scenario runs on a fresh profile: `XDG_{DATA,CONFIG,CACHE,STATE}_HOME` under one
+  temporary directory, inside its own `dbus-run-session` on a service-less bus (no activatable Secret Service, never the operator's keychain). The
+  provenance block prints the four `env_xdg_*` values once; `git` still reads the caller's `XDG_CONFIG_HOME`.
+- The `startup` runs share that one fresh profile (run 1 creates the database), so their figures are not comparable
+  with the older ones above. #243 records this when it re-measures. `startup` was checked to pass under
+  `dbus-run-session` (median 260 ms on this machine, 10 runs).
+- `crash` reports `web_process_role=unknown` unless the shell is alive, exactly 2 web processes were found and a window
+  title was seen; only then is the killed process named `interface` or `page`.
