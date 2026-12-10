@@ -195,10 +195,15 @@ fn reload_wanted(
 fn recover_and_arm(
     budget: &mut RebuildBudget,
     watch: &mut ReloadWatch,
-    chrome: &WryChrome,
-    proxy: &EventLoopProxy<ShellEvent>,
+    reload: impl FnOnce() -> Result<(), ChromeError>,
+    start_timer: impl FnOnce(ReloadTicket),
 ) -> Result<(), ShellError> {
-    let ticket = recover_chrome(budget, watch, || chrome.reload())?;
+    start_timer(recover_chrome(budget, watch, reload)?);
+    Ok(())
+}
+
+/// Starts the timer that reports `ticket`'s deadline to the loop.
+fn start_deadline_timer(proxy: &EventLoopProxy<ShellEvent>, ticket: ReloadTicket) {
     let proxy = proxy.clone();
     let armed = spawn_after(RELOAD_DEADLINE, move || {
         forward(
@@ -211,7 +216,6 @@ fn recover_and_arm(
     if let Err(error) = armed {
         report(&format_args!("reload deadline: {error}"));
     }
-    Ok(())
 }
 
 /// Carries out a decided "AI keys" step; `render` draws a view for the given opening.
@@ -391,7 +395,12 @@ fn main() -> ExitCode {
         } else if let Some(wanted) = reload_wanted(&event, &mut watch, || chrome.is_loaded()) {
             // `Some(false)`: a void deadline must not fall through to `apply`.
             if wanted {
-                match recover_and_arm(&mut budget, &mut watch, &chrome, &deadline_proxy) {
+                match recover_and_arm(
+                    &mut budget,
+                    &mut watch,
+                    || chrome.reload(),
+                    |ticket| start_deadline_timer(&deadline_proxy, ticket),
+                ) {
                     Ok(()) => {
                         keys_gate.reloaded();
                         shown.reset();
@@ -439,6 +448,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use crate::events::KeysGeneration;
     use vigie_app::ports::{HistoryStep, PageArea, PageEngineError};
     use vigie_domain::{TabId, WebUrl};
 
@@ -524,6 +534,42 @@ mod tests {
 
     fn due(event: ShellEvent, watch: &mut ReloadWatch, loaded: bool) -> Option<bool> {
         reload_wanted(&Event::UserEvent(event), watch, || loaded)
+    }
+
+    #[test]
+    fn recover_and_arm_starts_the_timer_for_the_new_ticket() {
+        let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
+        let mut started = None;
+        recover_and_arm(&mut budget, &mut watch, || Ok(()), |t| started = Some(t)).unwrap();
+        let ticket = started.unwrap();
+        assert!(watch.expired(ticket, false));
+    }
+
+    #[test]
+    fn recover_and_arm_starts_no_timer_when_the_budget_is_spent() {
+        let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
+        while budget.allow() {}
+        let mut started = false;
+        let result = recover_and_arm(&mut budget, &mut watch, || Ok(()), |_| started = true);
+        assert!(matches!(result, Err(ShellError::InterfaceLost)));
+        assert!(!started);
+    }
+
+    #[test]
+    fn a_render_step_draws_the_view_for_its_opening() {
+        use vigie_app::keys_view::{KeychainState, KeysView};
+        let view = KeysView {
+            keychain: KeychainState::Available,
+            rows: Vec::new(),
+            notice: None,
+        };
+        let gate = KeysGate::default();
+        let drawn = std::cell::Cell::new(None);
+        let step = KeysStep::Render(KeysGeneration::default(), view);
+        run_keys_step(step, &gate, &mut None, |_, opening| {
+            drawn.set(Some(opening));
+        });
+        assert_eq!(drawn.get(), Some(1));
     }
 
     #[test]
