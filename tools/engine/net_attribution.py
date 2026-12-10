@@ -70,7 +70,8 @@ def main(path):
                 except (ValueError, IndexError, SyntaxError):
                     continue
                 for ip in ips:
-                    names.setdefault(ip, {})[qname] = None
+                    if qname:  # QDCOUNT=0: the answer carries no name
+                        names.setdefault(ip, {})[qname] = None
                 continue
             if not SEND.match(line):
                 continue

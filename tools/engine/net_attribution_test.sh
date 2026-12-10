@@ -33,6 +33,9 @@ a_ex='\7example\3org'; a_ot='\5other\7example'
   dns '\4twin\3org' '\300\0\2\2' 1 4
   dns '\4twin\3org' '\300\0\2\2' 1 4
   echo '12349 connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("192.0.2.2")}, 16) = 0'
+  # DNS answer with QDCOUNT=0 (no question, one A record): no name to attach, must not crash the report
+  printf '12350 recvfrom(5, "\\0\\1\\201\\200\\0\\0\\0\\1\\0\\0\\0\\0\\0\\0\\1\\0\\1\\0\\0\\0<\\0\\4\\300\\0\\2\\3", 2048, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.168.1.1")}, [16]) = 27\n'
+  echo '12350 connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("192.0.2.3")}, 16) = 0'
 } >"$tmp/trace"
 
 out="$(python3 -I net_attribution.py "$tmp/trace")" || fail "exécution"
@@ -44,5 +47,6 @@ want 'dest=[ff02::fb]:5353 NON-RATTACHEE'
 want 'dest=203.0.113.9:443 NON-RATTACHEE'
 want 'dest=192.0.2.1:443 resumed.net'
 want 'dest=192.0.2.2:443 twin.org'
-[ "$(wc -l <<<"$out")" -eq 7 ] || { echo "$out" >&2; fail "attendu 7 destinations (port 0, boucle locale exclus)"; }
+want 'dest=192.0.2.3:443 NON-RATTACHEE'
+[ "$(wc -l <<<"$out")" -eq 8 ] || { echo "$out" >&2; fail "attendu 8 destinations (port 0, boucle locale exclus)"; }
 echo OK
