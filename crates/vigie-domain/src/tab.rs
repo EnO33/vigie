@@ -2,15 +2,19 @@
 
 use crate::{PageTitle, WebUrl};
 
-/// Identifiant opaque d'un onglet, unique au sein d'une [`TabStrip`].
+/// Identifier of a tab, unique within one [`TabStrip`].
+///
+/// It can be rebuilt from a `u64` with [`TabId::from_raw`]; a rebuilt id does not prove
+/// that the tab exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(u64);
 
 impl TabId {
-    /// Reconstruit un identifiant depuis son entier (par exemple reçu de l'interface).
+    /// Rebuilds an id from its integer (for example one received from the interface).
     ///
-    /// Un `TabId` forgé n'est pas une preuve d'existence : toute opération de
-    /// [`TabStrip`] renvoie [`TabStripError::NotFound`] s'il ne désigne aucun onglet.
+    /// A rebuilt id is not a proof of existence. It may name no tab, and the operation
+    /// then returns [`TabStripError::NotFound`]. It may also name a different live tab,
+    /// because every [`TabStrip`] starts numbering at the same value.
     #[must_use]
     pub const fn from_raw(raw: u64) -> Self {
         Self(raw)
@@ -66,13 +70,13 @@ impl Tab {
     }
 }
 
-/// Opérations impossibles sur une [`TabStrip`].
+/// Operations that a [`TabStrip`] refuses.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TabStripError {
-    /// Aucun onglet ne porte cet identifiant.
+    /// No tab carries this identifier.
     #[error("onglet {0:?} introuvable")]
     NotFound(TabId),
-    /// Tous les identifiants possibles ont été attribués.
+    /// Every possible identifier has been assigned.
     #[error("plus aucun identifiant d'onglet disponible")]
     IdSpaceExhausted,
     /// The tab has no page yet, so it cannot have a title.
@@ -211,6 +215,12 @@ impl TabStrip {
             .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
     }
 
+    /// Whether a tab with this id is in the strip.
+    #[must_use]
+    pub fn contains(&self, id: TabId) -> bool {
+        self.position(id).is_ok()
+    }
+
     /// Onglets dans l'ordre d'affichage.
     #[must_use]
     pub fn tabs(&self) -> &[Tab] {
@@ -261,6 +271,15 @@ mod tests {
         for witness in ["SECRETWITNESS", "bank.test", "user", "pw", "frag"] {
             assert!(!out.contains(witness), "{witness} in {out}");
         }
+    }
+
+    #[test]
+    fn contains_tells_open_from_closed_and_foreign_ids() {
+        let (mut strip, ids) = strip_with(&["a", "b"]);
+        assert!(ids.iter().all(|id| strip.contains(*id)));
+        strip.close(ids[0]).unwrap();
+        assert!(!strip.contains(ids[0]));
+        assert!(!strip.contains(TabId::from_raw(999)));
     }
 
     fn strip_with(paths: &[&str]) -> (TabStrip, Vec<TabId>) {
@@ -536,28 +555,29 @@ mod tests {
         }
     }
 
-    #[test]
-    fn forged_id_on_empty_strip_is_not_found() {
-        let mut strip = TabStrip::new();
-        let id = TabId::from_raw(42);
+    /// Every id-taking method must refuse a forged id with `NotFound`.
+    fn assert_forged_id_refused(strip: &mut TabStrip, id: TabId) {
         let err = TabStripError::NotFound(id);
         assert_eq!(strip.activate(id), Err(err.clone()));
         assert_eq!(strip.set_title(id, title("T")), Err(err.clone()));
         assert_eq!(strip.set_url(id, url("a")), Err(err.clone()));
+        assert_eq!(strip.clear_url(id), Err(err.clone()));
+        assert_eq!(strip.clear_title(id), Err(err.clone()));
         assert_eq!(strip.close(id), Err(err));
     }
 
     #[test]
+    fn forged_id_on_empty_strip_is_not_found() {
+        let mut strip = TabStrip::new();
+        assert_forged_id_refused(&mut strip, TabId::from_raw(42));
+        assert_eq!(strip, TabStrip::new());
+    }
+
+    #[test]
     fn forged_max_id_on_populated_strip_is_not_found() {
-        let (mut strip, ids) = strip_with(&["a", "b"]);
+        let (mut strip, _) = strip_with(&["a", "b"]);
         let before = strip.clone();
-        let id = TabId::from_raw(u64::MAX);
-        let err = TabStripError::NotFound(id);
-        assert_eq!(strip.activate(id), Err(err.clone()));
-        assert_eq!(strip.set_title(id, title("T")), Err(err.clone()));
-        assert_eq!(strip.set_url(id, url("a")), Err(err.clone()));
-        assert_eq!(strip.close(id), Err(err));
+        assert_forged_id_refused(&mut strip, TabId::from_raw(u64::MAX));
         assert_eq!(strip, before);
-        assert_eq!(active_id(&strip), Some(ids[1]));
     }
 }

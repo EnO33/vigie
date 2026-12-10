@@ -16,7 +16,7 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params, params_from_iter};
 use vigie_app::ports::{History, HistoryError};
 use vigie_domain::{
-    HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, WebUrl,
+    HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, VisitUrl, WebUrl,
 };
 
 /// Vigie's `application_id`: "VIG1" in ASCII (`0x5649_4731`).
@@ -200,7 +200,7 @@ impl SqliteHistory {
 }
 
 impl History for SqliteHistory {
-    fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError> {
+    fn record_visit(&mut self, url: &VisitUrl, at: VisitTime) -> Result<(), HistoryError> {
         let at = i64::try_from(at.as_millis()).map_err(|_| HistoryError::Unavailable)?;
         self.conn
             .execute(
@@ -212,7 +212,7 @@ impl History for SqliteHistory {
             .map_err(|e| map_error(&e))
     }
 
-    fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError> {
+    fn set_title(&mut self, url: &VisitUrl, title: &PageTitle) -> Result<(), HistoryError> {
         self.conn
             .execute(
                 "UPDATE entry SET title = ?1 WHERE url = ?2",

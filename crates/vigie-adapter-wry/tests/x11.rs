@@ -14,11 +14,13 @@ use tao::event_loop::EventLoop;
 use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::UiMessageError;
-use vigie_adapter_wry::{EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment};
+use vigie_adapter_wry::{
+    EnvironmentError, OnLost, ViewHost, WryChrome, WryPageEngine, X11Environment,
+};
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::ProviderKind;
 use vigie_app::browse::HistoryStatus;
-use vigie_app::history_view::HistoryView;
+use vigie_app::history_view::{HistoryLabel, HistoryRow, HistoryView};
 use vigie_app::keys_view::{KeyNotice, KeyRow, KeyState, KeychainState, KeysView};
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
@@ -1079,8 +1081,8 @@ fn allocation(w: &webkit2gtk::WebView) -> (i32, i32, i32, i32) {
 }
 
 /// The tao window's focus widget is `w`.
-fn focused_is(fx: &Fx, w: &webkit2gtk::WebView) -> bool {
-    gtk::prelude::GtkWindowExt::focused_widget(fx.window.gtk_window())
+fn focused_is(window: &Window, w: &webkit2gtk::WebView) -> bool {
+    gtk::prelude::GtkWindowExt::focused_widget(window.gtk_window())
         == Some(w.clone().upcast::<gtk::Widget>())
 }
 
@@ -1158,12 +1160,15 @@ fn hosted_in_one_layout(fx: &mut Fx) -> Result<(), String> {
     // Creating a view must not take the keyboard focus from the focused one.
     gtk::prelude::WidgetExt::grab_focus(&wa);
     check(
-        pump(TIMEOUT, || focused_is(fx, &wa)),
+        pump(TIMEOUT, || focused_is(&fx.window, &wa)),
         "view did not take focus",
     )?;
     // A hidden view and a visible one both end up at the new area.
     let wb = new_view(fx, b)?;
-    check(focused_is(fx, &wa), "create_view cleared the window focus")?;
+    check(
+        focused_is(&fx.window, &wa),
+        "create_view cleared the window focus",
+    )?;
     let moved = PageArea::new(300, 0, 450, 350).map_err(|e| e.to_string())?;
     ok(fx.engine.set_page_area(moved))?;
     ok(fx.engine.show_view(b))?;
@@ -1388,6 +1393,7 @@ fn chrome_js(chrome: &WryChrome, js: &str) -> Result<String, String> {
 fn open_chrome(
     env: X11Environment,
     sink: Rc<dyn Fn(Result<UiCommand, UiMessageError>)>,
+    on_lost: OnLost,
 ) -> Result<(WryChrome, Rc<Window>, ViewHost), String> {
     let event_loop = EventLoop::new();
     let window = Rc::new(
@@ -1397,13 +1403,14 @@ fn open_chrome(
     );
     let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
     let host = host_of(&env, &window)?;
-    let chrome = WryChrome::new(env, host.clone(), area, sink).map_err(|e| e.to_string())?;
+    let chrome =
+        WryChrome::new(env, host.clone(), area, sink, on_lost).map_err(|e| e.to_string())?;
     Ok((chrome, window, host))
 }
 
 /// Interface seule, affichée 10 s : à lancer sous `strace -f -e trace=connect` (0 `connect` `AF_INET*`).
 fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
-    let (chrome, _window, _host) = open_chrome(env, Rc::new(|_| {}))?;
+    let (chrome, _window, _host) = open_chrome(env, Rc::new(|_| {}), Rc::new(|| {}))?;
     let mut strip = TabStrip::new();
     chrome
         .render(&[row(&mut strip, "un onglet")?], &no_address())
@@ -1430,9 +1437,16 @@ fn dom_count(ui: &Ui, selector: &str) -> Result<String, String> {
 
 /// `render` est asynchrone : attend `n` lignes.
 fn wait_rows(ui: &Ui, n: usize) -> Result<(), String> {
+    wait_until("lignes rendues", || {
+        Ok(dom_count(ui, "li")? == n.to_string())
+    })
+}
+
+/// Pumps the event loop until `done` returns `true`; `what` is the error on timeout.
+fn wait_until(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Result<(), String> {
     let start = Instant::now();
-    while dom_count(ui, "li")? != n.to_string() {
-        check(start.elapsed() < TIMEOUT, "lignes rendues")?;
+    while !done()? {
+        check(start.elapsed() < TIMEOUT, what)?;
         pump(Duration::from_millis(50), || false);
     }
     Ok(())
@@ -1443,19 +1457,307 @@ fn no_message(ui: &Ui, what: &str) -> Result<(), String> {
     check(ui.received.borrow().is_empty(), what)
 }
 
-fn run_chrome(env: &X11Environment) -> Result<(), String> {
+/// Serves the test pages and opens the interface window.
+fn open_ui(env: &X11Environment) -> Result<(Ui, u16), String> {
+    open_ui_with(env, Rc::new(|| {}))
+}
+
+/// Like `open_ui`, with the callback run when the interface's web process dies.
+fn open_ui_with(env: &X11Environment, on_lost: OnLost) -> Result<(Ui, u16), String> {
     let port = serve()?;
     let received: Received = Rc::default();
     let sink = Rc::clone(&received);
-    let (chrome, window, host) =
-        open_chrome(env.clone(), Rc::new(move |m| sink.borrow_mut().push(m)))?;
-    let mut ui = Ui {
+    let (chrome, window, host) = open_chrome(
+        env.clone(),
+        Rc::new(move |m| sink.borrow_mut().push(m)),
+        on_lost,
+    )?;
+    let ui = Ui {
         chrome,
         received,
         window,
         host,
         strip: TabStrip::new(),
     };
+    Ok((ui, port))
+}
+
+/// Ids of the `WebKit` web processes that are children of this process.
+fn web_pids() -> Result<Vec<u32>, String> {
+    let me = std::process::id().to_string();
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir("/proc")
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // "pid (comm) state ppid ...": comm may hold spaces, so cut at the last ')'.
+        let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else {
+            continue;
+        };
+        let mut fields = rest.split_whitespace();
+        let (state, parent) = (fields.next(), fields.next());
+        if state == Some("Z") {
+            continue;
+        }
+        let comm = stat.split_once('(').map_or("", |(_, r)| r);
+        if parent == Some(me.as_str()) && comm.starts_with("WebKitWebProces") {
+            out.push(pid);
+        }
+    }
+    Ok(out)
+}
+
+/// Pre-kill state: two tabs (the second active), an address, the history panel open.
+fn replay(ui: &mut Ui, marker: &str) -> Result<(), String> {
+    let rows = [
+        row(&mut ui.strip, marker)?,
+        TabRow {
+            active: true,
+            ..row(&mut ui.strip, "b")?
+        },
+    ];
+    let bar = AddressBar {
+        text: Some(vigie_app::address_bar::AddressText::from_raw(
+            "https://a.test/",
+        )),
+        notice: None,
+    };
+    ui.chrome.render(&rows, &bar).map_err(|e| e.to_string())?;
+    let panel = HistoryView {
+        status: HistoryStatus::Disabled,
+        rows: Vec::new(),
+        searched: false,
+        query: HistoryQuery::new("").map_err(|e| e.to_string())?,
+        recovery: vigie_app::history_view::RecoveryOffer::Hidden,
+    };
+    ui.chrome
+        .render_history(Some(&panel))
+        .map_err(|e| e.to_string())
+}
+
+/// The state `replay` sends, as the DOM shows it.
+fn replayed(ui: &Ui) -> Result<bool, String> {
+    let dom = chrome_js(
+        &ui.chrome,
+        "[document.querySelectorAll('li').length,           document.querySelectorAll('li.active').length,           document.getElementById('address').value,           document.getElementById('history').hidden,           document.getElementById('history-status').textContent].join('|')",
+    )?;
+    Ok(dom == "\"2|1|https://a.test/|false|Historique désactivé\"")
+}
+
+/// An interface that counts its `on_lost` calls.
+fn open_counting(env: &X11Environment) -> Result<(Ui, Rc<std::cell::Cell<u32>>, u16), String> {
+    let lost = Rc::new(std::cell::Cell::new(0_u32));
+    let count = Rc::clone(&lost);
+    let (ui, port) = open_ui_with(
+        env,
+        Rc::new(move || count.set(count.get().saturating_add(1))),
+    )?;
+    Ok((ui, lost, port))
+}
+
+/// Waits for a web process that is not in `known`, then `kill -9`s it and adds it to `known`
+/// (a zombie victim stays listed in `/proc` and must not be picked again).
+fn kill_new_web_process(known: &mut Vec<u32>) -> Result<(), String> {
+    let mut victim = None;
+    wait_until("no new web process", || {
+        victim = web_pids()?.into_iter().find(|p| !known.contains(p));
+        Ok(victim.is_some())
+    })?;
+    let pid = victim.ok_or("no victim")?;
+    known.push(pid);
+    let status = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .map_err(|e| e.to_string())?;
+    check(status.success(), "kill -9")
+}
+
+/// Adversarial: a crash during the initial load, then a second one right after the reload.
+fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
+    let mut known = web_pids()?;
+    let (mut ui, lost, _) = open_counting(env)?;
+    replay(&mut ui, "a")?;
+    // Not enforced: the kill fires once the pid appears; a fast machine may already have finished.
+    kill_new_web_process(&mut known)?;
+    check(pump(TIMEOUT, || lost.get() == 1), "first ChromeLost")?;
+    replay(&mut ui, "a")?;
+    ui.chrome.reload().map_err(|e| e.to_string())?;
+    // The reloaded process dies at once, possibly before `Finished`.
+    kill_new_web_process(&mut known)?;
+    check(pump(TIMEOUT, || lost.get() == 2), "second ChromeLost")?;
+    replay(&mut ui, "a")?;
+    ui.chrome.reload().map_err(|e| e.to_string())?;
+    wait_until("state replayed after two crashes", || replayed(&ui))
+}
+
+/// #576: no `web-process-terminated` handler disconnect is needed for the interface view. Run
+/// proof: after the `WryChrome` is dropped, `kill -9` of its web process, and the drop itself,
+/// do not call `on_lost` (a late call would reach a shell that is gone).
+fn run_chrome_drop_disconnects(env: &X11Environment) -> Result<(), String> {
+    let mut known = web_pids()?;
+    let (ui, lost, _) = open_counting(env)?;
+    let Ui {
+        chrome,
+        window,
+        host,
+        ..
+    } = ui;
+    drop(chrome);
+    kill_new_web_process(&mut known)?;
+    pump(Duration::from_secs(2), || false);
+    drop((window, host));
+    pump(Duration::from_millis(500), || false);
+    check(
+        lost.get() == 0,
+        "ChromeLost after the interface was dropped",
+    )
+}
+
+/// The history panel open on the query `rust`: after a rebuild the field shows `rust` again and
+/// the rows are the ones for `rust`, not the latest entries under an empty-looking field.
+fn run_chrome_history_query_recovery(env: &X11Environment) -> Result<(), String> {
+    let mut known = web_pids()?;
+    let (ui, lost, _) = open_counting(env)?;
+    let panel = HistoryView {
+        status: HistoryStatus::Enabled,
+        rows: vec![HistoryRow {
+            id: HistoryEntryId::from_raw(1),
+            url: vigie_app::address_bar::AddressText::from_raw("https://rust.example/"),
+            label: HistoryLabel::from_raw("rust"),
+        }],
+        searched: true,
+        query: HistoryQuery::new("rust").map_err(|e| e.to_string())?,
+        recovery: vigie_app::history_view::RecoveryOffer::Hidden,
+    };
+    let shown = |page: &Ui| -> Result<bool, String> {
+        let dom = chrome_js(
+            &page.chrome,
+            "document.getElementById('history-query').value + '|' + document.querySelectorAll('#history-rows li').length",
+        )?;
+        Ok(dom == "\"rust|1\"")
+    };
+    ui.chrome
+        .render_history(Some(&panel))
+        .map_err(|e| e.to_string())?;
+    wait_until("query shown before the kill", || shown(&ui))?;
+    kill_new_web_process(&mut known)?;
+    check(
+        pump(TIMEOUT, || lost.get() == 1),
+        "ChromeLost never reported",
+    )?;
+    // The shell replays the browser's view after the rebuild.
+    ui.chrome
+        .render_history(Some(&panel))
+        .map_err(|e| e.to_string())?;
+    ui.chrome.reload().map_err(|e| e.to_string())?;
+    wait_until("query restored after the rebuild", || shown(&ui))
+}
+
+/// #576: a render that arrives after the user typed in the field never overwrites the typing.
+fn run_chrome_history_query_keeps_typing(env: &X11Environment) -> Result<(), String> {
+    let (ui, _, _) = open_counting(env)?;
+    let panel = |query: &str| -> Result<HistoryView, String> {
+        Ok(HistoryView {
+            status: HistoryStatus::Enabled,
+            rows: Vec::new(),
+            searched: true,
+            query: HistoryQuery::new(query).map_err(|e| e.to_string())?,
+            recovery: vigie_app::history_view::RecoveryOffer::Hidden,
+        })
+    };
+    let field = |page: &Ui| {
+        chrome_js(
+            &page.chrome,
+            "document.getElementById('history-query').value",
+        )
+    };
+    ui.chrome
+        .render_history(Some(&panel("rus")?))
+        .map_err(|e| e.to_string())?;
+    wait_until("query shown", || Ok(field(&ui)? == "\"rus\""))?;
+    eval_ok(
+        &ui,
+        "var q = document.getElementById('history-query'); q.value = 'rust'; q.dispatchEvent(new Event('input')); 1",
+    )?;
+    // The late render for the older query `rus`.
+    ui.chrome
+        .render_history(Some(&panel("rus")?))
+        .map_err(|e| e.to_string())?;
+    pump(Duration::from_secs(1), || false);
+    check(
+        field(&ui)? == "\"rust\"",
+        "typing overwritten by a late render",
+    )
+}
+
+/// ADR-0012: a real `kill -9` of the interface's web process; the page comes back.
+fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
+    let mut known = web_pids()?;
+    let (mut ui, lost, port) = open_counting(env)?;
+    replay(&mut ui, "a")?;
+    wait_rows(&ui, 2)?;
+    check(replayed(&ui)?, "state before the kill")?;
+    // Proof of a new page: the old one carries a marker.
+    eval_ok(&ui, "window.oldPage = 1; 1")?;
+    kill_new_web_process(&mut known)?;
+    check(
+        pump(TIMEOUT, || lost.get() > 0),
+        "ChromeLost never reported",
+    )?;
+    pump(Duration::from_secs(1), || false);
+    check(lost.get() == 1, "ChromeLost exactly once")?;
+    // Criterion 2: renders before the reload are kept, the last of each kind wins.
+    let other = [row(&mut ui.strip, "x")?];
+    ui.chrome
+        .render(&other, &no_address())
+        .map_err(|e| e.to_string())?;
+    replay(&mut ui, "a")?;
+    // A keys answer for an opening of the dead page: kept, then dropped by the new page (it is
+    // not on the keys view, or its opening differs): either way no row is shown.
+    ui.chrome
+        .render_keys(
+            &keys_view_of(KeychainState::Available, KeyState::Configured, None),
+            1,
+        )
+        .map_err(|e| e.to_string())?;
+    check(
+        ui.chrome.evaluate_with_callback("1", |_| {}).is_err(),
+        "evaluate refused while the page is gone",
+    )?;
+    ui.chrome.reload().map_err(|e| e.to_string())?;
+    wait_until("state replayed after the reload", || replayed(&ui))?;
+    check(
+        chrome_js(&ui.chrome, "typeof window.oldPage")? == "\"undefined\"",
+        "the old page is still there",
+    )?;
+    check(lost.get() == 1, "no second ChromeLost")?;
+    check(
+        dom_count(&ui, "#keys-rows li")? == "0",
+        "a keys answer from the dead page was shown",
+    )?;
+    // Criterion 3: IPC works again.
+    ui.received.borrow_mut().clear();
+    eval_ok(&ui, "document.getElementById('new').click(); 1")?;
+    expect_sent(&ui, &[Ok(UiCommand::NewTab)], "new tab after the reload")?;
+    // Criterion 4: the page still cannot navigate by itself.
+    // A local address: nothing leaves the machine.
+    eval_ok(&ui, &format!("location = \"http://127.0.0.1:{port}/\"; 1"))?;
+    pump(Duration::from_secs(1), || false);
+    check(
+        chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
+        "the reloaded page navigated",
+    )
+}
+
+fn run_chrome(env: &X11Environment) -> Result<(), String> {
+    let (mut ui, port) = open_ui(env)?;
     let chrome_view = webviews()
         .into_iter()
         .next()
@@ -1488,21 +1790,11 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
 
 /// Run under openbox (`VIGIE_X11_WM=1`): the interface keeps focus when the window is deactivated.
 fn run_chrome_wm(env: &X11Environment) -> Result<(), String> {
-    let port = serve()?;
-    let received: Received = Rc::default();
-    let sink = Rc::clone(&received);
-    let (chrome, window, host) =
-        open_chrome(env.clone(), Rc::new(move |m| sink.borrow_mut().push(m)))?;
-    let mut ui = Ui {
-        chrome,
-        received,
-        window,
-        host,
-        strip: TabStrip::new(),
-    };
+    let (mut ui, port) = open_ui(env)?;
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
     wait_active(&ui, true, "Vigie window never became active")?;
     abandoned_draft(&ui)?;
+    click_moves_gtk_focus(&ui)?;
     deactivated_window_keeps_draft(&ui)
 }
 
@@ -1713,12 +2005,12 @@ fn address_rendering(ui: &Ui) -> Result<(), String> {
     // Tabs render while typing (same active tab): focus and value untouched.
     render_state(
         ui,
-        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
+        r#"{"tabs":[{"id":"1","label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
     )?;
     draft(ui, "abc")?;
     render_state(
         ui,
-        r#"{"tabs":[{"id":1,"label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
+        r#"{"tabs":[{"id":"1","label":"t","active":true,"lost":false}],"address":"https://a.test/","focused":true,"truncated":false,"notice":null}"#,
     )?;
     check(
         chrome_js(&ui.chrome, "document.activeElement.id")? == "\"address\"",
@@ -1923,7 +2215,7 @@ fn address_limits(ui: &Ui) -> Result<(), String> {
 fn tab_change_resets_draft(ui: &Ui) -> Result<(), String> {
     let at = |id: u32, address: &str| {
         format!(
-            r#"{{"tabs":[{{"id":{id},"label":"t","active":true,"lost":false}}],"address":{address},"focused":true,"truncated":false,"notice":null}}"#
+            r#"{{"tabs":[{{"id":"{id}","label":"t","active":true,"lost":false}}],"address":{address},"focused":true,"truncated":false,"notice":null}}"#
         )
     };
     render_state(ui, &at(1, "\"https://a.test/\""))?;
@@ -1959,7 +2251,7 @@ fn notice_not_rewritten(ui: &Ui) -> Result<(), String> {
 /// `set_area` change la taille réelle de la vue (lue dans la page).
 fn set_area_resizes(ui: &Ui) -> Result<(), String> {
     let area = PageArea::new(0, 0, 250, 400).map_err(|e| e.to_string())?;
-    ui.chrome.set_area(area).map_err(|e| e.to_string())?;
+    ui.chrome.set_area(area);
     let start = Instant::now();
     while chrome_js(&ui.chrome, "innerWidth + 'x' + innerHeight")? != "\"250x400\"" {
         check(start.elapsed() < TIMEOUT, "taille de la vue après set_area")?;
@@ -1969,6 +2261,7 @@ fn set_area_resizes(ui: &Ui) -> Result<(), String> {
 }
 
 /// Waits until the interface sent exactly `expected`, then clears the sink.
+/// The fixed 300 ms pump is deliberate: it proves no extra command follows, which no condition can.
 fn expect_sent(
     ui: &Ui,
     expected: &[Result<UiCommand, UiMessageError>],
@@ -2024,6 +2317,24 @@ fn history_long_query(ui: &Ui) -> Result<(), String> {
     )
 }
 
+/// An enabled panel without rows says why: no history, or no match for the query.
+fn history_empty_states(ui: &Ui) -> Result<(), String> {
+    let status = "document.getElementById('history-status').textContent";
+    // The text follows the view's `searched` flag, not the field: the shell may skip a render.
+    for (searched, text) in [(false, "Aucun historique."), (true, "Aucun résultat.")] {
+        eval_ok(
+            ui,
+            &format!(
+                "document.getElementById('history-query').value = 'unrelated'; \
+                 vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[],searched:{searched}}}); 1"
+            ),
+        )?;
+        check(chrome_js(&ui.chrome, status)? == format!("{text:?}"), text)?;
+        check(dom_count(ui, "#history-rows li")? == "0", "list not empty")?;
+    }
+    eval_ok(ui, "document.getElementById('history-query').value = ''; 1")
+}
+
 /// Two-step clear confirmation, then the status messages.
 fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
     // Clear: one click times out silently, two clicks send one message.
@@ -2053,19 +2364,19 @@ fn history_clear_and_statuses(ui: &Ui) -> Result<(), String> {
     // Statuses: message shown, list empty even when the view still carries entries.
     for (state, text) in [
         (
-            "{open:true,status:'disabled',reason:null,rows:[{id:9,url:'https://old.example/',label:'old'}]}",
+            "{open:true,status:'disabled',reason:null,rows:[{id:'9',url:'https://old.example/',label:'old'}]}",
             "Historique désactivé",
         ),
         (
-            "{open:true,status:'unavailable',reason:'corrupt',rows:[{id:9,url:'https://old.example/',label:'old'}]}",
+            "{open:true,status:'unavailable',reason:'corrupt',rows:[{id:'9',url:'https://old.example/',label:'old'}]}",
             "Historique indisponible : fichier endommagé",
         ),
         (
-            "{open:true,status:'unavailable',reason:'busy',rows:[{id:9,url:'https://old.example/',label:'old'}]}",
+            "{open:true,status:'unavailable',reason:'busy',rows:[{id:'9',url:'https://old.example/',label:'old'}]}",
             "Historique indisponible : base occupée par une autre instance",
         ),
         (
-            "{open:true,status:'unavailable',reason:'<i>x</i>',rows:[{id:9,url:'https://old.example/',label:'old'}]}",
+            "{open:true,status:'unavailable',reason:'<i>x</i>',rows:[{id:'9',url:'https://old.example/',label:'old'}]}",
             "Historique indisponible",
         ),
     ] {
@@ -2263,7 +2574,7 @@ fn history_recovery_resets(ui: &Ui) -> Result<(), String> {
     for action in [
         "document.getElementById('history-close').click()",
         "document.getElementById('history-clear').click()",
-        "entryCommand('history_remove', 1)",
+        "entryCommand('history_remove', '1')",
         "var q = document.getElementById('history-query'); q.value = 'a'; q.dispatchEvent(new Event('input'))",
     ] {
         render("'offered'", true)?;
@@ -2285,7 +2596,51 @@ fn history_recovery_resets(ui: &Ui) -> Result<(), String> {
     Ok(())
 }
 
-/// The history panel of `chrome.html`: hostile content stays text, commands, confirmation, close.
+/// Ids above 2^53 reach the core exactly, for a history entry and for a tab.
+fn ids_above_2_53(ui: &Ui) -> Result<(), String> {
+    eval_ok(
+        ui,
+        "vigie.renderHistory({open:true,status:'enabled',reason:null,rows:[\
+         {id:'9007199254740993',url:'https://a.example/',label:'big'}]}); \
+         document.querySelector('#history-rows button.remove').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(
+            9_007_199_254_740_993,
+        )))],
+        "history_remove above 2^53",
+    )?;
+    // Same for a tab command, rendered from Rust so `encode_render` is covered too.
+    let big = TabId::from_raw(9_007_199_254_740_993);
+    ui.chrome
+        .render(
+            &[TabRow {
+                id: big,
+                label: TabLabel::from_raw("t"),
+                active: false,
+                renderer_lost: false,
+            }],
+            &no_address(),
+        )
+        .map_err(|e| e.to_string())?;
+    wait_js(
+        ui,
+        "document.querySelectorAll('#tabs button.close').length",
+        "1",
+        "big tab not rendered",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelector('#tabs button.close').click(); 1",
+    )?;
+    expect_sent(ui, &[Ok(UiCommand::Close(big))], "close above 2^53")?;
+    // Leave the tab list as the other scenarios expect it (the strip is empty here).
+    ui.chrome
+        .render(&[], &no_address())
+        .map_err(|e| e.to_string())
+}
+
 fn history_panel(ui: &Ui) -> Result<(), String> {
     ui.received.borrow_mut().clear();
     eval_ok(ui, "document.getElementById('history-open').click(); 1")?;
@@ -2301,8 +2656,8 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         "tab list hidden",
     )?;
     let hostile = "{open:true,status:'enabled',reason:null,rows:[\
-        {id:7,url:'https://xn--bcher-kva.example/',label:'<img src=x onerror=alert(1)>'},\
-        {id:8,url:'https://a.example/',label:'\\u202e<b>x</b>'}]}";
+        {id:'7',url:'https://xn--bcher-kva.example/',label:'<img src=x onerror=alert(1)>'},\
+        {id:'8',url:'https://a.example/',label:'\\u202e<b>x</b>'}]}";
     eval_ok(ui, &format!("vigie.renderHistory({hostile}); 1"))?;
     check(dom_count(ui, "img,b")? == "0", "element built from a label")?;
     check(dom_count(ui, "#history-rows li")? == "2", "two rows")?;
@@ -2332,6 +2687,21 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         &[Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(7)))],
         "history_open 7 alone",
     )?;
+    // An id above 2^53 must reach the core exactly (#100, #525).
+    eval_ok(
+        ui,
+        "vigie.renderHistory({open:true,status:'enabled',reason:null,rows:[\
+         {id:'9007199254740993',url:'https://a.example/',label:'big'}]}); \
+         document.querySelector('#history-rows button.entry').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(
+            9_007_199_254_740_993,
+        )))],
+        "history_open above 2^53",
+    )?;
+    ids_above_2_53(ui)?;
     // The entry buttons ignore clicks until the next render.
     eval_ok(ui, &format!("vigie.renderHistory({hostile}); 1"))?;
     // A removal keeps the pending search: the field and the list must agree afterwards.
@@ -2354,6 +2724,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
     history_gesture_guards(ui)?;
     history_long_query(ui)?;
     history_clear_and_statuses(ui)?;
+    history_empty_states(ui)?;
     history_recovery_panel(ui)?;
     eval_ok(ui, "document.getElementById('history-close').click(); 1")?;
     expect_sent(ui, &[Ok(UiCommand::HistoryClose)], "history_close")?;
@@ -2361,6 +2732,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
         chrome_js(&ui.chrome, "String(document.getElementById('tabs').hidden)")? == "\"false\"",
         "tab list back",
     )?;
+    tab_row_focus(ui)?;
     check(
         chrome_js(
             &ui.chrome,
@@ -2373,7 +2745,7 @@ fn history_panel(ui: &Ui) -> Result<(), String> {
 /// `renderHistory` script for `n` rows (ids 1..=n).
 fn history_rows(n: u32) -> String {
     let items: Vec<String> = (1..=n)
-        .map(|i| format!("{{id:{i},url:'https://a.example/{i}',label:'r{i}'}}"))
+        .map(|i| format!("{{id:'{i}',url:'https://a.example/{i}',label:'r{i}'}}"))
         .collect();
     format!(
         "vigie.renderHistory({{open:true,status:'enabled',reason:null,rows:[{}]}}); 1",
@@ -2388,7 +2760,7 @@ fn history_gesture_guards(ui: &Ui) -> Result<(), String> {
     eval_ok(ui, &rows(3))?;
     eval_ok(
         ui,
-        "var b = document.querySelector('#history-rows button.remove'); b.dispatchEvent(new MouseEvent('click', {detail: 1, bubbles: true})); vigie.renderHistory({open:true,status:'enabled',reason:null,rows:[{id:2,url:'https://a.example/2',label:'r2'},{id:3,url:'https://a.example/3',label:'r3'}]}); document.querySelector('#history-rows button.remove').dispatchEvent(new MouseEvent('click', {detail: 2, bubbles: true})); 1",
+        "var b = document.querySelector('#history-rows button.remove'); b.dispatchEvent(new MouseEvent('click', {detail: 1, bubbles: true})); vigie.renderHistory({open:true,status:'enabled',reason:null,rows:[{id:'2',url:'https://a.example/2',label:'r2'},{id:'3',url:'https://a.example/3',label:'r3'}]}); document.querySelector('#history-rows button.remove').dispatchEvent(new MouseEvent('click', {detail: 2, bubbles: true})); 1",
     )?;
     expect_sent(
         ui,
@@ -2453,6 +2825,105 @@ fn history_gesture_guards(ui: &Ui) -> Result<(), String> {
         )? == "\"false\"",
         "panel open after IME Escape",
     )?;
+    Ok(())
+}
+
+/// Focus on a tab-row button survives a render (issue #568).
+fn tab_row_focus(ui: &Ui) -> Result<(), String> {
+    let tabs = |n: u32, lost_last: bool| {
+        let rows: Vec<String> = (1..=n)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"{i}","label":"t{i}","active":{},"lost":{}}}"#,
+                    i == 1,
+                    lost_last && i == n
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"tabs":[{}],"address":null,"focused":true,"truncated":false,"notice":null}}"#,
+            rows.join(",")
+        )
+    };
+    let active = "document.activeElement.className + '|' + (document.activeElement.closest('#tabs li') ? [...document.querySelectorAll('#tabs li')].indexOf(document.activeElement.closest('li')) : '')";
+    // 1. Same rows: same kind on the same row.
+    render_state(ui, &tabs(3, false))?;
+    eval_ok(
+        ui,
+        "document.querySelectorAll('#tabs button.close')[1].focus(); 1",
+    )?;
+    render_state(ui, &tabs(3, false))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"close|1\"",
+        "close focus kept on row 1",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelectorAll('#tabs button.tab')[2].focus(); 1",
+    )?;
+    render_state(ui, &tabs(3, false))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"tab|2\"",
+        "tab focus kept on row 2",
+    )?;
+    render_state(ui, &tabs(3, true))?;
+    eval_ok(
+        ui,
+        "document.querySelector('#tabs button.reload').focus(); 1",
+    )?;
+    render_state(ui, &tabs(3, true))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"reload|2\"",
+        "reload focus kept on row 2",
+    )?;
+    // 2. One row fewer: clamped; no reload left: that row's tab button.
+    render_state(ui, &tabs(2, false))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"tab|1\"",
+        "reload falls back to the tab button of the clamped row",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelectorAll('#tabs button.close')[1].focus(); 1",
+    )?;
+    render_state(ui, &tabs(1, false))?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"close|0\"",
+        "close focus clamped to the last row",
+    )?;
+    // 3. Focus outside the list does not move.
+    eval_ok(ui, "document.getElementById('address').focus(); 1")?;
+    render_state(ui, &tabs(2, false))?;
+    check(
+        chrome_js(&ui.chrome, "document.activeElement.id")? == "\"address\"",
+        "address focus untouched",
+    )?;
+    // Held Enter on a tab-row button must not repeat the click (one command per gesture).
+    render_state(ui, &tabs(2, true))?;
+    let key = |name: &str, repeat: bool| {
+        format!(
+            "var e = new KeyboardEvent('keydown', {{key: '{name}', repeat: {repeat}, bubbles: true, cancelable: true}}); document.querySelector('#tabs button.close').dispatchEvent(e); String(e.defaultPrevented)"
+        )
+    };
+    check(
+        chrome_js(&ui.chrome, &key("Enter", true))? == "\"true\"",
+        "repeated Enter on a tab-row button suppressed",
+    )?;
+    check(
+        chrome_js(&ui.chrome, &key("Tab", true))? == "\"false\"",
+        "repeated Tab on a tab row not suppressed",
+    )?;
+    check(
+        chrome_js(&ui.chrome, &key("Enter", false))? == "\"false\"",
+        "fresh Enter on a tab row not suppressed",
+    )?;
+    // Adversarial: zero rows with a close button focused must not throw.
+    eval_ok(
+        ui,
+        "document.querySelector('#tabs button.close').focus(); 1",
+    )?;
+    render_state(ui, &tabs(0, false))?;
+    eval_ok(ui, "1")?;
     Ok(())
 }
 
@@ -2526,6 +2997,8 @@ fn history_rendering(ui: &Ui) -> Result<(), String> {
     let open = HistoryView {
         status: HistoryStatus::Disabled,
         rows: Vec::new(),
+        searched: false,
+        query: HistoryQuery::new("").map_err(|e| e.to_string())?,
         recovery: vigie_app::history_view::RecoveryOffer::Hidden,
     };
     for (view, js, expected) in [
@@ -2984,10 +3457,13 @@ fn malformed_and_navigation(ui: &Ui, rows: &[TabRow]) -> Result<(), String> {
     ui.received.borrow_mut().clear();
     chrome_js(&ui.chrome, "location = \"https://a.test/\"; 1")?;
     pump(Duration::from_secs(1), || false);
+    // One row fewer than before: the wait cannot pass on the old DOM.
+    let fewer = rows.split_last().map_or(rows, |(_, rest)| rest);
+    check(fewer.len() < rows.len(), "a row to drop")?;
     ui.chrome
-        .render(rows, &no_address())
+        .render(fewer, &no_address())
         .map_err(|e| e.to_string())?;
-    wait_rows(ui, rows.len())?;
+    wait_rows(ui, fewer.len())?;
     check(
         chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
         "la vue a quitté about:blank",
@@ -3026,12 +3502,7 @@ fn page_cannot_reach_bridge(
 
 /// Polls `js` in the interface view until it evaluates to `expected` (JSON).
 fn wait_js(ui: &Ui, js: &str, expected: &str, what: &str) -> Result<(), String> {
-    let start = Instant::now();
-    while chrome_js(&ui.chrome, js)? != expected {
-        check(start.elapsed() < TIMEOUT, what)?;
-        pump(Duration::from_millis(50), || false);
-    }
-    Ok(())
+    wait_until(what, || Ok(chrome_js(&ui.chrome, js)? == expected))
 }
 
 fn wait_focus(ui: &Ui, focused: bool) -> Result<(), String> {
@@ -3063,12 +3534,9 @@ fn click_in_window(ui: &Ui, dx: i32, dy: i32) -> Result<(), String> {
 
 /// Waits until the Vigie window is (`active`) or is not active.
 fn wait_active(ui: &Ui, active: bool, what: &str) -> Result<(), String> {
-    let start = Instant::now();
-    while gtk::prelude::GtkWindowExt::is_active(ui.window.gtk_window()) != active {
-        check(start.elapsed() < TIMEOUT, what)?;
-        pump(Duration::from_millis(50), || false);
-    }
-    Ok(())
+    wait_until(what, || {
+        Ok(gtk::prelude::GtkWindowExt::is_active(ui.window.gtk_window()) == active)
+    })
 }
 
 /// Typed draft in the address field after a real click, then a render through `WryChrome`.
@@ -3095,8 +3563,13 @@ fn deactivated_window_keeps_draft(ui: &Ui) -> Result<(), String> {
     })();
     // Always close the helper window, even when a step above failed.
     gtk::prelude::GtkWindowExt::close(&other);
-    wait_active(ui, true, "window not reactivated")?;
-    check(kept?, "draft lost while the window was deactivated")?;
+    let lost = kept.and_then(|k| check(k, "draft lost while the window was deactivated"));
+    let reactivated = wait_active(ui, true, "window not reactivated");
+    match (lost, reactivated) {
+        (Err(a), Err(b)) => return Err(format!("{a}; {b}")),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => return Err(e),
+        (Ok(()), Ok(())) => {}
+    }
     wait_js(
         ui,
         "document.activeElement.id",
@@ -3107,6 +3580,62 @@ fn deactivated_window_keeps_draft(ui: &Ui) -> Result<(), String> {
         address_value(ui)?.contains("keep"),
         "draft lost after reactivation",
     )
+}
+
+/// #537: the press itself gives GTK focus to the clicked view, whichever view held it (ADR-0011).
+/// `connect_event_after` runs once the web view's own press handler is done, so `is_focus()` read there is
+/// the focus at the end of the press dispatch. The pump below only waits for the press to be
+/// delivered, never for focus to move. `document.hasFocus()` is an asynchronous echo, not read here.
+fn click_moves_gtk_focus(ui: &Ui) -> Result<(), String> {
+    let views = webviews();
+    let at_x = |x: i32| views.iter().find(|w| allocation(w).0 == x).cloned();
+    let (Some(bar), Some(page)) = (at_x(0), at_x(300)) else {
+        return Err("interface view or page view not found".to_owned());
+    };
+    let is = |w: &webkit2gtk::WebView| focused_is(&ui.window, w);
+    // `is_focus()` of each view at the end of each button press it received.
+    let presses = |w: &webkit2gtk::WebView| {
+        let log = Rc::new(RefCell::new(Vec::<bool>::new()));
+        let sink = Rc::clone(&log);
+        let id = gtk::prelude::WidgetExt::connect_event_after(w, move |v, event| {
+            if event.event_type() == gtk::gdk::EventType::ButtonPress {
+                sink.borrow_mut().push(gtk::prelude::WidgetExt::is_focus(v));
+            }
+        });
+        (log, id)
+    };
+    let (bar_log, bar_id) = presses(&bar);
+    let (page_log, page_id) = presses(&page);
+    let result = (|| {
+        check(is(&bar), "the interface view does not start with the focus")?;
+        for round in 1..=3_u8 {
+            for (name, (x, y), clicked, other) in [
+                ("page", (600, 300), &page_log, &bar_log),
+                ("bar", (100, 24), &bar_log, &page_log),
+            ] {
+                let (before, other_before) = (clicked.borrow().len(), other.borrow().len());
+                click_in_window(ui, x, y)?;
+                check(
+                    pump(TIMEOUT, || clicked.borrow().len() > before),
+                    &format!("round {round}: the {name} view got no button press"),
+                )?;
+                check(
+                    clicked.borrow().last() == Some(&true),
+                    &format!("round {round}: the {name} view had no focus at the end of its press"),
+                )?;
+                check(
+                    other.borrow().len() == other_before,
+                    &format!(
+                        "round {round}: the press of the {name} click also reached the other view"
+                    ),
+                )?;
+            }
+        }
+        Ok(())
+    })();
+    bar.disconnect(bar_id);
+    page.disconnect(page_id);
+    result
 }
 
 /// ADR-0007 §6: a draft is kept only while the interface view has keyboard focus.
@@ -3134,10 +3663,7 @@ fn abandoned_draft(ui: &Ui) -> Result<(), String> {
     ui.chrome
         .render(&[], &no_address())
         .map_err(|e| e.to_string())?;
-    check(
-        !address_value(ui)?.contains("abc"),
-        "abandoned draft replaced",
-    )?;
+    check(address_value(ui)? == "\"\"", "abandoned draft replaced")?;
     // 3. Click back in the bar: typing is a draft again.
     focus_field(ui)?;
     wait_focus(ui, true)?;
@@ -3301,6 +3827,16 @@ fn measure_282(fx: &mut Fx) -> Result<(), String> {
     Ok(())
 }
 
+fn finish(label: &str, result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            writeln!(std::io::stderr(), "{label} {msg}").ok();
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let require = std::env::var("VIGIE_REQUIRE_X11").is_ok_and(|v| v == "1");
     let has_display = std::env::var_os("DISPLAY").is_some();
@@ -3315,23 +3851,20 @@ fn main() -> ExitCode {
     }
     match (X11Environment::check(), has_display) {
         (Ok(env), true) if std::env::var_os("VIGIE_CHROME_IDLE").is_some() => {
-            run_chrome_idle(env).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS)
+            finish("chrome idle scenario failed:", run_chrome_idle(env))
         }
         (Ok(env), true) if std::env::var_os("VIGIE_X11_WM").is_some() => {
-            match run_chrome_wm(&env) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(msg) => {
-                    writeln!(std::io::stderr(), "openbox scenario failed: {msg}").ok();
-                    ExitCode::FAILURE
-                }
-            }
+            finish("openbox scenario failed:", run_chrome_wm(&env))
         }
-        (Ok(env), true) => match run_chrome(&env).and_then(|()| run_engine(env)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                writeln!(std::io::stderr(), "scénario moteur en échec : {msg}").ok();
-                ExitCode::FAILURE
-            }
+        (Ok(env), true) => match run_chrome(&env)
+            .and_then(|()| run_chrome_recovery(&env))
+            .and_then(|()| run_chrome_history_query_recovery(&env))
+            .and_then(|()| run_chrome_history_query_keeps_typing(&env))
+            .and_then(|()| run_chrome_drop_disconnects(&env))
+            .and_then(|()| run_chrome_crash_loops(&env))
+        {
+            Ok(()) => finish("scénario moteur en échec :", run_engine(env)),
+            Err(e) => finish("chrome scenario failed:", Err(e)),
         },
         (Err(e), false) if !require => {
             // Pas de display : une erreur typée, pas une panique.

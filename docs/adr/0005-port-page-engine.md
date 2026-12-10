@@ -130,14 +130,17 @@ and a unit test checks a configuration struct of the adapter (`WebViewBuilder.at
 - `connect_web_process_terminated` emits `RendererLost` for `Crashed` and `ExceededMemoryLimit`; `TerminatedByApi` (`webkit2gtk-2.0.2/src/auto/enums.rs` l. 4365) is requested by the application and emits nothing: to be confirmed in the story (F3); no automatic reload
   (no crash loop), the use case exposes `reload` (which is not a history step);
 - `window.close()`: wry always sets `connect_close(|webview| unsafe { webview.destroy() })`
-  (`webkitgtk/mod.rs` l. 474), with no option. A hostile page would destroy the view without an event and the app
-  would believe the tab is alive. The adapter therefore sets its own `connect_close`/`connect_destroy` on
-  `webview()`, which emits `ViewClosed` and **forgets** the view; any later command on that `TabId`
+  (`webkitgtk/mod.rs` l. 478 in wry 0.58.2), with no option. A hostile page would destroy the view without an event and the app
+  would believe the tab is alive. The adapter therefore hooks `destroy` on
+  `webview()` (`watch_destroy`, `engine.rs:298`). It adds no `connect_close` handler (not verified:
+  the assumption is that wry's own `connect_close` already destroys the view, so ours would add nothing).
+  The handler sets `alive = false` and emits `ViewClosed`; it never touches `views`. `live_views()`
+  drops the dead view at the next engine call; any later command on that `TabId`
   returns a typed `PageEngineError` (`UnknownView`), never a panic. The real effect (order of the
   wry/adapter handlers, actual destruction) is **not verified**. `Drop for InnerWebView`
-  calls `destroy()` synchronously (`webkitgtk/mod.rs` l. 100-104): `close_view` removes the
-  view from the adapter's state, **releases the borrow**, then drops it; the `destroy` handler
-  copes with a view that is already gone (no `borrow_mut` during the drop) and emits `ViewClosed` only once.
+  calls `destroy()` synchronously (`webkitgtk/mod.rs` l. 101-105): `close_view` drops the
+  view, and `Drop for View` sets `host_closing` first, so a host close (`close_view`) emits no
+  `ViewClosed`.
 
 Adapter dependencies, pinned exactly to freeze the direct versions (wry pins `webkit2gtk =2.0.2`, `webkit2gtk-sys =2.0.2` and `javascriptcore-rs =1.1.2`, `wry-0.57.3/Cargo.toml` l. 208-209, 225-226; `gtk` and `gdkx11` are at `"0.18"`, F2). Pinning does **not** avoid wry/gtk's transitive duplicates (see Consequences, issue #53):
 `wry = "=0.57.3"`, `webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }`, `gtk = "=0.18.2"`,
@@ -209,7 +212,7 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
 
 ## Amendment 1 (2026-12-04): UI stack moved to wry 0.58 / tao 0.38 / gtk 0.19 / webkit2gtk 3 (#306)
 
-The pins named in this ADR (F1, F2: wry 0.57.4, tao 0.37.3, gtk/gdkx11 0.18.2, webkit2gtk 2.0.2)
+The pins named in this ADR (F1, F2: wry 0.57.3, later 0.57.4 via #276, tao 0.37.3, gtk/gdkx11 0.18.2, webkit2gtk 2.0.2)
 are dated facts and stay as written. They are now:
 
 | crate | pin |
@@ -234,10 +237,16 @@ Facts, read in the crate sources (architect decision on #306):
   `wm_focus_scenario_test.sh` (behaviour), and `net_attribution_test.sh` (parser only, on fixed
   strace lines). Startup, RSS and real-page traffic on wry 0.58.2 are not re-measured (ADR-0004
   next stories).
-- wry 0.58.2 `set_visible(true)` now calls `queue_resize()` itself, so `ViewHost::place`'s
-  `queue_resize()` may be redundant; not verified, a follow-up can test removing it.
-- Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; it is imported from
-  `glib::object`.
+- wry 0.58.2 `set_visible(true)` calls `queue_resize()` itself (`wry-0.58.2/src/webkitgtk/mod.rs`
+  l. 1052-1055). #581 removed the `queue_resize()` from `ViewHost::place` (`view_host.rs:31-38`)
+  and relies on this. Check it again on each wry upgrade.
+- Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; `engine.rs:7`
+  imports it from `gtk::glib::prelude`.
+- Since #581 the engine reaches its views only through `live_views()` (`engine.rs:312`), which
+  prunes destroyed views; `host_closing` (`engine.rs:129`) stays.
+- `Cargo.lock` holds `system-deps` at 7.0.8 and 9.0.1. 7.0.8 comes from `soup3-sys`, a `webkit2gtk` 3 dependency
+  (direct and through wry 0.58; `cargo tree -i system-deps@7.0.8`; re-check it on upgrade): ignore the `cargo deny`
+  duplicate warning.
 
 ## Amendment 2 (2026-12-04): `<a ping>` goes out, limit accepted by the board (#79)
 
@@ -310,3 +319,52 @@ Consequences: the "not verified" item "effect of the deprecated settings (F4)" i
 settled for hyperlink auditing (no effect, accepted). DNS prefetch stays not verified. No user-side
 mitigation exists short of not visiting the page. A known-limits page for users is out of scope
 here.
+
+## Amendment 3 (2026-12-09): termination reasons and handlers during `destroy` (#78)
+
+Decision 5 says `TerminatedByApi` "emits nothing: to be confirmed in the story". The code emits
+`RendererLost` for every reason (`crates/vigie-adapter-wry/src/engine.rs` l. 268-276). #78 also asks
+whether the other handlers must be disconnected before the view is destroyed.
+
+Facts (checked 2026-12-09):
+
+- `TerminatedByApi` is only produced by `webkit_web_view_terminate_web_process`
+  (`webkit2gtk-3.0.0/src/auto/web_view.rs` l. 2051-2054). Nothing calls it: `grep -rn
+  terminate_web_process` finds no match in `crates/`, `tools/` or `wry-0.58.2/src`.
+- `View::drop` disconnects `web-process-terminated` before the view is destroyed
+  (`engine.rs` l. 133-139). `load-changed`, `notify::uri`, `notify::is-loading`, `notify::title`
+  and the new-window handler stay connected while `destroy()` runs.
+- The shell's page sink only queues an event on the tao event loop (`EventLoopProxy::send_event`,
+  `crates/vigie-shell/src/main.rs` l. 184-186). No handler runs `Browser` code synchronously.
+- No handler touches `views`. The closures only borrow their own `RefCell<UrlTracker>`, and
+  `View::drop` holds no borrow on it.
+- `Browser::on_page_event` ignores any event for a tab it does not know (`crates/vigie-app/src/browse.rs`
+  l. 389-391). `TabId` comes from a counter that is never reused (`crates/vigie-domain/src/tab.rs`
+  l. 231-233).
+- What WebKit actually emits during `destroy()` is **not verified**.
+
+Decision:
+
+1. **Every termination reason emits `RendererLost`, `TerminatedByApi` included.** This replaces the
+   `TerminatedByApi` sentence of decision 5. The reason is unreachable today, so the uniform mapping
+   costs nothing. It is also the safe default: a view whose web process is gone and that emits
+   nothing is a silent dead tab, the same failure mode decision 5 rules out for `window.close()`.
+   ADR-0012 (PR #567) maps the interface view the same way. If Vigie ever calls
+   `terminate_web_process` (memory policy, for example), that story revisits this point in an ADR.
+2. **The other handlers stay connected during `destroy()`.** Disconnecting them adds code and
+   state for no gain. An event emitted during a host close (`close_view`) reaches `Browser` after
+   the tab is removed and is ignored. An event emitted during a page close (`window.close()`)
+   is applied before or after `ViewClosed`: before, it updates a tab about to be removed; after,
+   it is ignored. On that path the handlers are already gone when the engine next runs, so
+   they cannot be disconnected anyway (`alive`, `engine.rs` l. 125-127). The invariant to keep:
+   **no page-view handler touches `views` or calls `Browser` synchronously.** A story that breaks it
+   (a synchronous sink, a handler that edits `views`) must disconnect every handler in
+   `View::drop` first.
+3. **The `/iso` `postMessage` effect is not observed, by design.** That fixture checks that the page
+   sees neither `window.ipc` nor `window.webkit.messageHandlers` (its title). A same-window
+   `postMessage` reaches nothing in the host; no story is opened.
+
+Consequences: the uniform mapping is now the documented behaviour, no code change. The French comment
+"La raison … n'est pas remontée" (`engine.rs` l. 268) and the `x11.rs` comment "la valeur attendue
+relève de l'architecte (#49, critère 3)" (l. 849, settled by Amendment 2) can be updated by the next
+story that touches those files.

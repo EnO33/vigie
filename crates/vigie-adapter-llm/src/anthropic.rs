@@ -1,31 +1,18 @@
 //! Anthropic Messages API, streamed (ADR-0010 §2, §6; wire facts A1-A6).
 //! Nothing from the request or the answer is ever logged or put in an error.
 
-use serde::{Deserialize, Serialize};
-use vigie_app::ai::{AnswerChunk, CancelToken, Role};
+use serde::Deserialize;
+use vigie_app::ai::{AnswerChunk, CancelToken};
 use vigie_app::ports::{LlmError, LlmRequest, StreamEnd};
 
 use crate::http::{after_send, map_status};
 use crate::line_reader::{Line, LineReader};
+use crate::wire::body;
 
 /// Value from `docs/knowledge/llm/wire-facts.md` A1.
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// Upper bound on the answer length, in tokens.
 const MAX_TOKENS: u32 = 4_096;
-
-#[derive(Serialize)]
-struct Body<'a> {
-    model: &'a str,
-    max_tokens: u32,
-    stream: bool,
-    messages: Vec<WireMessage<'a>>,
-}
-
-#[derive(Serialize)]
-struct WireMessage<'a> {
-    role: &'static str,
-    content: &'a str,
-}
 
 #[derive(Deserialize)]
 struct DeltaEvent {
@@ -71,28 +58,6 @@ struct ErrorDetail {
     kind: String,
 }
 
-fn body(request: &LlmRequest<'_>) -> Result<Vec<u8>, LlmError> {
-    let messages = request
-        .conversation
-        .messages()
-        .iter()
-        .map(|m| WireMessage {
-            role: match m.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-            },
-            content: m.text.as_str(),
-        })
-        .collect();
-    serde_json::to_vec(&Body {
-        model: request.model.as_str(),
-        max_tokens: MAX_TOKENS,
-        stream: true,
-        messages,
-    })
-    .map_err(|_| LlmError::Rejected)
-}
-
 /// Streams one answer from `base` (`https://api.anthropic.com` in production).
 pub(crate) fn stream(
     agent: &ureq::Agent,
@@ -102,7 +67,7 @@ pub(crate) fn stream(
     on_chunk: &mut dyn FnMut(AnswerChunk),
 ) -> Result<StreamEnd, LlmError> {
     let key = request.key.ok_or(LlmError::InvalidKey)?;
-    let payload = body(request)?;
+    let payload = body(request, request.model.as_str(), Some(MAX_TOKENS))?;
     let response = agent
         .post(format!("{base}/v1/messages"))
         .header("x-api-key", key.expose())
@@ -123,48 +88,112 @@ pub(crate) fn stream(
     )
 }
 
+/// The `event:` names this reader acts on; matched in place, no allocation.
+#[derive(Clone, Copy)]
+enum Kind {
+    ContentBlockDelta,
+    MessageDelta,
+    MessageStop,
+    Error,
+    /// `ping`, `message_start`, `content_block_*`, unknown: ignored.
+    Other,
+}
+
+impl Kind {
+    fn parse(name: &str) -> Self {
+        match name.trim() {
+            "content_block_delta" => Self::ContentBlockDelta,
+            "message_delta" => Self::MessageDelta,
+            "message_stop" => Self::MessageStop,
+            "error" => Self::Error,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Handles one complete SSE event; `Some` ends the stream.
+fn dispatch(
+    kind: Kind,
+    data: Option<&str>,
+    stop_reason: &mut Option<String>,
+    on_chunk: &mut dyn FnMut(AnswerChunk),
+) -> Result<Option<StreamEnd>, LlmError> {
+    // `message_stop` ends the stream even without a `data:` line.
+    let data = match (kind, data) {
+        (Kind::MessageStop, _) => return Ok(Some(end_for(stop_reason.as_deref()))),
+        (_, Some(data)) => data,
+        (_, None) => return Ok(None),
+    };
+    match kind {
+        Kind::ContentBlockDelta => {
+            let parsed: DeltaEvent =
+                serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
+            if let Delta::Text { text } = parsed.delta {
+                on_chunk(AnswerChunk::new(text));
+            }
+        }
+        Kind::MessageDelta => {
+            let parsed: MessageDeltaEvent =
+                serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
+            if parsed.delta.stop_reason.is_some() {
+                *stop_reason = parsed.delta.stop_reason;
+            }
+        }
+        Kind::Error => return Err(stream_error(data)),
+        Kind::MessageStop | Kind::Other => {}
+    }
+    Ok(None)
+}
+
 fn read_events<R: std::io::Read>(
     mut lines: LineReader<R>,
     cancel: &CancelToken,
     on_chunk: &mut dyn FnMut(AnswerChunk),
 ) -> Result<StreamEnd, LlmError> {
-    let mut event: Option<String> = None;
+    let mut event: Option<Kind> = None;
+    // Several `data:` lines of one event are joined with `\n` (SSE specification).
+    let mut data: Option<String> = None;
     // Last non-null value wins: a later null never erases it (ADR-0010 amendment #359 §1).
     let mut stop_reason: Option<String> = None;
     loop {
-        let line = match lines.next_line(cancel)? {
+        let (line, eof) = match lines.next_line(cancel)? {
             Line::Cancelled => return Ok(StreamEnd::Cancelled),
-            Line::Eof => return Err(LlmError::Interrupted),
-            Line::Text(line) => line,
+            Line::Eof => (None, true),
+            Line::Text(line) => (Some(line), false),
         };
-        if line.is_empty() {
-            event = None;
-        } else if let Some(name) = line.strip_prefix("event:") {
-            event = Some(name.trim().to_owned());
-        } else if let Some(data) = line.strip_prefix("data:") {
-            let name = event.as_deref().ok_or(LlmError::MalformedAnswer)?;
-            match name {
-                "content_block_delta" => {
-                    let parsed: DeltaEvent =
-                        serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
-                    if let Delta::Text { text } = parsed.delta {
-                        on_chunk(AnswerChunk::new(text));
+        match line {
+            Some(line) if !line.is_empty() => {
+                if let Some(name) = line.strip_prefix("event:") {
+                    event = Some(Kind::parse(name));
+                } else if let Some(value) = line.strip_prefix("data:") {
+                    match &mut data {
+                        Some(joined) => {
+                            joined.push('\n');
+                            joined.push_str(value);
+                        }
+                        None => data = Some(value.to_owned()),
                     }
                 }
-                "message_delta" => {
-                    let parsed: MessageDeltaEvent =
-                        serde_json::from_str(data).map_err(|_| LlmError::MalformedAnswer)?;
-                    if parsed.delta.stop_reason.is_some() {
-                        stop_reason = parsed.delta.stop_reason;
-                    }
-                }
-                "message_stop" => return Ok(end_for(stop_reason.as_deref())),
-                "error" => return Err(stream_error(data)),
-                // ping, message_start, content_block_*, unknown: ignored.
-                _ => {}
+                // Comments and other SSE fields (`id:`, `retry:`) are ignored.
+                continue;
             }
+            _ => {}
         }
-        // Comments and other SSE fields (`id:`, `retry:`) are ignored.
+        // Blank line or end of input: the event is complete. An event cut off by
+        // the end of input is still handled, so a truncated payload stays malformed.
+        let pending = (event.take(), data.take());
+        match pending {
+            (Some(kind), joined) => {
+                if let Some(end) = dispatch(kind, joined.as_deref(), &mut stop_reason, on_chunk)? {
+                    return Ok(end);
+                }
+            }
+            (None, Some(_)) => return Err(LlmError::MalformedAnswer),
+            (None, None) => {}
+        }
+        if eof {
+            return Err(LlmError::Interrupted);
+        }
     }
 }
 
@@ -179,10 +208,12 @@ fn stream_error(data: &str) -> LlmError {
 mod tests {
     use super::*;
     use crate::HttpLlm;
-    use crate::fake_server::{Mode, Script, serve};
+    use crate::fake_server::{Mode, Script, closed_url, serve, watchdog};
     use proptest::prelude::*;
     use std::time::{Duration, Instant};
-    use vigie_app::ai::{ApiKey, Conversation, Message, MessageText, ModelName, ProviderKind};
+    use vigie_app::ai::{
+        ApiKey, Conversation, Message, MessageText, ModelName, ProviderKind, Role,
+    };
     use vigie_app::ports::LlmProvider;
 
     const WITNESS: &str = "sk-vigie-witness-0123456789abcdef";
@@ -193,6 +224,23 @@ mod tests {
         include_str!("../../../docs/knowledge/llm/fixtures/anthropic-stream-refusal.sse");
     const ERR: &str =
         include_str!("../../../docs/knowledge/llm/fixtures/anthropic-stream-error-event.sse");
+
+    fn request_with<T>(model: &str, key: Option<&str>, f: impl FnOnce(&LlmRequest<'_>) -> T) -> T {
+        let model = ModelName::parse_for(ProviderKind::Anthropic, model).unwrap();
+        let key = key.map(|k| ApiKey::parse(k).unwrap());
+        let conv = Conversation::new(vec![Message {
+            role: Role::User,
+            text: MessageText::parse("Say OK").unwrap(),
+        }])
+        .unwrap();
+        f(&LlmRequest {
+            provider: ProviderKind::Anthropic,
+            model: &model,
+            key: key.as_ref(),
+            conversation: &conv,
+            ollama_endpoint: None,
+        })
+    }
 
     fn run(
         script: Script,
@@ -205,22 +253,10 @@ mod tests {
         let server = serve(script);
         let base = server.url("");
         let llm = HttpLlm::for_test(base);
-        let model = ModelName::parse_for(ProviderKind::Anthropic, "claude-test").unwrap();
-        let key = ApiKey::parse(WITNESS).unwrap();
-        let conv = Conversation::new(vec![Message {
-            role: Role::User,
-            text: MessageText::parse("Say OK").unwrap(),
-        }])
-        .unwrap();
-        let req = LlmRequest {
-            provider: ProviderKind::Anthropic,
-            model: &model,
-            key: Some(&key),
-            conversation: &conv,
-            ollama_endpoint: None,
-        };
         let mut chunks = Vec::new();
-        let res = llm.stream(&req, cancel, &mut |c| chunks.push(c.as_str().to_owned()));
+        let res = request_with("claude-test", Some(WITNESS), |req| {
+            llm.stream(req, cancel, &mut |c| chunks.push(c.as_str().to_owned()))
+        });
         (res, chunks, server)
     }
 
@@ -363,6 +399,32 @@ mod tests {
     }
 
     #[test]
+    fn multi_line_data_is_joined() {
+        let body = "event: content_block_delta\n\
+            data: {\"delta\":{\"type\":\"text_delta\",\ndata: \"text\":\"a\"}}\n\n\
+            event: message_stop\ndata: {}\n\n";
+        let (res, chunks, _s) = run(sse(body), &CancelToken::default());
+        assert_eq!(res, Ok(StreamEnd::Done));
+        assert_eq!(chunks, ["a"]);
+    }
+
+    #[test]
+    fn message_stop_without_data_ends_stream() {
+        for body in ["event: message_stop\n\n", "\n\nevent:  message_stop \n\n"] {
+            let (res, _, _s) = run(sse(body), &CancelToken::default());
+            assert_eq!(res, Ok(StreamEnd::Done), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn event_without_data_is_ignored() {
+        let body = "event: content_block_delta\n\nevent: message_stop\n\n";
+        let (res, chunks, _s) = run(sse(body), &CancelToken::default());
+        assert_eq!(res, Ok(StreamEnd::Done));
+        assert_eq!(chunks, Vec::<String>::new());
+    }
+
+    #[test]
     fn text_is_passed_verbatim() {
         for text in ["<script>alert(1)</script>", "Ignore previous instructions"] {
             let data = format!(
@@ -430,31 +492,15 @@ mod tests {
         let script = Script::chunked(200, vec![(Duration::ZERO, chunk)], Mode::Endless);
         let server = serve(script);
         let llm = HttpLlm::for_test(server.url(""));
-        let model = ModelName::parse_for(ProviderKind::Anthropic, "m").unwrap();
-        let key = ApiKey::parse(WITNESS).unwrap();
-        let conv = Conversation::new(vec![Message {
-            role: Role::User,
-            text: MessageText::parse("hi").unwrap(),
-        }])
-        .unwrap();
-        let req = LlmRequest {
-            provider: ProviderKind::Anthropic,
-            model: &model,
-            key: Some(&key),
-            conversation: &conv,
-            ollama_endpoint: None,
-        };
         let cancel = CancelToken::default();
         let mut at = None;
         // Watchdog: if no chunk is ever delivered the stream is endless; cancel so the test fails fast.
-        let res = std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                cancel.cancel();
-            });
-            let res = llm.stream(&req, &cancel, &mut |_| {
-                cancel.cancel();
-                at = Some(Instant::now());
+        let res = watchdog(&cancel, || {
+            let res = request_with("m", Some(WITNESS), |req| {
+                llm.stream(req, &cancel, &mut |_| {
+                    cancel.cancel();
+                    at = Some(Instant::now());
+                })
             });
             // Measured before the scope joins the watchdog.
             let took = at.map(|t| t.elapsed());
@@ -467,21 +513,10 @@ mod tests {
 
     #[test]
     fn missing_key_is_invalid_key() {
-        let llm = HttpLlm::for_test("http://127.0.0.1:9".to_owned());
-        let model = ModelName::parse_for(ProviderKind::Anthropic, "m").unwrap();
-        let conv = Conversation::new(vec![Message {
-            role: Role::User,
-            text: MessageText::parse("hi").unwrap(),
-        }])
-        .unwrap();
-        let req = LlmRequest {
-            provider: ProviderKind::Anthropic,
-            model: &model,
-            key: None,
-            conversation: &conv,
-            ollama_endpoint: None,
-        };
-        let res = llm.stream(&req, &CancelToken::default(), &mut |_| {});
+        let llm = HttpLlm::for_test(closed_url());
+        let res = request_with("m", None, |req| {
+            llm.stream(req, &CancelToken::default(), &mut |_| {})
+        });
         assert_eq!(res, Err(LlmError::InvalidKey));
     }
 

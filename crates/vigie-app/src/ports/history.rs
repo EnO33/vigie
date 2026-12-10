@@ -1,6 +1,8 @@
 //! `History` port: memory of visited pages. In production: SQLite (ADR-0008).
 
-use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime};
+use vigie_domain::{
+    HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, VisitUrl,
+};
 
 /// Browsing history.
 ///
@@ -18,17 +20,37 @@ use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, HistoryUrl, PageT
 pub trait History {
     /// Records a visit.
     ///
+    /// A [`HistoryUrl`] is refused: a visit must go through [`VisitUrl`], which drops the fragment.
+    ///
+    /// ```compile_fail
+    /// use vigie_app::ports::History;
+    /// use vigie_domain::{HistoryUrl, VisitTime};
+    /// fn f(h: &mut impl History, u: &HistoryUrl) {
+    ///     let _ = h.record_visit(u, VisitTime::from_millis(0));
+    /// }
+    /// ```
+    ///
+    /// The same call with a [`VisitUrl`] compiles:
+    ///
+    /// ```
+    /// use vigie_app::ports::History;
+    /// use vigie_domain::{VisitTime, VisitUrl};
+    /// fn f(h: &mut impl History, u: &VisitUrl) {
+    ///     let _ = h.record_visit(u, VisitTime::from_millis(0));
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`HistoryError`] if the storage fails.
-    fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError>;
+    fn record_visit(&mut self, url: &VisitUrl, at: VisitTime) -> Result<(), HistoryError>;
 
     /// Sets the title of an address's entry.
     ///
     /// # Errors
     ///
     /// [`HistoryError`] if the storage fails.
-    fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError>;
+    fn set_title(&mut self, url: &VisitUrl, title: &PageTitle) -> Result<(), HistoryError>;
 
     /// Searches entries, most recent first.
     ///

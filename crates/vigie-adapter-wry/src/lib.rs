@@ -7,10 +7,11 @@ mod policy;
 mod ui_protocol;
 mod view_host;
 
-pub use chrome::{ChromeError, WryChrome};
+pub use chrome::{ChromeError, OnLost, WryChrome};
 pub use engine::WryPageEngine;
 pub use environment::{EnvironmentError, X11Environment};
 pub use ui_protocol::{
-    MAX_MESSAGE_LEN, UiMessageError, decode, encode_history, encode_keys, encode_render,
+    InterfaceFocus, MAX_MESSAGE_LEN, UiMessageError, decode, encode_history, encode_keys,
+    encode_render,
 };
 pub use view_host::ViewHost;

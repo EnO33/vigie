@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use rusqlite::Connection;
 use vigie_adapter_sqlite::{BroadPermissions, SqliteHistory, data_path};
 use vigie_app::ports::{History, HistoryError};
-use vigie_domain::{HistoryEntryId, HistoryQuery, HistoryUrl, PageTitle, VisitTime, WebUrl};
+use vigie_domain::{HistoryEntryId, HistoryQuery, PageTitle, VisitTime, VisitUrl, WebUrl};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -42,8 +42,8 @@ impl Drop for Tmp {
     }
 }
 
-fn url(s: &str) -> HistoryUrl {
-    HistoryUrl::from_web_url(&WebUrl::parse(s).unwrap()).unwrap()
+fn url(s: &str) -> VisitUrl {
+    VisitUrl::new(&WebUrl::parse(s).unwrap()).unwrap()
 }
 
 fn assert_no_path(error: HistoryError, tmp: &Tmp) {
@@ -591,12 +591,15 @@ fn remove_after_id_reuse_is_not_found_and_spares_the_new_entry() {
     h.record_visit(&a, VisitTime::from_millis(1)).unwrap();
     h.record_visit(&b, VisitTime::from_millis(2)).unwrap();
     let id_b = h.search(&query("b.test"), 1).unwrap()[0].id;
-    h.remove(id_b, &b).unwrap();
+    h.remove(id_b, b.as_history_url()).unwrap();
     h.record_visit(&c, VisitTime::from_millis(3)).unwrap();
     let id_c = h.search(&query("c.test"), 1).unwrap()[0].id;
     // Records the observed behaviour: rowid without AUTOINCREMENT reuses the freed id.
     assert_eq!(id_c, id_b);
-    assert_eq!(h.remove(id_b, &b).unwrap_err(), HistoryError::NotFound);
+    assert_eq!(
+        h.remove(id_b, b.as_history_url()).unwrap_err(),
+        HistoryError::NotFound
+    );
     assert_eq!(
         urls(&h.search(&query("c.test"), 10).unwrap()),
         vec!["https://c.test/"]
@@ -612,7 +615,10 @@ fn remove_across_clear_is_not_found_and_spares_the_new_entry() {
     let id_a = h.search(&query(""), 1).unwrap()[0].id;
     h.clear().unwrap();
     h.record_visit(&b, VisitTime::from_millis(2)).unwrap();
-    assert_eq!(h.remove(id_a, &a).unwrap_err(), HistoryError::NotFound);
+    assert_eq!(
+        h.remove(id_a, a.as_history_url()).unwrap_err(),
+        HistoryError::NotFound
+    );
     assert_eq!(
         urls(&h.search(&query(""), 10).unwrap()),
         vec!["https://b.test/"]
@@ -626,8 +632,11 @@ fn remove_treats_percent_and_underscore_in_the_address_literally() {
     let (plain, wild) = (url("https://a.test/abc"), url("https://a.test/a_%"));
     h.record_visit(&plain, VisitTime::from_millis(1)).unwrap();
     let id = h.search(&query(""), 1).unwrap()[0].id;
-    assert_eq!(h.remove(id, &wild).unwrap_err(), HistoryError::NotFound);
-    h.remove(id, &plain).unwrap();
+    assert_eq!(
+        h.remove(id, wild.as_history_url()).unwrap_err(),
+        HistoryError::NotFound
+    );
+    h.remove(id, plain.as_history_url()).unwrap();
 }
 
 #[test]
@@ -725,13 +734,15 @@ fn visit_fragment_never_reaches_the_disk_and_old_row_is_removable() {
     let tmp = Tmp::new();
     let mut h = SqliteHistory::open(&tmp.db()).unwrap();
     let visit = WebUrl::parse("https://app.test/cb?x=1#access_token=SECRETWITNESS").unwrap();
-    h.record_visit(
-        &HistoryUrl::for_visit(&visit).unwrap(),
-        VisitTime::from_millis(1),
-    )
-    .unwrap();
+    h.record_visit(&VisitUrl::new(&visit).unwrap(), VisitTime::from_millis(1))
+        .unwrap();
     // A row recorded before the fragment rule: read path is unchanged.
-    h.record_visit(&url("https://old.test/#tok"), VisitTime::from_millis(2))
+    Connection::open(tmp.db())
+        .unwrap()
+        .execute(
+            "INSERT INTO entry (url, last_visit) VALUES ('https://old.test/#tok', 2)",
+            [],
+        )
         .unwrap();
     let all = h.search(&query(""), 10).unwrap();
     assert_eq!(
@@ -833,4 +844,16 @@ fn regular_file_behind_a_symlink_opens() {
     fs::create_dir_all(db.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&real, &db).unwrap();
     assert!(SqliteHistory::open(&db).is_ok());
+}
+
+#[test]
+fn search_with_nul_and_double_space_finds_the_clean_title() {
+    let tmp = Tmp::new();
+    let mut h = SqliteHistory::open(&tmp.db()).unwrap();
+    let a = url("https://example.com/a");
+    h.record_visit(&a, VisitTime::from_millis(1)).unwrap();
+    h.set_title(&a, &PageTitle::parse("Rust book").unwrap())
+        .unwrap();
+    let found = h.search(&query("Rust\u{0}  book"), 10).unwrap();
+    assert_eq!(urls(&found), vec![a.as_str()]);
 }

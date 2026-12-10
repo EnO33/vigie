@@ -4,12 +4,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use gtk::glib::prelude::ObjectExt;
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
 };
 use vigie_domain::{TabId, WebUrl};
 use webkit2gtk::glib::SignalHandlerId;
-use webkit2gtk::glib::object::ObjectExt;
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
@@ -30,8 +30,6 @@ pub struct WryPageEngine {
     sink: Sink,
     /// Zone courante ; `None` avant le premier `set_page_area`.
     area: Option<PageArea>,
-    /// Tabs whose page closed its own view (`window.close()`); forgotten on the next engine call.
-    self_closed: Rc<RefCell<Vec<TabId>>>,
 }
 
 /// Ce qui fait avancer le suivi d'URL d'une vue.
@@ -187,7 +185,6 @@ impl WryPageEngine {
             host,
             sink,
             area: None,
-            self_closed: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -205,7 +202,6 @@ impl WryPageEngine {
                 new_window_sink(PageEvent { tab, kind });
                 response
             })
-            .with_bounds(bounds(self.area))
             .build_gtk(self.host.layout())
             .map_err(|e| engine_error(&e))?;
         // wry leaves the bounds of a `Layout` child to the adapter (ADR-0011, amendment 1).
@@ -298,12 +294,10 @@ impl WryPageEngine {
         let destroyed = Rc::clone(&alive);
         let closing = Rc::clone(&host_closing);
         let sink = Rc::clone(&self.sink);
-        let self_closed = Rc::clone(&self.self_closed);
         // Never touches `views`: the host drops a view while it holds the table (ADR-0005 §5).
         gtk::prelude::WidgetExt::connect_destroy(webview, move |_| {
             destroyed.set(false);
             if !closing.get() {
-                self_closed.borrow_mut().push(tab);
                 sink(PageEvent {
                     tab,
                     kind: PageEventKind::ViewClosed,
@@ -313,18 +307,17 @@ impl WryPageEngine {
         (alive, host_closing)
     }
 
-    /// Drops the views their pages closed. A destroyed view has no handler left to disconnect.
-    fn forget_self_closed(&mut self) {
-        let tabs = std::mem::take(&mut *self.self_closed.borrow_mut());
-        for tab in tabs {
-            self.views.remove(&tab);
-        }
+    /// The live views: drops first those their pages closed (`window.close()`). A destroyed view
+    /// has no handler left to disconnect. The one way to reach `views` from the engine methods.
+    fn live_views(&mut self) -> &mut BTreeMap<TabId, View> {
+        self.views.retain(|_, v| v.alive.get());
+        &mut self.views
     }
 
     /// Marks the view's document unvalidated; must precede the wry call (the `uri` notification fires during it).
-    fn host_navigation(&self, tab: TabId) -> Result<&WebView, PageEngineError> {
+    fn host_navigation(&mut self, tab: TabId) -> Result<&WebView, PageEngineError> {
         let v = self
-            .views
+            .live_views()
             .get(&tab)
             .ok_or(PageEngineError::UnknownView(tab))?;
         v.tracker
@@ -333,8 +326,8 @@ impl WryPageEngine {
         Ok(&v.webview)
     }
 
-    fn view(&self, tab: TabId) -> Result<&WebView, PageEngineError> {
-        self.views
+    fn view(&mut self, tab: TabId) -> Result<&WebView, PageEngineError> {
+        self.live_views()
             .get(&tab)
             .map(|v| &v.webview)
             .ok_or(PageEngineError::UnknownView(tab))
@@ -343,24 +336,21 @@ impl WryPageEngine {
 
 impl PageEngine for WryPageEngine {
     fn create_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
-        if self.views.contains_key(&tab) {
+        if self.live_views().contains_key(&tab) {
             return Err(PageEngineError::ViewAlreadyExists(tab));
         }
         let view = self.build_view(tab)?;
-        self.views.insert(tab, view);
+        self.live_views().insert(tab, view);
         Ok(())
     }
 
     fn load(&mut self, tab: TabId, url: &WebUrl) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         self.host_navigation(tab)?
             .load_url(url.as_str())
             .map_err(|e| engine_error(&e))
     }
 
     fn history(&mut self, tab: TabId, step: HistoryStep) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         // wry's `go_back`/`go_forward` return `Ok` even with no entry (wry 0.58.2, webkitgtk/mod.rs),
         // so ask first; before `host_navigation`, which marks the document unvalidated.
         let probe = self.view(tab)?;
@@ -381,41 +371,37 @@ impl PageEngine for WryPageEngine {
     }
 
     fn reload(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         self.view(tab)?.reload().map_err(|e| engine_error(&e))
     }
 
     fn close_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         // Retirée de la table avant le drop : `Drop` détruit la vue de façon synchrone (ADR-0005 §5).
-        self.views
+        self.live_views()
             .remove(&tab)
             .map(drop)
             .ok_or(PageEngineError::UnknownView(tab))
     }
 
     fn show_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         self.view(tab)?
             .set_visible(true)
             .map_err(|e| engine_error(&e))
     }
 
     fn hide_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         self.view(tab)?
             .set_visible(false)
             .map_err(|e| engine_error(&e))
     }
 
     fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
-        self.forget_self_closed();
         if !area_changed(self.area, area) {
             return Ok(());
         }
         let rect = bounds(Some(area));
-        for v in self.views.values() {
-            self.host.place(&v.webview, rect);
+        let host = self.host.clone();
+        for v in self.live_views().values() {
+            host.place(&v.webview, rect);
         }
         // Stored once placed.
         self.area = Some(area);
@@ -427,13 +413,20 @@ impl PageEngine for WryPageEngine {
 mod tests {
     use super::*;
 
-    fn u(s: &str) -> Option<WebUrl> {
-        WebUrl::parse(s).ok()
+    fn url(s: &str) -> WebUrl {
+        WebUrl::parse(s).unwrap()
+    }
+
+    fn changed(s: &str) -> UrlChange {
+        UrlChange::Changed(url(s))
     }
 
     fn tracker_at(s: &str) -> UrlTracker {
         let mut t = UrlTracker::default();
-        t.observe(UrlSignal::Committed, u(s));
+        assert_eq!(
+            t.observe(UrlSignal::Committed, Some(url(s))),
+            Some(changed(s))
+        );
         t
     }
 
@@ -441,8 +434,8 @@ mod tests {
     fn push_state_while_busy_after_commit_is_emitted() {
         let mut t = tracker_at("http://a.test/spa");
         assert_eq!(
-            t.observe(BUSY, u("http://a.test/route2")),
-            u("http://a.test/route2").map(UrlChange::Changed)
+            t.observe(BUSY, Some(url("http://a.test/route2"))),
+            Some(changed("http://a.test/route2"))
         );
     }
 
@@ -451,10 +444,10 @@ mod tests {
         for sig in [UrlSignal::Started, UrlSignal::HostNavigation] {
             let mut t = tracker_at("http://a.test/spa");
             assert_eq!(t.observe(sig, None), None);
-            assert_eq!(t.observe(BUSY, u("http://a.test/x")), None);
+            assert_eq!(t.observe(BUSY, Some(url("http://a.test/x"))), None);
             assert_eq!(
-                t.observe(UrlSignal::Committed, u("http://a.test/x")),
-                u("http://a.test/x").map(UrlChange::Changed)
+                t.observe(UrlSignal::Committed, Some(url("http://a.test/x"))),
+                Some(changed("http://a.test/x"))
             );
         }
     }
@@ -462,18 +455,18 @@ mod tests {
     #[test]
     fn busy_cross_origin_notification_while_validated_is_ignored() {
         let mut t = tracker_at("http://a.test/spa");
-        assert_eq!(t.observe(BUSY, u("http://b.test/")), None);
-        assert_eq!(t.observe(BUSY, u("https://a.test/")), None);
+        assert_eq!(t.observe(BUSY, Some(url("http://b.test/"))), None);
+        assert_eq!(t.observe(BUSY, Some(url("https://a.test/"))), None);
     }
 
     #[test]
     fn loading_stopped_validates_again() {
         let mut t = tracker_at("http://a.test/spa");
         t.observe(UrlSignal::HostNavigation, None);
-        t.observe(UrlSignal::LoadingStopped, u("http://a.test/spa"));
+        t.observe(UrlSignal::LoadingStopped, Some(url("http://a.test/spa")));
         assert_eq!(
-            t.observe(BUSY, u("http://a.test/r")),
-            u("http://a.test/r").map(UrlChange::Changed)
+            t.observe(BUSY, Some(url("http://a.test/r"))),
+            Some(changed("http://a.test/r"))
         );
     }
 
@@ -484,17 +477,17 @@ mod tests {
     fn same_document_change_is_emitted_once() {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(
-            t.observe(IDLE, u("http://a.test/b")),
-            u("http://a.test/b").map(UrlChange::Changed)
+            t.observe(IDLE, Some(url("http://a.test/b"))),
+            Some(changed("http://a.test/b"))
         );
-        assert_eq!(t.observe(IDLE, u("http://a.test/b")), None);
+        assert_eq!(t.observe(IDLE, Some(url("http://a.test/b"))), None);
         assert_eq!(
-            t.observe(IDLE, u("http://a.test/b#x")),
-            u("http://a.test/b#x").map(UrlChange::Changed)
+            t.observe(IDLE, Some(url("http://a.test/b#x"))),
+            Some(changed("http://a.test/b#x"))
         );
         assert_eq!(
-            t.observe(IDLE, u("http://a.test/b")),
-            u("http://a.test/b").map(UrlChange::Changed)
+            t.observe(IDLE, Some(url("http://a.test/b"))),
+            Some(changed("http://a.test/b"))
         );
     }
 
@@ -502,13 +495,13 @@ mod tests {
     fn notification_while_loading_is_ignored_then_committed_emits_once() {
         let mut t = tracker_at("http://a.test/");
         t.observe(UrlSignal::HostNavigation, None);
-        assert_eq!(t.observe(BUSY, u("http://a.test/slow")), None);
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/slow"))), None);
         assert_eq!(
-            t.observe(UrlSignal::Committed, u("http://a.test/slow")),
-            u("http://a.test/slow").map(UrlChange::Changed)
+            t.observe(UrlSignal::Committed, Some(url("http://a.test/slow"))),
+            Some(changed("http://a.test/slow"))
         );
         assert_eq!(
-            t.observe(UrlSignal::LoadingStopped, u("http://a.test/slow")),
+            t.observe(UrlSignal::LoadingStopped, Some(url("http://a.test/slow"))),
             None
         );
     }
@@ -517,21 +510,21 @@ mod tests {
     fn commit_of_same_address_is_emitted_again() {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(
-            t.observe(UrlSignal::Committed, u("http://a.test/")),
-            u("http://a.test/").map(UrlChange::Changed)
+            t.observe(UrlSignal::Committed, Some(url("http://a.test/"))),
+            Some(changed("http://a.test/"))
         );
-        assert_eq!(t.observe(IDLE, u("http://a.test/")), None);
+        assert_eq!(t.observe(IDLE, Some(url("http://a.test/"))), None);
         assert_eq!(
-            t.observe(UrlSignal::LoadingStopped, u("http://a.test/")),
+            t.observe(UrlSignal::LoadingStopped, Some(url("http://a.test/"))),
             None
         );
-        assert_eq!(t.observe(BUSY, u("http://a.test/")), None);
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/"))), None);
     }
 
     #[test]
     fn reload_sequence_emits_twice() {
         let mut t = UrlTracker::default();
-        let a = || u("http://a.test/");
+        let a = || Some(url("http://a.test/"));
         let mut n = 0;
         for _ in 0..2 {
             n += usize::from(t.observe(BUSY, a()).is_some());
@@ -544,27 +537,27 @@ mod tests {
     #[test]
     fn spoofed_busy_notification_never_leaks_before_commit() {
         let mut t = tracker_at("http://a.test/");
-        assert_eq!(t.observe(BUSY, u("http://evil.test/")), None);
+        assert_eq!(t.observe(BUSY, Some(url("http://evil.test/"))), None);
         assert_eq!(
-            t.observe(UrlSignal::Committed, u("http://a.test/")),
-            u("http://a.test/").map(UrlChange::Changed)
+            t.observe(UrlSignal::Committed, Some(url("http://a.test/"))),
+            Some(changed("http://a.test/"))
         );
     }
 
     #[test]
     fn first_load_is_not_shown_before_commit() {
         let mut t = UrlTracker::default();
-        assert_eq!(t.observe(BUSY, u("http://a.test/")), None);
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/"))), None);
     }
 
     #[test]
     fn host_same_document_navigation_is_caught_when_loading_stops() {
         let mut t = tracker_at("http://a.test/p");
         t.observe(UrlSignal::HostNavigation, None);
-        assert_eq!(t.observe(BUSY, u("http://a.test/p#f")), None);
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/p#f"))), None);
         assert_eq!(
-            t.observe(UrlSignal::LoadingStopped, u("http://a.test/p#f")),
-            u("http://a.test/p#f").map(UrlChange::Changed)
+            t.observe(UrlSignal::LoadingStopped, Some(url("http://a.test/p#f"))),
+            Some(changed("http://a.test/p#f"))
         );
     }
 
@@ -572,10 +565,10 @@ mod tests {
     fn aborted_load_is_caught_when_loading_stops() {
         let mut t = tracker_at("http://a.test/");
         t.observe(UrlSignal::HostNavigation, None);
-        assert_eq!(t.observe(BUSY, u("http://a.test/c")), None);
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/c"))), None);
         assert_eq!(
-            t.observe(UrlSignal::LoadingStopped, u("http://a.test/c")),
-            u("http://a.test/c").map(UrlChange::Changed)
+            t.observe(UrlSignal::LoadingStopped, Some(url("http://a.test/c"))),
+            Some(changed("http://a.test/c"))
         );
     }
 
@@ -583,7 +576,7 @@ mod tests {
     fn non_web_url_is_ignored_while_idle_and_cleared_on_commit() {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(t.observe(IDLE, None), None);
-        assert_eq!(t.observe(IDLE, u("http://a.test/")), None);
+        assert_eq!(t.observe(IDLE, Some(url("http://a.test/"))), None);
         assert_eq!(
             t.observe(UrlSignal::Committed, None),
             Some(UrlChange::Cleared)
@@ -591,7 +584,25 @@ mod tests {
     }
 
     #[test]
-    fn non_web_commit_clears_then_the_same_url_is_a_change_again() {
+    fn non_web_loading_stopped_does_not_validate_the_stale_origin() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(t.observe(UrlSignal::HostNavigation, None), None);
+        assert_eq!(t.observe(UrlSignal::LoadingStopped, None), None);
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/x"))), None);
+    }
+
+    #[test]
+    fn busy_notification_directly_after_a_clear_is_ignored() {
+        let mut t = tracker_at("http://a.test/");
+        assert_eq!(
+            t.observe(UrlSignal::Committed, None),
+            Some(UrlChange::Cleared)
+        );
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/"))), None);
+    }
+
+    #[test]
+    fn clear_resets_validation_and_the_previous_address_is_emitted_again() {
         let mut t = tracker_at("http://a.test/");
         assert_eq!(
             t.observe(UrlSignal::Committed, None),
@@ -599,16 +610,32 @@ mod tests {
         );
         assert_eq!(t.observe(IDLE, None), None);
         assert_eq!(
-            t.observe(UrlSignal::Committed, u("http://a.test/")),
-            u("http://a.test/").map(UrlChange::Changed)
+            t.observe(IDLE, Some(url("http://a.test/"))),
+            Some(changed("http://a.test/"))
         );
+        assert_eq!(t.observe(BUSY, Some(url("http://a.test/x"))), None);
     }
 
     #[test]
-    fn push_state_after_a_clear_stays_hidden() {
+    fn loading_stopped_keeps_a_validated_document_validated() {
+        for uri in [None, Some(url("http://a.test/"))] {
+            let mut t = tracker_at("http://a.test/");
+            assert_eq!(t.observe(UrlSignal::LoadingStopped, uri), None);
+            assert_eq!(
+                t.observe(BUSY, Some(url("http://a.test/r"))),
+                Some(changed("http://a.test/r"))
+            );
+        }
+    }
+
+    #[test]
+    fn non_web_commit_clears_even_when_not_validated() {
         let mut t = tracker_at("http://a.test/");
-        t.observe(UrlSignal::Committed, None);
-        assert_eq!(t.observe(BUSY, u("http://a.test/x")), None);
+        assert_eq!(t.observe(UrlSignal::Started, None), None);
+        assert_eq!(
+            t.observe(UrlSignal::Committed, None),
+            Some(UrlChange::Cleared)
+        );
     }
 
     #[test]
@@ -620,17 +647,6 @@ mod tests {
         );
         assert_eq!(load_signal(LoadEvent::Redirected), None);
         assert_eq!(load_signal(LoadEvent::Finished), None);
-    }
-
-    #[test]
-    fn non_web_commit_does_not_validate_the_stale_origin() {
-        let mut t = tracker_at("http://a.test/");
-        t.observe(UrlSignal::Started, None);
-        assert_eq!(
-            t.observe(UrlSignal::Committed, None),
-            Some(UrlChange::Cleared)
-        );
-        assert_eq!(t.observe(BUSY, u("http://a.test/x")), None);
     }
 
     #[test]

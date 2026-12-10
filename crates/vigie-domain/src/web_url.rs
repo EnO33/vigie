@@ -62,6 +62,11 @@ impl WebUrl {
         Self(url)
     }
 
+    /// Whether the address carries a user name or a password.
+    pub(crate) fn has_credentials(&self) -> bool {
+        url_has_credentials(&self.0)
+    }
+
     /// Même adresse sans `user:pass@`, `None` si l'analyseur refuse (impossible avec un hôte).
     pub(crate) fn without_credentials(&self) -> Option<Self> {
         let mut url = self.0.clone();
@@ -70,11 +75,13 @@ impl WebUrl {
         Some(Self(url))
     }
 
-    /// Same address without its fragment.
-    pub(crate) fn without_fragment(&self) -> Self {
+    /// Same address without `user:pass@` and without its fragment, with a single clone.
+    pub(crate) fn without_credentials_and_fragment(&self) -> Option<Self> {
         let mut url = self.0.clone();
+        url.set_username("").ok()?;
+        url.set_password(None).ok()?;
         url.set_fragment(None);
-        Self(url)
+        Some(Self(url))
     }
 
     /// True when both addresses share scheme, host and port (`Url::origin` equality).
@@ -86,11 +93,15 @@ impl WebUrl {
     /// Longest host [`WebUrl::host`] returns (RFC 1035 limit for a resolvable name).
     pub const MAX_HOST_BYTES: usize = 253;
 
-    /// Hôte seul : sans schéma, identifiants, port, chemin, requête ni fragment.
+    /// The host alone: no scheme, credentials, port, path, query or fragment.
     ///
-    /// Un hôte IDN est rendu en punycode. `url` ne borne pas la longueur de l'hôte :
-    /// il est coupé à [`WebUrl::MAX_HOST_BYTES`] (sans marque), seul un hôte qui ne
-    /// peut pas se résoudre est donc coupé. `None` n'arrive pas pour `http`/`https`.
+    /// An IDN host is returned as punycode. `url` does not bound the host length, so the
+    /// result is cut to [`WebUrl::MAX_HOST_BYTES`] bytes, with no marker. A name that
+    /// cannot resolve is cut, and so is an absolute name whose trailing dot pushes it
+    /// past the bound: a 253-byte name plus `.` comes back as 253 bytes without the dot.
+    /// The cut keeps the leftmost bytes: it can end mid-label or on a `.`, and so drops
+    /// the rightmost labels (the registrable domain). `None` does not happen for
+    /// `http`/`https`.
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         let host = self.0.host_str()?;
@@ -111,9 +122,30 @@ impl fmt::Display for WebUrl {
     }
 }
 
+/// The one definition of "carries credentials", also used on the `url::Url` of `OllamaEndpoint`.
+pub(crate) fn url_has_credentials(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_credentials_table() {
+        for (text, want) in [
+            ("https://u@example.org/", true),
+            ("https://:p@example.org/", true),
+            ("https://u:p@example.org/", true),
+            ("https://example.org/", false),
+        ] {
+            assert_eq!(
+                WebUrl::parse(text).unwrap().has_credentials(),
+                want,
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn accepts_https_and_normalizes() {
@@ -168,21 +200,56 @@ mod tests {
         assert!(long.starts_with(host));
     }
 
+    /// The 63/63/63/61 name: exactly [`WebUrl::MAX_HOST_BYTES`] bytes.
+    fn longest_name() -> String {
+        let label = "a".repeat(63);
+        let name = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        assert_eq!(name.len(), WebUrl::MAX_HOST_BYTES);
+        name
+    }
+
     #[test]
     fn host_of_exactly_the_limit_is_whole() {
-        let label = "a".repeat(63);
-        let full = format!("{label}.{label}.{label}.{}", "a".repeat(61));
-        assert_eq!(full.len(), WebUrl::MAX_HOST_BYTES);
-        let url = WebUrl::parse(&format!("https://{full}/")).unwrap();
-        assert_eq!(url.host(), Some(full.as_str()));
+        let name = longest_name();
+        let url = WebUrl::parse(&format!("https://{name}/")).unwrap();
+        assert_eq!(url.host(), Some(name.as_str()));
+    }
+
+    #[test]
+    fn host_drops_the_trailing_dot_when_it_passes_the_limit() {
+        let name = longest_name();
+        let url = WebUrl::parse(&format!("https://{name}./")).unwrap();
+        assert_eq!(url.host(), Some(name.as_str()));
+    }
+
+    #[test]
+    fn longest_ip_hosts_come_back_whole() {
+        for (input, host) in [
+            ("https://255.255.255.255/", "255.255.255.255"),
+            (
+                "https://[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]/",
+                "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]",
+            ),
+        ] {
+            assert_eq!(WebUrl::parse(input).unwrap().host(), Some(host), "{input}");
+        }
     }
 
     proptest::proptest! {
         #[test]
-        fn host_never_exceeds_the_limit(labels in 1usize..400, len in 1usize..64) {
-            let host = vec!["a".repeat(len); labels].join(".");
-            let url = WebUrl::parse(&format!("https://{host}/")).unwrap();
-            proptest::prop_assert!(url.host().map_or(0, str::len) <= WebUrl::MAX_HOST_BYTES);
+        fn host_never_exceeds_the_limit(
+            names in proptest::collection::vec("[a-wyz][a-z0-9-]{0,20}|x[a-mo-z0-9][a-z0-9-]{0,19}|bücher|日本語", 1..400),
+            dot in proptest::bool::ANY,
+        ) {
+            let name = format!("{}{}", names.join("."), if dot { "." } else { "" });
+            // No label starts with `xn--` (invalid punycode is refused): any other refusal fails.
+            let url = WebUrl::parse(&format!("https://{name}/")).unwrap();
+            let Some(host) = url.host() else {
+                return Err(proptest::test_runner::TestCaseError::fail("no host"));
+            };
+            let full = url.as_url().host_str().unwrap_or_default();
+            proptest::prop_assert!(host.len() <= 253);
+            proptest::prop_assert_eq!(Some(host), full.get(..full.floor_char_boundary(WebUrl::MAX_HOST_BYTES)));
         }
     }
 

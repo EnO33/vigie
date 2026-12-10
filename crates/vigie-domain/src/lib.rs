@@ -17,7 +17,7 @@ pub use address::{
 };
 pub use history::{
     HistoryEntry, HistoryEntryId, HistoryQuery, HistoryQueryError, HistoryUrl, HistoryUrlError,
-    VisitTime,
+    VisitTime, VisitUrl,
 };
 pub use ollama_endpoint::{OllamaEndpoint, OllamaEndpointError};
 pub use page_title::{PageTitle, PageTitleError};

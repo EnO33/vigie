@@ -10,10 +10,10 @@ use std::time::Instant;
 
 use vigie_adapter_sqlite::SqliteHistory;
 use vigie_app::ports::History;
-use vigie_domain::{HistoryUrl, PageTitle, VisitTime, WebUrl};
+use vigie_domain::{PageTitle, VisitTime, VisitUrl, WebUrl};
 
-fn url(i: u64) -> Option<HistoryUrl> {
-    HistoryUrl::from_web_url(&WebUrl::parse(&format!("https://filler{i}.test/page")).ok()?).ok()
+fn url(i: u64) -> Option<VisitUrl> {
+    VisitUrl::new(&WebUrl::parse(&format!("https://filler{i}.test/page")).ok()?).ok()
 }
 
 fn generate(db: &Path, n: u64) -> Option<()> {
@@ -33,9 +33,7 @@ fn record(db: &Path, n: u64) -> Option<String> {
     let mut micros = Vec::new();
     for i in 0..n {
         // Distinct hosts from `gen`, so every call inserts a new row (the costlier path).
-        let u =
-            HistoryUrl::from_web_url(&WebUrl::parse(&format!("https://visit{i}.test/page")).ok()?)
-                .ok()?;
+        let u = VisitUrl::new(&WebUrl::parse(&format!("https://visit{i}.test/page")).ok()?).ok()?;
         let start = Instant::now();
         history.record_visit(&u, VisitTime::from_millis(i)).ok()?;
         micros.push(start.elapsed().as_micros());
