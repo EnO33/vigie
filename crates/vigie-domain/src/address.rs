@@ -190,6 +190,17 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     if !text.contains(char::is_whitespace) && numeric_address_with_tail(bare) {
         return Err(AddressError::Malformed);
     }
+    // #620: a user name before an IP literal or `localhost` is an address too, with or without a path (`u@localhost\x`), no email address ends in one.
+    let (user_raw, user_after) = split_host(after_user);
+    let user_host = host_text(user_raw);
+    let user_host = user_host.as_deref().unwrap_or_default();
+    let local = user_host.strip_suffix('.').unwrap_or(user_host);
+    if has_user
+        && !text.contains(char::is_whitespace)
+        && (is_ip_literal(local) || local.eq_ignore_ascii_case("localhost"))
+    {
+        return Err(AddressError::Malformed);
+    }
     if blank {
         return Ok(search(text));
     }
@@ -199,20 +210,12 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     let host = host.as_deref().unwrap_or_default();
     // A host followed by `:` reads as an address; after a slash, so does any host rule 3 would refuse (`//nas:abc`, `//1nas:abc`).
     // The host is read after `user@` (#591), `host` itself is read as written.
-    let (user_raw, user_after) = split_host(after_user);
-    let user_host = host_text(user_raw);
-    let user_host = user_host.as_deref().unwrap_or_default();
     let host_colon = user_after.starts_with(':')
         && if has_user || text.starts_with('/') {
             names_a_host(user_host)
         } else {
             reads_as_host(user_host)
         };
-    // #620: a user name before an IP literal or `localhost` is an address too, no email address ends in one.
-    let local = user_host.strip_suffix('.').unwrap_or(user_host);
-    if has_user && (is_ip_literal(local) || local.eq_ignore_ascii_case("localhost")) {
-        return Err(AddressError::Malformed);
-    }
     let Ok(url) = WebUrl::parse(&format!("https://{bare}")) else {
         // A typed IP literal, or a host `url` accepts followed by `:`, that fails to parse is a bad address, never a search.
         return if is_ip_literal(host) || host_colon {
@@ -790,6 +793,7 @@ mod tests {
             "admin@127.0.0.1",
             "u@localhost",
             "u@localhost/x",
+            "u@localhost\\x",
             "\\\\nas@\\share",
             "\\\\nas@",
             "\\\\nas\\My Documents\\x.pdf",

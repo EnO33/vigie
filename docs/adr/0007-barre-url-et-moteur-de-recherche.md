@@ -372,9 +372,9 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   `host:port` and for `u@[::1]x` are closed.
 - **Amendment (#620, after #591):** four decisions, from VISION principle 1. (1) A user name before an IP literal or
   `localhost` is never a search: `u@192.168.1.10`, `@192.168.1.1`, `//@1.2.3.4`, `admin@127.0.0.1`, `u@localhost`,
-  `u@localhost/x` are `Malformed` (`Search` → `Malformed`). Cost: none known, no email address ends in an IP literal or in
+  `u@localhost/x`, `u@localhost\x` are `Malformed` (`Search` → `Malformed`); a text with whitespace (`u@localhost x`) stays a search. Cost: none known, no email address ends in an IP literal or in
   `localhost`. A user name before a named domain with no port stays a search (`john@example.com`), the known limit of this ADR.
-  (2) A UNC-like text whose host is empty once the user name is stripped is `Malformed` (`\\nas@\share`, `\\nas@`); only an empty host is covered (`\\nas@%\share` stays a search).
+  (2) A UNC-like text whose host is empty once the user name is stripped is `Malformed` (`\\nas@\share`, `\\nas@`); only an empty host is covered (`\\nas@%\share` stays a search). Cost: `\@` is `Malformed` too.
   (3) A leading `\\host\` is an address even when whitespace follows, if the host segment has no whitespace and
   is host-shaped: `\\nas\My Documents\x.pdf`, `\\192.168.1.10\share\Q3 report.xlsx` are `Malformed`. Cost, accepted: a search
   that starts with `\\word\` and has spaces later is refused; the user can rephrase it. (4) Rows of #591 decision 1 missing from
