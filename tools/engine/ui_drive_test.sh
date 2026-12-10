@@ -35,7 +35,7 @@ tmp=
 cases() {
   local out rc before after pid
   tmp=$(mktemp -d) || fail "mktemp failed"; trap 'rm -rf "$tmp"' EXIT
-  cp ui_drive.py "$tmp/"
+  cp ui_drive.py xlib.py "$tmp/"
   # Fake window_tree.py: fails for the first two calls, then reports a window at (0, 0).
   cat >"$tmp/window_tree.py" <<PY
 import os, sys
@@ -110,12 +110,12 @@ u.time.sleep = lambda s: events.append(("sleep", s))
 u.window_geometry = lambda: (0, 0, 800, 600)
 sys.argv = ["ui_drive.py", "shot", "$tmp/lazy.png"]
 u.main()
-assert "remap" not in events and not u._saved_mapping, events
+assert "remap" not in events and not u.xlib._saved_mapping, events
 u.click_root(1, 1)  # a click does not touch the keymap either
 assert "remap" not in events, events
 events.clear()
 u.key(0xFF0D)  # Return
-assert events.count("remap") == 1 and u._saved_mapping, events
+assert events.count("remap") == 1 and u.xlib._saved_mapping, events
 events.clear()
 u.restore_keycode()
 assert events.index("remap") > events.index("sync"), events
