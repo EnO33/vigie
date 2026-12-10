@@ -384,7 +384,7 @@ carries up to about 1 ms of sampling delay. Keep it in mind if the figures are r
 ## Note: scenario profile and provenance
 
 - Every `measure-scenarios.sh` scenario runs on a fresh profile: `XDG_{DATA,CONFIG,CACHE,STATE}_HOME` under one
-  temporary directory, inside its own `dbus-run-session` (no Secret Service, never the operator's keychain). The
+  temporary directory, inside its own `dbus-run-session` on a service-less bus (no activatable Secret Service, never the operator's keychain). The
   provenance block prints the four `env_xdg_*` values once; `git` still reads the caller's `XDG_CONFIG_HOME`.
 - The `startup` runs share that one fresh profile (run 1 creates the database), so their figures are not comparable
   with the older ones above. #243 records this when it re-measures. `startup` was checked to pass under

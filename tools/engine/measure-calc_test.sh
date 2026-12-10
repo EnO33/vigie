@@ -57,11 +57,9 @@ fixtures=()
 trap 'kill "${fixtures[@]}" 2>/dev/null' EXIT
 sleep 30 & child=$!; fixtures+=("$child")
 bash -c 'sleep 30 & wait' & parent=$!; fixtures+=("$parent")
-two_descendants() { [ "$(descendants "$parent" | wc -l)" -eq 2 ]; }
-# Register the inner sleep as soon as it exists, so a failing poll below still kills it.
-fixtures+=($(descendants "$parent"))
+# Register on every poll attempt, so a failing poll still leaves the inner sleep killed.
+two_descendants() { fixtures+=($(descendants "$parent")); [ "$(descendants "$parent" | wc -l)" -eq 2 ]; }
 poll two_descendants || fail "descendants fixture not ready"
-fixtures+=($(descendants "$parent"))
 solo=$(rss_tree_kb "$child")
 tree=$(rss_tree_kb "$parent")
 [ "$solo" -gt 0 ] || fail "RSS d'un processus"
@@ -72,7 +70,7 @@ tree=$(rss_tree_kb "$parent")
 zfile=$(mktemp)
 sleep 30 & live=$!; fixtures+=("$live")
 proc_alive "$live" || fail "proc_alive : live process"
-bash -c 'sleep 0.1 & echo $! ; exec sleep 5' >"$zfile" & zparent=$!
+bash -c 'sleep 0.1 & echo $! ; exec sleep 5' >"$zfile" & zparent=$!; fixtures+=("$zparent")
 zombie_state() { [ -s "$zfile" ] && [ "$(awk '/^State:/ { print $2 }' /proc/"$(cat "$zfile")"/status 2>/dev/null)" = Z ]; }
 poll zombie_state || fail "fixture : no zombie"
 zombie=$(cat "$zfile"); rm -f "$zfile"

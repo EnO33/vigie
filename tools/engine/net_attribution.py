@@ -40,7 +40,7 @@ def read_name(msg, pos):
 
 
 def answers(msg):
-    """(nom demandé, [(adresse, nom propriétaire)]) d'une réponse DNS ; lève si le message est tronqué."""
+    """(requested name, [(address, owner name)]) of a DNS answer; raises if the message is truncated."""
     qd, an = int.from_bytes(msg[4:6], "big"), int.from_bytes(msg[6:8], "big")
     pos, qname = 12, None
     for _ in range(qd):

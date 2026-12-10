@@ -52,5 +52,5 @@ want 'dest=192.0.2.1:443 resumed.net'
 want 'dest=192.0.2.2:443 twin.org'
 want 'dest=192.0.2.3:443 NON-RATTACHEE'
 want 'dest=192.0.2.4:443 noq.example'
-[ "$(wc -l <<<"$out")" -eq 9 ] || { echo "$out" >&2; fail "attendu 9 destinations (port 0, boucle locale exclus)"; }
+[ "$(wc -l <<<"$out")" -eq 9 ] || { echo "$out" >&2; fail "expected 9 destinations (port 0 and loopback excluded)"; }
 echo OK
