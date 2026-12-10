@@ -22,6 +22,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 source tools/engine/measure-calc.sh
+source tools/engine/measure-shell.sh # provenance (returns before running anything)
 BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
@@ -33,7 +34,8 @@ shift
 
 SERVER=""
 cleanup() {
-  [ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null || true
+  # No background job (shell, strace, server, helper) may outlive the script, whatever the exit path.
+  jobs -p | xargs -r kill 2>/dev/null || true
   [ -z "$TMP" ] || rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -64,6 +66,7 @@ M=tools/engine/measure-shell.sh
 # start_ui : sert une page de fond rouge, lance le shell dessus (SHELL_PID) et attend le marqueur.
 start_ui() {
   printf '<title>Vigie rouge</title><body style="margin:0;background:#f00">' >"$TMP/site/red.html"; serve
+  provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html"
   "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html" >"$TMP/out" 2>"$TMP/err" &
   SHELL_PID=$!
   wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; cat "$TMP/err" >&2; exit 1; }
@@ -153,7 +156,7 @@ case "$1" in
     # Titre propre à la seconde page : la première instance affiche déjà « Vigie historique ».
     printf '<title>Vigie seconde</title><p>ok</p>' >"$TMP/site/two.html"
     run_case deuxieme_instance "$TMP/two" two.html "Vigie seconde"
-    echo "premiere_instance_vivante=$([ -d "/proc/$first" ] && echo oui || echo non) panics_premiere=$(grep -c panicked "$TMP/err-a" || true)"
+    echo "premiere_instance_vivante=$(proc_alive "$first" && echo oui || echo non) panics_premiere=$(grep -c panicked "$TMP/err-a" || true)"
     kill "$first" 2>/dev/null || true
     if [ "$(id -u)" = 0 ]; then echo "lecture_seule=non mesuré (root ignore 0400/0500)"; else
       mkdir "$TMP/ro"; gen_db "$TMP/ro" 10; chmod 0400 "$TMP/ro/vigie/history.sqlite"; chmod 0500 "$TMP/ro/vigie"
@@ -183,23 +186,35 @@ case "$1" in
     echo "$out"; drive_verdict "$state" "$out" ;;
   real)
     [ $# -eq 2 ] || { echo "usage: real <url>" >&2; exit 2; }
-    source tools/engine/measure-shell.sh
     provenance Cargo.lock strace -f -e trace=network -s 512 -o TRACE timeout -s INT 60 "$BIN" --ready-marker "$2"
     strace -f -e trace=network -s 512 -o "$TMP/trace" timeout -s INT 60 "$BIN" --ready-marker "$2" >"$TMP/out" 2>/dev/null || true
     grep -qxF VIGIE_SPIKE_READY "$TMP/out" || { echo "page non chargée (pas de marqueur)" >&2; exit 1; }
     python3 -I tools/engine/net_attribution.py "$TMP/trace" ;;
   crash)
-    printf '<title>Vigie crash</title><p>ok</p>' >"$TMP/site/index.html"; serve
-    "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>"$TMP/err" &
+    # The page alternates its title, so a frozen title after the kill means the page's web process died.
+    printf '<title>Vigie crash</title><script>var t = 0; setInterval(function () { document.title = (t = !t) ? "Vigie crash" : "Vigie crash +"; }, 200);</script>' >"$TMP/site/index.html"; serve
+    provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/"
+    XDG_DATA_HOME="$TMP/data" "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>"$TMP/err" &
     shell=$!
-    wait_ready "$TMP/out" && has_title "Vigie crash" || { echo "démarrage en échec" >&2; exit 1; }
-    web=$(pgrep -P "$shell" -f WebKitWebProcess | head -n1 || true)
+    wait_ready "$TMP/out" && { has_title "Vigie crash" || has_title "Vigie crash +"; } || { echo "démarrage en échec" >&2; exit 1; }
+    # Which of the web processes (page or interface view, ADR-0012) is which is not readable before the kill:
+    # kill the lowest pid, then name it from what stopped.
+    web=$(pgrep -P "$shell" -f WebKitWebProcess | sort -n | head -n1 || true)
     [ -n "$web" ] || { echo "WebKitWebProcess introuvable sous le pid $shell" >&2; exit 1; }
     echo "web_process_pid=$web"; kill -9 "$web"; sleep 3
-    echo "web_process_vivant=$([ -d "/proc/$web" ] && echo oui || echo non)"
-    echo "shell_state=$(awk '/^State:/ { print $2, $3 }' "/proc/$shell/status" 2>/dev/null || echo absent)"
-    echo "titre_lisible=$(python3 -I tools/engine/find_window_title.py "Vigie crash" && echo oui || echo non)"
-    kill "$shell" 2>/dev/null || true ;;
+    plain=0; plus=0
+    for _ in $(seq 12); do
+      python3 -I tools/engine/find_window_title.py "Vigie crash" && plain=1
+      python3 -I tools/engine/find_window_title.py "Vigie crash +" && plus=1
+      sleep 0.15
+    done
+    # shortcut: a running page flips its title every 200 ms, so both are seen in ~2 s; a frozen one shows a single title.
+    shell_state=$(awk '/^State:/ { print $2, $3 }' "/proc/$shell/status" 2>/dev/null || echo absent)
+    # A dead shell or missing display says nothing about which process was killed.
+    echo "web_process_role=$([ "$shell_state" = absent ] && echo inconnu || { [ "$plain$plus" = 11 ] && echo interface || echo page; })"
+    echo "web_process_vivant=$(proc_alive "$web" && echo oui || echo non)"
+    echo "shell_state=$shell_state"
+    echo "titre_lisible=$([ "$plain$plus" != 00 ] && echo oui || echo non)" ;;
   disk)
     home="$TMP/home"; mkdir "$home"
     cookie="COOKIE-$RANDOM$RANDOM"; ls_value="LOCALSTORAGE-$RANDOM$RANDOM"
@@ -213,12 +228,11 @@ case "$1" in
     echo "env_command=HOME=\$tmp XDG_{CONFIG,DATA,CACHE,STATE}_HOME=\$tmp/… $BIN --ready-marker http://127.0.0.1:PORT/ puis kill (SIGTERM)"
     echo "fichiers_crees=$(find "$home" -type f | wc -l)"
     find "$home" -type f | sed "s|^$home|\$HOME|; s/^/fichier=/"
-    echo "cookie_en_clair=$(grep -rlF "$cookie" "$home" | wc -l)"
-    echo "localstorage_en_clair=$(grep -rlF "$ls_value" "$home" | wc -l)" ;;
+    echo "cookie_en_clair=$(count_text_files "$home" "$cookie")"
+    echo "localstorage_en_clair=$(count_text_files "$home" "$ls_value")" ;;
   switch)
     start_ui
-    source tools/engine/measure-shell.sh
-    provenance Cargo.lock python3 -I tools/engine/ui_drive.py switch 10 20
+    echo "driver_command=python3 -I tools/engine/ui_drive.py switch 10 20"
     python3 -I tools/engine/ui_drive.py switch 10 20 >"$TMP/switch" || { echo "pilotage XTest en échec" >&2; exit 1; }
     kill "$SHELL_PID" 2>/dev/null || true
     for d in page vide; do
@@ -230,8 +244,7 @@ case "$1" in
   memory)
     [ "${2:-}" = --tabs ] && [[ ${3:-} =~ ^[1-9][0-9]*$ ]] || { echo "usage: memory --tabs N" >&2; exit 2; }
     start_ui
-    source tools/engine/measure-shell.sh
-    provenance Cargo.lock python3 -I tools/engine/ui_drive.py open "$3"
+    echo "driver_command=python3 -I tools/engine/ui_drive.py open $3"
     python3 -I tools/engine/ui_drive.py open "$3" >/dev/null || { echo "pilotage XTest en échec" >&2; exit 1; }
     echo "onglets=$3"
     echo "memory $(rss_settled "$SHELL_PID")"
@@ -241,19 +254,19 @@ case "$1" in
   iframes)
     probe="$TMP/probe.txt"; echo FILE-PROBE >"$probe"
     printf '<script>parent.postMessage("http","*")</script>' >"$TMP/site/child.html"
+    serve
     cat >"$TMP/site/index.html" <<HTML
 <title>iframes:</title><script>
 var seen = [];
 addEventListener("message", function (e) { seen.push(e.data); seen.sort(); document.title = "iframes:" + seen.join(","); });
 </script>
-<iframe src="http://127.0.0.1:PORT/child.html"></iframe>
+<iframe src="http://127.0.0.1:$PORT/child.html"></iframe>
 <iframe src="data:text/html,%3Cscript%3Eparent.postMessage('data','*')%3C/script%3E"></iframe>
 <iframe src="file:///etc/passwd"></iframe>
 <iframe src="file://$probe"></iframe>
 HTML
-    serve; sed -i "s/PORT/$PORT/" "$TMP/site/index.html"
     echo "env_command=strace -f -e trace=openat -o TRACE $BIN --ready-marker http://127.0.0.1:$PORT/ (page avec 4 iframes : http témoin, data:, file:///etc/passwd, file://sonde)"
-    strace -f -e trace=openat -o "$TMP/trace" "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>/dev/null &
+    strace -I1 --kill-on-exit -f -e trace=openat -o "$TMP/trace" "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>/dev/null &
     shell=$!
     wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
     sleep 5

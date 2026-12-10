@@ -61,4 +61,23 @@ tree=$(rss_tree_kb "$parent")
 [ "$solo" -gt 0 ] || fail "RSS d'un processus"
 [ "$tree" -gt "$solo" ] || fail "la somme doit inclure le descendant ($tree <= $solo)"
 [ "$(rss_tree_kb 999999999)" -eq 0 ] || fail "pid absent"
+
+# proc_alive is false for a zombie (its /proc/<pid> directory still exists) and for an absent pid.
+zfile=$(mktemp)
+sleep 30 & live=$!
+proc_alive "$live" || fail "proc_alive : live process"
+bash -c 'sleep 0.1 & echo $! ; exec sleep 5' >"$zfile" & zparent=$!
+sleep 0.6
+zombie=$(cat "$zfile"); rm -f "$zfile"
+[ "$(awk '/^State:/ { print $2 }' /proc/"$zombie"/status)" = Z ] || fail "fixture : no zombie"
+proc_alive "$zombie" && fail "proc_alive : zombie counted alive"
+proc_alive 999999999 && fail "proc_alive : absent pid"
+kill "$live" "$zparent" 2>/dev/null
+
+# count_text_files: ASCII and UTF-16LE occurrences, one count per file.
+d=$(mktemp -d)
+printf 'xx LS-1 yy' >"$d/ascii"; printf 'LS-1' | iconv -t UTF-16LE >"$d/utf16"; printf 'nothing' >"$d/none"
+[ "$(count_text_files "$d" LS-1)" -eq 2 ] || fail "count_text_files : $(count_text_files "$d" LS-1)"
+[ "$(count_text_files "$d" ABSENT)" -eq 0 ] || fail "count_text_files : absent"
+rm -rf "$d"
 echo OK
