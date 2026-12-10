@@ -480,7 +480,7 @@ fn host_port_backslash(bare: &str, rule4: bool) -> bool {
 }
 
 /// #591: the text starts with `\` (after any `/`) and its first segment, read after `user@`, is a host (named or numeric)
-/// or a bracketed IPv6 literal.
+/// or a bracketed IPv6 literal. #620: a user name with no host after it also counts.
 fn unc_like(text: &str) -> bool {
     let rest = text.trim_start_matches(['/', '\\']);
     if !text
@@ -510,14 +510,11 @@ fn unc_head(text: &str) -> &str {
     if !text.contains(char::is_whitespace) {
         return text;
     }
-    let head = text
-        .strip_prefix("\\\\")
+    text.strip_prefix("\\\\")
         .and_then(|rest| rest.split_once('\\'))
-        .map_or("", |(host, _)| host);
-    if head.contains(char::is_whitespace) {
-        return "";
-    }
-    text.get(..head.len().saturating_add(2)).unwrap_or_default()
+        .filter(|(host, _)| !host.contains(char::is_whitespace))
+        .and_then(|(host, _)| text.get(..host.len().saturating_add(2)))
+        .unwrap_or_default()
 }
 
 /// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
@@ -797,6 +794,13 @@ mod tests {
             "\\\\nas@",
             "\\\\nas\\My Documents\\x.pdf",
             "\\\\192.168.1.10\\share\\Q3 report.xlsx",
+            // #620 decision 4: accepted costs, regex-like single-backslash texts.
+            "\\.",
+            "\\*",
+            "\\$",
+            "\\d",
+            "\\d+",
+            "\\1",
         ];
         check(rows.into_iter().map(|t| (t, Want::Err(m))).collect());
         // Kept: no leading slash, rule 4 decides.
@@ -805,6 +809,13 @@ mod tests {
             ("[::1]/x", Page("https://[::1]/x")),
             ("\\[TODO]", Search),
             ("\\[a-z]", Search),
+            // #620: a single `\` before whitespace is a query, not a UNC host.
+            ("\\n in python", Search),
+            ("\\frac{1}{2} latex", Search),
+            ("\\x y", Search),
+            // No user name: an empty host after the `\` is no UNC host.
+            ("\\#x", Search),
+            ("\\?q", Search),
         ]);
     }
 
@@ -1000,7 +1011,7 @@ mod tests {
             let lead = bare.trim_start_matches('\\');
             let first = lead.split(['/', '\\', '?', '#']).next().unwrap_or_default();
             let (h, _) = split_host(first.rsplit('@').next().unwrap_or_default());
-            is_ip_literal(h) || Host::parse(&format!("{h}.a")).is_ok()
+            !h.is_empty() && (is_ip_literal(h) || Host::parse(&format!("{h}.a")).is_ok())
         };
         if !core.contains(char::is_whitespace)
             && (is_bracketed_ipv6(host)
@@ -1294,7 +1305,6 @@ mod tests {
             // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail without a path.
             let version_quad = is_plain_quad(&mapped) && !is_ip_literal(&mapped);
             let long = labels.len() >= 3;
-            let raw_user = user.as_str();
             let texts = [
                 format!("{user}{host}:{port}"),
                 format!("{user}{host}:{port}{tail}"),
@@ -1307,8 +1317,8 @@ mod tests {
             ];
             // #591: a leading `\` or `\\` (UNC-like) before a host, with or without a port.
             let unc_texts = [
-                format!("{lead}{raw_user}{host}{tail}"),
-                format!("{lead}{raw_user}{host}:{port}{tail}"),
+                format!("{lead}{user}{host}{tail}"),
+                format!("{lead}{user}{host}:{port}{tail}"),
             ];
             if !lead.is_empty() {
                 for text in unc_texts {
