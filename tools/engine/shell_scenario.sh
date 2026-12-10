@@ -7,58 +7,85 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 here=$(pwd)/tools/engine
-self=$(pwd)/tools/engine/shell_scenario.sh
+self=$here/shell_scenario.sh
 
-# wait_ready OUT CASE [SECONDS]: waits for the ready marker in OUT, else names CASE and fails.
-wait_ready() {
-  local i
-  for i in $(seq "$((${3:-10} * 10))"); do
-    grep -qxF VIGIE_SPIKE_READY "$1" && return 0
+# poll SECONDS CMD...: CMD succeeds within SECONDS of wall-clock time. CMD runs once more at the deadline.
+poll() {
+  local end=$((SECONDS + $1))
+  shift
+  while :; do
+    "$@" && return 0
+    [ "$SECONDS" -ge "$end" ] && return 1
     sleep 0.1
   done
-  echo "$2: no ready marker" >&2
+}
+
+# free_port: prints a free loopback TCP port.
+free_port() {
+  python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+
+ready_or_gone() { grep -qxF VIGIE_SPIKE_READY "$2" || ! kill -0 "$1" 2>/dev/null; }
+gone() { ! kill -0 "$1" 2>/dev/null; }
+
+# wait_ready PID OUT CASE [SECONDS]: waits for the ready marker in OUT. Fails, naming CASE, if the
+# marker never comes or if the process PID ends first (its exit code is reported).
+wait_ready() {
+  poll "${4:-10}" ready_or_gone "$1" "$2"
+  grep -qxF VIGIE_SPIKE_READY "$2" && return 0
+  if gone "$1"; then
+    local code=0
+    wait "$1" || code=$?
+    echo "$3: exited before ready marker (code $code)" >&2
+  else
+    echo "$3: no ready marker" >&2
+  fi
   return 1
 }
 
 # wait_exit PID CASE [SECONDS]: waits for the child PID to end and sets WAIT_CODE to its exit
 # code. Past the deadline it names CASE, kills the process and fails.
 wait_exit() {
-  local i
   WAIT_CODE=0
-  for i in $(seq "$((${3:-10} * 10))"); do
-    if ! kill -0 "$1" 2>/dev/null; then
-      wait "$1" || WAIT_CODE=$?
-      return 0
-    fi
-    sleep 0.1
-  done
+  if poll "${3:-10}" gone "$1"; then
+    wait "$1" || WAIT_CODE=$?
+    return 0
+  fi
   echo "$2: shell still running after ${3:-10} s, killed" >&2
   kill -KILL "$1" 2>/dev/null || true
   wait "$1" 2>/dev/null || true
   return 1
 }
 
-# stop PID CASE: asks the shell to end, then reaps it within a deadline. Its exit code does not matter.
+# stop PID CASE [SECONDS]: asks the shell to end, then reaps it within a deadline (default
+# STOP_SECONDS or 10). Fails if it had to be killed; its exit code does not matter.
 stop() {
   kill "$1" 2>/dev/null || true
-  wait_exit "$1" "$2" || true
+  wait_exit "$1" "$2" "${3:-${STOP_SECONDS:-10}}"
 }
 
-# wait_server URL NAME [SECONDS]: waits until the local server NAME answers at URL.
+# wait_server URL NAME [SECONDS]: waits until the local server NAME answers at URL, one Python
+# loop with a monotonic deadline (a server that stalls cannot stretch it).
 wait_server() {
-  local i
-  for i in $(seq "$((${3:-5} * 10))"); do
-    python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1)' \
-      "$1" 2>/dev/null && return 0
-    sleep 0.1
-  done
+  python3 -I -c '
+import sys, time, urllib.request
+end = time.monotonic() + float(sys.argv[2])
+while True:
+    left = end - time.monotonic()
+    if left <= 0:
+        sys.exit(1)
+    try:
+        urllib.request.urlopen(sys.argv[1], timeout=min(1.0, left))
+        sys.exit(0)
+    except Exception:
+        time.sleep(min(0.1, left))' "$1" "${3:-5}" 2>/dev/null && return 0
   echo "$2: local server never answered at $1" >&2
   return 1
 }
 
 # serve_dir DIR NAME: serves DIR on a free loopback port (SRV_PID, SRV_PORT) once it answers.
 serve_dir() {
-  SRV_PORT=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  SRV_PORT=$(free_port)
   python3 -I -m http.server "$SRV_PORT" --bind 127.0.0.1 --directory "$1" >/dev/null 2>&1 &
   SRV_PID=$!
   wait_server "http://127.0.0.1:$SRV_PORT/" "$2" || { kill "$SRV_PID" 2>/dev/null || true; return 1; }
@@ -68,27 +95,19 @@ serve_dir() {
 # page view the rest (width W - 300), over the full height H. Views are no longer X windows
 # (ADR-0011): the layout is read from pixels (`ui_drive.py layout`).
 has_layout() {
-  local i
-  for i in $(seq 50); do
-    python3 -I "$here/ui_drive.py" layout "$1" "$2" && return 0
-    sleep 0.1
-  done
-  return 1
+  poll 5 python3 -I "$here/ui_drive.py" layout "$1" "$2"
 }
 
 run() {
-  local site out err shell_pid i rc=1
+  local site out err shell_pid rc=1
   site=$(mktemp -d) out=$(mktemp) err=$(mktemp)
   printf '<title>Vigie page locale</title><p>ok</p>' >"$site/index.html"
   # The page must be served before the shell starts.
   serve_dir "$site" "page scenario" || { rm -rf "$site" "$out" "$err"; return 1; }
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$SRV_PORT/" >"$out" 2>"$err" &
   shell_pid=$!
-  if wait_ready "$out" "page scenario"; then
-    for i in $(seq 50); do
-      if python3 -I "$here/find_window_title.py" "Vigie page locale"; then rc=0; break; fi
-      sleep 0.1
-    done
+  if wait_ready "$shell_pid" "$out" "page scenario"; then
+    poll 5 python3 -I "$here/find_window_title.py" "Vigie page locale" && rc=0
     # Bar and page shown, then resizes (layout read from pixels).
     if [ "$rc" -eq 0 ]; then
       rc=1
@@ -102,8 +121,7 @@ run() {
         done
         # Window too narrow: logged, process alive (views are checked again after widening).
         python3 -I "$here/resize_window.py" "Vigie page locale" 200 600 || rc=1
-        for i in $(seq 50); do grep -q "fenêtre trop étroite" "$err" && break; sleep 0.1; done
-        grep -q "fenêtre trop étroite" "$err" || rc=1
+        poll 5 grep -q "fenêtre trop étroite" "$err" || rc=1
         # The window itself is 200 px wide now, so pixels cannot show the views: widen it again.
         python3 -I "$here/resize_window.py" "Vigie page locale" 800 600 || rc=1
         has_layout 800 600 || rc=1
@@ -116,7 +134,7 @@ run() {
     cat "$err" >&2
   fi
   kill "$SRV_PID" 2>/dev/null || true
-  stop "$shell_pid" "page scenario"
+  stop "$shell_pid" "page scenario" || rc=1
   rm -rf "$site" "$out" "$err"
   return "$rc"
 }
@@ -131,7 +149,7 @@ config_case() {
   [ "$mode" = invalid ] && printf 'search_engine = "SECRET-TOKEN\n' >"$cfg/vigie/config.toml"
   XDG_CONFIG_HOME=$cfg "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>"$err" &
   pid=$!
-  if wait_ready "$out" "config scenario ($mode)"; then
+  if wait_ready "$pid" "$out" "config scenario ($mode)"; then
     kill -0 "$pid" && rc=0
     if [ "$mode" = invalid ]; then
       grep -q '^vigie-shell : ' "$err" || rc=1
@@ -141,7 +159,7 @@ config_case() {
     fi
   fi
   [ "$rc" -eq 0 ] || { echo "config scenario ($mode) failed" >&2; cat "$err" >&2; }
-  stop "$pid" "config scenario ($mode)"
+  stop "$pid" "config scenario ($mode)" || rc=1
   rm -rf "$cfg" "$out" "$err"
   return "$rc"
 }
@@ -152,7 +170,7 @@ config_case() {
 typed_case() {
   local port out hello pid lis rc=1
   out=$(mktemp) hello=$(mktemp)
-  port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  port=$(free_port)
   python3 -I -c '
 import socket, sys
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -162,7 +180,7 @@ open(sys.argv[2], "wb").write(c.recv(1))' "$port" "$hello" &
   lis=$!
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
   pid=$!
-  if wait_ready "$out" "typed address scenario"; then
+  if wait_ready "$pid" "$out" "typed address scenario"; then
     sleep 1
     python3 -I "$here/xtest_input.py" click 150 24
     sleep 0.5
@@ -174,7 +192,7 @@ open(sys.argv[2], "wb").write(c.recv(1))' "$port" "$hello" &
     [ "$rc" -eq 0 ] || echo "typed address scenario: no https ClientHello received" >&2
   fi
   kill "$lis" 2>/dev/null || true
-  stop "$pid" "typed address scenario"
+  stop "$pid" "typed address scenario" || rc=1
   rm -f "$out" "$hello"
   return "$rc"
 }
@@ -194,18 +212,22 @@ history_case() {
     --ready-marker "http://127.0.0.1:$port/" >"$out" 2>/dev/null &
   pid=$!
   # A shell that never started must fail both modes, not pass "off" for lack of a database.
-  if wait_ready "$out" "history scenario ($mode)"; then
-    python3 -I "$here/find_window_title.py" Historique || true
-    sleep 0.5
-    stop "$pid" "history scenario ($mode)"
-    if [ "$mode" = on ]; then
-      [ -f "$db" ] && grep -aqF "127.0.0.1:$port" "$db" && rc=0
-    else
-      [ ! -e "$data/vigie" ] && rc=0
+  if wait_ready "$pid" "$out" "history scenario ($mode)"; then
+    local ok=1
+    # The visit is recorded once the page title shows: wait for it, then check the shell is alive.
+    poll 10 python3 -I "$here/find_window_title.py" Historique || { echo "history scenario ($mode): page never loaded" >&2; ok=0; }
+    kill -0 "$pid" 2>/dev/null || { echo "history scenario ($mode): shell crashed after the marker" >&2; ok=0; }
+    stop "$pid" "history scenario ($mode)" || ok=0
+    if [ "$ok" -eq 1 ]; then
+      if [ "$mode" = on ]; then
+        [ -f "$db" ] && grep -aqF "127.0.0.1:$port" "$db" && rc=0
+      else
+        [ ! -e "$data/vigie" ] && rc=0
+      fi
     fi
     [ "$rc" -eq 0 ] || echo "history scenario ($mode) failed" >&2
   else
-    stop "$pid" "history scenario ($mode)"
+    stop "$pid" "history scenario ($mode)" || true
   fi
   kill "$SRV_PID" 2>/dev/null || true
   rm -rf "$data" "$cfg" "$site" "$out"
@@ -218,14 +240,15 @@ signal_case() {
   out=$(mktemp)
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
   pid=$!
-  if wait_ready "$out" "signal $sig"; then
+  if wait_ready "$pid" "$out" "signal $sig"; then
     if ! kill "-$sig" "$pid" 2>/dev/null; then
-      echo "signal $sig: shell already dead before the signal" >&2
+      wait_exit "$pid" "signal $sig" 1 || true
+      echo "signal $sig: shell already dead before the signal (exit code $WAIT_CODE)" >&2
     elif wait_exit "$pid" "signal $sig"; then
       if [ "$WAIT_CODE" -eq 0 ]; then rc=0; else echo "signal $sig: exit code $WAIT_CODE, expected 0" >&2; fi
     fi
   else
-    stop "$pid" "signal $sig"
+    stop "$pid" "signal $sig" || true
   fi
   rm -f "$out"
   return "$rc"
@@ -237,20 +260,19 @@ close_case() {
   out=$(mktemp)
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
   pid=$!
-  if wait_ready "$out" "close scenario"; then
+  if wait_ready "$pid" "$out" "close scenario"; then
     local sent=1
     # The top-level may not be mapped right after the marker: retry the send.
     for i in $(seq 30); do r=0; python3 -I "$here/close_window.py" || r=$?; [ "$r" -eq 0 ] && { sent=0; break; }; [ "$r" -eq 2 ] && break; sleep 0.1; done
     if [ "$sent" -ne 0 ]; then
       echo "close scenario: no Vigie window to send WM_DELETE_WINDOW to" >&2
-      kill -KILL "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
+      stop "$pid" "close scenario" || true
     # Close request ignored: wait_exit fails and kills, we do not trust the exit code of our own kill.
     elif wait_exit "$pid" "close scenario" 5; then
       if [ "$WAIT_CODE" -eq 0 ]; then rc=0; else echo "close scenario: exit code $WAIT_CODE, expected 0" >&2; fi
     fi
   else
-    stop "$pid" "close scenario"
+    stop "$pid" "close scenario" || true
   fi
   rm -f "$out"
   return "$rc"
