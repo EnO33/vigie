@@ -172,7 +172,7 @@ ADR-0007 §3): the shell does not open the adapter, so it creates neither direct
   like `submit_address`.
 - "Clear all" asks for a confirmation **in the interface** (a second click on a
   « Confirmer l'effacement » button); the core receives `HistoryClear` only after that.
-- Projection: `Browser::history_view() -> Option<HistoryView>` with `HistoryView { status, rows, searched, recovery }` (`searched`: the query is non-empty after cleaning; the panel says « Aucun résultat. » when it is set, « Aucun historique. » otherwise, for an enabled panel with no rows),
+- Projection: `Browser::history_view() -> Option<HistoryView>` with `HistoryView { status, rows, searched, query, recovery }` (`query`: the cleaned query, which `chrome.html` puts back in `#history-query` after a rebuild only while the user has not typed in the page, the `queryTouched` rule; `searched`: the query is non-empty after cleaning; the panel says « Aucun résultat. » when it is set, « Aucun historique. » otherwise, for an enabled panel with no rows),
   `HistoryRow { id, url: AddressText (at most 1,024 bytes), label }` where `label` is the title,
   otherwise the host. At most **200** rows (a `vigie-app` constant). The address is that of `url`
   (punycode host, non-ASCII percent-encoded); the title is already cleaned (H12). Rendered by

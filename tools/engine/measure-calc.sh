@@ -76,3 +76,45 @@ mode_verdict() {
   echo "mode=$1 attendu=$2 $([ "$1" = "$2" ] && echo tenu || echo 'non tenu')"
   [ "$1" = "$2" ]
 }
+
+# proc_alive <pid> : the process exists and is not a zombie (/proc/<pid> stays present for a zombie).
+proc_alive() {
+  local state
+  state=$(awk '/^State:/ { print $2 }' "/proc/$1/status" 2>/dev/null) || return 1
+  [ -n "$state" ] && [ "$state" != Z ] && [ "$state" != X ]
+}
+
+# utf16le_pcre <text> : PCRE matching <text> encoded as UTF-16LE (\xHH per byte); fails on an empty text.
+utf16le_pcre() {
+  local hex
+  hex=$(printf '%s' "$1" | iconv -t UTF-16LE | od -An -v -tx1 | tr -d ' \n')
+  [ -n "$hex" ] || return 1 # an empty pattern would match every file
+  sed 's/../\\x&/g' <<<"$hex"
+}
+
+# text_grep <-l|-c> <dir> <text> : grep output for <text> in ASCII/UTF-8, then in UTF-16LE. Only grep's exit 1
+# ("no match") is tolerated: exit 2 (unreadable path, no PCRE) fails, so an error is never read as "0 occurrences".
+text_grep() {
+  local mode="$1" pcre rc=0
+  pcre=$(utf16le_pcre "$3") || return 1
+  grep -raFh "$mode" -- "$3" "$2" || rc=$?
+  [ "$rc" -le 1 ] || return "$rc"
+  rc=0
+  LC_ALL=C grep -raPh "$mode" -- "$pcre" "$2" || rc=$?
+  [ "$rc" -le 1 ]
+}
+
+# count_text_files <dir> <text> : number of files under <dir> containing <text> in ASCII/UTF-8 or UTF-16LE.
+count_text_files() {
+  local out
+  out=$(text_grep -l "$@") || return 1
+  sort -u <<<"$out" | awk 'NF' | wc -l
+}
+
+# data_hits <dir> <text> : occurrences (matching lines) of <text> in every file under <dir> (database, journal, WAL),
+# in ASCII/UTF-8 and in UTF-16LE.
+data_hits() {
+  local out
+  out=$(text_grep -c "$@") || return 1
+  awk '{ s += $1 } END { print s + 0 }' <<<"$out"
+}

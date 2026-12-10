@@ -5,3 +5,4 @@
 !CLAUDE.md
 !.claude/
 .claude/settings.local.json
+__pycache__/

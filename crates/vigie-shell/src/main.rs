@@ -9,6 +9,7 @@ mod ready;
 mod signals;
 
 use std::io::{self, Write};
+use std::mem::{Discriminant, discriminant};
 use std::process::ExitCode;
 use std::rc::Rc;
 
@@ -99,17 +100,41 @@ fn forward<E>(send: impl FnOnce(ShellEvent) -> Result<(), E>, event: ShellEvent)
     false
 }
 
-/// Place la barre et les pages dans la fenêtre ; un échec est signalé sans arrêter le shell.
-fn fit(engine: &mut impl PageEngine, set_chrome: impl FnOnce(PageArea), size: PhysicalSize<u32>) {
+/// Fits the bar and the pages in the window; a failure is reported without stopping the shell.
+/// A layout error is reported once per episode: `episode` holds its kind until a valid size.
+fn fit(
+    engine: &mut impl PageEngine,
+    set_chrome: impl FnOnce(PageArea),
+    size: PhysicalSize<u32>,
+    episode: &mut Option<Discriminant<PageAreaError>>,
+    mut report: impl FnMut(&dyn std::fmt::Display),
+) {
     match layout(size.width, size.height) {
         Ok(l) => {
+            *episode = None;
             if let Err(error) = engine.set_page_area(l.pages) {
                 report(&error);
             }
             set_chrome(l.chrome);
         }
-        Err(error) => report(&error),
+        Err(error) => {
+            let kind = discriminant(&error);
+            if *episode != Some(kind) {
+                report(&error);
+            }
+            *episode = Some(kind);
+        }
     }
+}
+
+/// Fits the window and reports a failure on stderr.
+fn on_resize(
+    engine: &mut impl PageEngine,
+    set_chrome: impl FnOnce(PageArea),
+    size: PhysicalSize<u32>,
+    episode: &mut Option<Discriminant<PageAreaError>>,
+) {
+    fit(engine, set_chrome, size, episode, report);
 }
 
 /// Spends one rebuild and reloads the interface view.
@@ -239,7 +264,7 @@ fn main() -> ExitCode {
     };
     // The first render is already out, and an opening failure of the history was already logged.
     let mut shown = Shown::recorded(&browser);
-    let (mut keys_gate, mut budget) = (KeysGate::default(), RebuildBudget::default());
+    let (mut keys_gate, mut budget, mut episode) = <(KeysGate, RebuildBudget, _)>::default();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let refresh_all = |state: &mut Shown, current: &Browser| {
@@ -321,7 +346,7 @@ fn main() -> ExitCode {
             refresh_all(&mut shown, &browser);
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(size) = event {
-                fit(&mut engine, |area| chrome.set_area(area), size);
+                on_resize(&mut engine, |a| chrome.set_area(a), size, &mut episode);
             } else if matches!(event, WindowEvent::CloseRequested) {
                 *flow = ControlFlow::Exit;
             }
@@ -338,7 +363,7 @@ mod tests {
 
     /// Double qui enregistre les zones reçues ; le reste du port ne sert pas ici.
     #[derive(Default)]
-    struct Recorder(Vec<PageArea>);
+    struct Recorder(Vec<PageArea>, bool);
 
     impl PageEngine for Recorder {
         fn create_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
@@ -363,6 +388,11 @@ mod tests {
             Ok(())
         }
         fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError> {
+            if self.1 {
+                return Err(PageEngineError::Engine {
+                    reason: "down".into(),
+                });
+            }
             self.0.push(area);
             Ok(())
         }
@@ -431,6 +461,8 @@ mod tests {
                 chrome = Some(a);
             },
             PhysicalSize::new(1024, 768),
+            &mut None,
+            |_| {},
         );
         let l = layout(1024, 768).unwrap();
         assert_eq!(engine.0, [l.pages]);
@@ -447,8 +479,75 @@ mod tests {
                 called = true;
             },
             PhysicalSize::new(200, 768),
+            &mut None,
+            |_| {},
         );
         assert_eq!(engine.0.len(), 0);
         assert!(!called);
+    }
+
+    #[test]
+    fn narrow_window_is_reported_once_per_episode() {
+        let mut engine = Recorder::default();
+        let mut episode = None;
+        let mut lines = 0;
+        for width in [200, 200, 250, 280, 299, 1024, 200] {
+            fit(
+                &mut engine,
+                |_| {},
+                PhysicalSize::new(width, 768),
+                &mut episode,
+                |_| lines += 1,
+            );
+        }
+        assert_eq!(lines, 2);
+    }
+
+    #[test]
+    fn a_different_layout_error_is_reported_within_an_episode() {
+        let mut engine = Recorder::default();
+        let mut episode = None;
+        let mut lines = 0;
+        for (width, height) in [(1024, 0), (250, 768)] {
+            fit(
+                &mut engine,
+                |_| {},
+                PhysicalSize::new(width, height),
+                &mut episode,
+                |_| lines += 1,
+            );
+        }
+        assert_eq!(lines, 2);
+    }
+
+    #[test]
+    fn an_engine_error_is_reported_every_time() {
+        let mut engine = Recorder(Vec::new(), true);
+        let mut episode = None;
+        let mut lines = 0;
+        for _ in 0..2 {
+            fit(
+                &mut engine,
+                |_| {},
+                PhysicalSize::new(1024, 768),
+                &mut episode,
+                |_| lines += 1,
+            );
+        }
+        assert_eq!(lines, 2);
+    }
+
+    #[test]
+    fn on_resize_applies_the_layout() {
+        let mut engine = Recorder::default();
+        let mut chrome = None;
+        on_resize(
+            &mut engine,
+            |a| chrome = Some(a),
+            PhysicalSize::new(1024, 768),
+            &mut None,
+        );
+        assert_eq!(engine.0.len(), 1);
+        assert!(chrome.is_some());
     }
 }

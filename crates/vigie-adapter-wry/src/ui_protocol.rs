@@ -417,32 +417,34 @@ struct WireHistoryRow<'a> {
     label: &'a str,
 }
 
-/// `serde_json` leaves U+2028/U+2029 raw; they only occur inside JSON strings, so replacing them
-/// with their escapes keeps the JSON valid and the script free of line terminators.
+/// `serde_json` leaves U+2028/U+2029 and `<` raw; they only occur inside JSON strings, so replacing
+/// them with their escapes keeps the JSON valid, the script free of line terminators and of any
+/// raw `</script>`.
 /// Borrows the input when there is nothing to escape; otherwise one pass, one copy.
-fn escape_line_separators(json: &str) -> Cow<'_, str> {
-    let Some(first) = json.find(['\u{2028}', '\u{2029}']) else {
+fn escape_script_unsafe(json: &str) -> Cow<'_, str> {
+    let Some(first) = json.find(['\u{2028}', '\u{2029}', '<']) else {
         return Cow::Borrowed(json);
     };
     let (clean, rest) = json.split_at(first);
-    // Headroom for 4 escapes: each swaps a 3-byte char for 6 bytes, so 3 extra bytes each.
+    // Capacity hint only: headroom for a few escapes (each adds 3 to 5 bytes).
     let mut out = String::with_capacity(json.len().saturating_add(12));
     out.push_str(clean);
     for c in rest.chars() {
         match c {
             '\u{2028}' => out.push_str("\\u2028"),
             '\u{2029}' => out.push_str("\\u2029"),
+            '<' => out.push_str("\\u003c"),
             c => out.push(c),
         }
     }
     Cow::Owned(out)
 }
 
-/// The single path to the interface view: serialises `wire`, escapes line separators and formats
-/// `vigie.<name>(<json>);`. Every encoder, present and future (model output included), uses it.
+/// The single path to the interface view: serialises `wire`, escapes line separators and `<`, and
+/// formats `vigie.<name>(<json>);`. Every encoder, present and future (model output included), uses it.
 fn encode_call(name: &str, wire: &impl Serialize) -> Result<String, UiMessageError> {
     let json = serde_json::to_string(wire).map_err(|_| UiMessageError::Encode)?;
-    Ok(format!("vigie.{name}({});", escape_line_separators(&json)))
+    Ok(format!("vigie.{name}({});", escape_script_unsafe(&json)))
 }
 
 /// Produces the JavaScript call `vigie.renderHistory(<json>);`; the JSON comes from `serde_json`.
@@ -1132,6 +1134,7 @@ mod tests {
         reason: Option<String>,
         rows: Vec<OwnedHistoryRow>,
         searched: bool,
+        query: String,
     }
 
     #[derive(Deserialize, PartialEq, Debug)]
@@ -1215,6 +1218,23 @@ mod tests {
             );
             assert!(!out.contains('/'), "{out}");
         }
+    }
+
+    #[test]
+    fn query_is_encoded() {
+        let mut v = view(HistoryStatus::Enabled, &[]);
+        v.query = HistoryQuery::new("rust").unwrap();
+        assert_eq!(history_back(Some(&v)).1.query, "rust");
+    }
+
+    #[test]
+    fn hostile_query_round_trips() {
+        let hostile = "\"\\<</script>";
+        let mut v = view(HistoryStatus::Enabled, &[]);
+        v.query = HistoryQuery::new(hostile).unwrap();
+        let (json, back) = history_back(Some(&v));
+        assert_eq!(back.query, hostile);
+        assert!(!json.contains("</script>"), "{json}");
     }
 
     #[test]
@@ -1343,7 +1363,7 @@ mod tests {
     #[test]
     fn line_separators_are_escaped() {
         let raw = serde_json::to_string("a\u{2028}b\u{2029}").unwrap();
-        let escaped = escape_line_separators(&raw);
+        let escaped = escape_script_unsafe(&raw);
         assert_eq!(escaped, r#""a\u2028b\u2029""#);
         assert!(matches!(escaped, Cow::Owned(_)));
         assert_eq!(
@@ -1355,7 +1375,7 @@ mod tests {
     #[test]
     fn json_without_separators_is_not_copied() {
         let json = r#"{"a":"b\u2028"}"#;
-        assert!(matches!(escape_line_separators(json), Cow::Borrowed(j) if j == json));
+        assert!(matches!(escape_script_unsafe(json), Cow::Borrowed(j) if j == json));
     }
 
     // A plain serialisable struct isolates `encode_call` itself; the two tests below feed raw
