@@ -173,7 +173,7 @@ pub(crate) fn bounds(area: Option<PageArea>) -> Rect {
 }
 
 /// Vrai si la zone diffère de celle déjà appliquée.
-fn area_changed(current: Option<PageArea>, new: PageArea) -> bool {
+pub(crate) fn area_changed(current: Option<PageArea>, new: PageArea) -> bool {
     current != Some(new)
 }
 

@@ -91,13 +91,15 @@ pub(crate) fn report(message: &dyn std::fmt::Display) {
     writeln!(io::stderr(), "vigie-shell : {message}").ok();
 }
 
-/// Remet un événement à la boucle ; renvoie `false` (et journalise) si elle est fermée.
-fn forward<E>(send: impl FnOnce(ShellEvent) -> Result<(), E>, event: ShellEvent) -> bool {
-    if send(event).is_ok() {
-        return true;
+/// Hands an event to the loop; reports once if it is closed.
+fn forward<E>(
+    send: impl FnOnce(ShellEvent) -> Result<(), E>,
+    event: ShellEvent,
+    on_closed: impl FnOnce(&dyn std::fmt::Display),
+) {
+    if send(event).is_err() {
+        on_closed(&"boucle d'événements fermée");
     }
-    report(&"boucle d'événements fermée");
-    false
 }
 
 /// Fits the bar and the pages in the window; a failure is reported without stopping the shell.
@@ -170,7 +172,7 @@ fn start() -> Result<Shell, ShellError> {
     // Early, so a signal during startup also ends in a clean exit.
     let signal_proxy = event_loop.create_proxy();
     spawn_signal_watcher(move || {
-        forward(|e| signal_proxy.send_event(e), ShellEvent::Shutdown);
+        forward(|e| signal_proxy.send_event(e), ShellEvent::Shutdown, report);
     })?;
     // Lue une seule fois, avant la fenêtre ; une configuration invalide n'est pas fatale.
     let settings = TomlSettings::from_env();
@@ -207,7 +209,11 @@ fn start() -> Result<Shell, ShellError> {
         env.clone(),
         host.clone(),
         Rc::new(move |event| {
-            forward(|e| page_proxy.send_event(e), ShellEvent::Page(event));
+            forward(
+                |e| page_proxy.send_event(e),
+                ShellEvent::Page(event),
+                report,
+            );
         }),
     );
     // La zone des pages avant la première vue (#81).
@@ -221,10 +227,10 @@ fn start() -> Result<Shell, ShellError> {
         host,
         areas.chrome,
         Rc::new(move |command| {
-            forward(|e| ui_proxy.send_event(e), ShellEvent::Ui(command));
+            forward(|e| ui_proxy.send_event(e), ShellEvent::Ui(command), report);
         }),
         Rc::new(move || {
-            forward(|e| lost_proxy.send_event(e), ShellEvent::ChromeLost);
+            forward(|e| lost_proxy.send_event(e), ShellEvent::ChromeLost, report);
         }),
     )?;
     chrome.render(&browser.tab_bar(), &browser.address_bar())?;
@@ -445,10 +451,17 @@ mod tests {
     }
 
     #[test]
-    fn forward_reports_whether_the_loop_took_the_event() {
+    fn forward_reports_a_closed_loop_once() {
         let blank = || ShellEvent::Ui(Err(vigie_adapter_wry::UiMessageError::Malformed));
-        assert!(forward(|_| Ok::<(), ()>(()), blank()));
-        assert!(!forward(|_| Err(()), blank()));
+        let mut reports = Vec::new();
+        forward(
+            |_| Ok::<(), ()>(()),
+            blank(),
+            |m| reports.push(m.to_string()),
+        );
+        assert_eq!(reports.len(), 0);
+        forward(|_| Err(()), blank(), |m| reports.push(m.to_string()));
+        assert_eq!(reports, ["boucle d'événements fermée"]);
     }
 
     #[test]
