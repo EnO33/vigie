@@ -1,35 +1,101 @@
 #!/usr/bin/env bash
-# Tests of the bounded-wait helpers of shell_scenario.sh, against stubs (no display needed).
+# Tests of the bounded-wait helpers and of the cases' stop/ready paths, against stubs (no display needed).
 set -euo pipefail
 # shellcheck source=shell_scenario.sh
 source "$(dirname "$0")/shell_scenario.sh"
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+pid="" lis_pid=""
+# A failure must not leave the TERM-ignoring stub or the listener running.
+trap 'kill -KILL "$pid" "$lis_pid" ${SRV_PID:-} 2>/dev/null || true; rm -rf "$tmp"' EXIT
 fail() { echo "shell_scenario_test: $*" >&2; exit 1; }
+# elapsed_under SECONDS: the time since `start` is below SECONDS.
+start=$SECONDS
+elapsed_under() { [ $((SECONDS - start)) -lt "$1" ] || fail "took $((SECONDS - start)) s, expected under $1 s"; }
 
 # A process that ignores TERM must fail the bounded wait in time, be killed, and be named.
 bash -c 'trap "" TERM INT HUP; while :; do sleep 0.1; done' &
 pid=$!; sleep 0.3
 start=$SECONDS
 if wait_exit "$pid" "stub case" 1 2>"$tmp/err"; then fail "wait_exit accepted a process that ignores signals"; fi
-[ $((SECONDS - start)) -le 5 ] || fail "wait_exit took too long"
+elapsed_under 5
 grep -q "stub case" "$tmp/err" || fail "wait_exit did not name the case"
 if kill -0 "$pid" 2>/dev/null; then fail "wait_exit left the process alive"; fi
+
+# stop sends TERM: a process that ignores it fails, is named and killed...
+bash -c 'trap "" TERM INT HUP; while :; do sleep 0.1; done' &
+pid=$!; sleep 0.3
+start=$SECONDS
+if stop "$pid" "stop case" 1 2>"$tmp/err"; then fail "stop accepted a process that ignores TERM"; fi
+elapsed_under 5
+grep -q "stop case" "$tmp/err" || fail "stop did not name the case"
+if kill -0 "$pid" 2>/dev/null; then fail "stop left the process alive"; fi
+# ...and a process that obeys it succeeds, whatever its exit code.
+sleep 30 &
+pid=$!; sleep 0.3
+stop "$pid" "stop case" 5 || fail "stop failed on a process that obeys TERM"
 
 # A process that ends keeps its exit code.
 bash -c 'exit 7' &
 wait_exit "$!" "exit case" 5 || fail "wait_exit failed on a finished process"
 [ "$WAIT_CODE" -eq 7 ] || fail "wait_exit lost the exit code: $WAIT_CODE"
 
-# A shell that never prints the marker fails with "no ready marker", naming the case.
+# A live shell that never prints the marker fails with "no ready marker", naming the case.
 : >"$tmp/out"
-if wait_ready "$tmp/out" "marker case" 1 2>"$tmp/err"; then fail "wait_ready accepted a missing marker"; fi
+sleep 30 &
+pid=$!
+start=$SECONDS
+if wait_ready "$pid" "$tmp/out" "marker case" 1 2>"$tmp/err"; then fail "wait_ready accepted a missing marker"; fi
+elapsed_under 4
 grep -q "marker case: no ready marker" "$tmp/err" || fail "wait_ready message: $(cat "$tmp/err")"
 echo VIGIE_SPIKE_READY >"$tmp/out"
-wait_ready "$tmp/out" "marker case" 1 || fail "wait_ready missed the marker"
+wait_ready "$pid" "$tmp/out" "marker case" 1 || fail "wait_ready missed the marker"
+kill -KILL "$pid"; wait "$pid" 2>/dev/null || true
 
-# A local server that never answers fails naming the server.
-port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+# A shell that exits before the marker fails fast with its exit code.
+: >"$tmp/out"
+bash -c 'exit 3' &
+pid=$!
+start=$SECONDS
+if wait_ready "$pid" "$tmp/out" "early case" 10 2>"$tmp/err"; then fail "wait_ready accepted an early exit"; fi
+elapsed_under 2
+grep -q "early case: exited before ready marker (code 3)" "$tmp/err" || fail "early exit message: $(cat "$tmp/err")"
+
+# A server that accepts connections but never answers fails within the deadline.
+port=$(free_port)
+python3 -I -c '
+import socket, sys, time
+s = socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(5); time.sleep(60)' "$port" &
+lis_pid=$!
+sleep 0.3
+start=$SECONDS
+if wait_server "http://127.0.0.1:$port/" "silent server" 2 2>"$tmp/err"; then fail "wait_server accepted a silent server"; fi
+elapsed_under 4
+grep -q "silent server: local server never answered" "$tmp/err" || fail "wait_server message: $(cat "$tmp/err")"
+kill -KILL "$lis_pid"; wait "$lis_pid" 2>/dev/null || true
+
+# A dead port fails naming the server.
+port=$(free_port)
 if wait_server "http://127.0.0.1:$port/" "stub server" 1 2>"$tmp/err"; then fail "wait_server accepted a dead server"; fi
 grep -q "stub server: local server never answered" "$tmp/err" || fail "wait_server message: $(cat "$tmp/err")"
+
+# serve_dir serves the directory, and wait_server succeeds on it.
+mkdir "$tmp/site"; echo hello >"$tmp/site/index.html"
+serve_dir "$tmp/site" "site server" || fail "serve_dir failed"
+[ "$(python3 -I -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())' "http://127.0.0.1:$SRV_PORT/")" = hello ] || fail "serve_dir does not serve the directory"
+wait_server "http://127.0.0.1:$SRV_PORT/" "site server" 2 || fail "wait_server missed a live server"
+kill "$SRV_PID"; wait "$SRV_PID" 2>/dev/null || true
+
+# A cases' shell that ignores TERM fails the case; one that exits before the marker fails fast.
+mkdir -p "$tmp/target/debug"
+printf '#!/usr/bin/env bash\ntrap "" TERM INT HUP\necho VIGIE_SPIKE_READY\nwhile :; do sleep 0.1; done\n' >"$tmp/target/debug/vigie-shell"
+chmod +x "$tmp/target/debug/vigie-shell"
+export CARGO_TARGET_DIR=$tmp/target STOP_SECONDS=1
+if config_case missing 2>"$tmp/err"; then fail "config_case passed a shell that ignores TERM"; fi
+grep -q "config scenario (missing)" "$tmp/err" || fail "config_case did not name the case"
+printf '#!/usr/bin/env bash\nexit 4\n' >"$tmp/target/debug/vigie-shell"
+start=$SECONDS
+if config_case missing 2>"$tmp/err"; then fail "config_case passed a shell that crashes at start"; fi
+elapsed_under 2
+grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "config_case message: $(cat "$tmp/err")"
+echo "shell_scenario_test: ok"
