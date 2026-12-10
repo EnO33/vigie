@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Test of xlib.py (shared libX11 bindings) under Xvfb: walk, find by title, children freed, pixel grab, key press.
+set -uo pipefail
+self=$(readlink -f "$0"); cd "$(dirname "$0")"; here=$PWD
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+cases() {
+  python3 -I -B - <<PY || fail "xlib helpers"
+import ctypes, sys
+sys.path.insert(0, "$here")
+import xlib
+x = xlib.x11
+d = xlib.open_display()
+root = x.XDefaultRootWindow(d)
+x.XCreateSimpleWindow.restype = ctypes.c_ulong
+x.XCreateSimpleWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_int] * 2 + [ctypes.c_uint] * 3 + [ctypes.c_ulong] * 2
+x.XStoreName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_char_p]
+x.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+top = x.XCreateSimpleWindow(d, root, 10, 10, 50, 50, 0, 0, 0xFF0000)
+child = x.XCreateSimpleWindow(d, top, 0, 0, 5, 5, 0, 0, 0x00FF00)
+x.XStoreName(d, top, b"helper test")
+x.XMapWindow(d, child); x.XMapWindow(d, top); x.XSync(d, 0)
+
+assert child in list(xlib.descendants(d, root)), "descendants misses the child"
+assert xlib.children(d, child) == []
+assert xlib.find_window(d, lambda t: t == "helper test") == (top, "helper test")
+assert xlib.find_window(d, lambda t: t == "absent") is None
+
+# every children array from XQueryTree is freed
+frees = []
+real = x.XFree
+x.XFree = lambda p: (frees.append(p), real(p))[1]
+xlib.children(d, root)
+x.XFree = real
+assert frees, "children array not freed"
+
+img = xlib.get_image(d, 12, 12, 1, 1)
+assert img
+raw = ctypes.cast(img, ctypes.POINTER(xlib.XImage)).contents
+assert bytes(raw.data[0:3]) == b"\x00\xff\x00", bytes(raw.data[0:4])  # BGRX green
+x.XDestroyImage(img)
+
+before = x.XGetKeyboardMapping(d, 255, 1, ctypes.byref(ctypes.c_int()))[0]
+xlib.press_remapped(d, ord("a"))
+xlib.restore_keycode()
+assert x.XGetKeyboardMapping(d, 255, 1, ctypes.byref(ctypes.c_int()))[0] == before, "keymap not restored"
+PY
+  # no usable display: one clear line, non-zero
+  out=$(DISPLAY=:9999 python3 -I "$here/find_window_title.py" x 2>&1); rc=$?
+  [ "$rc" -ne 0 ] && [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] || fail "bad display handling (rc=$rc): $out"
+  DISPLAY=:9999 python3 -I "$here/close_window.py" >/dev/null 2>&1; [ $? -eq 2 ] || fail "close_window should exit 2"
+}
+if [ "${1:-}" = --cases ]; then cases; exit 0; fi
+command -v xvfb-run >/dev/null || fail "xvfb-run not found"
+xvfb-run -a -s "-noreset -screen 0 1024x768x24" bash "$self" --cases || exit 1
+echo "x11_helpers_test: ok"

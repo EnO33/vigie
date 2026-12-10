@@ -59,22 +59,25 @@ linked. Each is established by the story that needs it.
 
 - `vigie_domain::HistoryUrl`: a newtype built by `HistoryUrl::from_web_url(&WebUrl)`, which
   removes `user:pass@` (H9) and refuses an address longer than `AddressInput::MAX_LEN` bytes
-  (`HistoryUrlError::TooLong`). It is the only address type accepted by the port: an address with
-  credentials cannot reach the disk (PO decision 3). `as_web_url()` returns it for reopening.
+  (`HistoryUrlError::TooLong`). `as_web_url()` returns it for reopening.
+- `vigie_domain::VisitUrl`: a newtype wrapping a `HistoryUrl` without its fragment. The port
+  accepts `VisitUrl` for writes (`record_visit`, `set_title`) and `HistoryUrl` for `remove`;
+  both strip credentials, so an address with credentials cannot reach the disk (PO decision 3).
 - Other domain types: `HistoryEntryId` (`from_raw(u64)`/`get()`, like `TabId`), `VisitTime`
   (milliseconds since the Unix epoch, `u64`), `HistoryQuery` (search text, at most
   `HistoryQuery::MAX_LEN` = 512 bytes, `Debug` without content, empty = "most recent"),
   `HistoryEntry { id, url: HistoryUrl, title: Option<PageTitle>, last_visit: VisitTime }`.
-- A recorded visit has no fragment (PO decision, #172): `HistoryUrl::for_visit` removes it before
-  the bound is measured; `from_web_url` keeps it so stored rows stay readable and removable.
+- A recorded visit has no fragment (PO decision, #172): `VisitUrl::new` removes it before
+  the bound is measured; `HistoryUrl::from_web_url` keeps it so
+  stored rows stay readable and removable.
 - `Debug` of `HistoryUrl`: length only (rule of #130 applied from the start).
 
 ### 3. `History` port and `Clock` port in `vigie-app`
 
 ```rust
 pub trait History {
-    fn record_visit(&mut self, url: &HistoryUrl, at: VisitTime) -> Result<(), HistoryError>;
-    fn set_title(&mut self, url: &HistoryUrl, title: &PageTitle) -> Result<(), HistoryError>;
+    fn record_visit(&mut self, url: &VisitUrl, at: VisitTime) -> Result<(), HistoryError>;
+    fn set_title(&mut self, url: &VisitUrl, title: &PageTitle) -> Result<(), HistoryError>;
     fn search(&self, query: &HistoryQuery, limit: usize) -> Result<Vec<HistoryEntry>, HistoryError>;
     fn remove(&mut self, id: HistoryEntryId, url: &HistoryUrl) -> Result<(), HistoryError>;
     fn clear(&mut self) -> Result<(), HistoryError>;
@@ -93,7 +96,7 @@ pub trait Clock { fn now(&self) -> VisitTime; }
   (no effect if it does not exist). Deleting "an entry" therefore erases every trace of the
   address, which is what the user expects (PO decision 5). The number of visits and their list are
   not kept (decision 2: the useful minimum).
-- `Browser::on_page_event`: `UrlChanged(url)` → `record_visit(HistoryUrl::from_web_url(url),
+- `Browser::on_page_event`: `UrlChanged(url)` → `record_visit(VisitUrl::new(url),
   clock.now())`; `TitleChanged(title)` → `set_title` on the tab's current address. A `pushState`
   is a `UrlChanged` like any other (same origin, H11); a late `pushState` (#70, #137) only
   refreshes a row. An address that is too long is not recorded, with no visible error.
@@ -160,7 +163,7 @@ ADR-0007 §3): the shell does not open the adapter, so it creates neither direct
 - New `UiCommand`s: `HistorySearch(HistoryQuery)` (opens or refreshes the panel; empty query =
   most recent), `HistoryOpen(HistoryEntryId)`, `HistoryRemove(HistoryEntryId)`,
   `HistoryClear`, `HistoryClose`. Wire format: `{"cmd":"history_search","query":"…"}`,
-  `{"cmd":"history_open","entry":3}`, etc., same rules (`deny_unknown_fields`, `MAX_MESSAGE_LEN`
+  `{"cmd":"history_open","entry":"3"}`, etc., same rules (`deny_unknown_fields`, `MAX_MESSAGE_LEN`
   limit before parsing, a query longer than 512 bytes → `UiMessageError::QueryTooLong`, without
   the content).
 - `HistoryOpen` and `HistoryRemove` only target **displayed** entries (the last result kept by
@@ -169,11 +172,13 @@ ADR-0007 §3): the shell does not open the adapter, so it creates neither direct
   like `submit_address`.
 - "Clear all" asks for a confirmation **in the interface** (a second click on a
   « Confirmer l'effacement » button); the core receives `HistoryClear` only after that.
-- Projection: `Browser::history_view() -> Option<HistoryView>` with `HistoryView { status, rows }`,
+- Projection: `Browser::history_view() -> Option<HistoryView>` with `HistoryView { status, rows, searched, query, recovery }` (`query`: the cleaned query, which `chrome.html` puts back in `#history-query` after a rebuild only while the user has not typed in the page, the `queryTouched` rule; `searched`: the query is non-empty after cleaning; the panel says « Aucun résultat. » when it is set, « Aucun historique. » otherwise, for an enabled panel with no rows),
   `HistoryRow { id, url: AddressText (at most 1,024 bytes), label }` where `label` is the title,
   otherwise the host. At most **200** rows (a `vigie-app` constant). The address is that of `url`
   (punycode host, non-ASCII percent-encoded); the title is already cleaned (H12). Rendered by
   `vigie.renderHistory(<json>)`, text set through `textContent` only (ADR-0006 §3).
+
+**Amended (#100):** ids are decimal strings on the wire (`"entry":"3"`); a JSON number is refused (`UiMessageError::Malformed`). Non-canonical decimal strings (`"+3"`, `"007"`) stay accepted and decode to the same id as `"3"` / `"7"` (PO decision of #525); this holds for tab ids too.
 
 ### 9. Logging
 

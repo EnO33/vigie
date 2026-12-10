@@ -8,12 +8,11 @@ use std::fmt;
 
 use crate::{AddressInput, PageTitle, WebUrl};
 
-/// Adresse destinée à l'historique : [`WebUrl`] sans `user:pass@`, bornée à
-/// [`AddressInput::MAX_LEN`] octets (mesurés après retrait).
+/// Address meant for the history: a [`WebUrl`] without `user:pass@`, bounded to
+/// [`AddressInput::MAX_LEN`] bytes (measured after the removal).
 ///
-/// La requête est conservée. [`HistoryUrl::from_web_url`] garde aussi le fragment (lecture des
-/// lignes déjà stockées) ; [`HistoryUrl::for_visit`] le retire : une visite enregistrée n'a
-/// pas de fragment (décision PO, #172), car il porte souvent un secret.
+/// The query is kept. [`HistoryUrl::from_web_url`] also keeps the fragment (it reads rows
+/// already stored); a visit being recorded goes through [`VisitUrl`], which removes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HistoryUrl(WebUrl);
 
@@ -32,31 +31,26 @@ pub enum HistoryUrlError {
 }
 
 impl HistoryUrl {
-    /// Retire les identifiants puis borne la taille.
+    /// Strips credentials, then bounds the size.
+    ///
+    /// For rows read from storage: the fragment is kept so the row stays readable and
+    /// removable. A visit goes through [`VisitUrl`], which drops the fragment (#172).
     ///
     /// # Errors
     ///
-    /// [`HistoryUrlError::CredentialsNotRemovable`] si le retrait échoue,
-    /// [`HistoryUrlError::TooLong`] au-delà de [`AddressInput::MAX_LEN`] octets.
+    /// [`HistoryUrlError::CredentialsNotRemovable`] if stripping fails,
+    /// [`HistoryUrlError::TooLong`] beyond [`AddressInput::MAX_LEN`] bytes.
     pub fn from_web_url(url: &WebUrl) -> Result<Self, HistoryUrlError> {
-        let clean = url
-            .without_credentials()
-            .ok_or(HistoryUrlError::CredentialsNotRemovable)?;
+        Self::bounded(url.without_credentials())
+    }
+
+    fn bounded(clean: Option<WebUrl>) -> Result<Self, HistoryUrlError> {
+        let clean = clean.ok_or(HistoryUrlError::CredentialsNotRemovable)?;
         let len = clean.as_str().len();
         if len > AddressInput::MAX_LEN {
             return Err(HistoryUrlError::TooLong { len });
         }
         Ok(Self(clean))
-    }
-
-    /// Like [`Self::from_web_url`] for a visit being recorded: the fragment is also removed
-    /// (it often carries a token), and the length bound is measured after removal.
-    ///
-    /// # Errors
-    ///
-    /// Same as [`Self::from_web_url`].
-    pub fn for_visit(url: &WebUrl) -> Result<Self, HistoryUrlError> {
-        Self::from_web_url(&url.without_fragment())
     }
 
     /// Forme textuelle normalisée, sans identifiants.
@@ -71,10 +65,40 @@ impl HistoryUrl {
         &self.0
     }
 
-    /// Hôte seul (punycode pour un IDN).
+    /// The host alone (punycode for an IDN), as [`WebUrl::host`] returns it: cut to
+    /// [`WebUrl::MAX_HOST_BYTES`] bytes, and `None` when the address has no host.
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         self.0.host()
+    }
+}
+
+/// Address of a visit being recorded: a [`HistoryUrl`] without its fragment (PO decision,
+/// #172: a fragment often carries a secret). The write methods of the history port take
+/// this type, so the compiler enforces the rule.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VisitUrl(HistoryUrl);
+
+impl VisitUrl {
+    /// Removes credentials and fragment, then bounds the length after the removal.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`HistoryUrl::from_web_url`].
+    pub fn new(url: &WebUrl) -> Result<Self, HistoryUrlError> {
+        HistoryUrl::bounded(url.without_credentials_and_fragment()).map(Self)
+    }
+
+    /// Normalised text, without credentials or fragment.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// The underlying [`HistoryUrl`].
+    #[must_use]
+    pub const fn as_history_url(&self) -> &HistoryUrl {
+        &self.0
     }
 }
 
@@ -133,7 +157,8 @@ impl HistoryQuery {
     /// Taille maximale, en octets, mesurée avant retrait des espaces.
     pub const MAX_LEN: usize = 512;
 
-    /// Borne la saisie puis retire ses espaces de bord.
+    /// Borne la saisie (octets bruts) puis la nettoie comme un [`PageTitle`] : caractères
+    /// cachés retirés, espaces repliés, bords retirés.
     ///
     /// # Errors
     ///
@@ -143,7 +168,11 @@ impl HistoryQuery {
         if len > Self::MAX_LEN {
             return Err(HistoryQueryError::TooLong { len });
         }
-        Ok(Self(text.trim().to_owned()))
+        // Same rules as a title: a character no stored title can hold only causes a miss.
+        // Empty after cleaning is the empty query.
+        Ok(Self(
+            PageTitle::parse(text).map_or_default(|t| t.as_str().to_owned()),
+        ))
     }
 
     /// Texte recherché.
@@ -258,30 +287,33 @@ mod tests {
     }
 
     #[test]
-    fn for_visit_drops_fragment_and_credentials_but_keeps_query() {
+    fn visit_url_drops_fragment_and_credentials_but_keeps_query() {
         for (raw, want) in [
             ("https://a.test/p?x=1#tok", "https://a.test/p?x=1"),
             ("https://a.test/p#", "https://a.test/p"),
             ("https://u:p@a.test/p?x=1#tok", "https://a.test/p?x=1"),
         ] {
-            let v = HistoryUrl::for_visit(&WebUrl::parse(raw).unwrap()).unwrap();
+            let v = VisitUrl::new(&WebUrl::parse(raw).unwrap()).unwrap();
             assert_eq!(v.as_str(), want);
         }
     }
 
     #[test]
-    fn for_visit_bound_is_measured_after_fragment_removal() {
+    fn visit_url_bound_is_measured_after_fragment_removal() {
         let base = url_of_len(8192, "");
         let with_frag = WebUrl::parse(&format!("{}#frag", base.as_str())).unwrap();
-        assert_eq!(
-            HistoryUrl::for_visit(&with_frag).unwrap().as_str().len(),
-            8192
-        );
+        assert_eq!(VisitUrl::new(&with_frag).unwrap().as_str().len(), 8192);
         assert!(HistoryUrl::from_web_url(&with_frag).is_err());
         assert_eq!(
-            HistoryUrl::for_visit(&url_of_len(8193, "")),
+            VisitUrl::new(&url_of_len(8193, "")),
             Err(HistoryUrlError::TooLong { len: 8193 })
         );
+    }
+
+    #[test]
+    fn visit_url_debug_hides_the_address() {
+        let v = VisitUrl::new(&WebUrl::parse("https://secret.test/p?q=1").unwrap()).unwrap();
+        assert_eq!(format!("{v:?}"), "VisitUrl(HistoryUrl(WebUrl(<25 bytes>)))");
     }
 
     #[test]
@@ -294,9 +326,9 @@ mod tests {
 
     proptest! {
         #[test]
-        fn for_visit_never_has_a_fragment(frag in "\\PC{0,40}") {
+        fn visit_url_never_has_a_fragment(frag in "\\PC{0,40}") {
             let raw = format!("https://a.test/p?q=1#{frag}");
-            let v = HistoryUrl::for_visit(&WebUrl::parse(&raw).unwrap()).unwrap();
+            let v = VisitUrl::new(&WebUrl::parse(&raw).unwrap()).unwrap();
             prop_assert!(!v.as_str().contains('#'));
         }
     }
@@ -318,6 +350,37 @@ mod tests {
                 .len(),
             8192
         );
+    }
+
+    #[test]
+    fn query_is_cleaned_like_a_page_title() {
+        for (raw, want) in [
+            ("a\u{0}b", "ab"),
+            ("\u{202E}abc", "abc"),
+            ("a  b", "a b"),
+            ("a\u{200B}b", "ab"),
+        ] {
+            assert_eq!(HistoryQuery::new(raw).unwrap().as_str(), want, "{raw:?}");
+        }
+        assert!(
+            HistoryQuery::new("\u{200B} \u{0}\u{202E}")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            HistoryQuery::new(&format!("{}\u{0}", "a".repeat(512))),
+            Err(HistoryQueryError::TooLong { len: 513 })
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn cleaned_query_is_stable_under_title_cleaning(raw in "\\PC{0,100}|[\\u{0}-\\u{2fff}]{0,100}") {
+            if let Ok(q) = HistoryQuery::new(&raw) {
+                let again = PageTitle::parse(q.as_str()).ok();
+                prop_assert_eq!(again.as_ref().map_or("", PageTitle::as_str), q.as_str());
+            }
+        }
     }
 
     #[test]

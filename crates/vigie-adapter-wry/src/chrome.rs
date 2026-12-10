@@ -5,7 +5,7 @@
 //! message reçu ici est hostile jusqu'à `ui_protocol::decode`, et son contenu n'est jamais
 //! journalisé.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -15,18 +15,29 @@ use vigie_app::keys_view::KeysView;
 use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
-use webkit2gtk::{SettingsExt, WebViewExt};
-use wry::{
-    NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtUnix,
-    WebViewExtUnix,
-};
+use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
+use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use crate::engine::{ViewConfig, bounds};
 use crate::environment::X11Environment;
-use crate::ui_protocol::{UiMessageError, decode, encode_history, encode_keys, encode_render};
+use crate::ui_protocol::{
+    InterfaceFocus, UiMessageError, decode, encode_history, encode_keys, encode_render,
+};
 use crate::view_host::ViewHost;
 
+/// The one place a GTK `is_focus` bool becomes an [`InterfaceFocus`].
+fn focus_of(is_focus: bool) -> InterfaceFocus {
+    if is_focus {
+        InterfaceFocus::Focused
+    } else {
+        InterfaceFocus::Unfocused
+    }
+}
+
 type Sink = Rc<dyn Fn(Result<UiCommand, UiMessageError>)>;
+
+/// Called when the interface's web process died; the shell then asks for [`WryChrome::reload`].
+pub type OnLost = Rc<dyn Fn()>;
 
 /// Le document de l'interface (HTML, CSS, JS) ; sa CSP admet son seul script, par empreinte.
 const CHROME_HTML: &str = include_str!("../assets/chrome.html");
@@ -59,6 +70,11 @@ impl InitialLoadOnly {
     fn admit(&self) -> bool {
         !self.0.replace(true)
     }
+
+    /// Admits exactly one more load (the reload of the interface document).
+    fn rearm(&self) {
+        self.0.set(false);
+    }
 }
 
 /// Which script a pending slot holds. Slots are flushed in this order.
@@ -72,53 +88,77 @@ enum Slot {
 /// Scripts requested before the page finished loading: wry drops the callbacks of queued
 /// scripts and replays them on `Committed`, before the page script has defined `window.vigie`.
 /// So the last script of each kind is kept and sent at `Finished`.
-#[derive(Default)]
-struct Loading {
-    loaded: Cell<bool>,
-    pending: RefCell<BTreeMap<Slot, String>>,
+enum State {
+    Pending(BTreeMap<Slot, String>),
+    Loaded,
+}
+
+struct Loading(RefCell<State>);
+
+impl Default for Loading {
+    fn default() -> Self {
+        Self(RefCell::new(State::Pending(BTreeMap::new())))
+    }
 }
 
 // Pending scripts embed titles and addresses: show the slots only.
 impl std::fmt::Debug for Loading {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Loading")
-            .field("loaded", &self.loaded.get())
-            .field("pending", &self.pending.borrow().keys().collect::<Vec<_>>())
-            .finish()
+        match &*self.0.borrow() {
+            State::Pending(kept) => f
+                .debug_struct("Loading")
+                .field("loaded", &false)
+                .field("pending", &kept.keys().collect::<Vec<_>>())
+                .finish(),
+            State::Loaded => f.debug_struct("Loading").field("loaded", &true).finish(),
+        }
     }
 }
 
 impl Loading {
-    /// `Some(script)` si la page est chargée et que `script` peut partir ; sinon le garde.
+    fn is_loaded(&self) -> bool {
+        matches!(*self.0.borrow(), State::Loaded)
+    }
+
+    /// `Some(script)` if the page is loaded and `script` can go out; otherwise keeps it.
     fn submit(&self, slot: Slot, script: String) -> Option<String> {
-        if self.loaded.get() {
-            Some(script)
-        } else {
-            self.pending.borrow_mut().insert(slot, script);
-            None
+        match &mut *self.0.borrow_mut() {
+            State::Pending(kept) => {
+                kept.insert(slot, script);
+                None
+            }
+            State::Loaded => Some(script),
         }
+    }
+
+    /// The page is gone: back to keeping scripts until the next load finishes.
+    fn lose(&self) {
+        *self.0.borrow_mut() = State::Pending(BTreeMap::new());
     }
 
     /// Marks the page loaded and returns the kept scripts in slot order. Each one is sent on
     /// its own, so a throwing script cannot hide the next.
     fn finish(&self) -> Vec<String> {
-        self.loaded.set(true);
-        std::mem::take(&mut *self.pending.borrow_mut())
-            .into_values()
-            .collect()
+        match self.0.replace(State::Loaded) {
+            State::Pending(kept) => kept.into_values().collect(),
+            State::Loaded => Vec::new(),
+        }
     }
 }
 
 /// wry interface view, hosted in the shell's `ViewHost`.
 pub struct WryChrome {
-    view: Rc<OnceCell<WebView>>,
+    view: WebView,
     loading: Rc<Loading>,
+    first_load: Rc<InitialLoadOnly>,
     host: ViewHost,
 }
 
 impl WryChrome {
     /// Construit la vue dans `area`. Le jeton [`X11Environment`] (copie de celui du moteur)
-    /// prouve que GTK est initialisé sur X11.
+    /// prouve que GTK est initialisé sur X11. `on_lost` is called, on the GTK thread, each time
+    /// the view's web process dies (any reason); the view then keeps what is rendered until
+    /// [`WryChrome::reload`] brings the page back (ADR-0012).
     ///
     /// # Errors
     ///
@@ -128,56 +168,67 @@ impl WryChrome {
         host: ViewHost,
         area: PageArea,
         sink: Sink,
+        on_lost: OnLost,
     ) -> Result<Self, ChromeError> {
-        let first_load = InitialLoadOnly::default();
+        let first_load = Rc::new(InitialLoadOnly::default());
         let loading = Rc::new(Loading::default());
-        let view: Rc<OnceCell<WebView>> = Rc::default();
-        let (on_load, on_load_view) = (Rc::clone(&loading), Rc::downgrade(&view));
-        let webview = WebViewBuilder::new()
+        let gate = Rc::clone(&first_load);
+        let view = WebViewBuilder::new()
             .with_html(CHROME_HTML)
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_navigation_handler(move |_| first_load.admit())
-            .with_on_page_load_handler(move |event, _| {
-                if !matches!(event, PageLoadEvent::Finished) {
-                    return;
-                }
-                let Some(webview) = on_load_view.upgrade() else {
-                    return;
-                };
-                for script in on_load.finish() {
-                    // First load: the view shows only the bare chrome HTML, no earlier state. A
-                    // failure is dropped, nothing retries it: that kind's part stays unrendered
-                    // until the next call of the same kind (render, history or keys).
-                    webview.get().map(|w| w.evaluate_script(&script));
-                }
-            })
+            .with_navigation_handler(move |_| gate.admit())
             .with_ipc_handler(move |request| {
                 sink(decode(request.body()));
             })
-            .with_bounds(bounds(Some(area)))
             .build_gtk(host.layout())
             .map_err(|e| build_error(&e))?;
-        host.place(&webview, bounds(Some(area)));
+        host.place(&view, bounds(Some(area)));
+        let webview = view.webview();
         // Même réglage que les vues de page (`engine.rs`) : aucune résolution DNS anticipée.
-        let settings = webview.webview().settings().ok_or(ChromeError::Build {
+        let settings = webview.settings().ok_or(ChromeError::Build {
             reason: "réglages de la vue indisponibles".to_owned(),
         })?;
         settings.set_enable_dns_prefetching(false);
-        view.set(webview).ok();
+        let on_load = Rc::clone(&loading);
+        webview.connect_load_changed(move |wv, event| {
+            if event != LoadEvent::Finished {
+                return;
+            }
+            for script in on_load.finish() {
+                // A failure is dropped, nothing retries it: that kind's part stays unrendered
+                // until the next call of the same kind (render, history or keys).
+                wv.run_javascript(&script, None::<&webkit2gtk::gio::Cancellable>, |_| {});
+            }
+        });
+        let on_death = Rc::clone(&loading);
+        // The reason is not passed on (as for page views, ADR-0005).
+        webview.connect_web_process_terminated(move |_, _| {
+            on_death.lose();
+            on_lost();
+        });
         Ok(Self {
             view,
             loading,
+            first_load,
             host,
         })
     }
 
-    fn view(&self) -> Result<&WebView, ChromeError> {
-        self.view.get().ok_or(ChromeError::Build {
-            reason: "vue absente".to_owned(),
-        })
+    /// Loads the interface document again, after the web process died. Renders requested
+    /// since the death are sent once the page has loaded. The page still cannot navigate by
+    /// itself: only this one load is admitted.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Build`] if wry fails.
+    pub fn reload(&self) -> Result<(), ChromeError> {
+        self.first_load.rearm();
+        self.view
+            .load_html(CHROME_HTML)
+            .map_err(|e| build_error(&e))
     }
 
     /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement,
@@ -188,8 +239,8 @@ impl WryChrome {
     /// [`ChromeError::Encode`] ou [`ChromeError::Script`].
     pub fn render(&self, rows: &[TabRow], bar: &AddressBar) -> Result<(), ChromeError> {
         // A render queued before the page loads keeps the value read now: no draft exists yet.
-        let focused = gtk::prelude::WidgetExt::is_focus(&self.view()?.webview());
-        self.send(Slot::Render, encode_render(rows, bar, focused)?)
+        let focus = focus_of(gtk::prelude::WidgetExt::is_focus(&self.view.webview()));
+        self.send(Slot::Render, encode_render(rows, bar, focus)?)
     }
 
     /// Shows the history panel, or closes it with `None`. Before the page has loaded, the last
@@ -217,7 +268,7 @@ impl WryChrome {
     fn send(&self, slot: Slot, script: String) -> Result<(), ChromeError> {
         match self.loading.submit(slot, script) {
             Some(script) => self
-                .view()?
+                .view
                 .evaluate_script(&script)
                 .map_err(|e| script_error(&e)),
             None => Ok(()),
@@ -236,24 +287,19 @@ impl WryChrome {
         js: &str,
         callback: impl Fn(String) + Send + 'static,
     ) -> Result<(), ChromeError> {
-        if !self.loading.loaded.get() {
+        if !self.loading.is_loaded() {
             return Err(ChromeError::Script {
                 reason: "vue pas encore chargée".to_owned(),
             });
         }
-        self.view()?
+        self.view
             .evaluate_script_with_callback(js, callback)
             .map_err(|e| script_error(&e))
     }
 
-    /// Place la vue d'interface.
-    ///
-    /// # Errors
-    ///
-    /// [`ChromeError::Build`] si wry échoue.
-    pub fn set_area(&self, area: PageArea) -> Result<(), ChromeError> {
-        self.host.place(self.view()?, bounds(Some(area)));
-        Ok(())
+    /// Places the interface view.
+    pub fn set_area(&self, area: PageArea) {
+        self.host.place(&self.view, bounds(Some(area)));
     }
 }
 
@@ -272,6 +318,12 @@ fn build_error(e: &wry::Error) -> ChromeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_of_maps_true_to_focused() {
+        assert!(matches!(focus_of(true), InterfaceFocus::Focused));
+        assert!(matches!(focus_of(false), InterfaceFocus::Unfocused));
+    }
 
     #[test]
     fn loading_debug_shows_slots_not_scripts() {
@@ -343,6 +395,34 @@ mod tests {
         assert!(gate.admit());
         assert!(!gate.admit());
         assert!(!gate.admit());
+    }
+
+    #[test]
+    fn rearm_admits_exactly_one_more_load() {
+        let gate = InitialLoadOnly::default();
+        assert!(gate.admit());
+        gate.rearm();
+        assert!(gate.admit());
+        assert!(!gate.admit());
+    }
+
+    #[test]
+    fn lose_keeps_later_scripts_until_the_next_finish() {
+        let l = Loading::default();
+        l.finish();
+        assert!(l.is_loaded());
+        l.lose();
+        assert!(!l.is_loaded());
+        assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        assert_eq!(l.finish(), ["r;"]);
+    }
+
+    #[test]
+    fn lose_drops_what_was_kept_for_the_dead_page() {
+        let l = Loading::default();
+        assert_eq!(l.submit(Slot::Render, "old;".into()), None);
+        l.lose();
+        assert_eq!(l.finish(), Vec::<String>::new());
     }
 
     #[test]

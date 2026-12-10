@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use vigie_domain::{HistoryEntry, HistoryEntryId, PageTitle};
+use vigie_domain::{HistoryEntry, HistoryEntryId, HistoryQuery, PageTitle};
 
 use crate::address_bar::AddressText;
 use crate::browse::HistoryStatus;
@@ -14,7 +14,7 @@ pub(crate) const HISTORY_ROWS: usize = 200;
 /// Maximum bytes of a displayed address.
 const URL_MAX_BYTES: usize = 1_024;
 
-/// Text shown for an entry: its title, else the host. Raw: escaping is the interface's job.
+/// Text shown for an entry: its title, else the host, else the address. Raw: escaping is the interface's job.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HistoryLabel(String);
 
@@ -47,7 +47,7 @@ pub struct HistoryRow {
     pub id: HistoryEntryId,
     /// Address, cut to 1 024 bytes.
     pub url: AddressText,
-    /// Title, else host.
+    /// Title, else host, else the bounded address text.
     pub label: HistoryLabel,
 }
 
@@ -55,6 +55,7 @@ impl From<&HistoryEntry> for HistoryRow {
     fn from(entry: &HistoryEntry) -> Self {
         let url = AddressText::from_url(entry.url.as_str(), URL_MAX_BYTES);
         // A host always exists for http(s); the bounded address text is the never-empty fallback.
+        // No marker shows when the host was cut to its bound (PO decision, #507).
         let label = entry
             .title
             .as_ref()
@@ -111,6 +112,10 @@ pub struct HistoryView {
     pub status: HistoryStatus,
     /// Matches, most recent first.
     pub rows: Vec<HistoryRow>,
+    /// `true` when the rows answer a non-empty query, `false` for the latest entries.
+    pub searched: bool,
+    /// The query the rows answer; the interface shows it again after a rebuild.
+    pub query: HistoryQuery,
     /// Recovery button and message.
     pub recovery: RecoveryOffer,
 }

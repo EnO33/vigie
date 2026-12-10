@@ -121,7 +121,7 @@ pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
 }
 
 fn classify_core(text: &str) -> Result<Destination, AddressError> {
-    // 1
+    // 1: `text` has no edge characters left: `AddressInput::new` trimmed the start, `classify` the end.
     if text.is_empty() {
         return Err(AddressError::Empty);
     }
@@ -132,23 +132,24 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     }
     // 3
     let bare = text.trim_start_matches('/');
-    if let Some(raw) = host_port_host(bare, blank) {
+    if let Some((raw, tail)) = host_port_host(bare, blank) {
         let host = host_text(raw);
         let host = host.as_deref().unwrap_or_default();
         let url = WebUrl::parse(&format!("https://{bare}")).map_err(|_| AddressError::Malformed)?;
         // Host check first: `10:00` is a time (`url` reads port 0), not an address.
-        return if !host_acceptable(&url, host, true) {
-            // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
-            // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a raw host that `reads_as_host` is `Malformed`.
-            if reads_as_host(host) {
-                Err(AddressError::Malformed)
-            } else {
-                Ok(search(text))
-            }
-        } else if refused(&url) {
+        if host_acceptable(&url, host, true) {
+            return accept(url);
+        }
+        // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
+        // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a mapped host that `reads_as_host`
+        // or has a label that is not all ASCII digits (`nas.:80`, `💩.:80`, `nas..:80`,
+        // ADR-0007 decision 4) is `Malformed`. So is any all-numeric host with a path, query or
+        // fragment (`192.168.1:8080/admin`), and any with three or more labels, empty ones
+        // included (`192.168.1:8080`, `1.2.:80`, ADR-0007 #564, #573). Everything else is a search.
+        return if names_a_host(host) || !tail.is_empty() || is_numeric_address(host) {
             Err(AddressError::Malformed)
         } else {
-            Ok(Destination::Page(url))
+            Ok(search(text))
         };
     }
     // 4 et 5
@@ -165,6 +166,11 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     if has_raw_credentials(text) {
         return Err(AddressError::Malformed);
     }
+    // #573, #579: a numeric address followed by `:`, `/`, `\\`, `?` or `#` is never a search
+    // (`192.168.1/admin`, `192.168.1\\admin`, `u@192.168.1/admin`). A blank (whitespace) text is a query.
+    if !text.contains(char::is_whitespace) && numeric_address_with_tail(bare) {
+        return Err(AddressError::Malformed);
+    }
     if blank {
         return Ok(search(text));
     }
@@ -172,9 +178,13 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     let (raw_host, after_host) = split_host(bare);
     let host = host_text(raw_host);
     let host = host.as_deref().unwrap_or_default();
-    // A host followed by `:` reads as an address; after a slash, so does one bare label (`//nas:abc`).
+    // A host followed by `:` reads as an address; after a slash, so does any host rule 3 would refuse (`//nas:abc`, `//1nas:abc`).
     let host_colon = after_host.starts_with(':')
-        && (reads_as_host(host) || (text.starts_with('/') && is_single_label(host)));
+        && if text.starts_with('/') {
+            names_a_host(host)
+        } else {
+            reads_as_host(host)
+        };
     let Ok(url) = WebUrl::parse(&format!("https://{bare}")) else {
         // A typed IP literal, or a host `url` accepts followed by `:`, that fails to parse is a bad address, never a search.
         return if is_ip_literal(host) || host_colon {
@@ -186,7 +196,8 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     // Rule 6 already refuses a raw password; this also covers a password read only after parsing.
     if has_password(&url) {
         Err(AddressError::Malformed)
-    } else if has_username(&url) {
+    } else if url.has_credentials() {
+        // Password excluded above: a user name only.
         Ok(search(text))
     } else if !host_acceptable(&url, host, false) {
         // An IPv4 with one trailing dot (`1.2.3.4.`) reads as an address; a dotted name stays a query.
@@ -248,7 +259,7 @@ fn page(parsed: Result<WebUrl, WebUrlError>) -> Result<Destination, AddressError
 
 /// A parsed address becomes a page unless it carries credentials or port 0.
 fn accept(url: WebUrl) -> Result<Destination, AddressError> {
-    if port_zero(&url) || has_credentials(&url) {
+    if port_zero(&url) || url.has_credentials() {
         Err(AddressError::Malformed)
     } else {
         Ok(Destination::Page(url))
@@ -270,11 +281,6 @@ fn refused_scheme(text: &str) -> Option<AddressError> {
     )
 }
 
-/// Password (never sent to the search engine) or port 0 (unreachable): refused, ADR-0007 §1.
-fn refused(url: &WebUrl) -> bool {
-    has_password(url) || port_zero(url)
-}
-
 fn has_password(url: &WebUrl) -> bool {
     url.as_url().password().is_some()
 }
@@ -283,32 +289,23 @@ fn port_zero(url: &WebUrl) -> bool {
     url.as_url().port() == Some(0)
 }
 
-/// Username or password: the one definition, shared with `SearchEngine::parse`.
-pub(crate) fn has_credentials(url: &WebUrl) -> bool {
-    has_password(url) || has_username(url)
-}
-
-fn has_username(url: &WebUrl) -> bool {
-    !url.as_url().username().is_empty()
-}
-
 fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
     text.get(..prefix.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-/// Splits `host` / rest: IPv6 brackets included, otherwise up to the first `:`, `/`, `?` or `#`.
+/// Splits `host` / rest: IPv6 brackets included, otherwise up to the first `:`, `/`, `\`, `?` or `#`.
 fn split_host(text: &str) -> (&str, &str) {
     let end = if text.starts_with('[') {
         text.find(']').map_or(text.len(), |i| i.saturating_add(1))
     } else {
-        text.find([':', '/', '?', '#']).unwrap_or(text.len())
+        text.find([':', '/', '\\', '?', '#']).unwrap_or(text.len())
     };
     text.split_at(end)
 }
 
-/// Rule 3: `host:port[/…|?…|#…]`, no blank. Returns the host text.
-fn host_port_host(text: &str, blank: bool) -> Option<&str> {
+/// Rule 3: `host:port[/…|?…|#…]`, no blank. Returns the host text and the tail (empty if none).
+fn host_port_host(text: &str, blank: bool) -> Option<(&str, &str)> {
     if blank {
         return None;
     }
@@ -326,7 +323,7 @@ fn host_port_host(text: &str, blank: bool) -> Option<&str> {
     let tail = rest.get(digits..)?;
     let port_ok = (1..=5).contains(&digits);
     let tail_ok = tail.is_empty() || tail.starts_with(['/', '?', '#']);
-    (port_ok && tail_ok).then_some(host)
+    (port_ok && tail_ok).then_some((host, tail))
 }
 
 /// Host check shared by rules 3 and 7.
@@ -376,11 +373,62 @@ fn is_ip_literal(host: &str) -> bool {
             })
 }
 
-/// One label (one trailing `.` ignored) that starts with a letter: `nas`, `a_b`; not `10`, `1nas`.
-/// `url` has already accepted the other characters.
-fn is_single_label(host: &str) -> bool {
-    let label = host.strip_suffix('.').unwrap_or(host);
-    !label.contains('.') && starts_with_letter(label)
+/// Mapped host that reads as a host or has a label that is not all ASCII digits (`nas`, `1nas`,
+/// `_nas`, `💩`, `१०`). Only all-numeric hosts (times, versions) may be a search. Shared by rules 3 and 7.
+fn names_a_host(host: &str) -> bool {
+    reads_as_host(host) || !all_digit_labels(host)
+}
+
+/// Every dotted label is empty or made of ASCII digits.
+fn all_digit_labels(host: &str) -> bool {
+    host.split('.')
+        .all(|l| l.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Mapped host with three or more dotted labels (empty ones count) that is all digits or that a browser
+/// reads as IPv4 (`0xC0.0xA8.1`): an address, never a query once a port, path, query or fragment
+/// follows. Shared by rules 3 and 7 (ADR-0007 #564, #573, #579).
+fn is_numeric_address(host: &str) -> bool {
+    host.split('.').count() >= 3
+        && (all_digit_labels(host) || matches!(Host::parse(host), Ok(Host::Ipv4(_))))
+}
+
+/// Rule 7 check on the text after its leading slashes: the host (read after the last `@`) is a numeric
+/// address followed by something. A valid IPv4 before `:` or `/` goes on to the URL parse; with a `\`
+/// in the first tail segment (a browser reads `\` as `/`) or after a `user@` it does not, since rule 7
+/// would turn it into a search. Only a version-like quad with an octet above 255 and a `:` tail with no
+/// path, query or fragment stays a search (`300.1.1.1:abc`, ADR-0007 #559, #579).
+fn numeric_address_with_tail(bare: &str) -> bool {
+    let (raw, after) = split_host(bare);
+    let (userinfo, raw) = raw
+        .rsplit_once('@')
+        .map_or((false, raw), |(_, h)| (true, h));
+    let Some(host) = host_text(raw) else {
+        return false;
+    };
+    let backslash = after
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|first| first.contains('\\'));
+    let version_quad = after.starts_with(':')
+        && !after.contains(['/', '\\', '?', '#'])
+        && is_plain_quad(&host)
+        && !is_ip_literal(&host);
+    !after.is_empty()
+        && is_numeric_address(&host)
+        && !version_quad
+        && (!is_ip_literal(&host) || backslash || userinfo)
+}
+
+/// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
+/// those as octal). Callers exempt it only when it is not a valid IPv4 (`300.1.1.1:abc`).
+fn is_plain_quad(host: &str) -> bool {
+    host.split('.').count() == 4
+        && host.split('.').all(|l| {
+            l.bytes().all(|b| b.is_ascii_digit())
+                && !l.is_empty()
+                && (l == "0" || !l.starts_with('0'))
+        })
 }
 
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
@@ -392,7 +440,7 @@ fn reads_as_host(host: &str) -> bool {
     }
     let mut labels = host.split('.');
     let last = labels.next_back().unwrap_or_default();
-    host.contains('.') && labels.all(|l| !l.is_empty()) && starts_with_letter(last)
+    host.contains('.') && !labels.any(str::is_empty) && starts_with_letter(last)
 }
 
 /// The label starts with a letter, tested on its Unicode form: punycode would turn every
@@ -539,6 +587,70 @@ mod tests {
         }
     }
 
+    /// ADR-0007 amendment (#573): rule 7 shares the #564 rule.
+    #[test]
+    fn numeric_address_with_tail_is_malformed_table() {
+        let m = AddressError::Malformed;
+        check(vec![
+            ("192.168.1/admin/secret", Want::Err(m)),
+            ("10.0.0/admin", Want::Err(m)),
+            ("192.168.1?x", Want::Err(m)),
+            ("192.168.1#x", Want::Err(m)),
+            ("192.168.1:8080x", Want::Err(m)),
+            ("//192.168.1:8080x", Want::Err(m)),
+            ("192.168.1:123456", Want::Err(m)),
+            ("//192.168.1:abc", Want::Err(m)),
+            ("1.2.3.4:8080x", Want::Err(m)),
+            ("192.168.001.010/private/path", Want::Err(m)),
+            ("0127.0.0.1/admin", Want::Err(m)),
+            ("192.168.01.1?x", Want::Err(m)),
+            ("10.0.0.01#x", Want::Err(m)),
+            ("192.168.001.010:abc", Want::Err(m)),
+            ("010.0.0.1:abc", Want::Err(m)),
+            ("//192.168.001.010:8080x", Want::Err(m)),
+            ("192.168.1.256/admin", Want::Err(m)),
+            ("300.1.1.1/x", Want::Err(m)),
+            ("0300.0250.1.1:abc", Want::Err(m)),
+            ("//0300.0250.1.1:abc", Want::Err(m)),
+            ("192.168.1.0377:abc", Want::Err(m)),
+            ("192.168.1.0377:abc/admin/secret", Want::Err(m)),
+            ("0300.1.1.1:abc", Want::Err(m)),
+            ("300.1.1.1:abc", Search),
+            ("1.2.:80", Want::Err(m)),
+            ("1..:80", Want::Err(m)),
+            ("12.03.2026:1400", Want::Err(m)),
+            ("1.2.3:4", Want::Err(m)),
+            ("1。2。3:80", Want::Err(m)),
+            ("1.2.3", Search),
+            ("10.0.1", Search),
+            ("1.2/x", Search),
+            ("v1.2.3/notes", Search),
+            ("12.03.2026 14:00", Search),
+            // #579
+            ("192.168.1\\admin", Want::Err(m)),
+            ("192.168.1:8080\\admin", Want::Err(m)),
+            ("1.2.3.4\\admin", Want::Err(m)),
+            ("1.2.3.4:8080\\admin", Want::Err(m)),
+            ("u@1.2.3.4/admin", Want::Err(m)),
+            ("u@1.2.3.4:80/x", Want::Err(m)),
+            ("u@1.2.3.4?x", Want::Err(m)),
+            ("u@1.2.3.4:80", Want::Err(m)),
+            ("u@192.168.1.1:8080", Want::Err(m)),
+            ("u@192.168.1/admin", Want::Err(m)),
+            ("0xC0.0xA8.1/admin", Want::Err(m)),
+            ("300.1.1.1:abc/secret", Want::Err(m)),
+            ("192.168.0.300:22x/home", Want::Err(m)),
+            ("192.168/admin", Search),
+            ("10.1/secret", Search),
+            ("3232235777/admin", Search),
+            ("user@host.com", Search),
+            ("192.168.1／admin", Search),
+            ("192.168.1：8080", Search),
+            ("192.168.1 admin\\x", Search),
+            ("evil.test\\banque.test", Search),
+        ]);
+    }
+
     #[test]
     fn host_port_refusal_table() {
         let f = AddressError::ForbiddenScheme;
@@ -597,7 +709,7 @@ mod tests {
             ("//a_b:abc", Want::Err(m)),
             ("//1%2E2%2E3%2E4:abc", Want::Err(m)),
             ("1%2E2%2E3%2E4:abc", Want::Err(m)),
-            ("//_nas:abc", Search),
+            ("//_nas:abc", Want::Err(m)),
             ("//10:00", Search),
             ("//１０:００", Search),
             ("１０:００", Search),
@@ -605,12 +717,31 @@ mod tests {
             ("120.0.6099.109", Search),
             ("300.1.1.1:abc", Search),
             ("1.2.3.4..", Search),
-            ("//1nas:abc", Search),
+            ("//1nas:abc", Want::Err(m)),
+            ("/1nas:abc", Want::Err(m)),
+            ("1nas:abc", Search),
+            ("10am:standup", Search),
+            ("//xn--nas:abc", Search),
             ("//u@nas:abc", Search),
-            ("//😀:abc", Search),
+            ("//😀:abc", Want::Err(m)),
             ("foo.😀:abc", Search),
-            ("//१०:००", Search),
+            ("//१०:००", Want::Err(m)),
             ("१०.१:x", Search),
+            ("192.168.1:8080/admin/secret", Want::Err(m)),
+            ("192.168.001.010:8080/private/path", Want::Err(m)),
+            ("1.5:80/x", Want::Err(m)),
+            ("10:00?x", Want::Err(m)),
+            ("3.14:80#a", Want::Err(m)),
+            ("10:00", Search),
+            ("1.5:80", Search),
+            ("3.14:80", Search),
+            ("0127.0.0.1:80", Want::Err(m)),
+            ("192.168.1:8080", Want::Err(m)),
+            ("10.0.0:22", Want::Err(m)),
+            ("192.168.001.010:8080", Want::Err(m)),
+            ("1.2.3.4.5:80", Want::Err(m)),
+            ("１０:00", Search),
+            ("1%2E5:80", Search),
             ("//é:abc", Want::Err(m)),
             ("//ünas:abc", Want::Err(m)),
             ("//bücher:abc", Want::Err(m)),
@@ -637,6 +768,91 @@ mod tests {
             ("/nas:8080", Page("https://nas:8080/")),
         ];
         check(table);
+    }
+
+    /// Invariant for a `Search` query. ADR-0007 (#552, #564, #573): a search never shows an address.
+    /// A `host:port` that is a search has every raw host label empty or made of ASCII digits (`10:00`,
+    /// `1.5:80`), at most two labels and no tail, although `Url::parse` reads it as a scheme; no
+    /// all-numeric host of three or more labels is followed by `:`, `/`, `?` or `#`.
+    /// Judged on the text `classify` sees.
+    fn search_is_not_a_url(q: &str) -> bool {
+        let core = q.trim_end_matches(edge);
+        // Own host-shape definition; only the host split is shared with the classifier.
+        let dots = ['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'];
+        let numeric = |h: &str| h.split(dots).all(|l| l.bytes().all(|b| b.is_ascii_digit()));
+        let (host, after) = split_host(core.trim_start_matches('/'));
+        let n = host.split(dots).count();
+        let labels: Vec<&str> = host.split(dots).collect();
+        let version_quad = after.starts_with(':')
+            && !after.contains(['/', '\\', '?', '#'])
+            && n == 4
+            && labels
+                .iter()
+                .all(|l| !l.is_empty() && (*l == "0" || !l.starts_with('0')))
+            && labels
+                .iter()
+                .any(|l| !l.parse::<u16>().is_ok_and(|v| v <= 255));
+        if !core.contains(char::is_whitespace)
+            && numeric(host)
+            && n >= 3
+            && !version_quad
+            && !after.is_empty()
+        {
+            return false;
+        }
+        host_port_host(core.trim_start_matches('/'), has_blank(core))
+            .is_some_and(|(h, tail)| tail.is_empty() && numeric(h) && h.split(dots).count() < 3)
+            || (Url::parse(core).is_err() && refused_scheme(core).is_none())
+    }
+
+    #[test]
+    fn search_invariant_holds_with_trailing_invisibles() {
+        let text = "10:00\u{200b}";
+        let input = AddressInput::new(text).unwrap();
+        let Ok(Destination::Search(q)) = classify(&input) else {
+            panic!("{text:?} is not a search");
+        };
+        assert!(search_is_not_a_url(q.as_str()), "{text:?}");
+    }
+
+    /// ADR-0007 decision 4 (#547): a `host:port` with a non-numeric raw label (letter-led, emoji, `_`, digit-led or empty label) never reaches the search engine.
+    #[test]
+    fn letter_led_host_port_table() {
+        let m = AddressError::Malformed;
+        check(vec![
+            ("a.:0\u{202E}", Want::Err(m)),
+            ("a.:0", Want::Err(m)),
+            ("a.:0/x", Want::Err(m)),
+            ("nas.:8080/private/path", Want::Err(m)),
+            ("javascript.:1", Want::Err(m)),
+            ("file.:80", Want::Err(m)),
+            ("a.1b.:80", Want::Err(m)),
+            ("my.2nas.:8080/private/path", Want::Err(m)),
+            ("a.-.:80", Want::Err(m)),
+            ("xn--ls8h.:80", Want::Err(m)),
+            ("xn--ls8h.:8080/private/path", Want::Err(m)),
+            ("écran.:8080/private/path", Want::Err(m)),
+            ("ñas.:80", Want::Err(m)),
+            ("१०.:80", Want::Err(m)),
+            ("example..com:443", Want::Err(m)),
+            ("💩.:8080/private/path", Want::Err(m)),
+            ("1nas.:80", Want::Err(m)),
+            ("_nas.:80", Want::Err(m)),
+            ("nas..:8080/x", Want::Err(m)),
+            (".nas:80", Want::Err(m)),
+            ("nas..com:80", Want::Err(m)),
+            ("nas。。com:80", Want::Err(m)),
+            ("10:00", Search),
+            ("10:30", Search),
+            ("3:16", Search),
+            ("1.5:80", Search),
+            ("3.14:80", Search),
+            ("0127.0.0.1:80", Want::Err(m)),
+            ("nas:8080", Page("https://nas:8080/")),
+            ("127.0.0.1:8080", Page("https://127.0.0.1:8080/")),
+            ("javascript:1", Page("https://javascript:1/")),
+            ("nas:443", Page("https://nas/")),
+        ]);
     }
 
     #[test]
@@ -693,7 +909,9 @@ mod tests {
             ("10:30", Search),
             ("example..com", Search),
             ("a..b.c/x", Search),
-            ("example..com:443", Search),
+            ("example..com:443", Want::Err(m)),
+            ("a.:0#", Want::Err(m)),
+            ("a.:0\u{7}", Want::Err(m)),
             ("\u{1}", Want::Err(AddressError::Empty)),
             ("\u{200B}", Want::Err(AddressError::Empty)),
             ("\u{FEFF}\u{202E}", Want::Err(AddressError::Empty)),
@@ -836,9 +1054,46 @@ mod tests {
         }
 
         #[test]
-        fn devanagari_digits_are_a_search(d in "[०-९]{1,4}") {
+        fn devanagari_digits_after_a_slash_are_refused(d in "[०-९]{1,4}") {
             let input = AddressInput::new(&format!("//{d}:{d}")).unwrap();
-            prop_assert!(matches!(classify(&input), Ok(Destination::Search(_))));
+            prop_assert_eq!(classify(&input), Err(AddressError::Malformed));
+        }
+
+        // Privacy: a named host, an all-numeric host with a tail, or three or more numeric labels never go to the search engine.
+        // Judged on the mapped host, as `classify` does; tails include `\` and numeric hosts may carry `u@`.
+        #[test]
+        fn named_or_numeric_address_is_never_searched(
+            host in "[0-9０-９]{1,3}(\\.[0-9０-９]{1,3}){0,3}|0?[0-9]{1,3}(\\.0?[0-9]{1,3}){0,3}|[a-z_][a-z0-9_]{0,5}|[a-zé]{1,3}[.。][a-z]{1,3}",
+            port in 1u16..=65535,
+            tail in "[/?#\\\\][a-z]{0,4}",
+            user in "(u@)?",
+        ) {
+            let mapped = host_text(&host).map_or_default(Cow::into_owned);
+            let named = mapped.chars().any(|c| !c.is_ascii_digit() && c != '.');
+            let labels: Vec<&str> = mapped.split('.').collect();
+            // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail without a path.
+            let version_quad = is_plain_quad(&mapped) && !is_ip_literal(&mapped);
+            let long = labels.len() >= 3;
+            let user = if named || !long { "" } else { user.as_str() };
+            let texts = [
+                format!("{user}{host}:{port}"),
+                format!("{user}{host}:{port}{tail}"),
+                // No port: a short or named host with a bare tail is a search (`nas/x`).
+                if long && !named { format!("{user}{host}{tail}") } else { String::new() },
+                format!("//{user}{host}:{port}{tail}"),
+                format!("/{user}{host}:{port}{tail}"),
+                format!("//{user}{host}:{port}x"),
+            ];
+            for text in texts.into_iter().filter(|t| !t.is_empty()) {
+                let input = AddressInput::new(&text).unwrap();
+                // `\` only counts on a numeric host of 3+ labels: elsewhere it keeps today's behaviour (#579 point 1).
+                let rest = text.trim_start_matches('/');
+                let tailed = rest.contains(['/', '?', '#']) || (long && rest.contains('\\'));
+                let exempt = version_quad && !rest.contains(['/', '?', '#', '\\']);
+                if (named && !text.contains('\\')) || tailed || (long && !exempt) {
+                    prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
+                }
+            }
         }
 
         #[test]
@@ -892,8 +1147,7 @@ mod tests {
                 }
                 Ok(Destination::Search(q)) => {
                     prop_assert!(!q.as_str().is_empty());
-                    prop_assert!(Url::parse(q.as_str()).is_err());
-                    prop_assert_eq!(refused_scheme(q.as_str()), None);
+                    prop_assert!(search_is_not_a_url(q.as_str()), "{:?}", q.as_str());
                 }
                 Err(_) => {}
             }

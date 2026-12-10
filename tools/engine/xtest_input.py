@@ -6,24 +6,15 @@
   xtest_input.py type-for SECONDES    tape « a » toutes les 100 ms pendant SECONDES, sans jamais appuyer sur Entrée
 """
 
-import ctypes
+import os
 import sys
 import time
 
-x11 = ctypes.CDLL("libX11.so.6")
-xtst = ctypes.CDLL("libXtst.so.6")
-x11.XOpenDisplay.restype = ctypes.c_void_p
-x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
-x11.XKeysymToKeycode.restype = ctypes.c_ubyte
-x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-x11.XFlush.argtypes = [ctypes.c_void_p]
-xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
-xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
-xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script directory off sys.path
+import xlib
+from xlib import x11, xtst
 
-display = x11.XOpenDisplay(None)
-if not display:
-    sys.exit("pas d'affichage X")
+display = xlib.open_display()
 
 
 def click(x, y):
@@ -34,17 +25,15 @@ def click(x, y):
 
 
 def press_keysym(keysym, name):
-    code = x11.XKeysymToKeycode(display, keysym)
-    if code == 0:
-        sys.exit(f"pas de touche pour {name!r}")
-    xtst.XTestFakeKeyEvent(display, code, 1, 0)
-    xtst.XTestFakeKeyEvent(display, code, 0, 0)
-    x11.XFlush(display)
+    xlib.press_keysym(display, keysym, name)
+
+
+def check(char):
+    if not (char.isascii() and (char.islower() or char.isdigit() or char in " ./:")):
+        sys.exit(f"caractère non géré {char!r} : seulement [a-z0-9 ./:]")
 
 
 def press(char):
-    if not (char.isascii() and (char.islower() or char.isdigit() or char in " ./:")):
-        sys.exit(f"caractère non géré {char!r} : seulement [a-z0-9 ./:]")
     if char == ":":
         shift = x11.XKeysymToKeycode(display, 0xFFE1)  # Shift_L
         xtst.XTestFakeKeyEvent(display, shift, 1, 0)
@@ -52,7 +41,7 @@ def press(char):
         xtst.XTestFakeKeyEvent(display, shift, 0, 0)
         x11.XFlush(display)
         return
-    press_keysym(ord(char), char)  # keysym ASCII latin-1 = code du caractère
+    press_keysym(ord(char), char)  # ASCII latin-1 keysym = the character's code
 
 
 def main():
@@ -60,6 +49,8 @@ def main():
     if cmd == "click" and len(sys.argv) == 4:
         click(int(sys.argv[2]), int(sys.argv[3]))
     elif cmd == "type" and len(sys.argv) == 3:
+        for char in sys.argv[2]:
+            check(char)  # whole text validated before the first key event; press() does not re-check
         for char in sys.argv[2]:
             press(char)
             time.sleep(0.02)
@@ -74,4 +65,5 @@ def main():
         sys.exit(__doc__)
 
 
-main()
+if __name__ == "__main__":
+    main()

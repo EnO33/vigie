@@ -24,8 +24,28 @@ pub(crate) enum ShellEvent {
     Keys(KeysGeneration, KeysView),
     /// The keychain worker thread has ended.
     KeysStopped,
+    /// The interface view's web process died (ADR-0012).
+    ChromeLost,
     /// A termination signal arrived: leave the loop.
     Shutdown,
+}
+
+/// How many times per session the interface view may be rebuilt (ADR-0012 §2).
+const MAX_REBUILDS: u8 = 3;
+
+/// Crash-loop guard: allows [`MAX_REBUILDS`] rebuilds, then refuses.
+#[derive(Debug, Default)]
+pub(crate) struct RebuildBudget(u8);
+
+impl RebuildBudget {
+    /// `true` (and the rebuild is counted) while the budget lasts.
+    pub(crate) fn allow(&mut self) -> bool {
+        let Some(next) = self.0.checked_add(1).filter(|n| *n <= MAX_REBUILDS) else {
+            return false;
+        };
+        self.0 = next;
+        true
+    }
 }
 
 /// Which opening of the "AI keys" view a command belongs to: a Close starts a new one, so an
@@ -39,9 +59,10 @@ impl KeysGeneration {
         Self(self.0.wrapping_add(1))
     }
 
-    /// Number of this opening, counted from 1: what the page counts on each click on open.
-    pub(crate) fn opening(self) -> u64 {
-        self.0.wrapping_add(1)
+    /// Number of this opening since `base`, counted from 1: what the page counts on each click
+    /// on open since its own load.
+    fn opening_since(self, base: Self) -> u64 {
+        self.0.wrapping_sub(base.0).wrapping_add(1)
     }
 }
 
@@ -50,6 +71,23 @@ impl KeysGeneration {
 pub(crate) struct KeysGate {
     open: bool,
     generation: KeysGeneration,
+    /// The generation at the last reload of the page, which counts its openings from 1 again.
+    base: KeysGeneration,
+}
+
+impl KeysGate {
+    /// The page-relative number of `generation`'s opening, as the page counts it.
+    pub(crate) fn opening(&self, generation: KeysGeneration) -> u64 {
+        generation.opening_since(self.base)
+    }
+
+    /// The page was reloaded: it starts with the view closed and counts from 1. Answers
+    /// computed for an earlier generation are dropped.
+    pub(crate) fn reloaded(&mut self) {
+        self.open = false;
+        self.generation = self.generation.next();
+        self.base = self.generation;
+    }
 }
 
 /// What the loop does with an "AI keys" event, given the state of the view.
@@ -92,7 +130,10 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
             open: gate.open,
             generation: gate.generation,
         },
-        other @ (ShellEvent::Page(_) | ShellEvent::Ui(_) | ShellEvent::Shutdown) => {
+        other @ (ShellEvent::Page(_)
+        | ShellEvent::Ui(_)
+        | ShellEvent::ChromeLost
+        | ShellEvent::Shutdown) => {
             return Err(other);
         }
     })
@@ -126,7 +167,10 @@ pub(crate) fn apply(
         ShellEvent::Ui(command) => browser.handle(engine, command?)?,
         // `Keys` is routed by `keys_step` before `apply`, `Shutdown` is handled by the loop
         // itself; nothing for the browser.
-        ShellEvent::Keys(..) | ShellEvent::KeysStopped | ShellEvent::Shutdown => {}
+        ShellEvent::Keys(..)
+        | ShellEvent::KeysStopped
+        | ShellEvent::ChromeLost
+        | ShellEvent::Shutdown => {}
     }
     Ok(())
 }
@@ -199,6 +243,52 @@ impl Shown {
             self.bar = Some(bar);
         }
         Ok(())
+    }
+
+    /// What `browser` shows right now, recorded without being rendered or logged.
+    pub(crate) fn recorded(browser: &Browser) -> Self {
+        Self {
+            rows: Some(browser.tab_bar()),
+            bar: Some(browser.address_bar()),
+            title: Some(browser.window_title()),
+            history: browser.history_view(),
+            status: browser.history_status(),
+        }
+    }
+
+    /// Forgets what the page shows, so the next refreshes replay it in full (a rebuilt page is
+    /// blank). The history status stays: a rebuild is not a new failure to log. The title stays
+    /// too: it belongs to the window, which a rebuild does not touch.
+    pub(crate) fn reset(&mut self) {
+        let (status, title) = (self.status, self.title.take());
+        *self = Self {
+            title,
+            status,
+            ..Self::default()
+        };
+    }
+
+    /// Brings the interface up to date with the browser: the tabs, the title and the history
+    /// panel. Failures go to `report`, they are not fatal.
+    pub(crate) fn refresh_all<E: std::fmt::Display, H: std::fmt::Display>(
+        &mut self,
+        browser: &Browser,
+        (render, set_title): (
+            impl FnOnce(&[TabRow], &AddressBar) -> Result<(), E>,
+            impl FnOnce(&str),
+        ),
+        (render_history, on_unavailable): (
+            impl FnOnce(Option<&HistoryView>) -> Result<(), H>,
+            impl FnOnce(HistoryError),
+        ),
+        report: impl Fn(&dyn std::fmt::Display),
+    ) {
+        if let Err(error) = self.refresh(browser, render, set_title) {
+            report(&error);
+        }
+        if let Err(error) = self.refresh_history(browser, render_history, on_unavailable) {
+            report(&error);
+        }
     }
 
     /// Records the browser's history status as already reported, so that `refresh_history` does
@@ -311,7 +401,7 @@ mod tests {
         let first = browser.open_blank(&mut engine).unwrap();
         for raw in [
             r#"{"cmd":"new_tab"}"#.to_owned(),
-            format!(r#"{{"cmd":"activate","tab":{}}}"#, first.get()),
+            format!(r#"{{"cmd":"activate","tab":"{}"}}"#, first.get()),
         ] {
             apply(&mut browser, &mut engine, ShellEvent::Ui(decode(&raw))).unwrap();
         }
@@ -560,11 +650,126 @@ mod tests {
             KeysStep::Ignore
         ));
         // The stamp the page compares with its own count: 1 for the first opening, 2 for the next.
-        assert_eq!((first.opening(), second.opening()), (1, 2));
+        assert_eq!((gate.opening(first), gate.opening(second)), (1, 2));
         assert!(matches!(
             step(&mut gate, ShellEvent::Keys(second, empty_view())),
             KeysStep::Render(g, _) if g == second
         ));
+    }
+
+    #[test]
+    fn a_reload_drops_stale_answers_and_restarts_the_opening_count() {
+        let mut gate = KeysGate::default();
+        let open = || ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Open)));
+        let KeysStep::Send(before, _) = step(&mut gate, open()) else {
+            panic!("expected a send");
+        };
+        gate.reloaded();
+        // The request in flight answers after the reload: not rendered.
+        assert!(matches!(
+            step(&mut gate, ShellEvent::Keys(before, empty_view())),
+            KeysStep::Ignore
+        ));
+        // The page is blank and closed: the user opens the view again.
+        let KeysStep::Send(after, _) = step(&mut gate, open()) else {
+            panic!("expected a send");
+        };
+        assert_eq!(gate.opening(after), 1);
+        assert!(matches!(
+            step(&mut gate, ShellEvent::Keys(after, empty_view())),
+            KeysStep::Render(g, _) if g == after
+        ));
+        // A close then a reopen is the page's 2nd opening since its load.
+        step(
+            &mut gate,
+            ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Close))),
+        );
+        let KeysStep::Send(again, _) = step(&mut gate, open()) else {
+            panic!("expected a send");
+        };
+        assert_eq!(gate.opening(again), 2);
+    }
+
+    #[test]
+    fn rebuild_budget_allows_three_then_refuses() {
+        let mut budget = RebuildBudget::default();
+        assert!([(); 3].iter().all(|()| budget.allow()));
+        assert!(!budget.allow());
+        assert!(!budget.allow());
+    }
+
+    #[test]
+    fn reset_replays_the_page_but_not_the_window_title_or_the_history_status() {
+        let (mut engine, mut shown) = (Fake, Shown::default());
+        let mut browser = Browser::new().with_history_unavailable(HistoryError::Corrupt);
+        browser.open_blank(&mut engine).unwrap();
+        let (renders, titles, panels, statuses) =
+            (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0));
+        let refresh = |target: &mut Shown| {
+            target.refresh_all(
+                &browser,
+                (
+                    |_: &[TabRow], _: &AddressBar| {
+                        renders.set(renders.get() + 1);
+                        Ok::<(), String>(())
+                    },
+                    |_: &str| titles.set(titles.get() + 1),
+                ),
+                (
+                    |_: Option<&HistoryView>| {
+                        panels.set(panels.get() + 1);
+                        Ok::<(), String>(())
+                    },
+                    |_| statuses.set(statuses.get() + 1),
+                ),
+                |_| {},
+            );
+        };
+        refresh(&mut shown);
+        refresh(&mut shown);
+        assert_eq!((renders.get(), titles.get(), statuses.get()), (1, 1, 1));
+        shown.reset();
+        refresh(&mut shown);
+        assert_eq!((renders.get(), titles.get()), (2, 1));
+        // The status line is not logged again by a rebuild.
+        assert_eq!(statuses.get(), 1);
+    }
+
+    #[test]
+    fn a_recorded_shown_replays_nothing() {
+        let mut engine = Fake;
+        let mut browser = Browser::new().with_history_unavailable(HistoryError::Corrupt);
+        browser.open_blank(&mut engine).unwrap();
+        Shown::recorded(&browser).refresh_all(
+            &browser,
+            (
+                |_: &[TabRow], _: &AddressBar| Err::<(), _>("render"),
+                |_: &str| panic!("title"),
+            ),
+            (
+                |_: Option<&HistoryView>| Err::<(), _>("panel"),
+                |_| panic!("status"),
+            ),
+            |_| panic!("nothing to render"),
+        );
+    }
+
+    #[test]
+    fn refresh_all_reports_failures() {
+        let (mut engine, mut shown) = (Fake, Shown::default());
+        let mut browser = Browser::new();
+        browser.open_blank(&mut engine).unwrap();
+        let reports = Cell::new(0);
+        shown.refresh_all(
+            &browser,
+            (
+                |_: &[TabRow], _: &AddressBar| Err::<(), _>("render"),
+                |_: &str| {},
+            ),
+            (|_: Option<&HistoryView>| Ok::<(), String>(()), |_| {}),
+            |_| reports.set(reports.get() + 1),
+        );
+        assert_eq!(reports.get(), 1);
     }
 
     #[test]

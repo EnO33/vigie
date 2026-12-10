@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::marker::PhantomData;
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::ai::{ApiKey, ApiKeyError, ProviderKind};
 use vigie_app::browse::HistoryStatus;
@@ -50,17 +51,67 @@ pub enum UiMessageError {
     Encode,
 }
 
+/// An id on the wire (`TabId`, `HistoryEntryId`): a decimal string, because a JS number is exact
+/// only up to 2^53 (#100). Every **entity id** field (a value minted in Rust that the page sends
+/// back: `TabId`, `HistoryEntryId`) must use this type. Wire counters such as `WireKeys.opening`
+/// are not ids: they stay JSON numbers, because the page keeps its own count and compares numbers.
+/// Every new id field gets a test above 2^53. The type parameter is the id kind, so a tab id cannot
+/// be converted into a history entry id or the other way round. Parsing is `str::parse::<u64>`,
+/// so a JSON number is refused and non-canonical spellings (`"+3"`, `"007"`) decode to the same
+/// `u64`.
+#[cfg_attr(test, derive(PartialEq, Debug))]
+struct WireId<T>(u64, PhantomData<fn() -> T>);
+
+impl From<TabId> for WireId<TabId> {
+    fn from(id: TabId) -> Self {
+        Self(id.get(), PhantomData)
+    }
+}
+
+impl From<WireId<TabId>> for TabId {
+    fn from(id: WireId<TabId>) -> Self {
+        Self::from_raw(id.0)
+    }
+}
+
+impl From<HistoryEntryId> for WireId<HistoryEntryId> {
+    fn from(id: HistoryEntryId) -> Self {
+        Self(id.get(), PhantomData)
+    }
+}
+
+impl From<WireId<HistoryEntryId>> for HistoryEntryId {
+    fn from(id: WireId<HistoryEntryId>) -> Self {
+        Self::from_raw(id.0)
+    }
+}
+
+impl<T> Serialize for WireId<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl<'de, T> Deserialize<'de> for WireId<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map(|id| Self(id, PhantomData))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum WireCommand {
     Activate {
-        tab: u64,
+        tab: WireId<TabId>,
     },
     Close {
-        tab: u64,
+        tab: WireId<TabId>,
     },
     Reload {
-        tab: u64,
+        tab: WireId<TabId>,
     },
     NewTab {},
     Go {
@@ -70,10 +121,10 @@ enum WireCommand {
         query: String,
     },
     HistoryOpen {
-        entry: u64,
+        entry: WireId<HistoryEntryId>,
     },
     HistoryRemove {
-        entry: u64,
+        entry: WireId<HistoryEntryId>,
     },
     HistoryClear {},
     HistoryClose {},
@@ -155,7 +206,7 @@ struct WireRender<'a> {
 
 #[derive(Serialize)]
 struct WireRow<'a> {
-    id: u64,
+    id: WireId<TabId>,
     label: &'a str,
     active: bool,
     lost: bool,
@@ -177,9 +228,9 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     }
     let wire: WireCommand = serde_json::from_str(raw).map_err(|_| UiMessageError::Malformed)?;
     match wire {
-        WireCommand::Activate { tab } => Ok(UiCommand::Activate(TabId::from_raw(tab))),
-        WireCommand::Close { tab } => Ok(UiCommand::Close(TabId::from_raw(tab))),
-        WireCommand::Reload { tab } => Ok(UiCommand::Reload(TabId::from_raw(tab))),
+        WireCommand::Activate { tab } => Ok(UiCommand::Activate(tab.into())),
+        WireCommand::Close { tab } => Ok(UiCommand::Close(tab.into())),
+        WireCommand::Reload { tab } => Ok(UiCommand::Reload(tab.into())),
         WireCommand::NewTab {} => Ok(UiCommand::NewTab),
         WireCommand::Go { text } => match AddressInput::new(&text) {
             Ok(input) => Ok(UiCommand::Go(input)),
@@ -189,12 +240,8 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
             Ok(query) => Ok(UiCommand::HistorySearch(query)),
             Err(HistoryQueryError::TooLong { .. }) => Err(UiMessageError::QueryTooLong),
         },
-        WireCommand::HistoryOpen { entry } => {
-            Ok(UiCommand::HistoryOpen(HistoryEntryId::from_raw(entry)))
-        }
-        WireCommand::HistoryRemove { entry } => {
-            Ok(UiCommand::HistoryRemove(HistoryEntryId::from_raw(entry)))
-        }
+        WireCommand::HistoryOpen { entry } => Ok(UiCommand::HistoryOpen(entry.into())),
+        WireCommand::HistoryRemove { entry } => Ok(UiCommand::HistoryRemove(entry.into())),
         WireCommand::HistoryClear {} => Ok(UiCommand::HistoryClear),
         WireCommand::HistoryClose {} => Ok(UiCommand::HistoryClose),
         WireCommand::HistoryRecover {} => Ok(UiCommand::HistoryRecover),
@@ -216,8 +263,17 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     }
 }
 
+/// Whether the interface view holds the focus of its toplevel window.
+#[derive(Clone, Copy, Debug)]
+pub enum InterfaceFocus {
+    /// The interface view is the focus widget.
+    Focused,
+    /// The interface view is not the focus widget.
+    Unfocused,
+}
+
 /// Produces the JavaScript call `vigie.render(<json>);`; the JSON comes from `serde_json`.
-/// `focused`: the interface view is the focus widget of its toplevel (ADR-0007 §6).
+/// `focus`: whether the interface view is the focus widget of its toplevel (ADR-0007 §6).
 ///
 /// # Errors
 ///
@@ -225,13 +281,13 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
 pub fn encode_render(
     rows: &[TabRow],
     bar: &AddressBar,
-    focused: bool,
+    focus: InterfaceFocus,
 ) -> Result<String, UiMessageError> {
     let wire = WireRender {
         tabs: rows
             .iter()
             .map(|row| WireRow {
-                id: row.id.get(),
+                id: row.id.into(),
                 label: row.label.as_str(),
                 active: row.active,
                 lost: row.renderer_lost,
@@ -240,7 +296,10 @@ pub fn encode_render(
         address: bar.text.as_ref().map(AddressText::as_str),
         truncated: bar.text.as_ref().is_some_and(AddressText::is_truncated),
         notice: bar.notice.map(WireNotice::from),
-        focused,
+        focused: match focus {
+            InterfaceFocus::Focused => true,
+            InterfaceFocus::Unfocused => false,
+        },
     };
     encode_call("render", &wire)
 }
@@ -342,6 +401,10 @@ struct WireHistory<'a> {
     status: Option<WireHistoryStatus>,
     reason: Option<WireReason>,
     rows: Vec<WireHistoryRow<'a>>,
+    /// `HistoryView::searched`: tells "no entry" from "no match".
+    searched: bool,
+    /// `HistoryView::query`: the field shows it again after a rebuild.
+    query: &'a str,
     recovery: WireRecovery,
     /// `RecoveryOffer::button_shown`: the chrome does not rebuild the table.
     recovery_button: bool,
@@ -349,37 +412,39 @@ struct WireHistory<'a> {
 
 #[derive(Serialize)]
 struct WireHistoryRow<'a> {
-    id: u64,
+    id: WireId<HistoryEntryId>,
     url: &'a str,
     label: &'a str,
 }
 
-/// `serde_json` leaves U+2028/U+2029 raw; they only occur inside JSON strings, so replacing them
-/// with their escapes keeps the JSON valid and the script free of line terminators.
+/// `serde_json` leaves U+2028/U+2029 and `<` raw; they only occur inside JSON strings, so replacing
+/// them with their escapes keeps the JSON valid, the script free of line terminators and of any
+/// raw `</script>`.
 /// Borrows the input when there is nothing to escape; otherwise one pass, one copy.
-fn escape_line_separators(json: &str) -> Cow<'_, str> {
-    let Some(first) = json.find(['\u{2028}', '\u{2029}']) else {
+fn escape_script_unsafe(json: &str) -> Cow<'_, str> {
+    let Some(first) = json.find(['\u{2028}', '\u{2029}', '<']) else {
         return Cow::Borrowed(json);
     };
     let (clean, rest) = json.split_at(first);
-    // Headroom for 4 escapes: each swaps a 3-byte char for 6 bytes, so 3 extra bytes each.
+    // Capacity hint only: headroom for a few escapes (each adds 3 to 5 bytes).
     let mut out = String::with_capacity(json.len().saturating_add(12));
     out.push_str(clean);
     for c in rest.chars() {
         match c {
             '\u{2028}' => out.push_str("\\u2028"),
             '\u{2029}' => out.push_str("\\u2029"),
+            '<' => out.push_str("\\u003c"),
             c => out.push(c),
         }
     }
     Cow::Owned(out)
 }
 
-/// The single path to the interface view: serialises `wire`, escapes line separators and formats
-/// `vigie.<name>(<json>);`. Every encoder, present and future (model output included), uses it.
+/// The single path to the interface view: serialises `wire`, escapes line separators and `<`, and
+/// formats `vigie.<name>(<json>);`. Every encoder, present and future (model output included), uses it.
 fn encode_call(name: &str, wire: &impl Serialize) -> Result<String, UiMessageError> {
     let json = serde_json::to_string(wire).map_err(|_| UiMessageError::Encode)?;
-    Ok(format!("vigie.{name}({});", escape_line_separators(&json)))
+    Ok(format!("vigie.{name}({});", escape_script_unsafe(&json)))
 }
 
 /// Produces the JavaScript call `vigie.renderHistory(<json>);`; the JSON comes from `serde_json`.
@@ -395,6 +460,8 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
             status: None,
             reason: None,
             rows: Vec::new(),
+            searched: false,
+            query: "",
             recovery: WireRecovery::Code(WireRecoveryCode::Hidden),
             recovery_button: false,
         },
@@ -414,11 +481,13 @@ pub fn encode_history(view: Option<&HistoryView>) -> Result<String, UiMessageErr
                     .rows
                     .iter()
                     .map(|row| WireHistoryRow {
-                        id: row.id.get(),
+                        id: row.id.into(),
                         url: row.url.as_str(),
                         label: row.label.as_str(),
                     })
                     .collect(),
+                searched: view.searched,
+                query: view.query.as_str(),
                 recovery: view.recovery.into(),
                 recovery_button: view.recovery.button_shown(),
             }
@@ -521,6 +590,9 @@ struct WireKeyRow {
 
 #[derive(Serialize)]
 struct WireKeys {
+    /// Sequence counter, not an id: the page keeps its own JS count and compares numbers
+    /// (`state.opening !== keysOpening`), so it stays a JSON number. Passing 2^53 would take 2^53
+    /// openings of the view.
     opening: u64,
     keychain: WireKeychain,
     rows: Vec<WireKeyRow>,
@@ -592,13 +664,54 @@ mod tests {
     #[test]
     fn valid_messages_decode() {
         let cases = [
-            (r#"{"cmd":"activate","tab":3}"#, UiCommand::Activate(id(3))),
-            (r#"{"cmd":"close","tab":4}"#, UiCommand::Close(id(4))),
-            (r#"{"cmd":"reload","tab":5}"#, UiCommand::Reload(id(5))),
+            // Non-canonical spelling accepted for a tab id too (#525).
+            (
+                r#"{"cmd":"activate","tab":"+3"}"#,
+                UiCommand::Activate(id(3)),
+            ),
+            (
+                r#"{"cmd":"activate","tab":"3"}"#,
+                UiCommand::Activate(id(3)),
+            ),
+            (r#"{"cmd":"close","tab":"4"}"#, UiCommand::Close(id(4))),
+            (r#"{"cmd":"reload","tab":"5"}"#, UiCommand::Reload(id(5))),
             (r#"{"cmd":"new_tab"}"#, UiCommand::NewTab),
         ];
         for (raw, expected) in cases {
             assert_eq!(decode(raw), Ok(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn ids_beyond_2_pow_53_survive_in_both_directions() {
+        for n in [(1u64 << 53) + 1, u64::MAX] {
+            for cmd in ["activate", "close", "reload"] {
+                let raw = format!(r#"{{"cmd":"{cmd}","tab":"{n}"}}"#);
+                let expected = match cmd {
+                    "activate" => UiCommand::Activate(id(n)),
+                    "close" => UiCommand::Close(id(n)),
+                    _ => UiCommand::Reload(id(n)),
+                };
+                assert_eq!(decode(&raw), Ok(expected), "{raw}");
+            }
+        }
+        let tab = TabRow {
+            id: id((1 << 53) + 1),
+            ..row("a", true, false)
+        };
+        let out = encode_render(&[tab], &bar(None), InterfaceFocus::Focused).unwrap();
+        assert!(out.contains(r#""id":"9007199254740993""#), "{out}");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_id_round_trips_as_a_string(n in proptest::prelude::any::<u64>()) {
+            let raw = format!(r#"{{"cmd":"activate","tab":"{n}"}}"#);
+            proptest::prop_assert_eq!(decode(&raw), Ok(UiCommand::Activate(id(n))));
+            let tab = TabRow { id: id(n), ..row("a", true, false) };
+            let out = encode_render(&[tab], &bar(None), InterfaceFocus::Focused).unwrap();
+            let needle = format!(r#""id":"{n}""#);
+            proptest::prop_assert!(out.contains(&needle));
         }
     }
 
@@ -611,8 +724,14 @@ mod tests {
             "[]",
             r#"{"cmd":"activate"}"#,
             r#"{"cmd":"activate","tab":-1}"#,
-            r#"{"cmd":"activate","tab":"3"}"#,
+            r#"{"cmd":"activate","tab":3}"#,
             r#"{"cmd":"activate","tab":1e3}"#,
+            r#"{"cmd":"activate","tab":"18446744073709551616"}"#,
+            r#"{"cmd":"activate","tab":"-1"}"#,
+            r#"{"cmd":"activate","tab":""}"#,
+            r#"{"cmd":"activate","tab":"1e3"}"#,
+            r#"{"cmd":"activate","tab":" 3"}"#,
+            r#"{"cmd":"activate","tab":"0x3"}"#,
         ];
         for raw in cases {
             assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
@@ -625,7 +744,7 @@ mod tests {
             (r#"{"cmd":"eval","js":"alert(1)"}"#, UiMessageError::Unknown),
             (r#"{"cmd":"NEW_TAB"}"#, UiMessageError::Unknown),
             (
-                r#"{"cmd":"activate","tab":3,"x":1}"#,
+                r#"{"cmd":"activate","tab":"3","x":1}"#,
                 UiMessageError::Malformed,
             ),
             (r#"{"cmd":"new_tab","x":1}"#, UiMessageError::Malformed),
@@ -727,7 +846,7 @@ mod tests {
     }
 
     fn render_back(rows: &[TabRow], bar: &AddressBar) -> OwnedRender {
-        let out = encode_render(rows, bar, true).unwrap();
+        let out = encode_render(rows, bar, InterfaceFocus::Focused).unwrap();
         let json = out
             .strip_prefix("vigie.render(")
             .and_then(|s| s.strip_suffix(");"))
@@ -840,7 +959,7 @@ mod tests {
 
     #[derive(Deserialize, PartialEq, Debug)]
     struct OwnedRow {
-        id: u64,
+        id: WireId<TabId>,
         label: String,
         active: bool,
         lost: bool,
@@ -849,7 +968,7 @@ mod tests {
     #[test]
     fn empty_list_renders_empty_array() {
         assert_eq!(
-            encode_render(&[], &bar(None), true).as_deref(),
+            encode_render(&[], &bar(None), InterfaceFocus::Focused).as_deref(),
             Ok(
                 r#"vigie.render({"tabs":[],"address":null,"truncated":false,"notice":null,"focused":true});"#
             )
@@ -858,18 +977,26 @@ mod tests {
 
     #[test]
     fn render_carries_the_focused_flag() {
-        for focused in [true, false] {
-            let out = encode_render(&[], &bar(None), focused).unwrap();
-            assert!(out.contains(&format!(r#""focused":{focused}"#)), "{out}");
+        for (focus, wire) in [
+            (InterfaceFocus::Focused, true),
+            (InterfaceFocus::Unfocused, false),
+        ] {
+            let out = encode_render(&[], &bar(None), focus).unwrap();
+            assert!(out.contains(&format!(r#""focused":{wire}"#)), "{out}");
         }
     }
 
     #[test]
     fn render_maps_fields() {
         let tab = row("Hello", true, false);
-        let out = encode_render(std::slice::from_ref(&tab), &bar(None), true).unwrap();
+        let out = encode_render(
+            std::slice::from_ref(&tab),
+            &bar(None),
+            InterfaceFocus::Focused,
+        )
+        .unwrap();
         let expected = format!(
-            r#"vigie.render({{"tabs":[{{"id":{},"label":"Hello","active":true,"lost":false}}],"address":null,"truncated":false,"notice":null,"focused":true}});"#,
+            r#"vigie.render({{"tabs":[{{"id":"{}","label":"Hello","active":true,"lost":false}}],"address":null,"truncated":false,"notice":null,"focused":true}});"#,
             tab.id.get()
         );
         assert_eq!(out, expected);
@@ -884,7 +1011,7 @@ mod tests {
         assert_eq!(
             back,
             [OwnedRow {
-                id: tab_id,
+                id: WireId::from(TabId::from_raw(tab_id)),
                 label: label.to_owned(),
                 active: false,
                 lost: true
@@ -920,16 +1047,33 @@ mod tests {
                 UiCommand::HistorySearch(HistoryQuery::new("").unwrap()),
             ),
             (
-                r#"{"cmd":"history_open","entry":3}"#,
+                r#"{"cmd":"history_open","entry":"3"}"#,
                 UiCommand::HistoryOpen(entry(3)),
             ),
             (
-                r#"{"cmd":"history_remove","entry":4}"#,
+                r#"{"cmd":"history_remove","entry":"4"}"#,
                 UiCommand::HistoryRemove(entry(4)),
             ),
             (
-                r#"{"cmd":"history_open","entry":18446744073709551615}"#,
+                r#"{"cmd":"history_open","entry":"18446744073709551615"}"#,
                 UiCommand::HistoryOpen(entry(u64::MAX)),
+            ),
+            (
+                r#"{"cmd":"history_remove","entry":"9007199254740993"}"#,
+                UiCommand::HistoryRemove(entry((1 << 53) + 1)),
+            ),
+            (
+                r#"{"cmd":"history_remove","entry":"18446744073709551615"}"#,
+                UiCommand::HistoryRemove(entry(u64::MAX)),
+            ),
+            // Non-canonical spellings stay accepted (#525): same u64, same entry.
+            (
+                r#"{"cmd":"history_open","entry":"+3"}"#,
+                UiCommand::HistoryOpen(entry(3)),
+            ),
+            (
+                r#"{"cmd":"history_remove","entry":"007"}"#,
+                UiCommand::HistoryRemove(entry(7)),
             ),
             (r#"{"cmd":"history_clear"}"#, UiCommand::HistoryClear),
             (r#"{"cmd":"history_close"}"#, UiCommand::HistoryClose),
@@ -945,10 +1089,11 @@ mod tests {
         for raw in [
             r#"{"cmd":"history_open"}"#,
             r#"{"cmd":"history_open","entry":-1}"#,
-            r#"{"cmd":"history_open","entry":"3"}"#,
+            r#"{"cmd":"history_remove","entry":9007199254740993}"#,
+            r#"{"cmd":"history_open","entry":3}"#,
             r#"{"cmd":"history_open","entry":1e3}"#,
             r#"{"cmd":"history_open","entry":1.5}"#,
-            r#"{"cmd":"history_open","entry":3,"x":1}"#,
+            r#"{"cmd":"history_open","entry":"3","x":1}"#,
             r#"{"cmd":"history_remove","entry":null}"#,
             r#"{"cmd":"history_remove"}"#,
             r#"{"cmd":"history_search"}"#,
@@ -988,11 +1133,13 @@ mod tests {
         status: Option<String>,
         reason: Option<String>,
         rows: Vec<OwnedHistoryRow>,
+        searched: bool,
+        query: String,
     }
 
     #[derive(Deserialize, PartialEq, Debug)]
     struct OwnedHistoryRow {
-        id: u64,
+        id: WireId<HistoryEntryId>,
         url: String,
         label: String,
     }
@@ -1021,6 +1168,8 @@ mod tests {
         HistoryView {
             status,
             rows: entries.iter().map(HistoryRow::from).collect(),
+            searched: false,
+            query: HistoryQuery::new("").unwrap(),
             recovery: RecoveryOffer::Hidden,
         }
     }
@@ -1072,11 +1221,28 @@ mod tests {
     }
 
     #[test]
+    fn query_is_encoded() {
+        let mut v = view(HistoryStatus::Enabled, &[]);
+        v.query = HistoryQuery::new("rust").unwrap();
+        assert_eq!(history_back(Some(&v)).1.query, "rust");
+    }
+
+    #[test]
+    fn hostile_query_round_trips() {
+        let hostile = "\"\\<</script>";
+        let mut v = view(HistoryStatus::Enabled, &[]);
+        v.query = HistoryQuery::new(hostile).unwrap();
+        let (json, back) = history_back(Some(&v));
+        assert_eq!(back.query, hostile);
+        assert!(!json.contains("</script>"), "{json}");
+    }
+
+    #[test]
     fn closed_panel_encodes_empty() {
         assert_eq!(
             encode_history(None).as_deref(),
             Ok(
-                r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[],"recovery":"hidden","recovery_button":false});"#
+                r#"vigie.renderHistory({"open":false,"status":null,"reason":null,"rows":[],"searched":false,"query":"","recovery":"hidden","recovery_button":false});"#
             )
         );
     }
@@ -1132,6 +1298,25 @@ mod tests {
     }
 
     #[test]
+    fn history_row_id_u64_max_is_a_string() {
+        let v = view(
+            HistoryStatus::Enabled,
+            &[entry(u64::MAX, "https://a.test/", None)],
+        );
+        let out = encode_history(Some(&v)).unwrap();
+        assert!(out.contains(r#""id":"18446744073709551615""#), "{out}");
+    }
+
+    #[test]
+    fn searched_flag_reaches_the_wire() {
+        let mut v = view(HistoryStatus::Enabled, &[]);
+        assert!(!history_back(Some(&v)).1.searched);
+        v.searched = true;
+        assert!(history_back(Some(&v)).1.searched);
+        assert!(!history_back(None).1.searched);
+    }
+
+    #[test]
     fn history_rows_map_fields() {
         let v = view(
             HistoryStatus::Enabled,
@@ -1149,8 +1334,16 @@ mod tests {
         assert_eq!(
             back.rows,
             [
-                row(7, "https://a.test/x", "Hello"),
-                row(8, "https://b.test/", "b.test")
+                row(
+                    WireId::from(HistoryEntryId::from_raw(7)),
+                    "https://a.test/x",
+                    "Hello"
+                ),
+                row(
+                    WireId::from(HistoryEntryId::from_raw(8)),
+                    "https://b.test/",
+                    "b.test"
+                )
             ]
         );
     }
@@ -1170,7 +1363,7 @@ mod tests {
     #[test]
     fn line_separators_are_escaped() {
         let raw = serde_json::to_string("a\u{2028}b\u{2029}").unwrap();
-        let escaped = escape_line_separators(&raw);
+        let escaped = escape_script_unsafe(&raw);
         assert_eq!(escaped, r#""a\u2028b\u2029""#);
         assert!(matches!(escaped, Cow::Owned(_)));
         assert_eq!(
@@ -1182,7 +1375,7 @@ mod tests {
     #[test]
     fn json_without_separators_is_not_copied() {
         let json = r#"{"a":"b\u2028"}"#;
-        assert!(matches!(escape_line_separators(json), Cow::Borrowed(j) if j == json));
+        assert!(matches!(escape_script_unsafe(json), Cow::Borrowed(j) if j == json));
     }
 
     // A plain serialisable struct isolates `encode_call` itself; the two tests below feed raw
@@ -1219,7 +1412,7 @@ mod tests {
             text: Some(AddressText::from_raw(RAW)),
             notice: None,
         };
-        let out = encode_render(&rows, &bar, true).unwrap();
+        let out = encode_render(&rows, &bar, InterfaceFocus::Focused).unwrap();
         assert_eq!(out.matches(r"a\u2028b\u2029c").count(), 2, "{out}");
         assert_escaped(&out);
     }
@@ -1235,6 +1428,8 @@ mod tests {
         let view = HistoryView {
             status: HistoryStatus::Enabled,
             rows: vec![row],
+            searched: false,
+            query: HistoryQuery::new("").unwrap(),
             recovery: RecoveryOffer::Hidden,
         };
         let out = encode_history(Some(&view)).unwrap();
@@ -1249,7 +1444,7 @@ mod tests {
         let entries: Vec<_> = (0..200).map(|n| entry(n, &url, Some(&title))).collect();
         let out = encode_history(Some(&view(HistoryStatus::Enabled, &entries))).unwrap();
         // Recorded size: 200 rows of ~1 KiB address and a title of the maximum length.
-        assert_eq!(out.len(), 414_011);
+        assert_eq!(out.len(), 414_439);
         assert!(out.len() < 1 << 20, "{}", out.len());
     }
 
@@ -1257,14 +1452,14 @@ mod tests {
 
     /// The one list of command tags with their real fields (name, valid JSON value).
     const KNOWN: &[(&str, &[(&str, &str)])] = &[
-        ("activate", &[("tab", "7")]),
-        ("close", &[("tab", "7")]),
-        ("reload", &[("tab", "7")]),
+        ("activate", &[("tab", r#""7""#)]),
+        ("close", &[("tab", r#""7""#)]),
+        ("reload", &[("tab", r#""7""#)]),
         ("new_tab", &[]),
         ("go", &[("text", r#""rust""#)]),
         ("history_search", &[("query", r#""rust""#)]),
-        ("history_open", &[("entry", "7")]),
-        ("history_remove", &[("entry", "7")]),
+        ("history_open", &[("entry", r#""7""#)]),
+        ("history_remove", &[("entry", r#""7""#)]),
         ("history_clear", &[]),
         ("history_close", &[]),
         ("history_recover", &[]),
@@ -1548,6 +1743,19 @@ mod keys_tests {
             assert!(!format!("{err}").contains(WITNESS));
             assert!(!format!("{err:?}").contains(WITNESS));
         }
+    }
+
+    #[test]
+    fn opening_is_a_json_number() {
+        let js = encode_keys(&view(KeychainState::Available, None), 2).unwrap();
+        assert!(js.contains("\"opening\":2"), "{js}");
+        assert!(!js.contains("\"opening\":\"2\""), "{js}");
+    }
+
+    #[test]
+    fn opening_u64_max_is_a_json_number() {
+        let js = encode_keys(&view(KeychainState::Available, None), u64::MAX).unwrap();
+        assert!(js.contains("\"opening\":18446744073709551615"), "{js}");
     }
 
     fn view(keychain: KeychainState, notice: Option<KeyNotice>) -> KeysView {
