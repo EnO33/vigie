@@ -488,7 +488,7 @@ fn unc_like(text: &str) -> bool {
     // Any mapped host, numeric or named, but a `[` must be a real IPv6 literal (`\[TODO]` is a query).
     host_text(raw).is_some_and(|h| {
         if h.starts_with('[') {
-            is_bracketed_ipv6(&h)
+            is_ip_literal(&h)
         } else {
             !h.is_empty()
         }
@@ -782,6 +782,8 @@ mod tests {
             ("u@[::1]?x", Want::Err(m)),
             ("u@[::1]#x", Want::Err(m)),
             ("u@[::1]\\x", Want::Err(m)),
+            ("\\\\[fe80::1%eth0]\\share", Want::Err(m)),
+            ("\\\\[fe80::1%25eth0]\\share", Want::Err(m)),
             ("[::1]\\x", Want::Err(m)),
             ("1.2.3.4:80/a\\b", Want::Err(m)),
             ("1.2.3.4?a\\b", Want::Err(m)),
@@ -961,7 +963,7 @@ mod tests {
             let lead = bare.trim_start_matches('\\');
             let first = lead.split(['/', '\\', '?', '#']).next().unwrap_or_default();
             let (h, _) = split_host(first.rsplit('@').next().unwrap_or_default());
-            is_bracketed_ipv6(h)
+            is_ip_literal(h)
                 || Host::parse(&format!("{h}.a")).is_ok()
                     && (!numeric(h) || h.split(dots).count() >= 3)
         };

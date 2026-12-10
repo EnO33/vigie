@@ -368,5 +368,5 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   `/https:443\secret`, `//https:443/a\b` are `Malformed`, `http:80\x` stays a page. (4) A bracketed IPv6 literal
   is never a search, whatever follows it or nothing (`u@[::1]`): `[::1]x\y`, `u@[::1]x`. Moved rows (`Search` → `Malformed`):
   the inputs above, `//u@nas:8080`, `user@example.com:80`, `//u@nas:abc`, `u@example.com:abc`,
-  `//u@example.com:abc`, `admin@router.local:8080x`, `u@[::1]`, `u@[fd00::1]`, `u@http:80\x`, `u@nas:abc`, `\\127.1\c$`; also `\frac`, `\alpha`, `\n`, `\textbf` (LaTeX and escape queries: any `\word` reads as a host, `\nas` looks the same). The two accepted limits of #584 for a user name before
+  `//u@example.com:abc`, `admin@router.local:8080x`, `u@[::1]`, `u@[fd00::1]`, `u@http:80\x`, `u@nas:abc`, `\\127.1\c$`, `\\[fe80::1%eth0]\share`; also `git@github.com:owner/repo.git`, `@alice:matrix.org`, `me@work:late`, `a@b:c`, `@[::1]` (`Search` or `Page` → `Malformed`), `javascript:x@nas:80`, `u:p@nas:80` (`ForbiddenScheme` → `Malformed`); also `\frac`, `\alpha`, `\n`, `\textbf` (LaTeX and escape queries: any `\word` reads as a host, `\nas` looks the same). The two accepted limits of #584 for a user name before
   `host:port` and for `u@[::1]x` are closed.
