@@ -23,7 +23,7 @@ Publication dates come from the crates.io API `GET /api/v1/crates/<name>`.
 
 | # | Fact | Proof |
 |---|---|---|
-| L1 | `ureq` 3.5.2 (2026-11-12, 20 days, `MIT OR Apache-2.0`, MSRV 1.85) is a **blocking** client with no async runtime. With `default-features = false, features = ["rustls-no-provider"]` + `rustls` 0.23.46 (`ring`, `std`, `tls12`) + `rustls-native-certs` 0.8.5, the Linux tree has 27 crates, **no tokio**, and passes `cargo deny` with the current `deny.toml` (only warning: a `windows-sys` duplicate). | throwaway crate, `cargo tree`, `cargo deny` |
+| L1 | `ureq` 3.5.2 (2026-11-12, 20 days, `MIT OR Apache-2.0`, MSRV 1.85) is a **blocking** client with no async runtime. With `default-features = false, features = ["rustls-no-provider"]` + `rustls` 0.23.46 (`ring`, since replaced by `aws_lc_rs`, see the #627 amendment, `std`, `tls12`) + `rustls-native-certs` 0.8.5, the Linux tree has 27 crates, **no tokio**, and passes `cargo deny` with the current `deny.toml` (only warning: a `windows-sys` duplicate). | throwaway crate, `cargo tree`, `cargo deny` |
 | L2 | `rustls`: top version on crates.io is `0.24.0-dev.3` (pre-release, not eligible). Latest stable: **0.23.46** (2026-10-14, `Apache-2.0 OR ISC OR MIT`, MSRV 1.71). `ring` 0.17.14 (2025-03-11, `Apache-2.0 AND ISC`). `rustls-native-certs` 0.8.5 (2026-10-13, `Apache-2.0 OR ISC OR MIT`). | crates.io API |
 | L3 | The ureq `rustls` feature pulls `webpki-roots` (`CDLA-Permissive-2.0`). The `platform-verifier` feature pulls `rustls-platform-verifier` 0.7.1, which depends on `webpki-root-certs` (`CDLA-Permissive-2.0`) for `wasm32`. `deny.toml` has no `targets` and does not allow that licence, so `cargo deny` **fails** with either feature. On Linux the platform verifier is itself `rustls-native-certs` + webpki. | `ureq-3.5.2` features (`cargo info`); `rustls-platform-verifier-0.7.1/Cargo.toml` l. 94-119; `cargo deny` output |
 | L4 | ureq defaults: `proxy: Proxy::try_from_env()` (reads `HTTPS_PROXY`/`ALL_PROXY`…), `max_redirects: 10`, `http_status_as_error: true`, `https_only: false`, every timeout `None` except `await_100`. | `ureq-3.5.2/src/config.rs` l. 1065-1110 |
@@ -45,20 +45,20 @@ holds whatever those facts turn out to be.
 
 ## Decision
 
-### 1. HTTP stack: `ureq` 3 (blocking) + `rustls` 0.23 (ring) + `rustls-native-certs`
+### 1. HTTP stack: `ureq` 3 (blocking) + `rustls` 0.23 (aws-lc-rs) + `rustls-native-certs`
 
 Workspace dependencies: `ureq = { version = "3.5.2", default-features = false, features =
-["rustls-no-provider"] }`, `rustls = { version = "0.23.46", default-features = false, features =
-["ring", "std", "tls12"] }`, `rustls-native-certs = "0.8.5"`. **Recheck with `check-versions` on
+["rustls-no-provider"] }`, `rustls = { version = "0.23.48", default-features = false, features =
+["aws_lc_rs", "std", "tls12"] }`, `rustls-native-certs = "0.8.5"`. **Recheck with `check-versions` on
 the day of implementation.**
 
 Reasons: no async runtime in the process (L1). The call already runs on a worker thread (§5), so
 async would only add a runtime thread and a large tree (L7). The tree is pure Rust apart from
-ring's own C/assembly; there is no `openssl` (banned in `deny.toml`) and no licence change (L3).
+aws-lc-rs's own C/assembly; there is no `openssl` (banned in `deny.toml`) and no licence change (L3).
 CA roots come from the system store, as WebKit does for pages, so a user with a corporate CA gets
 the same trust for pages and AI.
 
-Rejected: `reqwest` (L7: tokio, aws-lc-rs, platform verifier → `deny.toml` change);
+Rejected: `reqwest` (L7: tokio, platform verifier → `deny.toml` change);
 `ureq` with `rustls` or `platform-verifier` (L3: CDLA licence, protected `deny.toml`); bundled
 roots (same licence, and a different trust from the pages).
 
@@ -92,7 +92,7 @@ state on the server) are out of scope. Revisit if OpenAI announces a deprecation
   conversation to a host other than the provider. The epic puts proxy configuration out of scope.
 - `max_redirects(0)`: never follow a redirect to another host. A 3xx is `Rejected`.
 - `http_status_as_error(false)`: we map the status ourselves (§6) without reading ureq's error.
-- TLS: crypto provider set explicitly (`rustls::crypto::ring::default_provider()`) through
+- TLS: crypto provider set explicitly (`rustls::crypto::aws_lc_rs::default_provider()`) through
   `TlsConfig::unversioned_rustls_crypto_provider`, so the panicking path of L5 is unreachable.
   Roots: `rustls_native_certs::load_native_certs()` → `RootCerts::Specific`. If no root loads,
   the result is `Unreachable`, and verification is never disabled.
@@ -252,7 +252,7 @@ added.
 - `Settings` port gains two methods and two error variants; `FakeSettings` and `TomlSettings` follow.
 - One more thread per active send (`vigie-ai`), and at most one active send.
 - Residual risks: upstream `expect` in ureq's rustls config (L5, would abort under
-  `panic = "abort"`; it only fails if ring lacks a TLS version, which does not happen with the
+  `panic = "abort"`; it only fails if aws-lc-rs lacks a TLS version, which does not happen with the
   features chosen); unzeroised copies of the key (§8); a cancelled send against a silent server
   holds a socket for up to `timeout_per_read`; system roots mean a CA installed by the user or an
   administrator is trusted for AI calls, as it is for pages.
@@ -501,3 +501,21 @@ does not exist.
   `HttpLlm::new` loses its parameter. No new `LlmError` variant, no new dependency.
 - The decisions are implemented by stories under epic #230: §1 is split by protocol, and §2 to
   §5 get one story each.
+
+## Amendment (#627)
+
+Date: 2026-12-10. Replaces `ring` with `aws-lc-rs` as the rustls crypto provider (§1, §3).
+
+- `rustls::crypto::ring::default_provider` is `#[deprecated(since = "0.23.48", note = "no support
+  for post-quantum algorithms")]` (`rustls-0.23.48/src/crypto/ring/mod.rs` l. 32-50). The ring
+  provider's random/key parts are private, so it cannot be rebuilt by hand. With it,
+  `cargo clippy -- -D warnings` failed on `main`.
+- `rustls::crypto::aws_lc_rs::default_provider` is not deprecated, and its default key exchange
+  groups start with `X25519MLKEM768` (`rustls-0.23.48/src/crypto/aws_lc_rs/mod.rs` l. 43, 254-255).
+  The `aws_lc_rs` feature pulls `aws-lc-rs` 1.19.0 and `aws-lc-sys` 0.47.0 (`rustls-0.23.48/Cargo.toml`
+  l. 57-63).
+- Workspace feature set is now `["aws_lc_rs", "std", "tls12"]`, `rustls` 0.23.48; `prefer-post-quantum`
+  stays off. `deny.toml` is unchanged.
+- Trade-off accepted: the C/assembly part of the tree is AWS-LC, larger and slower to build than
+  ring, in return for post-quantum key exchange and the provider rustls supports by default.
+- `reqwest` stays rejected for tokio and the platform verifier; aws-lc-rs is no longer a reason.
