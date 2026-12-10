@@ -9,6 +9,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 static_cases() {
   probe_static() { python3 -I ./wm_probe.py hash 0 0 50 50 "$@"; }
   local out rc err bad errf; errf=$(mktemp) || fail "mktemp failed"; trap 'rm -f "$errf"' RETURN
+  # Guards without a window manager (bare Xvfb, no Vigie window): both must refuse, never pass.
+  python3 -I ./wm_probe.py wm && fail "'wm' passed without a window manager"
+  python3 -I ./wm_probe.py active && fail "'active' passed without a Vigie window"
   out=$(probe_static --samples 3 --interval 0) || fail "hash --samples 3 failed"
   [ -n "$out" ] && [ "$(wc -l <<<"$out")" -eq 1 ] || fail "static screen should give one digest, got: '$out'"
   for bad in "--samples 0" "--samples 51" "--samples 3 --interval -1" "--samples 3 --interval 2" \
@@ -22,6 +25,12 @@ if [ "${1:-}" = --static ]; then static_cases; exit 0; fi
 # No openbox on PATH: failure with a clear message.
 out=$(PATH=/nonexistent /bin/bash ./wm_focus_scenario.sh 2>&1) && fail "scenario passed without openbox"
 case $out in *"openbox not found"*) ;; *) fail "unclear message without openbox: $out" ;; esac
+
+# The scenario stops with a clear message when openbox runs but does not manage the display (a stub that only sleeps).
+stub=$(mktemp -d) || fail "mktemp failed"; trap 'rm -rf "$stub"' EXIT
+printf '#!/bin/sh\nexec sleep 60\n' >"$stub/openbox"; chmod +x "$stub/openbox"
+out=$(PATH="$stub:$PATH" xvfb-run -a dbus-run-session -- ./wm_focus_scenario.sh --inner 2>&1) && fail "scenario passed with a window manager stub"
+case $out in *"openbox did not take over the display"*) ;; *) fail "unclear message with a stub window manager: $out" ;; esac
 
 xvfb-run -a bash "$self" --static || exit 1
 

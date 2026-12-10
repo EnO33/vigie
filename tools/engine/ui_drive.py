@@ -13,6 +13,7 @@
   ui_drive.py shot FICHIER             PNG screenshot of the shell window (diagnostics)
   ui_drive.py click X Y                XTest click (e.g. the "Cancel" button of the keychain unlock prompt)
   ui_drive.py keys-open|keys-close     opens / closes the "Clés IA" (AI keys) view
+  ui_drive.py keys-open-xy             prints the "Clés IA" tab position (x y), window-relative, without clicking
   ui_drive.py keys-set ROW TEXT           types and saves (ROW: 0 Anthropic, 1 OpenAI, 2 Mistral); view open
   ui_drive.py keys-remove ROW          "Retirer" (two clicks); view open
   ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
@@ -341,6 +342,8 @@ def main():
     elif cmd == "address":
         wait_row(height, None)  # interface drawn
         click(*ADDRESS_FIELD)
+    elif cmd == "keys-open-xy":
+        print(*KEYS_OPEN)  # single source for shell scenarios that click the tab themselves
     elif cmd == "keys-close":
         click(*KEYS_CLOSE)
         time.sleep(0.5)

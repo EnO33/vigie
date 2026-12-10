@@ -53,6 +53,15 @@ start_shell() { # PAGE (file name under $site)
   BAR_X=$((ox + 150)) BAR_Y=$((oy + 24))
   INPUT_X=$((ox + 420)) INPUT_Y=$((oy + 35))
   BLANK_X=$((ox + 600)) BLANK_Y=$((oy + 300))
+  BAR_REGION="$((ox + 10)) $((oy + 8)) 280 32"
+  # The URL is in the bar: the first 24x20 px of the input's text area are stable over one digests window and differ
+  # from the same-size, always empty end of the input (an empty bordered bar passes neither the difference nor, once
+  # the URL arrives late, the window). The chrome is ~300 px wide and the URL ends before x+264.
+  URL_REGION="$((ox + 17)) $((oy + 14)) 24 20" EMPTY_REGION="$((ox + 264)) $((oy + 14)) 24 20"
+  KEY_REGION="$((ox + 4)) $((oy + 149)) 292 36"
+  # Only the keys view has a white input here: its inside reads like the white page (the other views show the grey chrome).
+  KEYS_FIELD_REGION="$((ox + 12)) $((oy + 160)) 100 12"
+  read -r keys_x keys_y < <(python3 -I "$here/ui_drive.py" keys-open-xy) || { fail "cannot read the AI-keys tab position"; return 1; }
   # Interface view drawn: the URL is painted in the bar (see bar_drawn).
   poll bar_drawn || { fail "the interface view was never drawn (no URL in the bar, or still changing)"; return 1; }
 }
@@ -73,20 +82,12 @@ await_focus() { poll page_focus "$1" || { fail "the page did not report focus=$1
 # digests REGION: distinct pixel digests of the region over ~1 s (the caret blinks, so one sample is not enough).
 # A failing probe or an empty set is an error: two empty sets must never compare equal.
 digests() { local out; out=$(probe hash "$@" --samples 8 --interval 0.12 | sort) && [ -n "$out" ] || return 1; echo "$out"; }
-BAR_REGION() { echo "$((ox + 10)) $((oy + 8)) 280 32"; }
-# The URL is in the bar: the first 24x20 px of the input's text area are stable over one digests window and differ from
-# the same-size, always empty end of the input (an empty bordered bar passes neither the difference nor, once the URL
-# arrives late, the window). The chrome is ~300 px wide and the URL ends before x+264.
-URL_REGION() { echo "$((ox + 17)) $((oy + 14)) 24 20"; }
-EMPTY_REGION() { echo "$((ox + 264)) $((oy + 14)) 24 20"; }
 bar_drawn() { local url empty
-  url=$(digests $(URL_REGION)) && [ "$(wc -l <<<"$url")" -eq 1 ] && empty=$(probe hash $(EMPTY_REGION)) || return 1
+  url=$(digests $URL_REGION) && [ "$(wc -l <<<"$url")" -eq 1 ] && empty=$(probe hash $EMPTY_REGION) || return 1
   [ "$url" != "$empty" ]; }
-KEY_REGION() { echo "$((ox + 4)) $((oy + 149)) 292 36"; }
 # Only the keys view has a white input here: its inside reads like the white page (the other views show the grey chrome).
-KEYS_FIELD_REGION() { echo "$((ox + 12)) $((oy + 160)) 100 12"; }
 # BLANK_HASH is the white page region, hashed once by open_keys. A failing probe or an empty digest never matches.
-keys_view() { local k; k=$(probe hash $(KEYS_FIELD_REGION)) && [ -n "$k" ] && [ "$k" = "$BLANK_HASH" ]; }
+keys_view() { local k; k=$(probe hash $KEYS_FIELD_REGION) && [ -n "$k" ] && [ "$k" = "$BLANK_HASH" ]; }
 # await_change BEFORE MSG REGION...: the region leaves its BEFORE digest set within 5 samples (each takes ~1 s), else MSG.
 # GTK may not have redrawn yet when the keys or the click arrive, hence the bounded sampling.
 await_change() {
@@ -105,10 +106,10 @@ expect_typing_lands() { # BEFORE REGION...
   await_change "$before" "the field did not change after typing: the keys did not reach it" "$@"
 }
 open_keys() { # "Clés IA": the keys view must replace the page and show its input, else the layout moved or "Historique" opened
-  local region before; region=$(KEY_REGION)
+  local region=$KEY_REGION before
   before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   BLANK_HASH=$(probe hash "$BLANK_X" "$BLANK_Y" 100 12) && [ -n "$BLANK_HASH" ] || { fail "pixel probe failed"; return 1; }
-  click "$((ox + 125))" "$((oy + 140))" 0.05
+  click "$((ox + keys_x))" "$((oy + keys_y))" 0.05
   await_change "$before" "the AI-keys view did not open" $region || return 1
   poll keys_view || { fail "the region changed but it is not the enabled AI-keys view (a locked keychain disables the input)"; return 1; }
 }
@@ -125,7 +126,7 @@ run_case() {
 
 # bar_types: after a bar click, type: the bar changes. Callers click first; it samples the bar before typing.
 bar_types() {
-  local region before; region=$(BAR_REGION)
+  local region=$BAR_REGION before
   before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
 }
@@ -148,12 +149,12 @@ c_bar_then_page()   { click "$BAR_X" "$BAR_Y" 0.05
   # Unlike page-then-bar, this waits: a key within 50 ms of the click is lost here (#530).
   await_focus true
   xin type abc; expect_input abc; }
-c_outside_field()   { local region before after; region=$(BAR_REGION)
+c_outside_field()   { local region=$BAR_REGION before after
   click "$BLANK_X" "$BLANK_Y"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   xin type qqq; after=$(digests $region) || { fail "pixel probe failed"; return 1; }
   [ "$before" = "$after" ] || fail "the URL bar changed after typing outside any field"
   expect_input ""; }
-keys_types() { local region before; region=$(KEY_REGION)
+keys_types() { local region=$KEY_REGION before
   open_keys; click "$((ox + 150))" "$((oy + 167))"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
 }
@@ -161,7 +162,7 @@ c_keys()            { keys_types; expect_input ""; }
 
 # Kill what is still running and remove the temp dirs, also when a command aborts the script.
 cleanup() {
-  kill "${shell_pid:-}" "${wm:-}" "${srv:-}" 2>/dev/null || true
+  kill "${shell_pid:-}" "${wm:-}" "${srv:-}" "${keyring:-}" 2>/dev/null || true
   wait 2>/dev/null || true
   # Keep the evidence of a failing run: $tmp is deleted below.
   if compgen -G "${tmp:-/nonexistent}/failed.*" >/dev/null; then
@@ -199,6 +200,8 @@ run() {
   # Bound: 200 x (0.1 s + one busctl call). busctl has --timeout=SECS but its default is not stated in
   # `busctl --help`: not verified, so the worst case (a hung bus) is not bounded here.
   POLL_TRIES=200 poll keychain_unlocked || fail "the keychain service did not unlock"
+  # Its pid is the owner of the secrets name on our private bus; cleanup kills it (as measure-keychain.sh does).
+  keyring=$(busctl --user list | awk '$1 == "org.freedesktop.secrets" { print $2 }')
   openbox >"$tmp/openbox.log" 2>&1 &
   wm=$!
   poll probe wm || fail "openbox did not take over the display"
