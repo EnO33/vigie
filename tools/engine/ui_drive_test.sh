@@ -71,6 +71,7 @@ u.x11.XGetImage = lambda *a: (reads.append(a[2:4]), real_get(*a))[1]
 u.x11.XDestroyImage = lambda i: (frees.append(i), real_free(i))[1]
 u.xtst.XTestFakeMotionEvent = lambda d, s, x, y, t: moves.append((x, y))
 u.pixel(5, 7)
+assert len(frees) == 1, frees
 assert reads == [(105, 57)], reads
 u.click(1, 2)
 assert moves == [(101, 52)], moves
@@ -102,5 +103,5 @@ PY
 }
 if [ "${1:-}" = --cases ]; then cases; exit 0; fi
 command -v xvfb-run >/dev/null || fail "xvfb-run not found"
-xvfb-run -a -s "-screen 0 1024x768x24" bash "$self" --cases || exit 1
+xvfb-run -a -s "-noreset -screen 0 1024x768x24" bash "$self" --cases || exit 1
 echo "ui_drive_test: ok"
