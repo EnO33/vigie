@@ -17,12 +17,14 @@
   ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
+                                       (no capitals: refused before the first key)
 
 Mesure : t0 juste après XFlush du clic, t1 quand le pixel au centre de la zone des pages prend la
 couleur attendue, lu sur le serveur X. Borne haute de la latence perçue (inclut IPC et cœur).
 Les positions se déduisent des pixels de la colonne d'interface (x < 300) : ligne active = fond #fff.
 """
 
+import atexit
 import ctypes
 import os
 import sys
@@ -30,6 +32,7 @@ import time
 
 CHROME_WIDTH = 300
 ACTIVE = 0xFFFFFF
+PAGE_COLOR = 0xFF0000  # the test page (#f00) that `switch` expects at the window center
 x11 = ctypes.CDLL("libX11.so.6")
 xtst = ctypes.CDLL("libXtst.so.6")
 x11.XOpenDisplay.restype = ctypes.c_void_p
@@ -53,6 +56,9 @@ x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XFlush.argtypes = [ctypes.c_void_p]
 x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 x11.XFree.argtypes = [ctypes.c_void_p]
+x11.XDestroyImage.argtypes = [ctypes.c_void_p]
+x11.XGetKeyboardMapping.restype = ctypes.POINTER(ctypes.c_ulong)
+x11.XGetKeyboardMapping.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
 xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
 xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
@@ -64,31 +70,68 @@ if not display:
 root = x11.XDefaultRootWindow(display)
 
 
+ORIGIN = (0, 0)  # root position of the shell window; set from window_tree.py in main()
+
+
+def read_image(x, y, width, height):
+    """XImage of the root rectangle (root coordinates, ZPixmap); free it with XDestroyImage."""
+    return x11.XGetImage(display, root, x, y, width, height, 0xFFFFFFFF, 2)
+
+
+def color_at(img, row):
+    """Color 0xRRGGBB of the first pixel of a row (24/32-bit visual, BGRX in memory)."""
+    o = row * img.bytes_per_line
+    return img.data[o] | img.data[o + 1] << 8 | img.data[o + 2] << 16
+
+
 def pixel(x, y):
-    """Couleur 0xRRGGBB du pixel (x, y) de la racine (visuel 24/32 bits, BGRX en mémoire)."""
-    image = x11.XGetImage(display, root, x, y, 1, 1, 0xFFFFFFFF, 2)  # ZPixmap
+    """Color 0xRRGGBB of the pixel (x, y) of the shell window, or -1."""
+    image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, 1, 1)
     if not image:
         return -1
-    data = ctypes.cast(image, ctypes.POINTER(XImage)).contents.data
-    value = data[0] | data[1] << 8 | data[2] << 16
-    x11.XFree(image)  # libère aussi data, suffisant pour une image 1x1
-    return value
+    try:
+        return color_at(ctypes.cast(image, ctypes.POINTER(XImage)).contents, 0)
+    finally:
+        x11.XDestroyImage(image)
 
 
-def click(x, y):
+def click_root(x, y):
     xtst.XTestFakeMotionEvent(display, -1, x, y, 0)
     xtst.XTestFakeButtonEvent(display, 1, 1, 0)
     xtst.XTestFakeButtonEvent(display, 1, 0, 0)
     x11.XFlush(display)
 
 
+def click(x, y):
+    """Click at (x, y) of the shell window."""
+    click_root(ORIGIN[0] + x, ORIGIN[1] + y)
+
+
 ADDRESS_FIELD = (150, 24)  # champ d'adresse : en haut de la colonne d'interface (comme shell_scenario.sh)
-SPARE_KEYCODE = 255  # touche libre du serveur X (keycodes 8 à 255)
+SPARE_KEYCODE = 255  # <I255> (KEY_RFKILL) in xkeyboard-config: unused by the tests, so borrowed, then restored at exit
 TEXTS = ["example.com", "https://example.com/a?b=c", "127.0.0.1:8080/x", "recette pâtes", "vigie navigateur", "a.b.c.d"]
 
 
+_saved_mapping = []
+
+
+def restore_keycode():
+    """Puts back the original mapping of SPARE_KEYCODE (registered at exit, also on error)."""
+    if _saved_mapping:
+        syms = (ctypes.c_ulong * len(_saved_mapping))(*_saved_mapping)
+        x11.XChangeKeyboardMapping(display, SPARE_KEYCODE, len(syms), syms, 1)
+        x11.XSync(display, 0)
+        _saved_mapping.clear()
+
+
 def key(keysym):
-    """Appuie sur keysym via SPARE_KEYCODE, remappée à chaque fois : aucune touche Maj ni disposition à gérer."""
+    """Presses keysym via SPARE_KEYCODE, remapped each time: no Shift or layout to handle."""
+    if not _saved_mapping:
+        count = ctypes.c_int()
+        original = x11.XGetKeyboardMapping(display, SPARE_KEYCODE, 1, ctypes.byref(count))
+        _saved_mapping.extend(original[: count.value])
+        x11.XFree(original)
+        atexit.register(restore_keycode)
     syms = (ctypes.c_ulong * 1)(keysym)
     x11.XChangeKeyboardMapping(display, SPARE_KEYCODE, 1, syms, 1)
     x11.XSync(display, 0)
@@ -104,6 +147,10 @@ def keysym_of(char):
 
 
 def type_text(text):
+    """Types text one key at a time. No capitals: one keysym per keycode gives the lower case, so refuse them."""
+    for char in text:
+        if char.isupper():
+            sys.exit(f"capital letter {char!r} not supported: the driver types lower case only")
     for char in text:
         key(keysym_of(char))
         time.sleep(0.03)
@@ -127,7 +174,14 @@ def mark_driven():
 
 def active_row(height):
     """Centre (y) de la ligne active : plage contiguë de pixels #fff à x = 5 (marge de la ligne)."""
-    ys = [y for y in range(height) if pixel(5, y) == ACTIVE]
+    image = read_image(ORIGIN[0] + 5, ORIGIN[1], 1, height)
+    if not image:
+        return None, None
+    try:
+        img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
+        ys = [y for y in range(height) if color_at(img, y) == ACTIVE]
+    finally:
+        x11.XDestroyImage(image)
     return (ys[0] + ys[-1]) // 2 if ys else None, (ys[-1] if ys else None)
 
 
@@ -157,6 +211,7 @@ def wait_pixel(x, y, color, timeout=5.0):
     while time.monotonic() < end:
         if pixel(x, y) == color:
             return True
+        time.sleep(0.005)
     return False
 
 
@@ -188,7 +243,9 @@ def shot(path, width, height):
     """PNG screenshot of the root window (diagnostics: find button positions)."""
     import struct
     import zlib
-    image = x11.XGetImage(display, root, 0, 0, width, height, 0xFFFFFFFF, 2)
+    image = read_image(*ORIGIN, width, height)
+    if not image:
+        sys.exit("screenshot failed")
     img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
     raw = bytearray()
     for y in range(height):
@@ -196,7 +253,7 @@ def shot(path, width, height):
         for x in range(width):
             o = y * img.bytes_per_line + x * 4
             raw += bytes((img.data[o + 2], img.data[o + 1], img.data[o]))
-    x11.XFree(image)
+    x11.XDestroyImage(image)
 
     def chunk(tag, data):
         body = tag + data
@@ -207,22 +264,27 @@ def shot(path, width, height):
     open(path, "wb").write(png)
 
 
-def window_height():
+def window_geometry():
+    """(x, y, width, height) of the shell window in root coordinates, from window_tree.py; retries for 10 s."""
     import subprocess
-    end = time.monotonic() + 10.0  # le shell peut encore démarrer
+    end = time.monotonic() + 10.0  # the shell may still be starting
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "window_tree.py")
     while True:
-        for line in subprocess.run([sys.executable, "-I", __file__.replace("ui_drive.py", "window_tree.py")],
-                                   capture_output=True, text=True, check=True).stdout.splitlines():
-            parts = line.split()
-            if parts[0] == "1":
-                return int(parts[3]), int(parts[4])
+        result = subprocess.run([sys.executable, "-I", tool], capture_output=True, text=True)
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                parts = line.split()
+                if parts and parts[0] == "1":
+                    return tuple(int(p) for p in parts[1:5])
         if time.monotonic() > end:
-            sys.exit("fenêtre du shell introuvable")
+            sys.exit("window not found")
         time.sleep(0.1)
 
 
 def main():
-    width, height = window_height()
+    global ORIGIN
+    x, y, width, height = window_geometry()
+    ORIGIN = (x, y)
     page = (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, height // 2)
     cmd = sys.argv[1]
     if cmd == "probe":
@@ -232,6 +294,8 @@ def main():
     elif cmd == "switch":
         count, switches = int(sys.argv[2]), int(sys.argv[3])
         red = pixel(*page)  # onglet 1 affiché : page de couleur franche
+        if red != PAGE_COLOR:
+            sys.exit(f"center pixel {red:06x} is not the page color {PAGE_COLOR:06x}")
         rows = open_tabs(count, height)
         blank = pixel(*page)
         if blank == red:
@@ -286,7 +350,7 @@ def main():
     elif cmd == "shot":
         shot(sys.argv[2], width, height)
     elif cmd == "click":
-        click(int(sys.argv[2]), int(sys.argv[3]))
+        click_root(int(sys.argv[2]), int(sys.argv[3]))  # root coordinates: may target another window
         time.sleep(1)
     elif cmd == "keys-open":
         time.sleep(1)  # no wait_row: with no active white tab (keychain absent) it would fail
