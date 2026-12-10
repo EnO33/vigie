@@ -153,7 +153,9 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         // ADR-0007 decision 4) is `Malformed`. So is any all-numeric host with a path, query or
         // fragment (`192.168.1:8080/admin`), and any with three or more labels, empty ones
         // included (`192.168.1:8080`, `1.2.:80`, ADR-0007 #564, #573). Everything else is a search.
-        return if names_a_host(host) || !tail.is_empty() || is_numeric_address(host) {
+        // #640: `u@2130706433:80` leaks as `u@2130706433` does.
+        let user_ipv4 = has_user && reads_as_user_ipv4(host);
+        return if names_a_host(host) || !tail.is_empty() || is_numeric_address(host) || user_ipv4 {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -199,7 +201,7 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         && !text.contains(char::is_whitespace)
         && (is_ip_literal(local)
             || local.eq_ignore_ascii_case("localhost")
-            || (matches!(Host::parse(local), Ok(Host::Ipv4(_))) && !is_version_or_time(local)))
+            || reads_as_user_ipv4(local))
     {
         return Err(AddressError::Malformed);
     }
@@ -528,6 +530,12 @@ fn unc_head(text: &str) -> &str {
         .filter(|host| !host.contains(char::is_whitespace))
         .and_then(|host| text.get(..run.saturating_add(host.len())))
         .unwrap_or_default()
+}
+
+/// #640: a host a browser reads as IPv4, short, hex, octal or integer, that is not a version or a time.
+fn reads_as_user_ipv4(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    matches!(Host::parse(host), Ok(Host::Ipv4(_))) && !is_version_or_time(host)
 }
 
 /// #640: one or two plain decimal labels (no leading zero) whose last one is below 16777216: the shape of
@@ -899,6 +907,18 @@ mod tests {
             ("u@0x7f.0.0.1", Want::Err(m)),
             ("u@0177.1", Want::Err(m)),
             ("u@2130706433", Want::Err(m)),
+            ("u@2130706433:80", Want::Err(m)),
+            ("u@0177.1:80", Want::Err(m)),
+            ("u@10.0.1:80", Want::Err(m)),
+            ("u@0x7f.1:80", Want::Err(m)),
+            ("u@16777216", Want::Err(m)),
+            ("lodash@4.17.21", Want::Err(m)),
+            ("react@18.2.0", Want::Err(m)),
+            ("meeting@10.12.2024", Want::Err(m)),
+            ("release@20241210", Want::Err(m)),
+            ("u@16777215", Search),
+            ("u@10:00", Search),
+            ("\\nas\\a b", Search),
             ("u@0x7f.1", Want::Err(m)),
             ("\\\\nas/My Documents/x.pdf", Want::Err(m)),
             ("\\\\192.168.1.10/share/Q3 report.xlsx", Want::Err(m)),
@@ -1396,15 +1416,19 @@ mod tests {
             ws_lead in proptest::sample::select(vec!["\\\\", "/\\", "\\/", "\\\\\\"]),
             ipv4 in "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}|0x[0-9a-f]{1,2}(\\.[0-9]{1,3}){1,3}|[0-9]{9,10}",
         ) {
-            // #640: whitespace after a UNC prefix, and `u@<ipv4>` in short, hex or integer form with no port.
+            // #640: whitespace after a UNC prefix, and `u@<ipv4>` in short, hex or integer form, with or without a port.
             for blank_text in [format!("{ws_lead}{host}/a b"), format!("{ws_lead}{host}\\a b")] {
                 let blank_input = AddressInput::new(&blank_text).unwrap();
                 prop_assert!(!matches!(classify(&blank_input), Ok(Destination::Search(_))), "{blank_text}");
+                // The oracle must flag it too, so reverting the classifier fails `search_is_not_a_url`.
+                prop_assert!(!search_is_not_a_url(&blank_text), "{blank_text}");
             }
-            let ip_text = format!("u@{ipv4}");
-            let ip_input = AddressInput::new(&ip_text).unwrap();
             if matches!(Host::parse(&ipv4), Ok(Host::Ipv4(_))) {
-                prop_assert!(!matches!(classify(&ip_input), Ok(Destination::Search(_))), "{ip_text}");
+                for ip_text in [format!("u@{ipv4}"), format!("u@{ipv4}:{port}")] {
+                    let ip_input = AddressInput::new(&ip_text).unwrap();
+                    prop_assert!(!matches!(classify(&ip_input), Ok(Destination::Search(_))), "{ip_text}");
+                    prop_assert!(!search_is_not_a_url(&ip_text), "{ip_text}");
+                }
             }
             let mapped = host_text(&host).map_or_default(Cow::into_owned);
             let named = mapped.chars().any(|c| !c.is_ascii_digit() && c != '.');

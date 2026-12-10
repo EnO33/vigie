@@ -385,7 +385,11 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   (`Search` → `Malformed`), extending #620 decision 1 beyond the full dotted quad. Exception: one or two plain decimal labels
   (no leading zero) whose last label is below 16777216 stay a search: `standup@9`, `node@18`, `@2024`, `python@3.12`. Cost,
   accepted: `u@127.1` and `u@10.1` also stay a search and leak a user name and a loopback or short private address, because they cannot
-  be told apart from `python@3.12`; breaking `package@version` and `meeting@time` queries costs more. (2) A UNC-like prefix is an
+  be told apart from `python@3.12`; breaking two-part `package@version` and `meeting@time` queries costs more. The same rule
+  also moves `Search` → `Malformed` three-label or larger texts: `lodash@4.17.21`, `react@18.2.0`, `python@3.12.1`,
+  `meeting@10.12.2024` (three decimal labels), and `release@20241210`, `order@123456789` (one label of 16777216 or more).
+  Cost: three-part semver `package@x.y.z` and dotted dates are refused, because they are IPv4 to a browser; pending PO
+  confirmation on #640. A port does not change the result: `u@2130706433:80`, `u@0177.1:80` are `Malformed`. (2) A UNC-like prefix is an
   address even when whitespace comes later, extending #620 decision 3: a run of two or more `/` or `\` with at least one `\`, then
   a host segment with no whitespace ending at `/` or `\`, judged as for a text without whitespace. `\\nas/My Documents/x.pdf`,
   `\\192.168.1.10/share/Q3 report.xlsx`, `\\\nas\My Documents\x.pdf`, `/\nas\My Documents\x`, `\/nas\My Documents` are `Malformed`
