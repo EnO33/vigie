@@ -98,11 +98,15 @@ has_layout() {
   poll 5 python3 -I "$here/ui_drive.py" layout "$1" "$2"
 }
 
-# scenario_profile: every case runs on an empty XDG profile and without the caller's session bus, so
-# a run never writes into the developer's history, config or keyring (SCENARIO_PROFILE: the directory to remove).
+# scenario_profile: the whole --inner run (all cases) shares one empty XDG profile and a private runtime
+# dir, so the caller's session bus (DBUS_SESSION_BUS_ADDRESS, $XDG_RUNTIME_DIR/bus, /run/user/UID/bus) is
+# out of reach and a run never writes into the developer's history, config or keyring
+# (SCENARIO_PROFILE: the directory to remove).
 scenario_profile() {
   SCENARIO_PROFILE=$(mktemp -d)
-  mkdir "$SCENARIO_PROFILE"/{data,config,cache,state}
+  mkdir "$SCENARIO_PROFILE"/{data,config,cache,state,run}
+  chmod 700 "$SCENARIO_PROFILE/run"
+  export XDG_RUNTIME_DIR=$SCENARIO_PROFILE/run
   export XDG_DATA_HOME=$SCENARIO_PROFILE/data XDG_CONFIG_HOME=$SCENARIO_PROFILE/config
   export XDG_CACHE_HOME=$SCENARIO_PROFILE/cache XDG_STATE_HOME=$SCENARIO_PROFILE/state
   unset DBUS_SESSION_BUS_ADDRESS
@@ -191,8 +195,7 @@ open(sys.argv[2], "wb").write(c.recv(1))' "$port" "$hello" &
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
   pid=$!
   if wait_ready "$pid" "$out" "typed address scenario"; then
-    sleep 1
-    python3 -I "$here/ui_drive.py" address
+    python3 -I "$here/ui_drive.py" address || echo "typed address scenario: ui_drive.py address failed" >&2
     sleep 0.5
     python3 -I "$here/xtest_input.py" type "127.0.0.1:$port/b"
     python3 -I "$here/xtest_input.py" enter
@@ -271,11 +274,12 @@ close_case() {
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
   pid=$!
   if wait_ready "$pid" "$out" "close scenario"; then
-    local sent=1
+    local sent=1 setup=0
     # The top-level may not be mapped right after the marker: retry the send.
-    for i in $(seq 30); do r=0; python3 -I "$here/close_window.py" || r=$?; [ "$r" -eq 0 ] && { sent=0; break; }; [ "$r" -eq 2 ] && break; sleep 0.1; done
+    for i in $(seq 30); do r=0; python3 -I "$here/close_window.py" || r=$?; [ "$r" -eq 0 ] && { sent=0; break; }; [ "$r" -eq 2 ] && { setup=1; break; }; sleep 0.1; done
     if [ "$sent" -ne 0 ]; then
-      echo "close scenario: no Vigie window to send WM_DELETE_WINDOW to" >&2
+      if [ "$setup" -eq 1 ]; then echo "close scenario: setup failure (close_window.py exit 2, see its stderr)" >&2
+      else echo "close scenario: no Vigie window to send WM_DELETE_WINDOW to" >&2; fi
       stop "$pid" "close scenario" || true
     # Close request ignored: wait_exit fails and kills, we do not trust the exit code of our own kill.
     elif wait_exit "$pid" "close scenario" 5; then
@@ -297,5 +301,6 @@ elif [ "${1:-}" = --inner ]; then
 else
   cargo build -p vigie-shell --locked
   # The whole inner run is bounded: a stuck Xvfb or X helper cannot hang the gates.
-  timeout -k 10 600 xvfb-run -a "$self" --inner
+  # shortcut: on a timeout KILL skips the EXIT trap, the /tmp profile stays; clean it by hand.
+  timeout -k 10 600 xvfb-run -a "$self" --inner || { rc=$?; [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || echo "shell_scenario: inner run timed out (exit $rc)" >&2; exit "$rc"; }
 fi

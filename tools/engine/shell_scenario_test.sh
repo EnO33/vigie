@@ -108,9 +108,12 @@ home=$(mktemp -d)
     case "${!v}" in "$home"/*|"") fail "$v not isolated: ${!v:-unset}" ;; esac
   done
   [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail "session bus still set"
+  case "${XDG_RUNTIME_DIR:-}" in "$SCENARIO_PROFILE"/*) ;; *) fail "XDG_RUNTIME_DIR not under the profile: ${XDG_RUNTIME_DIR:-unset}" ;; esac
   mkdir -p "$XDG_DATA_HOME/vigie"
   rm -rf "$SCENARIO_PROFILE"
 ) || exit 1
 [ -z "$(ls -A "$home")" ] || fail "caller HOME was written to"
+# Wiring: the --inner branch isolates before its first case.
+sed -n '/^elif \[ "\${1:-}" = --inner \]/,/^else/p' "$self" | sed -n '2p' | grep -q '^  scenario_profile$' || fail "--inner must call scenario_profile before any case"
 rm -rf "$home"
 echo "shell_scenario_test: ok"
