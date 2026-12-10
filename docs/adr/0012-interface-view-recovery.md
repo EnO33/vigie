@@ -85,7 +85,7 @@ Option 3.
   or ends with `FAILURE` once the budget is spent). The deadline value and the way the `Finished`
   signal reaches the shell are left to the story, opened once this PR merges. Until that story
   lands the risk stays: a reload that hangs leaves a blank strip.
-- Known limits, left as follow-ups: `rearm` admits the next navigation whatever its URI (only
+- Known limits, left as follow-ups: `is_loaded()` turns `true` after a failed reload too (WebKit emits `Finished` after `load-failed`), so it does not mean "the reload succeeded"; a stray `Finished` from the cancelled load can land after `reload()` and flip `Loaded` early (not verified; root fix: reset on `LoadEvent::Started` or tag loads by generation); `rearm` admits the next navigation whatever its URI (only
   `about:blank` would be tighter); if `load_html` never reaches `decide-policy`, the one-shot
   admission from `rearm` stays armed until a navigation uses it (low risk: a page that never
   loads cannot start a navigation); the chrome `web-process-terminated` handler is not

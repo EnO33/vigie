@@ -136,6 +136,15 @@ impl Loading {
         *self.0.borrow_mut() = State::Pending(BTreeMap::new());
     }
 
+    /// A new load starts: a `Loaded` page goes back to keeping scripts; a `Pending` one keeps
+    /// what it already holds.
+    fn restart(&self) {
+        let mut state = self.0.borrow_mut();
+        if matches!(*state, State::Loaded) {
+            *state = State::Pending(BTreeMap::new());
+        }
+    }
+
     /// Marks the page loaded and returns the kept scripts in slot order. Each one is sent on
     /// its own, so a throwing script cannot hide the next.
     fn finish(&self) -> Vec<String> {
@@ -228,11 +237,8 @@ impl WryChrome {
     ///
     /// [`ChromeError::Build`] if wry fails.
     pub fn reload(&self) -> Result<(), ChromeError> {
-        // A load cut short may never emit `Finished`; do not read the dead page as loaded.
-        // Already `Pending`: keep what was queued since the death, it is replayed on `Finished`.
-        if self.loading.is_loaded() {
-            self.loading.lose();
-        }
+        // The previous page stays `Loaded` while the new load may hang or never emit `Finished`.
+        self.loading.restart();
         self.first_load.rearm();
         self.view
             .load_html(CHROME_HTML)
@@ -241,7 +247,8 @@ impl WryChrome {
 
     /// Whether the interface page has finished loading: `false` from construction, from a
     /// web-process death and from [`WryChrome::reload`] until the next `Finished`. The shell
-    /// uses it for its reload deadline (ADR-0012 §2).
+    /// uses it for its reload deadline (ADR-0012 §2). `true` is not "the reload succeeded":
+    /// `WebKit` emits `Finished` after a failed load too.
     #[must_use]
     pub fn is_loaded(&self) -> bool {
         self.loading.is_loaded()
@@ -438,13 +445,22 @@ mod tests {
     }
 
     #[test]
-    fn lose_twice_stays_pending_and_keeps_later_scripts() {
+    fn restart_on_a_loaded_page_goes_pending_and_keeps_later_scripts() {
         let l = Loading::default();
         l.finish();
-        l.lose();
-        l.lose();
+        l.restart();
         assert!(!l.is_loaded());
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        assert_eq!(l.finish(), ["r;"]);
+    }
+
+    #[test]
+    fn restart_twice_keeps_what_was_kept() {
+        let l = Loading::default();
+        assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        l.restart();
+        l.restart();
+        assert!(!l.is_loaded());
         assert_eq!(l.finish(), ["r;"]);
     }
 
