@@ -430,6 +430,40 @@ All lines are in `R/wry-0.57.3/src/lib.rs`:
   to a request without a URI (the absence of a decision is read, l. 589); effect of `Allow` on Windows; CEF multiple views.
 - `tao` not read.
 
+## 2026-12-10 — weekly watch
+
+Toolchain
+- `rustc 1.100.1 (2026-11-25)` / `cargo 1.100.1` = current stable (`channel-rust-stable.toml`, `[pkg.rustc]` version
+  `1.100.1 (20ddd0171 2026-11-25)`). `RELEASES.md` (rust-lang/rust master) has no entry above 1.100.1. No new edition.
+  1.101 expected ~2026-12-24 by the 6-week cycle (assumption, not verified).
+
+Direct dependencies (crates.io API `versions`, non-yanked, checked 2026-12-10)
+- At latest, nothing to do: thiserror 2.0.21, url 2.5.9, proptest 1.12.0, rustix 1.1.6, toml 1.2.3, wry 0.58.2, tao 0.38.0,
+  gtk/gdkx11 0.19.0, sha2 0.11.3, base64 0.23.1, signal-hook 0.4.6, keyring-core 1.1.0,
+  zbus-secret-service-keyring-store 1.0.1, rustls 0.23.48, rustls-native-certs 0.8.5, libc 0.2.191
+  (libc 1.0.0-alpha.* is a pre-release, ignored).
+- Correction to the 2026-12-03 entry: serde 1.0.229 is yanked; the lock stays on 1.0.228. serde 1.0.230 (2026-12-08) becomes
+  eligible 2026-12-15: already tracked by #596.
+- serde_json 1.0.157 (2026-12-07) is in `Cargo.lock` but is under 7 days old (eligible 2026-12-14); no security advisory
+  checked (not verified).
+- Held (< 7 days): rusqlite 0.44.0 (2026-12-10, 0.x minor bump from 0.43.0), ureq 3.6.0 (2026-12-05, eligible 2026-12-12),
+  webkit2gtk 3.1.0 (2026-12-02, eligible 2026-12-09, already in the lock).
+- Major gap: secret-service 6.0.0 (2026-11-22) vs 5.2.0 pinned; blocked by the store on v5, tracked by #509.
+- cargo_metadata 0.23.1: last release 2025-11-12 (~13 months, above the 12-month threshold). Repository
+  `oli-obk/cargo_metadata` not archived, last push 2026-04-10 (GitHub API). No deprecation notice found. Dev tooling only
+  (xtask). Watch, no action.
+
+Plugins (`factory/plugins.lock`, GitHub releases + git tag APIs)
+- ponytail v5.3.3, ECC v2.2.3, mattpocock/skills v1.3.2, hallmark (`04977e1`): still the latest / HEAD equals the pin.
+- impeccable: pin `skill-v4.10.0`. Eligible now: `skill-v4.13.1` (2026-12-02) -> commit
+  `1fa36c1d1b478d7bb3bc8ec51c9a5e94ce2e7b61` (annotated tag `e5ef4aaf…` dereferenced). `skill-v4.13.2` (2026-12-03)
+  is eligible after 2026-12-10 19:48Z.
+- caveman: pin v4.1.0. `v4.2.0` -> commit `70f4f34e…` (see #307). `v5.0.0` (2026-11-29) and `v5.1.0` (2026-11-30) are now
+  past the delay but are a major bump (new compression runtime, per the v5.0.0 release notes): needs its own story.
+- security-audit: pin `c1c8a8c`; `main` HEAD is `b76cf16` (2026-12-09, "Rebuild the skill around a scripted unit review"),
+  < 7 days, held.
+- Action: comment on #307 (impeccable v4.13.1 now the eligible target).
+
 ## 2026-12-03 — weekly watch
 
 Toolchain
