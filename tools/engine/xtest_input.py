@@ -42,9 +42,12 @@ def press_keysym(keysym, name):
     x11.XFlush(display)
 
 
-def press(char):
+def check(char):
     if not (char.isascii() and (char.islower() or char.isdigit() or char in " ./:")):
         sys.exit(f"caractère non géré {char!r} : seulement [a-z0-9 ./:]")
+
+
+def press(char):
     if char == ":":
         shift = x11.XKeysymToKeycode(display, 0xFFE1)  # Shift_L
         xtst.XTestFakeKeyEvent(display, shift, 1, 0)
@@ -61,6 +64,8 @@ def main():
         click(int(sys.argv[2]), int(sys.argv[3]))
     elif cmd == "type" and len(sys.argv) == 3:
         for char in sys.argv[2]:
+            check(char)  # whole text validated before the first key event; press() does not re-check
+        for char in sys.argv[2]:
             press(char)
             time.sleep(0.02)
     elif cmd == "enter" and len(sys.argv) == 2:
@@ -74,4 +79,5 @@ def main():
         sys.exit(__doc__)
 
 
-main()
+if __name__ == "__main__":
+    main()
