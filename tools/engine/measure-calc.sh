@@ -84,19 +84,25 @@ proc_alive() {
   [ -n "$state" ] && [ "$state" != Z ] && [ "$state" != X ]
 }
 
+# utf16le_pcre <text> : PCRE matching <text> encoded as UTF-16LE (\xHH per byte); fails on an empty text.
+utf16le_pcre() {
+  local hex
+  hex=$(printf '%s' "$1" | iconv -t UTF-16LE | od -An -v -tx1 | tr -d ' \n')
+  [ -n "$hex" ] || return 1 # an empty pattern would match every file
+  sed 's/../\\x&/g' <<<"$hex"
+}
+
 # count_text_files <dir> <text> : number of files under <dir> containing <text> in ASCII/UTF-8 or UTF-16LE.
 count_text_files() {
-  local utf16
-  utf16=$(printf '%s' "$2" | iconv -t UTF-16LE | od -An -v -tx1 | tr -d ' \n')
-  [ -n "$utf16" ] || return 1 # an empty pattern would match every file
-  { grep -rlF -- "$2" "$1" || true; LC_ALL=C grep -rlaP -- "$(sed 's/../\\x&/g' <<<"$utf16")" "$1" || true; } | sort -u | wc -l
+  local pcre
+  pcre=$(utf16le_pcre "$2") || return 1
+  { grep -rlF -- "$2" "$1" || true; LC_ALL=C grep -rlaP -- "$pcre" "$1" || true; } | sort -u | wc -l
 }
 
 # data_hits <dir> <text> : occurrences (matching lines) of <text> in every file under <dir> (database, journal, WAL),
 # in ASCII/UTF-8 and in UTF-16LE.
 data_hits() {
-  local utf16
-  utf16=$(printf '%s' "$2" | iconv -t UTF-16LE | od -An -v -tx1 | tr -d ' \n')
-  [ -n "$utf16" ] || return 1 # an empty pattern would match every file
-  { grep -rach -- "$2" "$1" || true; LC_ALL=C grep -rcahP -- "$(sed 's/../\\x&/g' <<<"$utf16")" "$1" || true; } | awk '{ s += $1 } END { print s + 0 }'
+  local pcre
+  pcre=$(utf16le_pcre "$2") || return 1
+  { grep -rachF -- "$2" "$1" || true; LC_ALL=C grep -rcahP -- "$pcre" "$1" || true; } | awk '{ s += $1 } END { print s + 0 }'
 }

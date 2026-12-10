@@ -23,20 +23,21 @@ sed -n '/^start_ui()/,/^}/p;/^  crash)/,/^  disk)/p;/^  real)/,/^  crash)/p' $sh
 grep -q 'SERVER' $sh && fail "SERVER is unused"
 grep -q 'inconnu)\|echo inconnu' $sh && fail "new output value must be English"
 sed -n '/^  crash)/,/^  disk)/p' $sh | grep -q 'web_process_count=' || fail "crash: process count not reported"
-# cleanup: functional. A job still writing when cleanup runs must not make rm fail or change the exit status.
+# cleanup: functional. It must wait for a TERM-ignoring job, keep the exit status and remove $TMP.
 t=$(mktemp -d)
 (
   set -euo pipefail
   TMP="$t/tmp"; mkdir "$TMP"
   eval "$(sed -n '/^cleanup()/,/^}/p' $sh)"
   trap cleanup EXIT
-  bash -c 'trap "" TERM; for _ in $(seq 20); do echo x >>"$1/w"; sleep 0.05; done' _ "$TMP" &
-  sleep 0.2
+  bash -c 'trap "" TERM; sleep 0.5; touch "$1/done"' _ "$t" &
+  sleep 0.1
   exit 3
 )
 code=$?
 [ "$code" -eq 3 ] || fail "cleanup changed the exit status ($code)"
 [ ! -e "$t/tmp" ] || fail "cleanup left \$TMP behind"
+[ -e "$t/done" ] || fail "cleanup did not wait for the job"
 rm -rf "$t"
 grep -q 'proc_alive "\$web"' $sh || fail "crash: zombie counted alive"
 grep -q 'web_process_role=' $sh || fail "crash: killed process not named"

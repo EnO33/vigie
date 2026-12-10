@@ -123,7 +123,7 @@ case "$1" in
     echo "temoin=$witness avant_effacement=$(data_hits "$TMP/data" "$witness") entrees_filler_avant=$(data_hits "$TMP/data" filler)"
     python3 -I tools/engine/ui_drive.py history || { echo "pilote en échec" >&2; exit 1; }
     kill "$shell" 2>/dev/null || true; wait "$shell" 2>/dev/null || true
-    echo "commande=grep -rac $witness \$XDG_DATA_HOME (somme), après « Tout effacer » et fermeture"
+    echo "commande=grep -rac $witness \$XDG_DATA_HOME (somme, ASCII et UTF-16LE), après « Tout effacer » et fermeture"
     echo "occurrences_apres=$(data_hits "$TMP/data" "$witness") filler_apres=$(data_hits "$TMP/data" filler)" ;;
   history-perms)
     history_page
@@ -178,9 +178,9 @@ case "$1" in
     out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 60 -- tools/engine/shell_drive.sh typing 62)
     echo "$out"; drive_verdict "$state" "$out" ;;
   search-unconfigured)
-    # XDG_CONFIG_HOME absolu et vide (exporté plus haut) : config_path ignore un chemin relatif et lirait alors $HOME/.config.
+    # XDG_CONFIG_HOME absolu et vide (exported above) : config_path ignore un chemin relatif et lirait alors $HOME/.config.
     state="$TMP/driven"
-    out=$(VIGIE_DRIVE_OK="$state" XDG_CONFIG_HOME="$TMP/config" "$M" network --duration 10 -- tools/engine/shell_drive.sh search "recette pâtes")
+    out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 10 -- tools/engine/shell_drive.sh search "recette pâtes")
     echo "$out"; drive_verdict "$state" "$out" ;;
   real)
     [ $# -eq 2 ] || { echo "usage: real <url>" >&2; exit 2; }

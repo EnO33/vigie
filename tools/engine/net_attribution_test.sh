@@ -34,7 +34,7 @@ a_ex='\7example\3org'; a_ot='\5other\7example'
   dns '\4twin\3org' '\300\0\2\2' 1 4
   echo '12349 connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("192.0.2.2")}, 16) = 0'
   # DNS answer with QDCOUNT=0 (no question, one A record): no name to attach, must not crash the report
-  printf '12350 recvfrom(5, "\\0\\1\\201\\200\\0\\0\\0\\1\\0\\0\\0\\0\\0\\1\\0\\1\\0\\0\\0<\\0\\4\\300\\0\\2\\3", 2048, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.168.1.1")}, [16]) = 30\n'
+  printf '12350 recvfrom(5, "\\0\\1\\201\\200\\0\\0\\0\\1\\0\\0\\0\\0\\0\\0\\1\\0\\1\\0\\0\\0<\\0\\4\\300\\0\\2\\3", 2048, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.168.1.1")}, [16]) = 27\n'
   echo '12350 connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("192.0.2.3")}, 16) = 0'
 } >"$tmp/trace"
 
