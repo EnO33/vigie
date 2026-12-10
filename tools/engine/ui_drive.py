@@ -24,53 +24,23 @@ couleur attendue, lu sur le serveur X. Borne haute de la latence perçue (inclut
 Les positions se déduisent des pixels de la colonne d'interface (x < 300) : ligne active = fond #fff.
 """
 
-import atexit
 import ctypes
 import os
-import signal
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script directory off sys.path
+import xlib
+from xlib import XImage, restore_keycode, x11, xtst
 
 CHROME_WIDTH = 300
 ACTIVE = 0xFFFFFF
 PAGE_COLOR = 0xFF0000  # the test page (#f00) that `switch` expects at the window center
-x11 = ctypes.CDLL("libX11.so.6")
-xtst = ctypes.CDLL("libXtst.so.6")
-x11.XOpenDisplay.restype = ctypes.c_void_p
-x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
-x11.XDefaultRootWindow.restype = ctypes.c_ulong
-x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
-x11.XGetImage.restype = ctypes.c_void_p
-x11.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
-
-
-class XImage(ctypes.Structure):
-    _fields_ = [("width", ctypes.c_int), ("height", ctypes.c_int), ("xoffset", ctypes.c_int),
-                ("format", ctypes.c_int), ("data", ctypes.POINTER(ctypes.c_ubyte)),
-                ("byte_order", ctypes.c_int), ("bitmap_unit", ctypes.c_int), ("bitmap_bit_order", ctypes.c_int),
-                ("bitmap_pad", ctypes.c_int), ("depth", ctypes.c_int), ("bytes_per_line", ctypes.c_int),
-                ("bits_per_pixel", ctypes.c_int)]
-
-
-x11.XKeysymToKeycode.restype = ctypes.c_ubyte
-x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-x11.XFlush.argtypes = [ctypes.c_void_p]
 x11.XDefaultScreen.argtypes = [ctypes.c_void_p]
 x11.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
 x11.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
-x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
-x11.XFree.argtypes = [ctypes.c_void_p]
-x11.XDestroyImage.argtypes = [ctypes.c_void_p]
-x11.XGetKeyboardMapping.restype = ctypes.POINTER(ctypes.c_ulong)
-x11.XGetKeyboardMapping.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
-xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
-xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
-xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
-x11.XChangeKeyboardMapping.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_ulong), ctypes.c_int]
 
-display = x11.XOpenDisplay(None)
-if not display:
-    sys.exit("pas d'affichage X")
+display = xlib.open_display()
 root = x11.XDefaultRootWindow(display)
 SCREEN = x11.XDefaultScreen(display)
 SCREEN_SIZE = (x11.XDisplayWidth(display, SCREEN), x11.XDisplayHeight(display, SCREEN))  # constant: read once
@@ -90,7 +60,7 @@ def read_image(x, y, width, height):
     if x1 <= x or y1 <= y:
         return None
     width, height = x1 - x, y1 - y
-    return x11.XGetImage(display, root, x, y, width, height, 0xFFFFFFFF, 2)
+    return xlib.get_image(display, x, y, width, height)
 
 
 def color_at(img, x, row):
@@ -123,58 +93,15 @@ def click(x, y):
 
 
 ADDRESS_FIELD = (150, 24)  # champ d'adresse : en haut de la colonne d'interface (comme shell_scenario.sh)
-SPARE_KEYCODE = 255  # <I255> (KEY_RFKILL) in xkeyboard-config: unused by the tests, so borrowed, then restored at exit
 TEXTS = ["example.com", "https://example.com/a?b=c", "127.0.0.1:8080/x", "recette pâtes", "vigie navigateur", "a.b.c.d"]
 
 
-_saved_mapping = []
-
-
-SETTLE_S = 0.1  # lets the shell handle the last key before the mapping goes back (GDK reads the keymap lazily)
-CONTROL = x11.XKeysymToKeycode(display, 0xFFE3)  # Control_L
-
-
-def release_keys():
-    """Releases SPARE_KEYCODE and Control_L: a SIGTERM between press and release must not leave them down."""
-    for code in (SPARE_KEYCODE, CONTROL):
-        xtst.XTestFakeKeyEvent(display, code, 0, 0)
-
-
-def restore_keycode():
-    """Releases the keys, waits for the shell, puts back the original mapping of SPARE_KEYCODE (atexit, also on error)."""
-    if _saved_mapping:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a SIGTERM during the settle must not abort the restore
-        release_keys()
-        x11.XSync(display, 0)
-        time.sleep(SETTLE_S)
-        syms = (ctypes.c_ulong * len(_saved_mapping))(*_saved_mapping)
-        x11.XChangeKeyboardMapping(display, SPARE_KEYCODE, len(syms), syms, 1)
-        x11.XSync(display, 0)
-        _saved_mapping.clear()
-
-
-def save_keycode():
-    """Remembers the original mapping of SPARE_KEYCODE once, on the first key; restored at exit, also on SIGTERM (measure.sh stops drivers with it)."""
-    if _saved_mapping:
-        return
-    count = ctypes.c_int()
-    original = x11.XGetKeyboardMapping(display, SPARE_KEYCODE, 1, ctypes.byref(count))
-    _saved_mapping.extend(original[: count.value])
-    x11.XFree(original)
-    atexit.register(restore_keycode)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # sys.exit runs atexit, a bare SIGTERM does not
+CONTROL = xlib.control_keycode(display)
 
 
 def key(keysym):
-    """Presses keysym via SPARE_KEYCODE, remapped each time: no Shift or layout to handle."""
-    save_keycode()
-    syms = (ctypes.c_ulong * 1)(keysym)
-    x11.XChangeKeyboardMapping(display, SPARE_KEYCODE, 1, syms, 1)
-    x11.XSync(display, 0)
-    time.sleep(0.01)  # laisse GTK traiter le MappingNotify avant la touche
-    xtst.XTestFakeKeyEvent(display, SPARE_KEYCODE, 1, 0)
-    xtst.XTestFakeKeyEvent(display, SPARE_KEYCODE, 0, 0)
-    x11.XFlush(display)
+    """Presses keysym via the spare keycode (see xlib): no Shift or layout to handle."""
+    xlib.press_remapped(display, keysym)
 
 
 def keysym_of(char):
@@ -193,7 +120,7 @@ def type_text(text):
 
 def clear_field():
     """Vide le champ : Ctrl+A puis BackSpace, pour que chaque texte soit saisi seul."""
-    save_keycode()  # installs the SIGTERM handler before Control_L goes down
+    xlib.save_keycode(display)  # installs the SIGTERM handler before Control_L goes down
     xtst.XTestFakeKeyEvent(display, CONTROL, 1, 0)
     key(ord("a"))
     xtst.XTestFakeKeyEvent(display, CONTROL, 0, 0)

@@ -1,0 +1,176 @@
+"""Shared libX11/libXtst ctypes bindings for the engine tools (one copy of the signatures and the walks).
+
+The tools run under `python3 -I`, which leaves the script directory off `sys.path`: each one does
+`sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))` before `import xlib`.
+"""
+
+import atexit
+import ctypes
+import signal
+import sys
+import time
+
+x11 = ctypes.CDLL("libX11.so.6")
+xtst = ctypes.CDLL("libXtst.so.6")
+
+_ULONG, _VOID = ctypes.c_ulong, ctypes.c_void_p
+x11.XOpenDisplay.restype = _VOID
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XDefaultRootWindow.restype = _ULONG
+x11.XDefaultRootWindow.argtypes = [_VOID]
+x11.XInternAtom.restype = _ULONG
+x11.XInternAtom.argtypes = [_VOID, ctypes.c_char_p, ctypes.c_int]
+x11.XFetchName.argtypes = [_VOID, _ULONG, ctypes.POINTER(ctypes.c_char_p)]
+x11.XQueryTree.argtypes = [
+    _VOID,
+    _ULONG,
+    ctypes.POINTER(_ULONG),
+    ctypes.POINTER(_ULONG),
+    ctypes.POINTER(ctypes.POINTER(_ULONG)),
+    ctypes.POINTER(ctypes.c_uint),
+]
+x11.XFree.argtypes = [_VOID]
+x11.XSync.argtypes = [_VOID, ctypes.c_int]
+x11.XFlush.argtypes = [_VOID]
+x11.XGetImage.restype = _VOID
+x11.XGetImage.argtypes = [_VOID, _ULONG, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, _ULONG, ctypes.c_int]
+x11.XDestroyImage.argtypes = [_VOID]
+x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+x11.XKeysymToKeycode.argtypes = [_VOID, _ULONG]
+x11.XGetKeyboardMapping.restype = ctypes.POINTER(_ULONG)
+x11.XGetKeyboardMapping.argtypes = [_VOID, ctypes.c_ubyte, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+x11.XChangeKeyboardMapping.argtypes = [_VOID, ctypes.c_int, ctypes.c_int, ctypes.POINTER(_ULONG), ctypes.c_int]
+xtst.XTestFakeMotionEvent.argtypes = [_VOID, ctypes.c_int, ctypes.c_int, ctypes.c_int, _ULONG]
+xtst.XTestFakeButtonEvent.argtypes = [_VOID, ctypes.c_uint, ctypes.c_int, _ULONG]
+xtst.XTestFakeKeyEvent.argtypes = [_VOID, ctypes.c_uint, ctypes.c_int, _ULONG]
+
+
+class XImage(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_int), ("height", ctypes.c_int), ("xoffset", ctypes.c_int),
+                ("format", ctypes.c_int), ("data", ctypes.POINTER(ctypes.c_ubyte)),
+                ("byte_order", ctypes.c_int), ("bitmap_unit", ctypes.c_int), ("bitmap_bit_order", ctypes.c_int),
+                ("bitmap_pad", ctypes.c_int), ("depth", ctypes.c_int), ("bytes_per_line", ctypes.c_int),
+                ("bits_per_pixel", ctypes.c_int)]
+
+
+def open_display(exit_code=1):
+    """The default display, or one stderr line and `sys.exit(exit_code)` when DISPLAY is unusable."""
+    display = x11.XOpenDisplay(None)
+    if not display:
+        print("cannot open the X display (is DISPLAY set and the server running?)", file=sys.stderr)
+        sys.exit(exit_code)
+    return display
+
+
+def title_of(display, window):
+    """Title (XFetchName) of the window, or None."""
+    name = ctypes.c_char_p()
+    if not x11.XFetchName(display, window, ctypes.byref(name)) or name.value is None:
+        return None
+    title = name.value.decode("utf-8", "replace")
+    x11.XFree(name)
+    return title
+
+
+def children(display, window):
+    """Direct children of the window (bottom to top); the XQueryTree array is always freed."""
+    root, parent = ctypes.c_ulong(), ctypes.c_ulong()
+    kids = ctypes.POINTER(ctypes.c_ulong)()
+    count = ctypes.c_uint()
+    if not x11.XQueryTree(display, window, ctypes.byref(root), ctypes.byref(parent), ctypes.byref(kids), ctypes.byref(count)):
+        return []
+    found = [kids[i] for i in range(count.value)]
+    if kids:
+        x11.XFree(kids)
+    return found
+
+
+def descendants(display, window):
+    """Every window under `window`, depth first, parents before their children."""
+    for kid in children(display, window):
+        yield kid
+        yield from descendants(display, kid)
+
+
+def find_window(display, matches):
+    """First descendant of the root whose title satisfies `matches(title)`, as `(window, title)`, or None."""
+    for window in descendants(display, x11.XDefaultRootWindow(display)):
+        title = title_of(display, window)
+        if title is not None and matches(title):
+            return window, title
+    return None
+
+
+def get_image(display, x, y, width, height):
+    """XImage of the root rectangle (ZPixmap), or None; free it with XDestroyImage."""
+    return x11.XGetImage(display, x11.XDefaultRootWindow(display), x, y, width, height, 0xFFFFFFFF, 2)
+
+
+# Remapped keyboard driver (ui_drive.py): one spare keycode is remapped to the wanted keysym for each key, so no Shift or layout
+# is involved. The original mapping is put back at exit, also on SIGTERM.
+SPARE_KEYCODE = 255  # <I255> (KEY_RFKILL) in xkeyboard-config: unused by the tests, so borrowed, then restored
+SETTLE_S = 0.1  # lets the client handle the last key before the mapping goes back (GDK reads the keymap lazily)
+_saved_mapping = []
+_state = {"display": None}
+
+
+def control_keycode(display):
+    return x11.XKeysymToKeycode(display, 0xFFE3)  # Control_L
+
+
+def release_keys(display):
+    """Releases SPARE_KEYCODE and Control_L: a SIGTERM between press and release must not leave them down."""
+    for code in (SPARE_KEYCODE, control_keycode(display)):
+        xtst.XTestFakeKeyEvent(display, code, 0, 0)
+
+
+def restore_keycode():
+    """Releases the keys, waits for the client, puts back the original mapping of SPARE_KEYCODE (atexit, also on error)."""
+    display = _state["display"]
+    if _saved_mapping:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a SIGTERM during the settle must not abort the restore
+        release_keys(display)
+        x11.XSync(display, 0)
+        time.sleep(SETTLE_S)
+        syms = (ctypes.c_ulong * len(_saved_mapping))(*_saved_mapping)
+        x11.XChangeKeyboardMapping(display, SPARE_KEYCODE, len(syms), syms, 1)
+        x11.XSync(display, 0)
+        _saved_mapping.clear()
+
+
+def save_keycode(display):
+    """Remembers the original mapping of SPARE_KEYCODE once, on the first key."""
+    if _saved_mapping:
+        return
+    _state["display"] = display
+    count = ctypes.c_int()
+    original = x11.XGetKeyboardMapping(display, SPARE_KEYCODE, 1, ctypes.byref(count))
+    _saved_mapping.extend(original[: count.value])
+    x11.XFree(original)
+    atexit.register(restore_keycode)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # sys.exit runs atexit, a bare SIGTERM does not
+
+
+def press_keysym(display, keysym, name):
+    """Presses and releases the real keycode of keysym; exits with a message when the keymap has none.
+
+    Used by xtest_input.py: its caller (the Rust x11 test) handles the events only after the process has exited,
+    by when a remapped spare keycode would already be restored."""
+    code = x11.XKeysymToKeycode(display, keysym)
+    if code == 0:
+        sys.exit(f"no key for {name!r}")
+    xtst.XTestFakeKeyEvent(display, code, 1, 0)
+    xtst.XTestFakeKeyEvent(display, code, 0, 0)
+    x11.XFlush(display)
+
+
+def press_remapped(display, keysym):
+    """Presses and releases keysym via SPARE_KEYCODE, remapped each time: no Shift or layout to handle (live clients only)."""
+    save_keycode(display)
+    syms = (ctypes.c_ulong * 1)(keysym)
+    x11.XChangeKeyboardMapping(display, SPARE_KEYCODE, 1, syms, 1)
+    x11.XSync(display, 0)
+    time.sleep(0.01)  # lets GTK handle the MappingNotify before the key
+    xtst.XTestFakeKeyEvent(display, SPARE_KEYCODE, 1, 0)
+    xtst.XTestFakeKeyEvent(display, SPARE_KEYCODE, 0, 0)
+    x11.XFlush(display)
