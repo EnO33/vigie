@@ -5,6 +5,7 @@
   ui_drive.py switch N SWITCHES        N onglets (1 page de couleur + vides), SWITCHES bascules 1<->N ;
                                        affiche « page|vide durée_ms » par bascule (clic -> pixel attendu)
   ui_drive.py typing SECONDES          clique dans le champ d'adresse puis tape des textes variés pendant SECONDES, sans Entrée
+  ui_drive.py address                  waits for the interface, clicks the address field
   ui_drive.py history                  panneau Historique : ouvre, cherche « filler 999 » (11 lignes), supprime la première,
                                        « Tout effacer » (deux clics : confirmation), ferme. Positions mesurées sur capture.
   ui_drive.py layout W H               exit 0 if the bar (#f6f5f4) fills x < 300 and a white page the rest of a W x H window;
@@ -92,7 +93,7 @@ def click(x, y):
     click_root(ORIGIN[0] + x, ORIGIN[1] + y)
 
 
-ADDRESS_FIELD = (150, 24)  # champ d'adresse : en haut de la colonne d'interface (comme shell_scenario.sh)
+ADDRESS_FIELD = (150, 24)  # champ d'adresse : en haut de la colonne d'interface
 TEXTS = ["example.com", "https://example.com/a?b=c", "127.0.0.1:8080/x", "recette pâtes", "vigie navigateur", "a.b.c.d"]
 
 
@@ -337,6 +338,9 @@ def main():
                 keys_set(1, value)
             keys_remove(1)
             mark_driven()
+    elif cmd == "address":
+        wait_row(height, None)  # interface drawn
+        click(*ADDRESS_FIELD)
     elif cmd == "keys-close":
         click(*KEYS_CLOSE)
         time.sleep(0.5)

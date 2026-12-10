@@ -98,4 +98,22 @@ start=$SECONDS
 if config_case missing 2>"$tmp/err"; then fail "config_case passed a shell that crashes at start"; fi
 elapsed_under 2
 grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "config_case message: $(cat "$tmp/err")"
+
+# scenario_profile gives every case an empty XDG profile and no session bus: nothing reaches the caller's HOME.
+home=$(mktemp -d)
+(
+  export HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
+  scenario_profile
+  for v in XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
+    case "${!v}" in "$home"/*|"") fail "$v not isolated: ${!v:-unset}" ;; esac
+  done
+  [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail "session bus still set"
+  case "${XDG_RUNTIME_DIR:-}" in "$SCENARIO_PROFILE"/*) ;; *) fail "XDG_RUNTIME_DIR not under the profile: ${XDG_RUNTIME_DIR:-unset}" ;; esac
+  mkdir -p "$XDG_DATA_HOME/vigie"
+  rm -rf "$SCENARIO_PROFILE"
+) || exit 1
+[ -z "$(ls -A "$home")" ] || fail "caller HOME was written to"
+# Wiring: the --inner branch isolates before its first case.
+sed -n '/^elif \[ "\${1:-}" = --inner \]/,/^else/p' "$self" | sed -n '2p' | grep -q '^  scenario_profile$' || fail "--inner must call scenario_profile before any case"
+rm -rf "$home"
 echo "shell_scenario_test: ok"
