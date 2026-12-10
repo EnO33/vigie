@@ -167,7 +167,8 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         return Err(AddressError::Malformed);
     }
     // #591: `\\nas\share`, `\nas:8080\x`: a UNC-like path whose first segment reads as a host is never a search.
-    if !text.contains(char::is_whitespace) && unc_like(text) {
+    // #620: with whitespace, only the leading `\\host\` counts.
+    if unc_like(unc_head(text)) {
         return Err(AddressError::Malformed);
     }
     // 4 et 5
@@ -189,6 +190,17 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     if !text.contains(char::is_whitespace) && numeric_address_with_tail(bare) {
         return Err(AddressError::Malformed);
     }
+    // #620: a user name before an IP literal or `localhost` is an address too, with or without a path (`u@localhost\x`), no email address ends in one.
+    let (user_raw, user_after) = split_host(after_user);
+    let user_host = host_text(user_raw);
+    let user_host = user_host.as_deref().unwrap_or_default();
+    let local = user_host.strip_suffix('.').unwrap_or(user_host);
+    if has_user
+        && !text.contains(char::is_whitespace)
+        && (is_ip_literal(local) || local.eq_ignore_ascii_case("localhost"))
+    {
+        return Err(AddressError::Malformed);
+    }
     if blank {
         return Ok(search(text));
     }
@@ -198,9 +210,6 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     let host = host.as_deref().unwrap_or_default();
     // A host followed by `:` reads as an address; after a slash, so does any host rule 3 would refuse (`//nas:abc`, `//1nas:abc`).
     // The host is read after `user@` (#591), `host` itself is read as written.
-    let (user_raw, user_after) = split_host(after_user);
-    let user_host = host_text(user_raw);
-    let user_host = user_host.as_deref().unwrap_or_default();
     let host_colon = user_after.starts_with(':')
         && if has_user || text.starts_with('/') {
             names_a_host(user_host)
@@ -474,7 +483,7 @@ fn host_port_backslash(bare: &str, rule4: bool) -> bool {
 }
 
 /// #591: the text starts with `\` (after any `/`) and its first segment, read after `user@`, is a host (named or numeric)
-/// or a bracketed IPv6 literal.
+/// or a bracketed IPv6 literal. #620: a user name with no host after it also counts.
 fn unc_like(text: &str) -> bool {
     let rest = text.trim_start_matches(['/', '\\']);
     if !text
@@ -483,8 +492,12 @@ fn unc_like(text: &str) -> bool {
     {
         return false;
     }
-    let (_, rest) = split_userinfo(rest);
+    let (has_user, rest) = split_userinfo(rest);
     let (raw, _) = split_host(rest);
+    // #620: a user name with no host after it fails closed (`\\nas@\share`).
+    if has_user && raw.is_empty() {
+        return true;
+    }
     // Any mapped host, numeric or named, but a `[` must be a real IPv6 literal (`\[TODO]` is a query).
     host_text(raw).is_some_and(|h| {
         if h.starts_with('[') {
@@ -493,6 +506,18 @@ fn unc_like(text: &str) -> bool {
             !h.is_empty()
         }
     })
+}
+
+/// The part of `text` judged by `unc_like`: all of it without whitespace, else only a leading `\\host\` (#620).
+fn unc_head(text: &str) -> &str {
+    if !text.contains(char::is_whitespace) {
+        return text;
+    }
+    text.strip_prefix("\\\\")
+        .and_then(|rest| rest.split_once('\\'))
+        .filter(|(host, _)| !host.contains(char::is_whitespace))
+        .and_then(|(host, _)| text.get(..host.len().saturating_add(2)))
+        .unwrap_or_default()
 }
 
 /// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
@@ -762,6 +787,24 @@ mod tests {
             "u@nas:abc",
             "u@nas:8080x",
             "@1.2.3.4:80",
+            // #620: a user name before an IP literal or `localhost`, an empty UNC host, a UNC host before whitespace.
+            "u@192.168.1.10",
+            "@192.168.1.1",
+            "admin@127.0.0.1",
+            "u@localhost",
+            "u@localhost/x",
+            "u@localhost\\x",
+            "\\\\nas@\\share",
+            "\\\\nas@",
+            "\\\\nas\\My Documents\\x.pdf",
+            "\\\\192.168.1.10\\share\\Q3 report.xlsx",
+            // #620 decision 4: accepted costs, regex-like single-backslash texts.
+            "\\.",
+            "\\*",
+            "\\$",
+            "\\d",
+            "\\d+",
+            "\\1",
         ];
         check(rows.into_iter().map(|t| (t, Want::Err(m))).collect());
         // Kept: no leading slash, rule 4 decides.
@@ -770,6 +813,13 @@ mod tests {
             ("[::1]/x", Page("https://[::1]/x")),
             ("\\[TODO]", Search),
             ("\\[a-z]", Search),
+            // #620: a single `\` before whitespace is a query, not a UNC host.
+            ("\\n in python", Search),
+            ("\\frac{1}{2} latex", Search),
+            ("\\x y", Search),
+            // No user name: an empty host after the `\` is no UNC host.
+            ("\\#x", Search),
+            ("\\?q", Search),
         ]);
     }
 
@@ -960,14 +1010,12 @@ mod tests {
             && labels
                 .iter()
                 .any(|l| !l.parse::<u16>().is_ok_and(|v| v <= 255));
-        // #591: no whitespace and a bracketed IPv6 host, any `host:port` with a `\` after it, or a leading `\` on a named host.
+        // #591: no whitespace and a bracketed IPv6 host, any `host:port` with a `\` after it, or a leading `\` on any host, numeric included.
         let unc = bare.starts_with('\\') && {
             let lead = bare.trim_start_matches('\\');
             let first = lead.split(['/', '\\', '?', '#']).next().unwrap_or_default();
             let (h, _) = split_host(first.rsplit('@').next().unwrap_or_default());
-            is_ip_literal(h)
-                || Host::parse(&format!("{h}.a")).is_ok()
-                    && (!numeric(h) || h.split(dots).count() >= 3)
+            !h.is_empty() && (is_ip_literal(h) || Host::parse(&format!("{h}.a")).is_ok())
         };
         if !core.contains(char::is_whitespace)
             && (is_bracketed_ipv6(host)
@@ -1081,8 +1129,8 @@ mod tests {
             ("//10:30am", Search),
             ("3:16pm", Search),
             ("//10:00", Search),
-            ("@1.2.3.4", Search),
-            ("//@1.2.3.4", Search),
+            ("@1.2.3.4", Want::Err(AddressError::Malformed)), // #620: moved from Search
+            ("//@1.2.3.4", Want::Err(AddressError::Malformed)), // #620: moved from Search
             ("1.2.3.4:abc def", Search),
             ("//:@1.2.3.4", Want::Err(m)),
             ("//u@nas:8080", Want::Err(AddressError::Malformed)),
@@ -1261,8 +1309,6 @@ mod tests {
             // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail without a path.
             let version_quad = is_plain_quad(&mapped) && !is_ip_literal(&mapped);
             let long = labels.len() >= 3;
-            let raw_user = user.as_str();
-            let user = if named || long { user.as_str() } else { "" };
             let texts = [
                 format!("{user}{host}:{port}"),
                 format!("{user}{host}:{port}{tail}"),
@@ -1272,11 +1318,11 @@ mod tests {
                 format!("/{user}{host}:{port}{tail}"),
                 format!("//{user}{host}:{port}x"),
                 format!("{user}{host}:{port}/a\\b"),
-                // #591: a leading `\` or `\\` (UNC-like) before a named or long numeric host, with or without a port.
             ];
+            // #591: a leading `\` or `\\` (UNC-like) before a host, with or without a port.
             let unc_texts = [
-                format!("{lead}{raw_user}{host}{tail}"),
-                format!("{lead}{raw_user}{host}:{port}{tail}"),
+                format!("{lead}{user}{host}{tail}"),
+                format!("{lead}{user}{host}:{port}{tail}"),
             ];
             if !lead.is_empty() {
                 for text in unc_texts {
@@ -1289,8 +1335,7 @@ mod tests {
                 let rest = text.trim_start_matches('/');
                 let tailed = rest.contains(['/', '?', '#', '\\']);
                 let exempt = version_quad && !rest.contains(['/', '?', '#', '\\']);
-                let unc = text.starts_with('\\');
-                if named || tailed || unc || (long && !exempt) {
+                if named || tailed || (long && !exempt) {
                     prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
                 }
             }

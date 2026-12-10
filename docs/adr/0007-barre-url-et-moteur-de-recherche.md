@@ -370,3 +370,13 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   the inputs above, `//u@nas:8080`, `user@example.com:80`, `//u@nas:abc`, `u@example.com:abc`,
   `//u@example.com:abc`, `admin@router.local:8080x`, `u@[::1]`, `u@[fd00::1]`, `u@http:80\x`, `u@nas:abc`, `\\127.1\c$`, `\\[fe80::1%eth0]\share`; also `git@github.com:owner/repo.git`, `@alice:matrix.org`, `me@work:late`, `a@b:c`, `@[::1]` (`Search` or `Page` → `Malformed`), `javascript:x@nas:80`, `u:p@nas:80` (`ForbiddenScheme` → `Malformed`); also `\frac`, `\alpha`, `\n`, `\textbf` (LaTeX and escape queries: any `\word` reads as a host, `\nas` looks the same). The two accepted limits of #584 for a user name before
   `host:port` and for `u@[::1]x` are closed.
+- **Amendment (#620, after #591):** four decisions, from VISION principle 1. (1) A user name before an IP literal or
+  `localhost` is never a search: `u@192.168.1.10`, `@192.168.1.1`, `//@1.2.3.4`, `admin@127.0.0.1`, `u@localhost`,
+  `u@localhost/x`, `u@localhost\x` are `Malformed` (`Search` → `Malformed`); a text with whitespace (`u@localhost x`) stays a search. Cost: none known, no email address ends in an IP literal or in
+  `localhost`. A user name before a named domain with no port stays a search (`john@example.com`), the known limit of this ADR.
+  (2) A UNC-like text whose host is empty once the user name is stripped is `Malformed` (`\\nas@\share`, `\\nas@`); only an empty host is covered (`\\nas@%\share` stays a search). Cost: `\@` is `Malformed` too.
+  (3) A leading `\\host\` is an address even when whitespace follows, if the host segment has no whitespace and
+  is host-shaped: `\\nas\My Documents\x.pdf`, `\\192.168.1.10\share\Q3 report.xlsx` are `Malformed`. Cost, accepted: a search
+  that starts with `\\word\` and has spaces later is refused; the user can rephrase it. (4) Rows of #591 decision 1 missing from
+  the list above, `Search` → `Malformed`: `\.`, `\*`, `\$`, `\d`, `\d+`, `\1` (regex and escape queries; any `\word` reads as a
+  host). Cost: such queries are refused.
