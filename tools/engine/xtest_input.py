@@ -48,7 +48,6 @@ def check(char):
 
 
 def press(char):
-    check(char)
     if char == ":":
         shift = x11.XKeysymToKeycode(display, 0xFFE1)  # Shift_L
         xtst.XTestFakeKeyEvent(display, shift, 1, 0)
@@ -65,7 +64,7 @@ def main():
         click(int(sys.argv[2]), int(sys.argv[3]))
     elif cmd == "type" and len(sys.argv) == 3:
         for char in sys.argv[2]:
-            check(char)  # whole text validated before the first key event
+            check(char)  # whole text validated before the first key event; press() does not re-check
         for char in sys.argv[2]:
             press(char)
             time.sleep(0.02)

@@ -7,7 +7,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # Mapping of the spare keycode 255, read from the server.
 mapping() {
-  python3 -I - <<'PY'
+  python3 -I -B - <<'PY'
 import ctypes
 x = ctypes.CDLL("libX11.so.6")
 x.XOpenDisplay.restype = ctypes.c_void_p
@@ -19,9 +19,10 @@ print(list(m[: n.value]))
 PY
 }
 
+tmp=
 cases() {
-  local tmp out rc before after
-  tmp=$(mktemp -d) || fail "mktemp failed"; trap 'rm -rf "$tmp"' RETURN
+  local out rc before after pid
+  tmp=$(mktemp -d) || fail "mktemp failed"; trap 'rm -rf "$tmp"' EXIT
   cp ui_drive.py "$tmp/"
   # Fake window_tree.py: fails for the first two calls, then reports a window at (0, 0).
   cat >"$tmp/window_tree.py" <<PY
@@ -33,7 +34,7 @@ if n < 2:
     sys.exit(1)
 print("1 0 0 800 600 vigie")
 PY
-  python3 -I "$tmp/ui_drive.py" shot "$tmp/out.png" || fail "window_height should retry past failing window_tree.py"
+  python3 -I "$tmp/ui_drive.py" shot "$tmp/out.png" || fail "window_geometry should retry past failing window_tree.py"
   [ "$(cat "$tmp/calls")" -ge 3 ] || fail "window_tree.py was not retried"
   [ -s "$tmp/out.png" ] || fail "no screenshot"
 
@@ -46,13 +47,44 @@ PY
   [ "$rc" -ne 0 ] && case $out in *"capital"*) ;; *) false ;; esac || fail "capital not refused (rc=$rc): $out"
   [ "$(mapping)" = "$before" ] || fail "keycode 255 changed by a refused text"
 
+  # SIGTERM (how measure.sh stops a driver) restores keycode 255 too.
+  python3 -I "$tmp/ui_drive.py" keys-cycle 30 & pid=$!
+  for _ in $(seq 100); do [ "$(mapping)" != "$before" ] && break; sleep 0.1; done
+  [ "$(mapping)" != "$before" ] || { kill "$pid"; fail "driver never remapped keycode 255"; }
+  kill -TERM "$pid"; wait "$pid"
+  [ "$(mapping)" = "$before" ] || fail "keycode 255 not restored after SIGTERM"
+
   # Window never found: exits with a message after its deadline.
   printf 'import sys\nsys.exit(1)\n' >"$tmp/window_tree.py"
   out=$(python3 -I "$tmp/ui_drive.py" shot "$tmp/x.png" 2>&1); rc=$?
   [ "$rc" -ne 0 ] && case $out in *"window not found"*) ;; *) false ;; esac || fail "expected 'window not found' (rc=$rc): $out"
 
+  # ui_drive.py: window-relative coordinates, XImage freed, one read per active_row, sleep in wait_pixel.
+  python3 -I -B - <<PY || fail "ui_drive.py coordinates / image / sleep checks"
+import sys
+sys.path.insert(0, "$here")
+import ui_drive as u
+u.ORIGIN = (100, 50)
+reads, moves, frees, sleeps = [], [], [], []
+real_get, real_free = u.x11.XGetImage, u.x11.XDestroyImage
+u.x11.XGetImage = lambda *a: (reads.append(a[2:4]), real_get(*a))[1]
+u.x11.XDestroyImage = lambda i: (frees.append(i), real_free(i))[1]
+u.xtst.XTestFakeMotionEvent = lambda d, s, x, y, t: moves.append((x, y))
+u.pixel(5, 7)
+assert reads == [(105, 57)], reads
+u.click(1, 2)
+assert moves == [(101, 52)], moves
+reads.clear(); frees.clear()
+u.active_row(600)
+assert len(reads) == 1 and len(frees) == 1, (reads, frees)
+u.time.sleep = sleeps.append
+u.pixel = lambda *a: -1
+assert not u.wait_pixel(0, 0, 1, timeout=0.05)
+assert sleeps, "wait_pixel busy-waits"
+PY
+
   # xtest_input.py type validates the whole text before the first key event.
-  python3 -I - <<PY || fail "xtest_input.py typed before validating"
+  python3 -I -B - <<PY || fail "xtest_input.py typed before validating"
 import sys
 sys.path.insert(0, "$here")
 import xtest_input as x

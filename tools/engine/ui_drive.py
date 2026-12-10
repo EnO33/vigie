@@ -27,6 +27,7 @@ Les positions se déduisent des pixels de la colonne d'interface (x < 300) : lig
 import atexit
 import ctypes
 import os
+import signal
 import sys
 import time
 
@@ -124,14 +125,18 @@ def restore_keycode():
         _saved_mapping.clear()
 
 
+def save_keycode():
+    """Remembers the original mapping of SPARE_KEYCODE; restored at exit, also on SIGTERM (measure.sh stops drivers with it)."""
+    count = ctypes.c_int()
+    original = x11.XGetKeyboardMapping(display, SPARE_KEYCODE, 1, ctypes.byref(count))
+    _saved_mapping.extend(original[: count.value])
+    x11.XFree(original)
+    atexit.register(restore_keycode)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # sys.exit runs atexit, a bare SIGTERM does not
+
+
 def key(keysym):
     """Presses keysym via SPARE_KEYCODE, remapped each time: no Shift or layout to handle."""
-    if not _saved_mapping:
-        count = ctypes.c_int()
-        original = x11.XGetKeyboardMapping(display, SPARE_KEYCODE, 1, ctypes.byref(count))
-        _saved_mapping.extend(original[: count.value])
-        x11.XFree(original)
-        atexit.register(restore_keycode)
     syms = (ctypes.c_ulong * 1)(keysym)
     x11.XChangeKeyboardMapping(display, SPARE_KEYCODE, 1, syms, 1)
     x11.XSync(display, 0)
@@ -148,9 +153,8 @@ def keysym_of(char):
 
 def type_text(text):
     """Types text one key at a time. No capitals: one keysym per keycode gives the lower case, so refuse them."""
-    for char in text:
-        if char.isupper():
-            sys.exit(f"capital letter {char!r} not supported: the driver types lower case only")
+    if any(c.isupper() for c in text):
+        sys.exit("capital letters not supported: the driver types lower case only")
     for char in text:
         key(keysym_of(char))
         time.sleep(0.03)
@@ -211,7 +215,7 @@ def wait_pixel(x, y, color, timeout=5.0):
     while time.monotonic() < end:
         if pixel(x, y) == color:
             return True
-        time.sleep(0.005)
+        time.sleep(0.001)
     return False
 
 
@@ -267,17 +271,19 @@ def shot(path, width, height):
 def window_geometry():
     """(x, y, width, height) of the shell window in root coordinates, from window_tree.py; retries for 10 s."""
     import subprocess
+    err = ""
     end = time.monotonic() + 10.0  # the shell may still be starting
     tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "window_tree.py")
     while True:
         result = subprocess.run([sys.executable, "-I", tool], capture_output=True, text=True)
+        err = result.stderr.strip()
         if result.returncode == 0:
             for line in result.stdout.splitlines():
                 parts = line.split()
                 if parts and parts[0] == "1":
                     return tuple(int(p) for p in parts[1:5])
         if time.monotonic() > end:
-            sys.exit("window not found")
+            sys.exit(f"window not found: {err}")
         time.sleep(0.1)
 
 
@@ -285,6 +291,7 @@ def main():
     global ORIGIN
     x, y, width, height = window_geometry()
     ORIGIN = (x, y)
+    save_keycode()
     page = (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, height // 2)
     cmd = sys.argv[1]
     if cmd == "probe":
@@ -293,9 +300,9 @@ def main():
         print(*open_tabs(int(sys.argv[2]), height))
     elif cmd == "switch":
         count, switches = int(sys.argv[2]), int(sys.argv[3])
-        red = pixel(*page)  # onglet 1 affiché : page de couleur franche
-        if red != PAGE_COLOR:
-            sys.exit(f"center pixel {red:06x} is not the page color {PAGE_COLOR:06x}")
+        red = PAGE_COLOR  # onglet 1 affiché : page de couleur franche
+        if not wait_pixel(*page, red):
+            sys.exit(f"center pixel {pixel(*page):06x} is not the page color {PAGE_COLOR:06x}")
         rows = open_tabs(count, height)
         blank = pixel(*page)
         if blank == red:
@@ -391,4 +398,5 @@ def main():
         sys.exit(f"commande inconnue : {cmd}")
 
 
-main()
+if __name__ == "__main__":
+    main()
