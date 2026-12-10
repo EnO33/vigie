@@ -5,17 +5,29 @@ set -uo pipefail
 self=$(readlink -f "$0"); cd "$(dirname "$0")"; here=$PWD
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-# Mapping of the spare keycode 255, read from the server.
+# Mapping of the spare keycode 255 and keys held down, read from the server through ui_drive's own bindings.
 mapping() {
-  python3 -I -B - <<'PY'
+  python3 -I -B - <<PY
+import sys
+sys.path.insert(0, "$here")
+import ui_drive as u
 import ctypes
-x = ctypes.CDLL("libX11.so.6")
-x.XOpenDisplay.restype = ctypes.c_void_p
-x.XGetKeyboardMapping.restype = ctypes.POINTER(ctypes.c_ulong)
-x.XGetKeyboardMapping.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
 n = ctypes.c_int()
-m = x.XGetKeyboardMapping(x.XOpenDisplay(None), 255, 1, ctypes.byref(n))
-print(list(m[: n.value]))
+print(list(u.x11.XGetKeyboardMapping(u.display, 255, 1, ctypes.byref(n))[: n.value]))
+PY
+}
+
+# Prints the keycodes held down on the server (empty when none).
+held() {
+  python3 -I -B - <<PY
+import sys
+sys.path.insert(0, "$here")
+import ui_drive as u
+import ctypes
+u.x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char * 32]
+bits = (ctypes.c_char * 32)()
+u.x11.XQueryKeymap(u.display, bits)
+print([c for c in range(256) if bits.raw[c // 8] >> (c % 8) & 1])
 PY
 }
 
@@ -53,10 +65,11 @@ PY
   [ "$(mapping)" != "$before" ] || { kill "$pid"; fail "driver never remapped keycode 255"; }
   kill -TERM "$pid"; wait "$pid"
   [ "$(mapping)" = "$before" ] || fail "keycode 255 not restored after SIGTERM"
+  [ "$(held)" = "[]" ] || fail "key left pressed after SIGTERM: $(held)"
 
-  # Window never found: exits with a message after its deadline.
+  # Window never found: exits with a message after its deadline (VIGIE_WINDOW_WAIT_S, 0 here: no 10 s wait).
   printf 'import sys\nsys.exit(1)\n' >"$tmp/window_tree.py"
-  out=$(python3 -I "$tmp/ui_drive.py" shot "$tmp/x.png" 2>&1); rc=$?
+  out=$(VIGIE_WINDOW_WAIT_S=0 python3 -I "$tmp/ui_drive.py" shot "$tmp/x.png" 2>&1); rc=$?
   [ "$rc" -ne 0 ] && case $out in *"window not found"*) ;; *) false ;; esac || fail "expected 'window not found' (rc=$rc): $out"
 
   # ui_drive.py: window-relative coordinates, XImage freed, one read per active_row, sleep in wait_pixel.
@@ -82,6 +95,41 @@ u.time.sleep = sleeps.append
 u.pixel = lambda *a: -1
 assert not u.wait_pixel(0, 0, 1, timeout=0.05)
 assert sleeps, "wait_pixel busy-waits"
+PY
+
+  # Keymap: untouched by commands that never type; restore releases keys and waits for the shell before remapping.
+  python3 -I -B - <<PY || fail "keymap laziness / restore order / clipping checks"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+events = []
+u.x11.XChangeKeyboardMapping = lambda *a: events.append("remap")
+u.x11.XSync = lambda *a: events.append("sync")
+u.xtst.XTestFakeKeyEvent = lambda d, code, down, t: events.append(("up" if not down else "down", code))
+u.time.sleep = lambda s: events.append(("sleep", s))
+u.window_geometry = lambda: (0, 0, 800, 600)
+sys.argv = ["ui_drive.py", "shot", "$tmp/lazy.png"]
+u.main()
+assert "remap" not in events and not u._saved_mapping, events
+u.click_root(1, 1)  # a click does not touch the keymap either
+assert "remap" not in events, events
+events.clear()
+u.key(0xFF0D)  # Return
+assert events.count("remap") == 1 and u._saved_mapping, events
+events.clear()
+u.restore_keycode()
+assert events.index("remap") > events.index("sync"), events
+waits = [e[1] for e in events if isinstance(e, tuple) and e[0] == "sleep"]
+assert waits and max(waits) >= 0.1 and events.index(("sleep", max(waits))) < events.index("remap"), events
+assert ("up", 255) in events[: events.index("remap")], events
+control = u.x11.XKeysymToKeycode(u.display, u.CONTROL_L)
+assert ("up", control) in events[: events.index("remap")], events
+u.restore_keycode()  # second call: nothing saved, nothing sent
+# A rectangle past the root is clipped (no BadMatch); fully outside gives None.
+img = u.read_image(0, 0, 100000, 100000)
+assert img, "clipped read failed"
+u.x11.XDestroyImage(img)
+assert u.read_image(100000, 0, 10, 10) is None
 PY
 
   # xtest_input.py type validates the whole text before the first key event.
