@@ -375,3 +375,8 @@ view states were read on screenshots). Keys stored, then keyring locked, then vi
 ## Summary
 
 One criterion was not met in §10 at measurement time (exit code 0 at the end of the run): `type:bug` #229 opened, met since #252/#253. Every other criterion (§1 to §10) is met.
+
+## Note: `switch` sampling bias
+
+`ui_drive.py switch` polls the pixel with a 1 ms sleep between reads (`wait_pixel`), so each `page` / `vide` figure
+carries up to about 1 ms of sampling delay. Keep it in mind if the figures are republished.
