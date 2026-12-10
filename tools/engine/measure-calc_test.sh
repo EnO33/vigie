@@ -50,15 +50,50 @@ history_net_verdict rien "$base" >/dev/null && fail "net : code 1 si illisible"
 [ "$(mode_verdict 644 600)" = "mode=644 attendu=600 non tenu" ] || fail "mode ko"
 mode_verdict 644 600 >/dev/null && fail "mode : code 1"
 
-sleep 30 & child=$!
-bash -c 'sleep 30 & wait' & parent=$!
-trap 'kill $child $parent 2>/dev/null' EXIT
-sleep 0.3
-d=$(descendants "$parent")
-[ "$(wc -l <<<"$d")" -eq 2 ] || fail "descendants : $d"
+# poll <command…> : retry for at most 10 s until the command succeeds (no fixed sleep for fixtures).
+poll() { local i; for i in $(seq 100); do "$@" && return 0; sleep 0.1; done; return 1; }
+fixtures=()
+# Kill every fixture process, even when a check fails first.
+trap 'kill "${fixtures[@]}" 2>/dev/null' EXIT
+sleep 30 & child=$!; fixtures+=("$child")
+bash -c 'sleep 30 & wait' & parent=$!; fixtures+=("$parent")
+# Register on every poll attempt, so a failing poll still leaves the inner sleep killed.
+two_descendants() { fixtures+=($(descendants "$parent")); [ "$(descendants "$parent" | wc -l)" -eq 2 ]; }
+poll two_descendants || fail "descendants fixture not ready"
 solo=$(rss_tree_kb "$child")
 tree=$(rss_tree_kb "$parent")
 [ "$solo" -gt 0 ] || fail "RSS d'un processus"
 [ "$tree" -gt "$solo" ] || fail "la somme doit inclure le descendant ($tree <= $solo)"
 [ "$(rss_tree_kb 999999999)" -eq 0 ] || fail "pid absent"
+
+# proc_alive is false for a zombie (its /proc/<pid> directory still exists) and for an absent pid.
+zfile=$(mktemp)
+sleep 30 & live=$!; fixtures+=("$live")
+proc_alive "$live" || fail "proc_alive : live process"
+bash -c 'sleep 0.1 & echo $! ; exec sleep 5' >"$zfile" & zparent=$!; fixtures+=("$zparent")
+zombie_state() { [ -s "$zfile" ] && [ "$(awk '/^State:/ { print $2 }' /proc/"$(cat "$zfile")"/status 2>/dev/null)" = Z ]; }
+poll zombie_state || fail "fixture : no zombie"
+zombie=$(cat "$zfile"); rm -f "$zfile"
+proc_alive "$zombie" && fail "proc_alive : zombie counted alive"
+proc_alive 999999999 && fail "proc_alive : absent pid"
+
+# count_text_files: ASCII and UTF-16LE occurrences, one count per file.
+d=$(mktemp -d)
+printf 'xx LS-1 yy' >"$d/ascii"; printf 'LS-1' | iconv -t UTF-16LE >"$d/utf16"; printf 'nothing' >"$d/none"
+[ "$(count_text_files "$d" LS-1)" -eq 2 ] || fail "count_text_files : $(count_text_files "$d" LS-1)"
+[ "$(count_text_files "$d" ABSENT)" -eq 0 ] || fail "count_text_files : absent"
+rm -rf "$d"
+
+# data_hits: a witness present only in UTF-16LE is counted; ASCII still counts; absent is 0.
+d=$(mktemp -d)
+printf 'W-9' | iconv -t UTF-16LE >"$d/utf16"
+[ "$(data_hits "$d" W-9)" -ne 0 ] || fail "data_hits : UTF-16LE witness not counted"
+printf 'xx W-9 yy\n' >"$d/ascii"
+[ "$(data_hits "$d" W-9)" -eq 2 ] || fail "data_hits : $(data_hits "$d" W-9)"
+[ "$(data_hits "$d" ABSENT)" -eq 0 ] || fail "data_hits : absent"
+rm -rf "$d"
+
+# #607: only grep's exit 1 (no match) is tolerated; exit 2 (unreadable path, no PCRE) must fail, never print 0.
+n=$(count_text_files /nonexistent-vigie-dir ABC 2>/dev/null) && fail "count_text_files : grep error read as a count ($n)"
+n=$(data_hits /nonexistent-vigie-dir ABC 2>/dev/null) && fail "data_hits : grep error read as a count ($n)"
 echo OK

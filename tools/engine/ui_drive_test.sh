@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Test of ui_drive.py and xtest_input.py: window lookup retry, keycode restore, text validation before typing.
+# One Xvfb for the cases: the test re-runs itself under xvfb-run (24-bit screen: the drivers read BGRX).
+set -uo pipefail
+self=$(readlink -f "$0"); cd "$(dirname "$0")"; here=$PWD
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Mapping of the spare keycode 255 and keys held down, read from the server through ui_drive's own bindings.
+mapping() {
+  python3 -I -B - <<PY
+import sys
+sys.path.insert(0, "$here")
+import ui_drive as u
+import ctypes
+n = ctypes.c_int()
+print(list(u.x11.XGetKeyboardMapping(u.display, 255, 1, ctypes.byref(n))[: n.value]))
+PY
+}
+
+# Prints the keycodes held down on the server (empty when none).
+held() {
+  python3 -I -B - <<PY
+import sys
+sys.path.insert(0, "$here")
+import ui_drive as u
+import ctypes
+u.x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char * 32]
+bits = (ctypes.c_char * 32)()
+u.x11.XQueryKeymap(u.display, bits)
+print([c for c in range(256) if bits.raw[c // 8] >> (c % 8) & 1])
+PY
+}
+
+tmp=
+cases() {
+  local out rc before after pid
+  tmp=$(mktemp -d) || fail "mktemp failed"; trap 'rm -rf "$tmp"' EXIT
+  cp ui_drive.py xlib.py "$tmp/"
+  # Fake window_tree.py: fails for the first two calls, then reports a window at (0, 0).
+  cat >"$tmp/window_tree.py" <<PY
+import os, sys
+path = "$tmp/calls"
+n = int(open(path).read()) if os.path.exists(path) else 0
+open(path, "w").write(str(n + 1))
+if n < 2:
+    sys.exit(1)
+print("1 0 0 800 600 vigie")
+PY
+  python3 -I "$tmp/ui_drive.py" shot "$tmp/out.png" || fail "window_geometry should retry past failing window_tree.py"
+  [ "$(cat "$tmp/calls")" -ge 3 ] || fail "window_tree.py was not retried"
+  [ -s "$tmp/out.png" ] || fail "no screenshot"
+
+  # Keycode 255 restored after typing, and capitals refused.
+  before=$(mapping)
+  python3 -I "$tmp/ui_drive.py" keys-set 0 abc || fail "keys-set failed"
+  after=$(mapping)
+  [ "$before" = "$after" ] || fail "keycode 255 not restored: $before -> $after"
+  out=$(python3 -I "$tmp/ui_drive.py" keys-set 0 aBc 2>&1); rc=$?
+  [ "$rc" -ne 0 ] && case $out in *"capital"*) ;; *) false ;; esac || fail "capital not refused (rc=$rc): $out"
+  [ "$(mapping)" = "$before" ] || fail "keycode 255 changed by a refused text"
+
+  # SIGTERM (how measure.sh stops a driver) restores keycode 255 too.
+  python3 -I "$tmp/ui_drive.py" keys-cycle 30 & pid=$!
+  for _ in $(seq 100); do [ "$(mapping)" != "$before" ] && break; sleep 0.1; done
+  [ "$(mapping)" != "$before" ] || { kill "$pid"; fail "driver never remapped keycode 255"; }
+  kill -TERM "$pid"; wait "$pid"
+  [ "$(mapping)" = "$before" ] || fail "keycode 255 not restored after SIGTERM"
+  [ "$(held)" = "[]" ] || fail "key left pressed after SIGTERM: $(held)"
+
+  # Window never found: exits with a message after its deadline (VIGIE_WINDOW_WAIT_S, 0 here: no 10 s wait).
+  printf 'import sys\nsys.exit(1)\n' >"$tmp/window_tree.py"
+  out=$(VIGIE_WINDOW_WAIT_S=0 python3 -I "$tmp/ui_drive.py" shot "$tmp/x.png" 2>&1); rc=$?
+  [ "$rc" -ne 0 ] && case $out in *"window not found"*) ;; *) false ;; esac || fail "expected 'window not found' (rc=$rc): $out"
+
+  # ui_drive.py: window-relative coordinates, XImage freed, one read per active_row, sleep in wait_pixel.
+  python3 -I -B - <<PY || fail "ui_drive.py coordinates / image / sleep checks"
+import sys
+sys.path.insert(0, "$here")
+import ui_drive as u
+u.ORIGIN = (100, 50)
+reads, moves, frees, sleeps = [], [], [], []
+real_get, real_free = u.x11.XGetImage, u.x11.XDestroyImage
+u.x11.XGetImage = lambda *a: (reads.append(a[2:4]), real_get(*a))[1]
+u.x11.XDestroyImage = lambda i: (frees.append(i), real_free(i))[1]
+u.xtst.XTestFakeMotionEvent = lambda d, s, x, y, t: moves.append((x, y))
+u.pixel(5, 7)
+assert len(frees) == 1, frees
+assert reads == [(105, 57)], reads
+u.click(1, 2)
+assert moves == [(101, 52)], moves
+reads.clear(); frees.clear()
+u.active_row(600)
+assert len(reads) == 1 and len(frees) == 1, (reads, frees)
+u.time.sleep = sleeps.append
+u.pixel = lambda *a: -1
+assert not u.wait_pixel(0, 0, 1, timeout=0.05)
+assert sleeps, "wait_pixel busy-waits"
+PY
+
+  # Keymap: untouched by commands that never type; restore releases keys and waits for the shell before remapping.
+  python3 -I -B - <<PY || fail "keymap laziness / restore order / clipping checks"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+events = []
+u.x11.XChangeKeyboardMapping = lambda *a: events.append("remap")
+u.x11.XSync = lambda *a: events.append("sync")
+u.xtst.XTestFakeKeyEvent = lambda d, code, down, t: events.append(("up" if not down else "down", code))
+u.time.sleep = lambda s: events.append(("sleep", s))
+u.window_geometry = lambda: (0, 0, 800, 600)
+sys.argv = ["ui_drive.py", "shot", "$tmp/lazy.png"]
+u.main()
+assert "remap" not in events and not u.xlib._saved_mapping, events
+u.click_root(1, 1)  # a click does not touch the keymap either
+assert "remap" not in events, events
+events.clear()
+u.key(0xFF0D)  # Return
+assert events.count("remap") == 1 and u.xlib._saved_mapping, events
+events.clear()
+u.restore_keycode()
+assert events.index("remap") > events.index("sync"), events
+waits = [e[1] for e in events if isinstance(e, tuple) and e[0] == "sleep"]
+assert waits and max(waits) >= 0.1 and events.index(("sleep", max(waits))) < events.index("remap"), events
+assert ("up", 255) in events[: events.index("remap")], events
+assert ("up", u.CONTROL) in events[: events.index("remap")], events
+events.clear()
+u.restore_keycode()  # second call: nothing saved, nothing sent
+assert not events, events
+# SIGTERM landing during the settle must not abort the restore.
+import signal
+u.key(ord("x"))
+events.clear()
+def sigterm_in_settle(_):
+    handler = signal.getsignal(signal.SIGTERM)
+    if callable(handler):  # SIG_IGN: the signal is dropped, as the kernel would
+        handler(signal.SIGTERM, None)
+u.time.sleep = sigterm_in_settle
+u.restore_keycode()
+assert "remap" in events, events
+u.time.sleep = lambda s: events.append(("sleep", s))
+# A rectangle past the root is clipped (no BadMatch); fully outside gives None.
+img = u.read_image(0, 0, 100000, 100000)
+assert img, "clipped read failed"
+u.x11.XDestroyImage(img)
+assert u.read_image(100000, 0, 10, 10) is None
+assert u.read_image(-1, 0, 10, 10) is None and u.read_image(0, -1, 10, 10) is None
+PY
+
+  # xtest_input.py type validates the whole text before the first key event.
+  python3 -I -B - <<PY || fail "xtest_input.py typed before validating"
+import sys
+sys.path.insert(0, "$here")
+import xtest_input as x
+calls = []
+x.xtst.XTestFakeKeyEvent = lambda *a: calls.append(a)
+sys.argv = ["xtest_input.py", "type", "ab!c"]
+try:
+    x.main()
+except SystemExit as e:
+    assert e.code not in (0, None), e.code
+else:
+    raise AssertionError("no exit")
+assert not calls, calls
+PY
+}
+if [ "${1:-}" = --cases ]; then cases; exit 0; fi
+command -v xvfb-run >/dev/null || fail "xvfb-run not found"
+xvfb-run -a -s "-noreset -screen 0 1024x768x24" bash "$self" --cases || exit 1
+echo "ui_drive_test: ok"
