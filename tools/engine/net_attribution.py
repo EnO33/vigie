@@ -62,23 +62,22 @@ def answers(msg):
 def main(path):
     names, dests = {}, set()
     with open(path, errors="replace") as trace:
-        lines = trace.readlines()
-    for line in lines:
-        m = RECV.search(line)
-        if m and not m.group(2):
-            try:
-                qname, ips = answers(ast.literal_eval("b" + m.group(1)))
-            except (ValueError, IndexError, SyntaxError):
+        for line in trace:
+            m = RECV.search(line)
+            if m and not m.group(2):
+                try:
+                    qname, ips = answers(ast.literal_eval("b" + m.group(1)))
+                except (ValueError, IndexError, SyntaxError):
+                    continue
+                for ip in ips:
+                    names.setdefault(ip, {})[qname] = None
                 continue
-            for ip in ips:
-                names.setdefault(ip, {})[qname] = None
-            continue
-        if not SEND.match(line):
-            continue
-        for m in ADDR.finditer(line):
-            port, ip = m.group(1), m.group(2) or m.group(3)
-            if port != "0" and not ipaddress.ip_address(ip).is_loopback:
-                dests.add((ip, port))
+            if not SEND.match(line):
+                continue
+            for m in ADDR.finditer(line):
+                port, ip = m.group(1), m.group(2) or m.group(3)
+                if port != "0" and not ipaddress.ip_address(ip).is_loopback:
+                    dests.add((ip, port))
     for ip, port in sorted(dests):
         host = f"[{ip}]" if ":" in ip else ip
         print(f"dest={host}:{port} {' '.join(names.get(ip, ['NON-RATTACHEE']))}")

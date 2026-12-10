@@ -88,5 +88,6 @@ proc_alive() {
 count_text_files() {
   local utf16
   utf16=$(printf '%s' "$2" | iconv -t UTF-16LE | od -An -v -tx1 | tr -d ' \n')
+  [ -n "$utf16" ] || return 1 # an empty pattern would match every file
   { grep -rlF -- "$2" "$1" || true; LC_ALL=C grep -rlaP -- "$(sed 's/../\\x&/g' <<<"$utf16")" "$1" || true; } | sort -u | wc -l
 }

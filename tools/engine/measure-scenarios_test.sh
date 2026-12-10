@@ -11,10 +11,12 @@ for s in startup-history history-net history-clear history-perms history-robust 
 done
 # Reliability (#598): the scenarios themselves need Xvfb, WebKit and a release build, so these are static checks.
 sh=measure-scenarios.sh
-grep -q 'kill "\$shell"' <(sed -n '/^cleanup()/,/^}/p' $sh) || fail "cleanup does not stop the shell"
-grep -q 'kill "\$SHELL_PID"' <(sed -n '/^cleanup()/,/^}/p' $sh) || fail "cleanup does not stop SHELL_PID"
-grep -q 'strace --kill-on-exit' $sh || fail "iframes: strace without --kill-on-exit"
-grep -q 'sed -i' $sh && fail "iframes: page rewritten with sed -i"
+sed -n '/^cleanup()/,/^}/p' $sh | grep -q 'jobs -p' || fail "cleanup does not stop every background job"
+grep -q 'strace --kill-on-exit' $sh && fail "strace without -I1 ignores SIGTERM"
+grep -q 'strace -I1 --kill-on-exit' $sh || fail "iframes: strace must be run with -I1 --kill-on-exit"
+sed -n '/^  iframes)/,/^  \*)/p' $sh | grep -q 'sed -i' && fail "iframes: page rewritten with sed -i"
+grep -q '\[ -d "/proc/\$' $sh && fail "zombie counted alive: use proc_alive"
+sed -n '/^  crash)/,/^  disk)/p' $sh | grep -q 'XDG_DATA_HOME="\$TMP/data"' || fail "crash: writes the real history"
 grep -q 'proc_alive "\$web"' $sh || fail "crash: zombie counted alive"
 grep -q 'web_process_role=' $sh || fail "crash: killed process not named"
 sed -n '/^  crash)/,/^  disk)/p' $sh | grep -q '^    provenance ' || fail "crash: no provenance"

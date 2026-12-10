@@ -34,10 +34,8 @@ shift
 
 SERVER=""
 cleanup() {
-  # A shell started in the background must not outlive the script, whatever the exit path.
-  [ -z "${shell:-}" ] || kill "$shell" 2>/dev/null || true
-  [ -z "${SHELL_PID:-}" ] || kill "$SHELL_PID" 2>/dev/null || true
-  [ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null || true
+  # No background job (shell, strace, server, helper) may outlive the script, whatever the exit path.
+  jobs -p | xargs -r kill 2>/dev/null || true
   [ -z "$TMP" ] || rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -158,7 +156,7 @@ case "$1" in
     # Titre propre à la seconde page : la première instance affiche déjà « Vigie historique ».
     printf '<title>Vigie seconde</title><p>ok</p>' >"$TMP/site/two.html"
     run_case deuxieme_instance "$TMP/two" two.html "Vigie seconde"
-    echo "premiere_instance_vivante=$([ -d "/proc/$first" ] && echo oui || echo non) panics_premiere=$(grep -c panicked "$TMP/err-a" || true)"
+    echo "premiere_instance_vivante=$(proc_alive "$first" && echo oui || echo non) panics_premiere=$(grep -c panicked "$TMP/err-a" || true)"
     kill "$first" 2>/dev/null || true
     if [ "$(id -u)" = 0 ]; then echo "lecture_seule=non mesuré (root ignore 0400/0500)"; else
       mkdir "$TMP/ro"; gen_db "$TMP/ro" 10; chmod 0400 "$TMP/ro/vigie/history.sqlite"; chmod 0500 "$TMP/ro/vigie"
@@ -196,7 +194,7 @@ case "$1" in
     # The page alternates its title, so a frozen title after the kill means the page's web process died.
     printf '<title>Vigie crash</title><script>var t = 0; setInterval(function () { document.title = (t = !t) ? "Vigie crash" : "Vigie crash +"; }, 200);</script>' >"$TMP/site/index.html"; serve
     provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/"
-    "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>"$TMP/err" &
+    XDG_DATA_HOME="$TMP/data" "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>"$TMP/err" &
     shell=$!
     wait_ready "$TMP/out" && { has_title "Vigie crash" || has_title "Vigie crash +"; } || { echo "démarrage en échec" >&2; exit 1; }
     # Which of the web processes (page or interface view, ADR-0012) is which is not readable before the kill:
@@ -211,11 +209,12 @@ case "$1" in
       sleep 0.15
     done
     # shortcut: a running page flips its title every 200 ms, so both are seen in ~2 s; a frozen one shows a single title.
-    echo "web_process_role=$([ "$plain$plus" = 11 ] && echo interface || echo page)"
+    shell_state=$(awk '/^State:/ { print $2, $3 }' "/proc/$shell/status" 2>/dev/null || echo absent)
+    # A dead shell or missing display says nothing about which process was killed.
+    echo "web_process_role=$([ "$shell_state" = absent ] && echo inconnu || { [ "$plain$plus" = 11 ] && echo interface || echo page; })"
     echo "web_process_vivant=$(proc_alive "$web" && echo oui || echo non)"
-    echo "shell_state=$(awk '/^State:/ { print $2, $3 }' "/proc/$shell/status" 2>/dev/null || echo absent)"
-    echo "titre_lisible=$({ python3 -I tools/engine/find_window_title.py "Vigie crash" || python3 -I tools/engine/find_window_title.py "Vigie crash +"; } && echo oui || echo non)"
-    kill "$shell" 2>/dev/null || true ;;
+    echo "shell_state=$shell_state"
+    echo "titre_lisible=$([ "$plain$plus" != 00 ] && echo oui || echo non)" ;;
   disk)
     home="$TMP/home"; mkdir "$home"
     cookie="COOKIE-$RANDOM$RANDOM"; ls_value="LOCALSTORAGE-$RANDOM$RANDOM"
@@ -267,7 +266,7 @@ addEventListener("message", function (e) { seen.push(e.data); seen.sort(); docum
 <iframe src="file://$probe"></iframe>
 HTML
     echo "env_command=strace -f -e trace=openat -o TRACE $BIN --ready-marker http://127.0.0.1:$PORT/ (page avec 4 iframes : http témoin, data:, file:///etc/passwd, file://sonde)"
-    strace --kill-on-exit -f -e trace=openat -o "$TMP/trace" "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>/dev/null &
+    strace -I1 --kill-on-exit -f -e trace=openat -o "$TMP/trace" "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>/dev/null &
     shell=$!
     wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
     sleep 5
