@@ -2,6 +2,7 @@
 
 mod args;
 mod clock;
+mod deadline;
 mod events;
 mod history;
 mod keys;
@@ -12,11 +13,12 @@ use std::io::{self, Write};
 use std::mem::{Discriminant, discriminant};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::time::Duration;
 
 use tao::dpi::PhysicalSize;
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_config::TomlSettings;
@@ -26,13 +28,16 @@ use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
 };
 use vigie_app::browse::{BrowseError, Browser};
+use vigie_app::keys_view::KeysView;
 use vigie_app::layout::layout;
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::args::{ArgsError, parse_args};
+use crate::deadline::spawn_after;
 use crate::events::{
-    KeysGate, KeysStep, RebuildBudget, ShellEvent, Shown, applied_lines, apply, keys_step,
+    KeysGate, KeysStep, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown, applied_lines,
+    apply, keys_step,
 };
 use crate::history::{compose_history, unavailable_line};
 use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
@@ -148,6 +153,93 @@ fn rebuild_chrome(
         return Err(ShellError::InterfaceLost);
     }
     Ok(reload()?)
+}
+
+/// How long a reloaded interface may take to finish loading before it counts as lost.
+/// Not measured: the page is inline, so the time is a web process spawn (ADR-0012 §2).
+const RELOAD_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The one recovery path of the interface view, for a lost web process and for an expired
+/// reload deadline: spends a rebuild, reloads, and arms a deadline for the new load.
+fn recover_chrome(
+    budget: &mut RebuildBudget,
+    watch: &mut ReloadWatch,
+    reload: impl FnOnce() -> Result<(), ChromeError>,
+) -> Result<ReloadTicket, ShellError> {
+    rebuild_chrome(budget, reload)?;
+    Ok(watch.arm())
+}
+
+/// Whether `event` asks for the interface to be recovered: `None` for any other event,
+/// `Some(false)` for a deadline that is void or whose page is loaded.
+fn reload_wanted(
+    event: &Event<'_, ShellEvent>,
+    watch: &mut ReloadWatch,
+    loaded: impl FnOnce() -> bool,
+) -> Option<bool> {
+    let Event::UserEvent(event) = event else {
+        return None;
+    };
+    match event {
+        ShellEvent::ChromeLost => Some(true),
+        ShellEvent::ChromeReloadDue(ticket) => Some(watch.expired(*ticket, loaded())),
+        ShellEvent::Page(_)
+        | ShellEvent::Ui(_)
+        | ShellEvent::Keys(..)
+        | ShellEvent::KeysStopped
+        | ShellEvent::Shutdown => None,
+    }
+}
+
+/// Recovers the interface and starts the timer of its new deadline.
+fn recover_and_arm(
+    budget: &mut RebuildBudget,
+    watch: &mut ReloadWatch,
+    chrome: &WryChrome,
+    proxy: &EventLoopProxy<ShellEvent>,
+) -> Result<(), ShellError> {
+    let ticket = recover_chrome(budget, watch, || chrome.reload())?;
+    let proxy = proxy.clone();
+    let armed = spawn_after(RELOAD_DEADLINE, move || {
+        forward(
+            |e| proxy.send_event(e),
+            ShellEvent::ChromeReloadDue(ticket),
+            report,
+        );
+    });
+    // Not fatal: without the timer the session runs unguarded.
+    if let Err(error) = armed {
+        report(&format_args!("reload deadline: {error}"));
+    }
+    Ok(())
+}
+
+/// Carries out a decided "AI keys" step; `render` draws a view for the given opening.
+fn run_keys_step(
+    step: KeysStep,
+    gate: &KeysGate,
+    keys: &mut Option<KeysWorker>,
+    render: impl Fn(&KeysView, u64),
+) {
+    match step {
+        KeysStep::Send(generation, command) => {
+            if let Some(view) = dispatch(keys, generation, command, report) {
+                render(&view, gate.opening(generation));
+            }
+        }
+        KeysStep::Render(generation, view) => render(&view, gate.opening(generation)),
+        KeysStep::WorkerStopped { open, generation } => {
+            // Already dropped by a failed send: that path rendered its own view.
+            if keys.take().is_some() {
+                report(&"keys: worker stopped");
+                // Which command was lost is unknown: show the unavailable view.
+                if open && let Some(view) = unavailable(KeyCommand::Open, &mut report) {
+                    render(&view, gate.opening(generation));
+                }
+            }
+        }
+        KeysStep::Ignore => {}
+    }
 }
 
 /// Tout ce que la boucle d'événements possède.
@@ -270,7 +362,9 @@ fn main() -> ExitCode {
     };
     // The first render is already out, and an opening failure of the history was already logged.
     let mut shown = Shown::recorded(&browser);
-    let (mut keys_gate, mut budget, mut episode) = <(KeysGate, RebuildBudget, _)>::default();
+    let (mut keys_gate, mut budget, mut watch, mut episode) =
+        <(KeysGate, RebuildBudget, ReloadWatch, _)>::default();
+    let deadline_proxy = event_loop.create_proxy();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let refresh_all = |state: &mut Shown, current: &Browser| {
@@ -287,7 +381,6 @@ fn main() -> ExitCode {
                 report,
             );
         };
-
         let render_keys = |view: &_, opening| {
             chrome
                 .render_keys(view, opening)
@@ -295,41 +388,24 @@ fn main() -> ExitCode {
         };
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
             *flow = ControlFlow::Exit;
-        } else if matches!(event, Event::UserEvent(ShellEvent::ChromeLost)) {
-            if let Err(error) = rebuild_chrome(&mut budget, || chrome.reload()) {
-                report(&error);
-                *flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
-                return;
+        } else if let Some(due) = reload_wanted(&event, &mut watch, || chrome.is_loaded()) {
+            if due {
+                match recover_and_arm(&mut budget, &mut watch, &chrome, &deadline_proxy) {
+                    Ok(()) => {
+                        keys_gate.reloaded();
+                        shown.reset();
+                        refresh_all(&mut shown, &browser);
+                    }
+                    Err(error) => {
+                        report(&error);
+                        *flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
+                    }
+                }
             }
-            keys_gate.reloaded();
-            shown.reset();
-            refresh_all(&mut shown, &browser);
         } else if let Event::UserEvent(event) = event {
             let event = match keys_step(&mut keys_gate, event) {
                 Ok(step) => {
-                    match step {
-                        KeysStep::Send(generation, command) => {
-                            if let Some(view) = dispatch(&mut keys, generation, command, report) {
-                                render_keys(&view, keys_gate.opening(generation));
-                            }
-                        }
-                        KeysStep::Render(generation, view) => {
-                            render_keys(&view, keys_gate.opening(generation));
-                        }
-                        KeysStep::WorkerStopped { open, generation } => {
-                            // Already dropped by a failed send: that path rendered its own view.
-                            if keys.take().is_some() {
-                                report(&"keys: worker stopped");
-                                // Which command was lost is unknown: show the unavailable view.
-                                if open
-                                    && let Some(view) = unavailable(KeyCommand::Open, &mut report)
-                                {
-                                    render_keys(&view, keys_gate.opening(generation));
-                                }
-                            }
-                        }
-                        KeysStep::Ignore => {}
-                    }
+                    run_keys_step(step, &keys_gate, &mut keys, render_keys);
                     return;
                 }
                 Err(event) => event,
@@ -423,6 +499,24 @@ mod tests {
         });
         assert!(matches!(fourth, Err(ShellError::InterfaceLost)));
         assert_eq!(reloads, 3);
+    }
+
+    #[test]
+    fn recovery_spends_one_rebuild_and_arms_a_new_ticket() {
+        let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
+        let first = recover_chrome(&mut budget, &mut watch, || Ok(())).unwrap();
+        let second = recover_chrome(&mut budget, &mut watch, || Ok(())).unwrap();
+        // The first deadline was replaced; the second one fires.
+        assert!(!watch.expired(first, false));
+        assert!(watch.expired(second, false));
+    }
+
+    #[test]
+    fn recovery_with_a_spent_budget_loses_the_interface() {
+        let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
+        while budget.allow() {}
+        let result = recover_chrome(&mut budget, &mut watch, || Ok(()));
+        assert!(matches!(result, Err(ShellError::InterfaceLost)));
     }
 
     #[test]

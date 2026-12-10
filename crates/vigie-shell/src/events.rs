@@ -26,6 +26,8 @@ pub(crate) enum ShellEvent {
     KeysStopped,
     /// The interface view's web process died (ADR-0012).
     ChromeLost,
+    /// The deadline armed for this ticket after an interface reload has elapsed.
+    ChromeReloadDue(ReloadTicket),
     /// A termination signal arrived: leave the loop.
     Shutdown,
 }
@@ -45,6 +47,37 @@ impl RebuildBudget {
         };
         self.0 = next;
         true
+    }
+}
+
+/// Identifies one armed reload deadline (ADR-0012 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReloadTicket(u64);
+
+/// The reload deadline currently armed, if any. Arming voids every earlier ticket, so a deadline
+/// of a reload that a crash already replaced is ignored.
+#[derive(Debug, Default)]
+pub(crate) struct ReloadWatch {
+    last: u64,
+    armed: bool,
+}
+
+impl ReloadWatch {
+    /// A new ticket, which voids the earlier ones.
+    pub(crate) fn arm(&mut self) -> ReloadTicket {
+        self.last = self.last.wrapping_add(1);
+        self.armed = true;
+        ReloadTicket(self.last)
+    }
+
+    /// `true` only for the current ticket on a page that is not loaded. A current ticket
+    /// disarms, whatever the answer.
+    pub(crate) fn expired(&mut self, ticket: ReloadTicket, loaded: bool) -> bool {
+        let current = self.armed && ticket.0 == self.last;
+        if current {
+            self.armed = false;
+        }
+        current && !loaded
     }
 }
 
@@ -133,6 +166,7 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::ChromeLost
+        | ShellEvent::ChromeReloadDue(_)
         | ShellEvent::Shutdown) => {
             return Err(other);
         }
@@ -170,6 +204,7 @@ pub(crate) fn apply(
         ShellEvent::Keys(..)
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
+        | ShellEvent::ChromeReloadDue(_)
         | ShellEvent::Shutdown => {}
     }
     Ok(())
@@ -327,6 +362,49 @@ impl Shown {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_current_ticket_on_an_unloaded_page_expires() {
+        let mut watch = ReloadWatch::default();
+        let t = watch.arm();
+        assert!(watch.expired(t, false));
+        // Disarmed by the first answer.
+        assert!(!watch.expired(t, false));
+    }
+
+    #[test]
+    fn a_loaded_page_disarms_the_watch() {
+        let mut watch = ReloadWatch::default();
+        let t = watch.arm();
+        assert!(!watch.expired(t, true));
+        assert!(!watch.expired(t, false));
+    }
+
+    #[test]
+    fn a_rearm_voids_every_earlier_ticket() {
+        let mut watch = ReloadWatch::default();
+        let (t1, t2) = (watch.arm(), watch.arm());
+        let t3 = watch.arm();
+        assert!(!watch.expired(t1, false));
+        assert!(!watch.expired(t2, false));
+        assert!(watch.expired(t3, false));
+    }
+
+    #[test]
+    fn a_stale_ticket_leaves_the_current_one_armed() {
+        let mut watch = ReloadWatch::default();
+        let old = watch.arm();
+        let current = watch.arm();
+        assert!(!watch.expired(old, false));
+        assert!(watch.expired(current, false));
+    }
+
+    #[test]
+    fn reload_due_goes_back_to_the_loop() {
+        let mut watch = ReloadWatch::default();
+        let event = ShellEvent::ChromeReloadDue(watch.arm());
+        assert!(keys_step(&mut KeysGate::default(), event).is_err());
+    }
+
     use std::cell::Cell;
 
     use vigie_adapter_wry::decode;

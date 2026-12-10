@@ -82,9 +82,20 @@ Option 3.
   no `ChromeLost` fires: the same dead strip this ADR removes. Decision: **guard it in the
   shell.** After `reload()` the shell arms a deadline; if the page has not reported `Finished`
   when it expires, the shell counts it as a lost rebuild (it spends the budget and reloads again,
-  or ends with `FAILURE` once the budget is spent). The deadline value and the way the `Finished`
-  signal reaches the shell are left to the story, opened once this PR merges. Until that story
-  lands the risk stays: a reload that hangs leaves a blank strip.
+  or ends with `FAILURE` once the budget is spent). Decided in #625:
+  1. One recovery path: an expired deadline on a page that is not loaded is handled exactly like
+     `ChromeLost` (one rebuild spent, `reload()`, a new deadline). No second budget.
+  2. Tickets, not cancellation: each `reload()` arms a new `ReloadTicket` that voids the earlier
+     ones, so a crash before `Finished` spends one rebuild, not two. `Finished` disarms through
+     `chrome.is_loaded()`, read when the deadline arrives; the adapter has no new callback.
+  3. A detached thread sleeps and posts `ShellEvent::ChromeReloadDue` through an
+     `EventLoopProxy`, not `ControlFlow::WaitUntil`: in `tao-0.38.0`
+     `src/platform_impl/linux/event_loop.rs` (l. 1119-1143, 1188) it is only compared with
+     `Instant::now()` when the loop wakes up, the loop blocks in `gtk::main_iteration_do(true)`
+     and arms no glib timer.
+  4. The deadline is 10 s (`RELOAD_DEADLINE`). A normal reload time is not measured.
+  5. If the timer thread cannot start, one stderr line is logged and the session goes on without
+     the guard.
 - Known limits, left as follow-ups: `is_loaded()` turns `true` after a failed reload too (WebKit emits `Finished` after `load-failed`), so it does not mean "the reload succeeded"; a stray `Finished` from the cancelled load can land after `reload()` and flip `Loaded` early (not verified; root fix: reset on `LoadEvent::Started` or tag loads by generation); `rearm` admits the next navigation whatever its URI (only
   `about:blank` would be tighter); if `load_html` never reaches `decide-policy`, the one-shot
   admission from `rearm` stays armed until a navigation uses it (low risk: a page that never
