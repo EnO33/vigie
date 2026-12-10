@@ -337,6 +337,9 @@ def main():
                 keys_set(1, value)
             keys_remove(1)
             mark_driven()
+    elif cmd == "address":
+        wait_row(height, None)  # interface drawn
+        click(*ADDRESS_FIELD)
     elif cmd == "keys-close":
         click(*KEYS_CLOSE)
         time.sleep(0.5)

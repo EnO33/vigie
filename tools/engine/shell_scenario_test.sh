@@ -98,4 +98,19 @@ start=$SECONDS
 if config_case missing 2>"$tmp/err"; then fail "config_case passed a shell that crashes at start"; fi
 elapsed_under 2
 grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "config_case message: $(cat "$tmp/err")"
+
+# scenario_profile gives every case an empty XDG profile and no session bus: nothing reaches the caller's HOME.
+home=$(mktemp -d)
+(
+  export HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
+  scenario_profile
+  for v in XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
+    case "${!v}" in "$home"/*|"") fail "$v not isolated: ${!v:-unset}" ;; esac
+  done
+  [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail "session bus still set"
+  mkdir -p "$XDG_DATA_HOME/vigie"
+  rm -rf "$SCENARIO_PROFILE"
+) || exit 1
+[ -z "$(ls -A "$home")" ] || fail "caller HOME was written to"
+rm -rf "$home"
 echo "shell_scenario_test: ok"
