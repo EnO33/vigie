@@ -16,28 +16,42 @@ grep -q 'strace --kill-on-exit' $sh && fail "strace without -I1 ignores SIGTERM"
 grep -q 'strace -I1 --kill-on-exit' $sh || fail "iframes: strace must be run with -I1 --kill-on-exit"
 sed -n '/^  iframes)/,/^  \*)/p' $sh | grep -q 'sed -i' && fail "iframes: page rewritten with sed -i"
 grep -q '\[ -d "/proc/\$' $sh && fail "zombie counted alive: use proc_alive"
+grep -q 'exec xvfb-run -a dbus-run-session -- ' $sh || fail "scenarios must run under their own D-Bus session"
 # Profile isolation (#602): exported once, right after the temp dir, never the real ~/.local/share or ~/.config.
-grep -q '^export XDG_DATA_HOME="\$TMP/data" XDG_CONFIG_HOME="\$TMP/config"$' $sh || fail "profile not isolated"
-sed -n '/^TMP=\$(mktemp -d)/,/^export XDG/p' $sh | grep -q 'mkdir .*\$TMP/data.*\$TMP/config' || fail "isolated profile dirs not created"
-sed -n '/^start_ui()/,/^}/p;/^  crash)/,/^  disk)/p;/^  real)/,/^  crash)/p' $sh | grep -c 'provenance .*XDG_DATA_HOME=' | grep -qx 3 || fail "provenance must show the profile override"
+grep -q '^export XDG_DATA_HOME="\$TMP/data" XDG_CONFIG_HOME="\$TMP/config" XDG_CACHE_HOME="\$TMP/cache" XDG_STATE_HOME="\$TMP/state"$' $sh || fail "profile not isolated"
+sed -n '/^TMP=\$(mktemp -d)/,/^export XDG/p' $sh | grep -q 'mkdir .*\$TMP/data.*\$TMP/config.*\$TMP/cache.*\$TMP/state' || fail "isolated profile dirs not created"
+sed -n '/^start_ui()/,/^}/p;/^  crash)/,/^  disk)/p;/^  real)/,/^  crash)/p' $sh | grep -q 'provenance .*XDG_' && fail "XDG literals in provenance calls: provenance() prints them"
+grep -q '^  echo "env_xdg_data_home=' measure-shell.sh && grep -q '^  echo "env_xdg_config_home=' measure-shell.sh || fail "provenance() must print the XDG overrides"
+grep -q 'ORIG_XDG_CONFIG_HOME' $sh measure-shell.sh || fail "git lookups must use the caller's XDG_CONFIG_HOME"
+grep -q 'somme, ASCII et UTF-16LE\|XDG_CONFIG_HOME absolu et vide' $sh && fail "French in new lines"
 grep -q 'SERVER' $sh && fail "SERVER is unused"
 grep -q 'inconnu)\|echo inconnu' $sh && fail "new output value must be English"
 sed -n '/^  crash)/,/^  disk)/p' $sh | grep -q 'web_process_count=' || fail "crash: process count not reported"
-# cleanup: functional. It must wait for a TERM-ignoring job, keep the exit status and remove $TMP.
+# cleanup: functional. It must wait for a short TERM-ignoring job, kill -9 a job that ignores TERM for good (and its
+# child), return within its bound, keep the exit status and remove $TMP.
 t=$(mktemp -d)
+start=$SECONDS
 (
   set -euo pipefail
+  source measure-calc.sh
   TMP="$t/tmp"; mkdir "$TMP"
   eval "$(sed -n '/^cleanup()/,/^}/p' $sh)"
   trap cleanup EXIT
-  bash -c 'trap "" TERM; sleep 0.5; touch "$1/done"' _ "$t" &
-  sleep 0.1
+  bash -c 'trap "" TERM; touch "$1/ready1"; sleep 0.5; touch "$1/done"' _ "$t" &
+  bash -c 'trap "" TERM; sleep 300 & echo $! >"$1/child"; echo $$ >"$1/pid"; touch "$1/ready2"; while :; do sleep 1; done' _ "$t" &
+  for _ in $(seq 100); do [ -e "$t/ready1" ] && [ -e "$t/ready2" ] && break; sleep 0.1; done
+  [ -e "$t/ready2" ] || exit 9
   exit 3
 )
 code=$?
 [ "$code" -eq 3 ] || fail "cleanup changed the exit status ($code)"
+[ $((SECONDS - start)) -lt 15 ] || fail "cleanup exceeded its bound"
 [ ! -e "$t/tmp" ] || fail "cleanup left \$TMP behind"
-[ -e "$t/done" ] || fail "cleanup did not wait for the job"
+[ -e "$t/done" ] || fail "cleanup did not wait for the short job"
+source measure-calc.sh
+for f in pid child; do
+  proc_alive "$(cat "$t/$f")" && fail "cleanup left the $f of the TERM-ignoring job alive"
+done
 rm -rf "$t"
 grep -q 'proc_alive "\$web"' $sh || fail "crash: zombie counted alive"
 grep -q 'web_process_role=' $sh || fail "crash: killed process not named"

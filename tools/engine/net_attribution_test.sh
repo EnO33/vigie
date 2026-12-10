@@ -36,6 +36,9 @@ a_ex='\7example\3org'; a_ot='\5other\7example'
   # DNS answer with QDCOUNT=0 (no question, one A record): no name to attach, must not crash the report
   printf '12350 recvfrom(5, "\\0\\1\\201\\200\\0\\0\\0\\1\\0\\0\\0\\0\\0\\0\\1\\0\\1\\0\\0\\0<\\0\\4\\300\\0\\2\\3", 2048, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.168.1.1")}, [16]) = 27\n'
   echo '12350 connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("192.0.2.3")}, 16) = 0'
+  # QDCOUNT=0 but the answer's owner name is `noq.example`: the destination is attributed to it
+  printf '12351 recvfrom(5, "\\0\\1\\201\\200\\0\\0\\0\\1\\0\\0\\0\\0\\3noq\\7example\\0\\0\\1\\0\\1\\0\\0\\0<\\0\\4\\300\\0\\2\\4", 2048, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("192.168.1.1")}, [16]) = 40\n'
+  echo '12351 connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("192.0.2.4")}, 16) = 0'
 } >"$tmp/trace"
 
 out="$(python3 -I net_attribution.py "$tmp/trace")" || fail "exécution"
@@ -48,5 +51,6 @@ want 'dest=203.0.113.9:443 NON-RATTACHEE'
 want 'dest=192.0.2.1:443 resumed.net'
 want 'dest=192.0.2.2:443 twin.org'
 want 'dest=192.0.2.3:443 NON-RATTACHEE'
-[ "$(wc -l <<<"$out")" -eq 8 ] || { echo "$out" >&2; fail "attendu 8 destinations (port 0, boucle locale exclus)"; }
+want 'dest=192.0.2.4:443 noq.example'
+[ "$(wc -l <<<"$out")" -eq 9 ] || { echo "$out" >&2; fail "attendu 9 destinations (port 0, boucle locale exclus)"; }
 echo OK
