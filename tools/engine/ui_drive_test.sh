@@ -122,14 +122,28 @@ assert events.index("remap") > events.index("sync"), events
 waits = [e[1] for e in events if isinstance(e, tuple) and e[0] == "sleep"]
 assert waits and max(waits) >= 0.1 and events.index(("sleep", max(waits))) < events.index("remap"), events
 assert ("up", 255) in events[: events.index("remap")], events
-control = u.x11.XKeysymToKeycode(u.display, u.CONTROL_L)
-assert ("up", control) in events[: events.index("remap")], events
+assert ("up", u.CONTROL) in events[: events.index("remap")], events
+events.clear()
 u.restore_keycode()  # second call: nothing saved, nothing sent
+assert not events, events
+# SIGTERM landing during the settle must not abort the restore.
+import signal
+u.key(ord("x"))
+events.clear()
+def sigterm_in_settle(_):
+    handler = signal.getsignal(signal.SIGTERM)
+    if callable(handler):  # SIG_IGN: the signal is dropped, as the kernel would
+        handler(signal.SIGTERM, None)
+u.time.sleep = sigterm_in_settle
+u.restore_keycode()
+assert "remap" in events, events
+u.time.sleep = lambda s: events.append(("sleep", s))
 # A rectangle past the root is clipped (no BadMatch); fully outside gives None.
 img = u.read_image(0, 0, 100000, 100000)
 assert img, "clipped read failed"
 u.x11.XDestroyImage(img)
 assert u.read_image(100000, 0, 10, 10) is None
+assert u.read_image(-1, 0, 10, 10) is None and u.read_image(0, -1, 10, 10) is None
 PY
 
   # xtest_input.py type validates the whole text before the first key event.

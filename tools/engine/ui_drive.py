@@ -55,6 +55,7 @@ class XImage(ctypes.Structure):
 x11.XKeysymToKeycode.restype = ctypes.c_ubyte
 x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XFlush.argtypes = [ctypes.c_void_p]
+x11.XDefaultScreen.argtypes = [ctypes.c_void_p]
 x11.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
 x11.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
 x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -71,17 +72,21 @@ display = x11.XOpenDisplay(None)
 if not display:
     sys.exit("pas d'affichage X")
 root = x11.XDefaultRootWindow(display)
+SCREEN = x11.XDefaultScreen(display)
+SCREEN_SIZE = (x11.XDisplayWidth(display, SCREEN), x11.XDisplayHeight(display, SCREEN))  # constant: read once
 
 
 ORIGIN = (0, 0)  # root position of the shell window; set from window_tree.py in main()
 
 
 def read_image(x, y, width, height):
-    """XImage of the root rectangle (root coordinates, ZPixmap) clipped to the screen, or None; free it with XDestroyImage.
+    """XImage of the root rectangle (root coordinates, ZPixmap) clipped right/bottom to the screen, or None; free it with XDestroyImage.
 
-    A rectangle past the root gives BadMatch, whose default Xlib handler calls exit() and skips atexit."""
-    x1, y1 = min(x + width, x11.XDisplayWidth(display, 0)), min(y + height, x11.XDisplayHeight(display, 0))
-    x, y = max(x, 0), max(y, 0)
+    A rectangle past the root gives BadMatch, whose default Xlib handler calls exit() and skips atexit.
+    A negative origin gives None: clamping it would shift the rows the callers index from y."""
+    if x < 0 or y < 0:
+        return None
+    x1, y1 = min(x + width, SCREEN_SIZE[0]), min(y + height, SCREEN_SIZE[1])
     if x1 <= x or y1 <= y:
         return None
     width, height = x1 - x, y1 - y
@@ -126,18 +131,19 @@ _saved_mapping = []
 
 
 SETTLE_S = 0.1  # lets the shell handle the last key before the mapping goes back (GDK reads the keymap lazily)
-CONTROL_L = 0xFFE3
+CONTROL = x11.XKeysymToKeycode(display, 0xFFE3)  # Control_L
 
 
 def release_keys():
     """Releases SPARE_KEYCODE and Control_L: a SIGTERM between press and release must not leave them down."""
-    for code in (SPARE_KEYCODE, x11.XKeysymToKeycode(display, CONTROL_L)):
+    for code in (SPARE_KEYCODE, CONTROL):
         xtst.XTestFakeKeyEvent(display, code, 0, 0)
 
 
 def restore_keycode():
     """Releases the keys, waits for the shell, puts back the original mapping of SPARE_KEYCODE (atexit, also on error)."""
     if _saved_mapping:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a SIGTERM during the settle must not abort the restore
         release_keys()
         x11.XSync(display, 0)
         time.sleep(SETTLE_S)
@@ -187,10 +193,10 @@ def type_text(text):
 
 def clear_field():
     """Vide le champ : Ctrl+A puis BackSpace, pour que chaque texte soit saisi seul."""
-    control = x11.XKeysymToKeycode(display, CONTROL_L)
-    xtst.XTestFakeKeyEvent(display, control, 1, 0)
+    save_keycode()  # installs the SIGTERM handler before Control_L goes down
+    xtst.XTestFakeKeyEvent(display, CONTROL, 1, 0)
     key(ord("a"))
-    xtst.XTestFakeKeyEvent(display, control, 0, 0)
+    xtst.XTestFakeKeyEvent(display, CONTROL, 0, 0)
     key(0xFF08)  # BackSpace
 
 
