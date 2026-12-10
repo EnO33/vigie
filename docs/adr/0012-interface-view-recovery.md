@@ -102,6 +102,7 @@ Option 3.
   loads cannot start a navigation); the chrome `web-process-terminated` handler is not
   disconnected on drop (page views do it, ADR-0005 amendment 3; what WebKit emits on destroy is
   not verified).
+- Known limit, not verified: a hung web process may be killed by WebKit after the deadline already spent a rebuild; the resulting `ChromeLost` then spends a second one, since `ChromeLost` is never checked against a ticket.
 
 ### 3. Simplification that falls out of it
 

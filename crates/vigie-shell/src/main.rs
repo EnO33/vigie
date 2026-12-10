@@ -388,8 +388,9 @@ fn main() -> ExitCode {
         };
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
             *flow = ControlFlow::Exit;
-        } else if let Some(due) = reload_wanted(&event, &mut watch, || chrome.is_loaded()) {
-            if due {
+        } else if let Some(wanted) = reload_wanted(&event, &mut watch, || chrome.is_loaded()) {
+            // `Some(false)`: a void deadline must not fall through to `apply`.
+            if wanted {
                 match recover_and_arm(&mut budget, &mut watch, &chrome, &deadline_proxy) {
                     Ok(()) => {
                         keys_gate.reloaded();
@@ -504,11 +505,76 @@ mod tests {
     #[test]
     fn recovery_spends_one_rebuild_and_arms_a_new_ticket() {
         let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
-        let first = recover_chrome(&mut budget, &mut watch, || Ok(())).unwrap();
-        let second = recover_chrome(&mut budget, &mut watch, || Ok(())).unwrap();
+        let mut reloads = 0;
+        let first = recover_chrome(&mut budget, &mut watch, || {
+            reloads += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(reloads, 1);
+        // Exactly one rebuild was spent: two remain out of three.
+        assert!(budget.allow());
+        assert!(budget.allow());
+        assert!(!budget.allow());
+        let second = recover_chrome(&mut RebuildBudget::default(), &mut watch, || Ok(())).unwrap();
         // The first deadline was replaced; the second one fires.
         assert!(!watch.expired(first, false));
         assert!(watch.expired(second, false));
+    }
+
+    fn due(event: ShellEvent, watch: &mut ReloadWatch, loaded: bool) -> Option<bool> {
+        reload_wanted(&Event::UserEvent(event), watch, || loaded)
+    }
+
+    #[test]
+    fn a_lost_chrome_always_recovers_without_reading_the_load_state() {
+        let mut watch = ReloadWatch::default();
+        let event = Event::UserEvent(ShellEvent::ChromeLost);
+        let read = std::cell::Cell::new(false);
+        let wanted = reload_wanted(&event, &mut watch, || {
+            read.set(true);
+            false
+        });
+        assert_eq!(wanted, Some(true));
+        assert!(!read.get());
+    }
+
+    #[test]
+    fn a_current_deadline_recovers_only_an_unloaded_page() {
+        let mut watch = ReloadWatch::default();
+        let hung = watch.arm();
+        assert_eq!(
+            due(ShellEvent::ChromeReloadDue(hung), &mut watch, false),
+            Some(true)
+        );
+        let loaded = watch.arm();
+        assert_eq!(
+            due(ShellEvent::ChromeReloadDue(loaded), &mut watch, true),
+            Some(false)
+        );
+        // A loaded page disarmed the watch: the same ticket is void now.
+        assert_eq!(
+            due(ShellEvent::ChromeReloadDue(loaded), &mut watch, false),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_stale_deadline_is_void() {
+        let mut watch = ReloadWatch::default();
+        let stale = watch.arm();
+        let _current = watch.arm();
+        assert_eq!(
+            due(ShellEvent::ChromeReloadDue(stale), &mut watch, false),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn other_events_are_not_a_recovery_matter() {
+        let mut watch = ReloadWatch::default();
+        assert_eq!(due(ShellEvent::Shutdown, &mut watch, false), None);
+        assert_eq!(due(ShellEvent::KeysStopped, &mut watch, false), None);
     }
 
     #[test]

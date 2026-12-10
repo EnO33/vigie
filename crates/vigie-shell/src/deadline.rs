@@ -33,10 +33,10 @@ mod tests {
 
     #[test]
     fn notify_runs_once_after_the_delay() {
+        // Nothing before the delay: `notify` does not run ahead of the sleep.
         let (tx, rx) = channel();
-        spawn_after(Duration::from_millis(5), move || tx.send(()).unwrap()).unwrap();
+        spawn_after(Duration::from_millis(300), move || tx.send(()).unwrap()).unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        // The sender is gone with the closure: a second notification is impossible.
-        assert!(rx.recv_timeout(Duration::from_millis(20)).is_err());
     }
 }
