@@ -228,10 +228,23 @@ impl WryChrome {
     ///
     /// [`ChromeError::Build`] if wry fails.
     pub fn reload(&self) -> Result<(), ChromeError> {
+        // A load cut short may never emit `Finished`; do not read the dead page as loaded.
+        // Already `Pending`: keep what was queued since the death, it is replayed on `Finished`.
+        if self.loading.is_loaded() {
+            self.loading.lose();
+        }
         self.first_load.rearm();
         self.view
             .load_html(CHROME_HTML)
             .map_err(|e| build_error(&e))
+    }
+
+    /// Whether the interface page has finished loading: `false` from construction, from a
+    /// web-process death and from [`WryChrome::reload`] until the next `Finished`. The shell
+    /// uses it for its reload deadline (ADR-0012 §2).
+    #[must_use]
+    pub fn is_loaded(&self) -> bool {
+        self.loading.is_loaded()
     }
 
     /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement,
@@ -290,7 +303,7 @@ impl WryChrome {
         js: &str,
         callback: impl Fn(String) + Send + 'static,
     ) -> Result<(), ChromeError> {
-        if !self.loading.is_loaded() {
+        if !self.is_loaded() {
             return Err(ChromeError::Script {
                 reason: "vue pas encore chargée".to_owned(),
             });
@@ -418,6 +431,17 @@ mod tests {
         let l = Loading::default();
         l.finish();
         assert!(l.is_loaded());
+        l.lose();
+        assert!(!l.is_loaded());
+        assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        assert_eq!(l.finish(), ["r;"]);
+    }
+
+    #[test]
+    fn lose_twice_stays_pending_and_keeps_later_scripts() {
+        let l = Loading::default();
+        l.finish();
+        l.lose();
         l.lose();
         assert!(!l.is_loaded());
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);

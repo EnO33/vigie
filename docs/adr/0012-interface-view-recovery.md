@@ -9,7 +9,7 @@
 
 The interface view (`WryChrome`, `crates/vigie-adapter-wry/src/chrome.rs`) shows the tabs, the
 URL bar, the history panel and the "AI keys" view; the AI panel (roadmap item 8) will live in
-it too. It has no `web-process-terminated` handler (`grep -n terminated chrome.rs`: nothing).
+it too. Before #569 it had no `web-process-terminated` handler.
 If its WebKit web process dies, the `Loading` state stays `Loaded`, so `render`,
 `render_history` and `render_keys` keep returning `Ok` into a dead page. The window then shows
 a blank strip and the user can no longer switch tabs, type an address or quit from the
@@ -35,7 +35,7 @@ Sources read in `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/
 | F2 | wry's `WebView::load_html(html)` calls `webkit_web_view_load_html(html, None)`, the same call `with_html` makes at build time, and always returns `Ok(())`: a reload that never finishes is not reported. | `wry-0.58.2/src/webkitgtk/mod.rs` l. 391-392, 898-901 |
 | F3 | wry's navigation handler is a `decide-policy` handler on `NavigationAction`: it sees the `about:blank` load of `load_html` exactly like the initial one, so `InitialLoadOnly` would refuse a second `load_html`. | `wry-0.58.2/src/webkitgtk/mod.rs` l. 566-595 |
 | F4 | wry's `evaluate_script` is `run_javascript` on the WebKit view once the page is committed (scripts before that are queued and replayed at `Committed`). `WebViewExt::run_javascript` is available without the `v2_40` feature. | `wry-0.58.2/src/webkitgtk/mod.rs` l. 783-815; `webkit2gtk-3.0.0/src/auto/web_view.rs` l. 1494-1497. `run_javascript` is deprecated under `v2_40`: moving the workspace to that feature needs `evaluate_javascript` first (`#[allow]` is forbidden) |
-| F5 | The shell only re-renders what changed (`Shown`, `crates/vigie-shell/src/events.rs` l. 167-179), and the page counts "AI keys" openings from 1 since its own load (`assets/chrome.html` l. 474), while the shell's `KeysGeneration` counts since startup (`events.rs` l. 31-46). | read |
+| F5 | The shell only re-renders what changed (`Shown` in `crates/vigie-shell/src/events.rs`), and the page counts "AI keys" openings from 1 since its own load (`keysOpening` in `crates/vigie-adapter-wry/assets/chrome.html`), while the shell's `KeysGeneration` counts since startup (`events.rs`). | read |
 
 **Verified in PR #569** (issue #111, real `kill -9` under Xvfb): `load_html` on the dead view
 brings the page back and the IPC handler answers. The fallback of rebuilding the `WebView` is
@@ -55,7 +55,7 @@ Option 3.
   "succeeding" into a dead page; then calls a new `on_lost` callback given to `WryChrome::new`.
   The reason is not passed on (same rule as ADR-0005). Nothing reloads by itself in the adapter.
 - New method `WryChrome::reload(&self) -> Result<(), ChromeError>`: re-arms `InitialLoadOnly`
-  for exactly one admission, then calls `load_html(CHROME_HTML)` (F2, F3). The guard still
+  for exactly one admission, puts `Loading` back to `Pending` if it was `Loaded` (a load cut short may never emit `Finished`; scripts already kept are not dropped), then calls `load_html(CHROME_HTML)` (F2, F3). `WryChrome::is_loaded` reports the state. The guard still
   refuses every navigation the page itself starts.
 - `evaluate_with_callback` keeps refusing while `Pending`, so it refuses between the crash and
   the end of the reload.
@@ -86,7 +86,9 @@ Option 3.
   signal reaches the shell are left to the story, opened once this PR merges. Until that story
   lands the risk stays: a reload that hangs leaves a blank strip.
 - Known limits, left as follow-ups: `rearm` admits the next navigation whatever its URI (only
-  `about:blank` would be tighter); the chrome `web-process-terminated` handler is not
+  `about:blank` would be tighter); if `load_html` never reaches `decide-policy`, the one-shot
+  admission from `rearm` stays armed until a navigation uses it (low risk: a page that never
+  loads cannot start a navigation); the chrome `web-process-terminated` handler is not
   disconnected on drop (page views do it, ADR-0005 amendment 3; what WebKit emits on destroy is
   not verified).
 
@@ -95,12 +97,12 @@ Option 3.
 Both handlers (`load-changed` `Finished` and `web-process-terminated`) are connected on the
 WebKit view after `build_gtk`, like `engine.rs` does, and the `Finished` flush runs scripts with
 `run_javascript` (F4). `WryChrome` holds its `WebView` directly: the `Rc<OnceCell<WebView>>`, the
-`Weak` and the unreachable `ChromeError::Build` go away.
+`Weak` and the unreachable `"vue absente"` use of `ChromeError::Build` go away; the variant stays (used by `new()` and `reload()`).
 
 ## Consequences
 
-- A crash of the interface process costs at most a blink and an unsent draft in the address
-  field; tabs, pages and history are kept. A repeated crash ends the session cleanly instead
+- A crash of the interface process costs at most a blink, an unsent draft in the address
+  field and an unsent draft in the "AI keys" view (`KeysGate::reloaded` closes it); tabs, pages and history are kept. A repeated crash ends the session cleanly instead
   of leaving a dead window.
 - State that lives only in the page is lost or must be restored by hand on a rebuild. Today:
   the history query and whether the "AI keys" view is open. The AI panel epic inherits this:
