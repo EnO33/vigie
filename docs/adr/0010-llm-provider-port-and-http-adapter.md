@@ -23,8 +23,9 @@ Publication dates come from the crates.io API `GET /api/v1/crates/<name>`.
 
 | # | Fact | Proof |
 |---|---|---|
-| L1 | `ureq` 3.5.2 (2026-11-12, 20 days, `MIT OR Apache-2.0`, MSRV 1.85) is a **blocking** client with no async runtime. With `default-features = false, features = ["rustls-no-provider"]` + `rustls` 0.23.46 (`ring`, since replaced by `aws_lc_rs`, see the #627 amendment, `std`, `tls12`) + `rustls-native-certs` 0.8.5, the Linux tree has 27 crates, **no tokio**, and passes `cargo deny` with the current `deny.toml` (only warning: a `windows-sys` duplicate). | throwaway crate, `cargo tree`, `cargo deny` |
-| L2 | `rustls`: top version on crates.io is `0.24.0-dev.3` (pre-release, not eligible). Latest stable: **0.23.46** (2026-10-14, `Apache-2.0 OR ISC OR MIT`, MSRV 1.71). `ring` 0.17.14 (2025-03-11, `Apache-2.0 AND ISC`). `rustls-native-certs` 0.8.5 (2026-10-13, `Apache-2.0 OR ISC OR MIT`). | crates.io API |
+| L1 (2026-12-02) | `ureq` 3.5.2 (2026-11-12, 20 days, `MIT OR Apache-2.0`, MSRV 1.85) is a **blocking** client with no async runtime. With `default-features = false, features = ["rustls-no-provider"]` + `rustls` 0.23.46 (`ring`, since replaced by `aws_lc_rs`, see the #627 amendment, `std`, `tls12`) + `rustls-native-certs` 0.8.5, the Linux tree has 27 crates, **no tokio**, and passes `cargo deny` with the current `deny.toml` (only warning: a `windows-sys` duplicate). | throwaway crate, `cargo tree`, `cargo deny` |
+| L2 (2026-12-02) | `rustls`: top version on crates.io is `0.24.0-dev.3` (pre-release, not eligible). Latest stable: **0.23.46** (2026-10-14, `Apache-2.0 OR ISC OR MIT`, MSRV 1.71). `ring` 0.17.14 (2025-03-11, `Apache-2.0 AND ISC`). `rustls-native-certs` 0.8.5 (2026-10-13, `Apache-2.0 OR ISC OR MIT`). | crates.io API |
+| L1b (2026-12-10) | Current TLS stack after #627: `rustls` 0.23.48 with `["aws_lc_rs", "std", "tls12"]`, `aws-lc-rs` 1.19.0, `aws-lc-sys` 0.47.0. `cargo tree -p vigie-adapter-llm -e normal --target x86_64-unknown-linux-gnu --prefix none | sort -u` gives 83 entries (the adapter itself and its workspace dependencies included). L1 and L2 above record 2026-12-02 and are kept as history. | `cargo tree`, `Cargo.lock`, `rustls-0.23.48/Cargo.toml` |
 | L3 | The ureq `rustls` feature pulls `webpki-roots` (`CDLA-Permissive-2.0`). The `platform-verifier` feature pulls `rustls-platform-verifier` 0.7.1, which depends on `webpki-root-certs` (`CDLA-Permissive-2.0`) for `wasm32`. `deny.toml` has no `targets` and does not allow that licence, so `cargo deny` **fails** with either feature. On Linux the platform verifier is itself `rustls-native-certs` + webpki. | `ureq-3.5.2` features (`cargo info`); `rustls-platform-verifier-0.7.1/Cargo.toml` l. 94-119; `cargo deny` output |
 | L4 | ureq defaults: `proxy: Proxy::try_from_env()` (reads `HTTPS_PROXY`/`ALL_PROXY`…), `max_redirects: 10`, `http_status_as_error: true`, `https_only: false`, every timeout `None` except `await_100`. | `ureq-3.5.2/src/config.rs` l. 1065-1110 |
 | L5 | ureq crypto provider: it uses the one set in `TlsConfig`, otherwise the process default, otherwise ring if the `_ring` feature is on, otherwise it **panics** ("No CryptoProvider for Rustls"). Root certificates: `RootCerts::Specific(Arc<Vec<Certificate>>)`, built with `Certificate::from_der`. Upstream has `.expect("all TLS versions")` when it builds the config. | `ureq-3.5.2/src/tls/rustls.rs` l. 137-195; `src/tls/mod.rs` l. 298-365; `src/tls/cert.rs` l. 46 |
@@ -54,7 +55,7 @@ the day of implementation.**
 
 Reasons: no async runtime in the process (L1). The call already runs on a worker thread (§5), so
 async would only add a runtime thread and a large tree (L7). The tree is pure Rust apart from
-aws-lc-rs's own C/assembly; there is no `openssl` (banned in `deny.toml`) and no licence change (L3).
+the C/assembly in `aws-lc-sys` (see the #627 amendment); there is no `openssl` (banned in `deny.toml`) and no licence change (L3).
 CA roots come from the system store, as WebKit does for pages, so a user with a corporate CA gets
 the same trust for pages and AI.
 
@@ -514,8 +515,16 @@ Date: 2026-12-10. Replaces `ring` with `aws-lc-rs` as the rustls crypto provider
   groups start with `X25519MLKEM768` (`rustls-0.23.48/src/crypto/aws_lc_rs/mod.rs` l. 43, 254-255).
   The `aws_lc_rs` feature pulls `aws-lc-rs` 1.19.0 and `aws-lc-sys` 0.47.0 (`rustls-0.23.48/Cargo.toml`
   l. 57-63).
-- Workspace feature set is now `["aws_lc_rs", "std", "tls12"]`, `rustls` 0.23.48; `prefer-post-quantum`
-  stays off. `deny.toml` is unchanged.
+- Workspace feature set is now `["aws_lc_rs", "std", "tls12"]`, `rustls` 0.23.48; the `prefer-post-quantum`
+  feature is not used: in rustls 0.23.48 it "is now obsolete and has no effect"
+  (`rustls-0.23.48/src/lib.rs` l. 302). `deny.toml` is unchanged.
+- The C/assembly lives in `aws-lc-sys`, not in `aws-lc-rs`. It adds build dependencies: `cc` (with
+  `jobserver`), `cmake`, `fs_extra`, `dunce`, `pkg-config` (`cargo tree -p vigie-adapter-llm
+  -e normal,build --target x86_64-unknown-linux-gnu`; `Cargo.lock` `aws-lc-sys` entry).
+- Phantom `ring` edge: `Cargo.lock` still lists `ring` 0.17.14 because `rustls-webpki` 0.103.17 has the
+  weak feature `"ring?/alloc"` (`rustls-webpki-0.103.17/Cargo.toml` l. 84). `ring` is never compiled
+  (`cargo tree -i ring` finds nothing for the adapter), but `cargo metadata` and lockfile-based scanners
+  still see it. It is also why clippy's `multiple_crate_versions` still fires (#361).
 - Trade-off accepted: the C/assembly part of the tree is AWS-LC, larger and slower to build than
   ring, in return for post-quantum key exchange and the provider rustls supports by default.
 - `reqwest` stays rejected for tokio and the platform verifier; aws-lc-rs is no longer a reason.
