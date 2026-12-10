@@ -98,8 +98,18 @@ has_layout() {
   poll 5 python3 -I "$here/ui_drive.py" layout "$1" "$2"
 }
 
+# scenario_profile: every case runs on an empty XDG profile and without the caller's session bus, so
+# a run never writes into the developer's history, config or keyring (SCENARIO_PROFILE: the directory to remove).
+scenario_profile() {
+  SCENARIO_PROFILE=$(mktemp -d)
+  mkdir "$SCENARIO_PROFILE"/{data,config,cache,state}
+  export XDG_DATA_HOME=$SCENARIO_PROFILE/data XDG_CONFIG_HOME=$SCENARIO_PROFILE/config
+  export XDG_CACHE_HOME=$SCENARIO_PROFILE/cache XDG_STATE_HOME=$SCENARIO_PROFILE/state
+  unset DBUS_SESSION_BUS_ADDRESS
+}
+
 run() {
-  local site out err shell_pid rc=1
+  local site out err shell_pid size rc=1
   site=$(mktemp -d) out=$(mktemp) err=$(mktemp)
   printf '<title>Vigie page locale</title><p>ok</p>' >"$site/index.html"
   # The page must be served before the shell starts.
@@ -182,7 +192,7 @@ open(sys.argv[2], "wb").write(c.recv(1))' "$port" "$hello" &
   pid=$!
   if wait_ready "$pid" "$out" "typed address scenario"; then
     sleep 1
-    python3 -I "$here/xtest_input.py" click 150 24
+    python3 -I "$here/ui_drive.py" address
     sleep 0.5
     python3 -I "$here/xtest_input.py" type "127.0.0.1:$port/b"
     python3 -I "$here/xtest_input.py" enter
@@ -281,8 +291,11 @@ close_case() {
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   : # sourced: helpers only
 elif [ "${1:-}" = --inner ]; then
+  scenario_profile
+  trap 'rm -rf "$SCENARIO_PROFILE"' EXIT
   run && signal_case TERM && signal_case INT && signal_case HUP && close_case && config_case missing && config_case invalid && typed_case && history_case on && history_case off
 else
   cargo build -p vigie-shell --locked
-  xvfb-run -a "$self" --inner
+  # The whole inner run is bounded: a stuck Xvfb or X helper cannot hang the gates.
+  timeout -k 10 600 xvfb-run -a "$self" --inner
 fi

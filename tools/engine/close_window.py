@@ -1,7 +1,7 @@
 """Sends WM_DELETE_WINDOW (what a window manager's close button sends) to the window titled `Vigie`.
 
-`close_window.py`: exit 0 if the message was sent, 1 if no such window or the send failed, 2 if the display
-cannot be opened.
+`close_window.py`: exit 0 if the message was sent, 1 if no such window or the send failed, 2 if the setup failed
+(Xlib cannot be loaded, or the display cannot be opened).
 
 Several windows advertise the protocol: GDK keeps a tiny unmapped "leader" window (10x10, titled with the
 program name, `vigie-shell`) next to the real top-level, titled `Vigie`. Sending to the leader is ignored,
@@ -13,7 +13,11 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script directory off sys.path
-import xlib
+try:
+    import xlib
+except (ImportError, OSError) as error:  # libX11 or libXtst missing: a setup failure, not "no such window"
+    print(f"close_window: cannot load Xlib: {error}", file=sys.stderr)
+    sys.exit(2)
 
 x11 = xlib.x11
 x11.XGetWMProtocols.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]

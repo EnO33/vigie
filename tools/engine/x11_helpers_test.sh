@@ -49,6 +49,13 @@ PY
   out=$(DISPLAY=:9999 python3 -I "$here/find_window_title.py" x 2>&1); rc=$?
   [ "$rc" -ne 0 ] && [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] || fail "bad display handling (rc=$rc): $out"
   DISPLAY=:9999 python3 -I "$here/close_window.py" >/dev/null 2>&1; [ $? -eq 2 ] || fail "close_window should exit 2"
+  # xlib that cannot load (missing libX11): a setup failure, exit 2, not "no such window" (1)
+  stub=$(mktemp -d)
+  cp "$here/close_window.py" "$stub/"
+  echo 'raise OSError("libX11.so.6: cannot open shared object file")' >"$stub/xlib.py"
+  python3 -I "$stub/close_window.py" >/dev/null 2>&1; rc=$?
+  rm -rf "$stub"
+  [ "$rc" -eq 2 ] || fail "close_window with unloadable xlib should exit 2, got $rc"
 }
 if [ "${1:-}" = --cases ]; then cases; exit 0; fi
 command -v xvfb-run >/dev/null || fail "xvfb-run not found"
