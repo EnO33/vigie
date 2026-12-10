@@ -100,16 +100,39 @@ fn forward<E>(send: impl FnOnce(ShellEvent) -> Result<(), E>, event: ShellEvent)
 }
 
 /// Place la barre et les pages dans la fenêtre ; un échec est signalé sans arrêter le shell.
-fn fit(engine: &mut impl PageEngine, set_chrome: impl FnOnce(PageArea), size: PhysicalSize<u32>) {
+/// A too-narrow window is reported once per episode: `narrow` remembers it until a valid width.
+fn fit(
+    engine: &mut impl PageEngine,
+    set_chrome: impl FnOnce(PageArea),
+    size: PhysicalSize<u32>,
+    narrow: &mut bool,
+    mut report: impl FnMut(&dyn std::fmt::Display),
+) {
     match layout(size.width, size.height) {
         Ok(l) => {
+            *narrow = false;
             if let Err(error) = engine.set_page_area(l.pages) {
                 report(&error);
             }
             set_chrome(l.chrome);
         }
-        Err(error) => report(&error),
+        Err(error) => {
+            if !*narrow {
+                report(&error);
+            }
+            *narrow = true;
+        }
     }
+}
+
+/// Fits the window and reports a failure on stderr.
+fn on_resize(
+    engine: &mut impl PageEngine,
+    chrome: &WryChrome,
+    size: PhysicalSize<u32>,
+    narrow: &mut bool,
+) {
+    fit(engine, |area| chrome.set_area(area), size, narrow, report);
 }
 
 /// Spends one rebuild and reloads the interface view.
@@ -239,7 +262,7 @@ fn main() -> ExitCode {
     };
     // The first render is already out, and an opening failure of the history was already logged.
     let mut shown = Shown::recorded(&browser);
-    let (mut keys_gate, mut budget) = (KeysGate::default(), RebuildBudget::default());
+    let (mut keys_gate, mut budget, mut narrow) = <(KeysGate, RebuildBudget, bool)>::default();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let refresh_all = |state: &mut Shown, current: &Browser| {
@@ -321,7 +344,7 @@ fn main() -> ExitCode {
             refresh_all(&mut shown, &browser);
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(size) = event {
-                fit(&mut engine, |area| chrome.set_area(area), size);
+                on_resize(&mut engine, &chrome, size, &mut narrow);
             } else if matches!(event, WindowEvent::CloseRequested) {
                 *flow = ControlFlow::Exit;
             }
@@ -431,6 +454,8 @@ mod tests {
                 chrome = Some(a);
             },
             PhysicalSize::new(1024, 768),
+            &mut false,
+            |_| {},
         );
         let l = layout(1024, 768).unwrap();
         assert_eq!(engine.0, [l.pages]);
@@ -447,8 +472,27 @@ mod tests {
                 called = true;
             },
             PhysicalSize::new(200, 768),
+            &mut false,
+            |_| {},
         );
         assert_eq!(engine.0.len(), 0);
         assert!(!called);
+    }
+
+    #[test]
+    fn narrow_window_is_reported_once_per_episode() {
+        let mut engine = Recorder::default();
+        let mut narrow = false;
+        let mut lines = 0;
+        for width in [200, 200, 250, 280, 299, 1024, 200] {
+            fit(
+                &mut engine,
+                |_| {},
+                PhysicalSize::new(width, 768),
+                &mut narrow,
+                |_| lines += 1,
+            );
+        }
+        assert_eq!(lines, 2);
     }
 }
