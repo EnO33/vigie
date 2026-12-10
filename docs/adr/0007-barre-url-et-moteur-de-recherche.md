@@ -347,8 +347,7 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
 - **Amendment (#584, after #579):** three more inputs without whitespace are `Malformed`, never searched
   (VISION principle 1). (1) A bracketed IPv6 literal after `user@`, followed by `/`, `:`, `?`, `#` or `\`
   (`u@[fd00::1]/admin`, `u@[::1]:8080/x`). (2) A `\` anywhere in the tail of an IPv4 or bracketed IPv6
-  literal (`[::1]\x`, `1.2.3.4:80/a\b`, `1.2.3.4?a\b`); this widens #579 point 1. (3) A `\` after a
-  any `host:port` (`nas:8080\admin`, `example.com:443\x`, `10.1:8080\secret`, `1nas.:80\x`, `10:00\x`), or after a `/`, `?` or `#`
+  literal (`[::1]\x`, `1.2.3.4:80/a\b`, `1.2.3.4?a\b`); this widens #579 point 1. (3) A `\` after any `host:port` (`nas:8080\admin`, `example.com:443\x`, `10.1:8080\secret`, `1nas.:80\x`, `10:00\x`), or after a `/`, `?` or `#`
   tail that holds a `\` (`nas:8080/a\b`): same result as the `/` form of a refused host. The check runs before
   rules 4 and 5. Moved rows, all never a page or a search before or after except where noted: `javascript:1\x`,
   `file:80\x`, `nas:8080\admin` were `ForbiddenScheme` and are now `Malformed`; `10.1:8080\secret`, `1nas.:80\x`,
@@ -361,12 +360,13 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
 - **Amendment (#591, after #584):** four decisions, all from VISION principle 1, which ranks above the
   convenience of searching these strings. (1) A text without whitespace that starts with `\` (after any `/`)
   and whose first segment, read after `user@`, is a named or numeric host or a bracketed IPv6 literal is
-  `Malformed` (UNC-like: `\\192.168.1.10\share\secret`, `\nas:8080\admin`, `\\u@[::1]/x`, `/\u@[::1]/x`). (2) Rule 3, the `\`
+  `Malformed` (UNC-like: `\\192.168.1.10\share\secret`, `\nas:8080\admin`, `\\u@[::1]/x`, `/\u@[::1]/x`); a numeric first segment of any length counts (`\\127.1\c$`, `\\10.1\share`,
+  `\\2130706433\x`), a `[` that is not an IPv6 literal does not (`\[TODO]` stays a search). (2) Rule 3, the `\`
   check of #584 and the `host:` check of rule 7 read the host after `user@`: `u@nas:8080/admin`,
-  `u@10.1:8080\secret`, `u@10:00\x`, `u@example.com:abc` are `Malformed`. (3) The `http`/`https` exemption of the
-  `\` check holds only where rule 4 runs, that is without a leading `/` or `\`: `//http:80\x`,
+  `u@10.1:8080\secret`, `u@10:00\x`, `u@example.com:abc`, `u@nas:abc`, `u@nas:8080x` are `Malformed`; an empty user name before `host:port` (`@1.2.3.4:80`) stays `Malformed`. (3) The `http`/`https` exemption of the
+  `\` check holds only where rule 4 runs, that is without a leading `/` or `\` nor a user name (`u@http:80\x`, `u@HTTP:8080\x`): `//http:80\x`,
   `/https:443\secret`, `//https:443/a\b` are `Malformed`, `http:80\x` stays a page. (4) A bracketed IPv6 literal
-  is never a search, whatever follows it: `[::1]x\y`, `u@[::1]x`. Moved rows (`Search` → `Malformed`):
+  is never a search, whatever follows it or nothing (`u@[::1]`): `[::1]x\y`, `u@[::1]x`. Moved rows (`Search` → `Malformed`):
   the inputs above, `//u@nas:8080`, `user@example.com:80`, `//u@nas:abc`, `u@example.com:abc`,
-  `//u@example.com:abc`, `admin@router.local:8080x`. The two accepted limits of #584 for a user name before
+  `//u@example.com:abc`, `admin@router.local:8080x`, `u@[::1]`, `u@[fd00::1]`, `u@http:80\x`, `u@nas:abc`, `\\127.1\c$`; also `\frac`, `\alpha`, `\n`, `\textbf` (LaTeX and escape queries: any `\word` reads as a host, `\nas` looks the same). The two accepted limits of #584 for a user name before
   `host:port` and for `u@[::1]x` are closed.

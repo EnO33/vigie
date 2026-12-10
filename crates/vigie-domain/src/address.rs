@@ -133,14 +133,19 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     // 3
     let bare = text.trim_start_matches('/');
     // #591: a user name does not hide the host from rule 3 and the `\` check.
-    let (_, after_user) = split_userinfo(bare);
+    let (has_user, after_user) = split_userinfo(bare);
     if let Some((raw, tail)) = host_port_host(after_user, blank) {
         let host = host_text(raw);
         let host = host.as_deref().unwrap_or_default();
         let url = WebUrl::parse(&format!("https://{bare}")).map_err(|_| AddressError::Malformed)?;
         // Host check first: `10:00` is a time (`url` reads port 0), not an address.
+        // An empty user name (`@1.2.3.4:80`) is dropped by the parser but still userinfo.
         if host_acceptable(&url, host, true) {
-            return accept(url);
+            return if has_user {
+                Err(AddressError::Malformed)
+            } else {
+                accept(url)
+            };
         }
         // The host check fails for a trailing dot (`example.com.:80`), a short or octal IPv4
         // (`3.14:80`, `0127.0.0.1:80`) or a time (`10:00`); only a mapped host that `reads_as_host`
@@ -157,7 +162,7 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     // #584: `host:port\…` (`nas:8080\admin`) is an address with a path, not a `nas:` scheme nor a search.
     // Judged before rules 4 and 5, which would call it a forbidden scheme.
     if !text.contains(char::is_whitespace)
-        && host_port_backslash(after_user, !text.starts_with(['/', '\\']))
+        && host_port_backslash(after_user, !has_user && !text.starts_with(['/', '\\']))
     {
         return Err(AddressError::Malformed);
     }
@@ -197,7 +202,7 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     let user_host = host_text(user_raw);
     let user_host = user_host.as_deref().unwrap_or_default();
     let host_colon = user_after.starts_with(':')
-        && if text.starts_with('/') {
+        && if has_user || text.starts_with('/') {
             names_a_host(user_host)
         } else {
             reads_as_host(user_host)
@@ -442,7 +447,7 @@ fn numeric_address_with_tail(bare: &str) -> bool {
     };
     if host.starts_with('[') && is_ip_literal(&host) {
         // #591: a bracketed IPv6 literal is never a search, whatever follows (`[::1]x\y`, `u@[::1]x`).
-        return (userinfo && !after.is_empty())
+        return userinfo
             || after.contains('\\')
             || !(after.is_empty() || after.starts_with([':', '/', '?', '#']));
     }
@@ -456,7 +461,7 @@ fn numeric_address_with_tail(bare: &str) -> bool {
 
 /// `host:port` then a tail with a `\` (a browser reads it as `/`): `Malformed` whatever the host
 /// (`nas:8080\admin`, `10.1:8080\secret`, `_nas:80/a\b`). `http:80\x` and `https:443\x` keep their rule 4 result (ADR-0007 #584).
-/// The `http`/`https` exemption only holds where rule 4 runs, that is without a leading `/` or `\` (`rule4`).
+/// The `http`/`https` exemption only holds where rule 4 runs, that is without a leading `/` or `\` nor a user name (`rule4`).
 fn host_port_backslash(bare: &str, rule4: bool) -> bool {
     host_port(bare).is_some_and(|(host, tail)| {
         tail.starts_with(['\\', '/', '?', '#'])
@@ -468,16 +473,26 @@ fn host_port_backslash(bare: &str, rule4: bool) -> bool {
     })
 }
 
-/// #591: the text starts with `\` (after any `/`) and its first segment, read after `user@`, is a named
-/// or numeric host or a bracketed IPv6 literal.
+/// #591: the text starts with `\` (after any `/`) and its first segment, read after `user@`, is a host (named or numeric)
+/// or a bracketed IPv6 literal.
 fn unc_like(text: &str) -> bool {
-    let rest = text.trim_start_matches('/');
-    if !rest.starts_with('\\') {
+    let rest = text.trim_start_matches(['/', '\\']);
+    if !text
+        .get(..text.len().saturating_sub(rest.len()))
+        .is_some_and(|p| p.contains('\\'))
+    {
         return false;
     }
-    let (_, rest) = split_userinfo(rest.trim_start_matches(['/', '\\']));
+    let (_, rest) = split_userinfo(rest);
     let (raw, _) = split_host(rest);
-    host_text(raw).is_some_and(|h| h.starts_with('[') || names_a_host(&h) || is_numeric_address(&h))
+    // Any mapped host, numeric or named, but a `[` must be a real IPv6 literal (`\[TODO]` is a query).
+    host_text(raw).is_some_and(|h| {
+        if h.starts_with('[') {
+            is_bracketed_ipv6(&h)
+        } else {
+            !h.is_empty()
+        }
+    })
 }
 
 /// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
@@ -733,12 +748,26 @@ mod tests {
             "\\\\nas\\share",
             "[::1]x\\y",
             "u@[::1]x",
+            // Review round 1.
+            "\\\\127.1\\c$",
+            "\\\\10.1\\share",
+            "\\\\2130706433\\x",
+            "u@[::1]",
+            "u@[fd00::1]",
+            "u@http:80\\x",
+            "u@https:443\\secret",
+            "u@HTTP:8080\\x",
+            "u@nas:abc",
+            "u@nas:8080x",
+            "@1.2.3.4:80",
         ];
         check(rows.into_iter().map(|t| (t, Want::Err(m))).collect());
         // Kept: no leading slash, rule 4 decides.
         check(vec![
             ("http:80\\x", Page("http://0.0.0.80/x")),
             ("[::1]/x", Page("https://[::1]/x")),
+            ("\\[TODO]", Search),
+            ("\\[a-z]", Search),
         ]);
     }
 
@@ -1218,7 +1247,7 @@ mod tests {
             port in 1u16..=65535,
             tail in "[/?#\\\\][a-z]{0,4}",
             user in "(u@)?",
-            lead in "(\\\\\\\\){0,2}",
+            lead in "(\\\\){0,2}",
         ) {
             let mapped = host_text(&host).map_or_default(Cow::into_owned);
             let named = mapped.chars().any(|c| !c.is_ascii_digit() && c != '.');
@@ -1226,6 +1255,7 @@ mod tests {
             // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail without a path.
             let version_quad = is_plain_quad(&mapped) && !is_ip_literal(&mapped);
             let long = labels.len() >= 3;
+            let raw_user = user.as_str();
             let user = if named || long { user.as_str() } else { "" };
             let texts = [
                 format!("{user}{host}:{port}"),
@@ -1237,9 +1267,17 @@ mod tests {
                 format!("//{user}{host}:{port}x"),
                 format!("{user}{host}:{port}/a\\b"),
                 // #591: a leading `\` or `\\` (UNC-like) before a named or long numeric host, with or without a port.
-                if lead.is_empty() || !(named || long) { String::new() } else { format!("{lead}{user}{host}{tail}") },
-                if lead.is_empty() || !(named || long) { String::new() } else { format!("{lead}{user}{host}:{port}{tail}") },
             ];
+            let unc_texts = [
+                format!("{lead}{raw_user}{host}{tail}"),
+                format!("{lead}{raw_user}{host}:{port}{tail}"),
+            ];
+            if !lead.is_empty() {
+                for text in unc_texts {
+                    let input = AddressInput::new(&text).unwrap();
+                    prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
+                }
+            }
             for text in texts.into_iter().filter(|t| !t.is_empty()) {
                 let input = AddressInput::new(&text).unwrap();
                 let rest = text.trim_start_matches('/');
