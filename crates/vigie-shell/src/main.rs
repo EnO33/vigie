@@ -91,13 +91,19 @@ pub(crate) fn report(message: &dyn std::fmt::Display) {
     writeln!(io::stderr(), "vigie-shell : {message}").ok();
 }
 
-/// Remet un événement à la boucle ; renvoie `false` (et journalise) si elle est fermée.
-fn forward<E>(send: impl FnOnce(ShellEvent) -> Result<(), E>, event: ShellEvent) -> bool {
-    if send(event).is_ok() {
-        return true;
+/// Remet un événement à la boucle ; journalise si elle est fermée.
+fn forward<E>(send: impl FnOnce(ShellEvent) -> Result<(), E>, event: ShellEvent) {
+    forward_with(send, event, report);
+}
+
+fn forward_with<E>(
+    send: impl FnOnce(ShellEvent) -> Result<(), E>,
+    event: ShellEvent,
+    report: impl FnOnce(&dyn std::fmt::Display),
+) {
+    if send(event).is_err() {
+        report(&"boucle d'événements fermée");
     }
-    report(&"boucle d'événements fermée");
-    false
 }
 
 /// Fits the bar and the pages in the window; a failure is reported without stopping the shell.
@@ -445,10 +451,17 @@ mod tests {
     }
 
     #[test]
-    fn forward_reports_whether_the_loop_took_the_event() {
+    fn forward_reports_a_closed_loop_once() {
         let blank = || ShellEvent::Ui(Err(vigie_adapter_wry::UiMessageError::Malformed));
-        assert!(forward(|_| Ok::<(), ()>(()), blank()));
-        assert!(!forward(|_| Err(()), blank()));
+        let mut reports = Vec::new();
+        forward_with(
+            |_| Ok::<(), ()>(()),
+            blank(),
+            |m| reports.push(m.to_string()),
+        );
+        assert_eq!(reports.len(), 0);
+        forward_with(|_| Err(()), blank(), |m| reports.push(m.to_string()));
+        assert_eq!(reports, ["boucle d'événements fermée"]);
     }
 
     #[test]

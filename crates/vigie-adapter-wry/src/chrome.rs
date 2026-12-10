@@ -18,7 +18,7 @@ use vigie_app::ui_command::UiCommand;
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
 use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
-use crate::engine::{ViewConfig, bounds};
+use crate::engine::{ViewConfig, area_changed, bounds};
 use crate::environment::X11Environment;
 use crate::ui_protocol::{
     InterfaceFocus, UiMessageError, decode, encode_history, encode_keys, encode_render,
@@ -152,6 +152,8 @@ pub struct WryChrome {
     loading: Rc<Loading>,
     first_load: Rc<InitialLoadOnly>,
     host: ViewHost,
+    /// Last area placed; tao resends `Resized` on window moves, which must not re-place the view.
+    area: Cell<Option<PageArea>>,
 }
 
 impl WryChrome {
@@ -214,6 +216,7 @@ impl WryChrome {
             loading,
             first_load,
             host,
+            area: Cell::new(Some(area)),
         })
     }
 
@@ -299,6 +302,10 @@ impl WryChrome {
 
     /// Places the interface view.
     pub fn set_area(&self, area: PageArea) {
+        if !area_changed(self.area.get(), area) {
+            return;
+        }
+        self.area.set(Some(area));
         self.host.place(&self.view, bounds(Some(area)));
     }
 }
