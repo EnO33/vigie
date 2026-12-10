@@ -11,3 +11,4 @@ cc 0c541b37892006691cff81c6a65e12e7070098fe6d5618692e895940893fbfd8 # shrinks to
 cc 8c35ad5703d371cece2159607dba3646302b0c41bceb131309523a06c96ac303 # shrinks to host = "_", port = 1, tail = "\\", user = ""
 cc 9d5ede7314d0dcc26a94b71b856614bd2ee7cf23cf9d31dabc02e07247abb685 # shrinks to host = "０", port = 1, tail = "?", user = "u@"
 cc eb2ac9d0c16bc99d6aba7389a2f48427167141f2dc45400bc5609dc98e8f1df9 # shrinks to host = "0.0.0.0", port = 1, tail = "#", user = "u@"
+cc 1485635f90c90038da930cab79c811bfece27dccd23a19bc22d559187e33f795 # shrinks to text = "\\0["
