@@ -152,6 +152,11 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
             Ok(search(text))
         };
     }
+    // #584: `host:port\…` (`nas:8080\admin`) is an address with a path, not a `nas:` scheme nor a search.
+    // Judged before rules 4 and 5, which would call it a forbidden scheme.
+    if !text.contains(char::is_whitespace) && host_port_backslash(bare) {
+        return Err(AddressError::Malformed);
+    }
     // 4 et 5
     match WebUrl::parse(text) {
         Ok(url) => return accept(url),
@@ -166,8 +171,8 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     if has_raw_credentials(text) {
         return Err(AddressError::Malformed);
     }
-    // #573, #579: a numeric address followed by `:`, `/`, `\\`, `?` or `#` is never a search
-    // (`192.168.1/admin`, `192.168.1\\admin`, `u@192.168.1/admin`). A blank (whitespace) text is a query.
+    // #573, #579, #584: a numeric address followed by `:`, `/`, `\`, `?` or `#`, an IP literal with a `\` tail
+    // or a user name is never a search (`192.168.1/admin`, `[::1]\x`, `u@[::1]/x`). A blank (whitespace) text is a query.
     if !text.contains(char::is_whitespace) && numeric_address_with_tail(bare) {
         return Err(AddressError::Malformed);
     }
@@ -309,6 +314,11 @@ fn host_port_host(text: &str, blank: bool) -> Option<(&str, &str)> {
     if blank {
         return None;
     }
+    host_port(text).filter(|(_, tail)| tail.is_empty() || tail.starts_with(['/', '?', '#']))
+}
+
+/// `host:port` followed by any tail: the host text and the tail.
+fn host_port(text: &str) -> Option<(&str, &str)> {
     let (host, rest) = split_host(text);
     let rest = rest.strip_prefix(':')?;
     if host.starts_with('[') {
@@ -321,9 +331,7 @@ fn host_port_host(text: &str, blank: bool) -> Option<(&str, &str)> {
     }
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
     let tail = rest.get(digits..)?;
-    let port_ok = (1..=5).contains(&digits);
-    let tail_ok = tail.is_empty() || tail.starts_with(['/', '?', '#']);
-    (port_ok && tail_ok).then_some((host, tail))
+    (1..=5).contains(&digits).then_some((host, tail))
 }
 
 /// Host check shared by rules 3 and 7.
@@ -393,31 +401,47 @@ fn is_numeric_address(host: &str) -> bool {
         && (all_digit_labels(host) || matches!(Host::parse(host), Ok(Host::Ipv4(_))))
 }
 
-/// Rule 7 check on the text after its leading slashes: the host (read after the last `@`) is a numeric
-/// address followed by something. A valid IPv4 before `:` or `/` goes on to the URL parse; with a `\`
-/// in the first tail segment (a browser reads `\` as `/`) or after a `user@` it does not, since rule 7
-/// would turn it into a search. Only a version-like quad with an octet above 255 and a `:` tail with no
-/// path, query or fragment stays a search (`300.1.1.1:abc`, ADR-0007 #559, #579).
+/// `user@` stripped from the authority (read up to the first `/`, `\`, `?` or `#`, a browser reads `\` as `/`).
+/// Returns whether a user name was present, and the text from the host on.
+fn split_userinfo(bare: &str) -> (bool, &str) {
+    let end = bare.find(['/', '\\', '?', '#']).unwrap_or(bare.len());
+    let at = bare.get(..end).and_then(|authority| authority.rfind('@'));
+    // `@` is one byte: the host starts right after it.
+    match at.and_then(|i| bare.get(i.saturating_add(1)..)) {
+        Some(host) => (true, host),
+        None => (false, bare),
+    }
+}
+
+/// Rule 7 check on the text after its leading slashes, the host being read after the last `@`.
+/// An IP literal (IPv4 or bracketed IPv6) followed by a tail is never a search when the tail has a `\`
+/// (a browser reads it as `/`) or when a user name precedes it (ADR-0007 #579, #584). A numeric host of
+/// three or more labels followed by something is one too; only a version-like quad with an octet above
+/// 255 and a `:` tail with no path, query or fragment stays a search (`300.1.1.1:abc`, ADR-0007 #559, #579).
 fn numeric_address_with_tail(bare: &str) -> bool {
-    let (raw, after) = split_host(bare);
-    let (userinfo, raw) = raw
-        .rsplit_once('@')
-        .map_or((false, raw), |(_, h)| (true, h));
+    let (userinfo, rest) = split_userinfo(bare);
+    let (raw, after) = split_host(rest);
     let Some(host) = host_text(raw) else {
         return false;
     };
-    let backslash = after
-        .split(['/', '?', '#'])
-        .next()
-        .is_some_and(|first| first.contains('\\'));
-    let version_quad = after.starts_with(':')
-        && !after.contains(['/', '\\', '?', '#'])
-        && is_plain_quad(&host)
-        && !is_ip_literal(&host);
-    !after.is_empty()
-        && is_numeric_address(&host)
-        && !version_quad
-        && (!is_ip_literal(&host) || backslash || userinfo)
+    if is_ip_literal(&host) {
+        return after.starts_with([':', '/', '\\', '?', '#']) && (userinfo || after.contains('\\'));
+    }
+    let version_quad =
+        after.starts_with(':') && !after.contains(['/', '\\', '?', '#']) && is_plain_quad(&host);
+    !after.is_empty() && is_numeric_address(&host) && !version_quad
+}
+
+/// `host:port` then a tail with a `\` (a browser reads it as `/`): `Malformed` whatever the host
+/// (`nas:8080\admin`, `10.1:8080\secret`, `_nas:80/a\b`). `http:80\x` and `https:443\x` keep their rule 4 result (ADR-0007 #584).
+fn host_port_backslash(bare: &str) -> bool {
+    host_port(bare).is_some_and(|(host, tail)| {
+        tail.starts_with(['\\', '/', '?', '#'])
+            && tail.contains('\\')
+            && !["http", "https"]
+                .iter()
+                .any(|s| host.eq_ignore_ascii_case(s))
+    })
 }
 
 /// Mapped host of exactly four non-empty ASCII-digit labels without a leading zero (the browser reads
@@ -651,6 +675,43 @@ mod tests {
         ]);
     }
 
+    /// #584: an IPv6 literal with a user name, a `\` after an IP literal or after `host:port` is never searched.
+    #[test]
+    fn backslash_and_userinfo_table() {
+        let f = AddressError::ForbiddenScheme;
+        let m = AddressError::Malformed;
+        check(vec![
+            ("u@[fd00::1]/admin", Want::Err(m)),
+            ("u@[::1]:8080/x", Want::Err(m)),
+            ("u@[::1]?x", Want::Err(m)),
+            ("u@[::1]#x", Want::Err(m)),
+            ("u@[::1]\\x", Want::Err(m)),
+            ("[::1]\\x", Want::Err(m)),
+            ("1.2.3.4:80/a\\b", Want::Err(m)),
+            ("1.2.3.4?a\\b", Want::Err(m)),
+            ("nas:8080\\admin", Want::Err(m)),
+            ("example.com:443\\x", Want::Err(m)),
+            ("10.1:8080\\secret", Want::Err(m)),
+            ("1nas.:80\\x", Want::Err(m)),
+            ("10:00\\x", Want::Err(m)),
+            // Kept: rule 4 and 5 decide these as before.
+            ("https:443\\path", Page("https://0.0.1.187/path")),
+            ("HTTP:8080\\x", Page("http://0.0.31.144/x")),
+            ("http:80\\x", Page("http://0.0.0.80/x")),
+            ("nas:8080/a\\b", Want::Err(m)),
+            ("nas:8080\\a b", Want::Err(f)),
+            // Accepted limit (ADR-0007 #584): a user name before a named host with a port.
+            ("u@nas:8080\\admin", Search),
+            ("u@nas:8080/admin", Search),
+            ("example.com\\x", Search),
+            ("user@host.com", Search),
+            ("a\\b", Search),
+            ("1.2/x", Search),
+            ("300.1.1.1:abc", Search),
+            ("C:\\Users\\me", Want::Err(f)), // unchanged: ForbiddenScheme today
+        ]);
+    }
+
     #[test]
     fn host_port_refusal_table() {
         let f = AddressError::ForbiddenScheme;
@@ -777,10 +838,15 @@ mod tests {
     /// Judged on the text `classify` sees.
     fn search_is_not_a_url(q: &str) -> bool {
         let core = q.trim_end_matches(edge);
-        // Own host-shape definition; only the host split is shared with the classifier.
+        // Own host-shape and `u@` definitions; only the host split is shared with the classifier.
         let dots = ['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'];
         let numeric = |h: &str| h.split(dots).all(|l| l.bytes().all(|b| b.is_ascii_digit()));
-        let (host, after) = split_host(core.trim_start_matches('/'));
+        let bare = core.trim_start_matches('/');
+        let end = bare.find(['/', '\\', '?', '#']).unwrap_or(bare.len());
+        // Own `u@` strip: the host starts after the last `@` of the authority.
+        let (authority, rest) = bare.split_at(end);
+        let judged = format!("{}{rest}", authority.rsplit('@').next().unwrap_or_default());
+        let (host, after) = split_host(&judged);
         let n = host.split(dots).count();
         let labels: Vec<&str> = host.split(dots).collect();
         let version_quad = after.starts_with(':')
@@ -1074,7 +1140,7 @@ mod tests {
             // `300.1.1.1:abc` stays a search (ADR-0007 #559): four labels, one above 255, `:` tail without a path.
             let version_quad = is_plain_quad(&mapped) && !is_ip_literal(&mapped);
             let long = labels.len() >= 3;
-            let user = if named || !long { "" } else { user.as_str() };
+            let user = if named || long { user.as_str() } else { "" };
             let texts = [
                 format!("{user}{host}:{port}"),
                 format!("{user}{host}:{port}{tail}"),
@@ -1083,16 +1149,47 @@ mod tests {
                 format!("//{user}{host}:{port}{tail}"),
                 format!("/{user}{host}:{port}{tail}"),
                 format!("//{user}{host}:{port}x"),
+                // `\` after the first tail segment: short numeric hosts keep today's search (#579 point 1).
+                if long || named { format!("{user}{host}:{port}/a\\b") } else { String::new() },
             ];
             for text in texts.into_iter().filter(|t| !t.is_empty()) {
                 let input = AddressInput::new(&text).unwrap();
-                // `\` only counts on a numeric host of 3+ labels: elsewhere it keeps today's behaviour (#579 point 1).
                 let rest = text.trim_start_matches('/');
-                let tailed = rest.contains(['/', '?', '#']) || (long && rest.contains('\\'));
+                let tailed = rest.contains(['/', '?', '#', '\\']);
                 let exempt = version_quad && !rest.contains(['/', '?', '#', '\\']);
-                if (named && !text.contains('\\')) || tailed || (long && !exempt) {
+                // Accepted limit (ADR-0007 #584): `u@nas:8080/x` stays a search, a user name hides the host from rule 3.
+                if !user.is_empty() && named {
+                    continue;
+                }
+                if named || tailed || (long && !exempt) {
                     prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
                 }
+            }
+        }
+
+        // #584: an IP literal with a `\` anywhere in its tail or a user name before an IPv6, and a named
+        // `host:port` followed by `\`, are never searched.
+        #[test]
+        fn backslash_and_ipv6_user_are_never_searched(
+            ip in "\\[(::1|fd00::1|2001:db8::2)\\]|[0-9]{1,3}(\\.[0-9]{1,3}){3}",
+            named in "[a-z]{1,6}(\\.[a-z]{1,3})?",
+            user in "(u@)?",
+            port in "(:[0-9]{1,5})?",
+            sep in "[/?#]",
+            seg in "[a-z]{0,3}",
+        ) {
+            let mut texts = vec![
+                format!("{user}{ip}{port}\\x"),
+                format!("{user}{ip}{port}{sep}{seg}\\x"),
+                format!("//{user}{ip}{port}{sep}{seg}\\x"),
+                format!("{named}:80\\{seg}"),
+            ];
+            if ip.starts_with('[') && !user.is_empty() {
+                texts.push(format!("{user}{ip}{port}{sep}{seg}"));
+            }
+            for text in texts {
+                let input = AddressInput::new(&text).unwrap();
+                prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{text}");
             }
         }
 

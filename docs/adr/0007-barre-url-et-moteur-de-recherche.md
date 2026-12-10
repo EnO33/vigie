@@ -344,3 +344,16 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   `300.1.1.1:abc/secret` and `192.168.0.300:22x/home` are refused). Accepted limits, still searches: hosts of
   one or two labels (`3232235777/admin`, `192.168/admin`, `10.1/secret`: fractions, dates and versions
   would become errors), and full-width `／`, `：` and `%2F` after a numeric host (browser behaviour not verified).
+- **Amendment (#584, after #579):** three more inputs without whitespace are `Malformed`, never searched
+  (VISION principle 1). (1) A bracketed IPv6 literal after `user@`, followed by `/`, `:`, `?`, `#` or `\`
+  (`u@[fd00::1]/admin`, `u@[::1]:8080/x`). (2) A `\` anywhere in the tail of an IPv4 or bracketed IPv6
+  literal (`[::1]\x`, `1.2.3.4:80/a\b`, `1.2.3.4?a\b`); this widens #579 point 1. (3) A `\` after a
+  `host:port` that rule 3 reads as a host (`nas:8080\admin`, `example.com:443\x`, `10.1:8080\secret`, `1nas.:80\x`, `10:00\x`), or after a `/`, `?` or `#`
+  tail that holds a `\` (`nas:8080/a\b`): same result as the `/` form of a refused host. The check runs before
+  rules 4 and 5. Moved rows, all never a page or a search before or after except where noted: `javascript:1\x`,
+  `file:80\x`, `nas:8080\admin` were `ForbiddenScheme` and are now `Malformed`; `10.1:8080\secret`, `1nas.:80\x`,
+  `10:00\x` were searches. `http:80\x`, `https:443\x` and `HTTP:8080\x` keep their rule 4 result (a page).
+  The userinfo is now stripped before the host is split.
+  Accepted limits: a user name before a named host with a port (`u@nas:8080/admin`, `u@nas:8080\admin`, searched
+  as on `main`), `u@[::1]` and `u@[::1]x` (no `/ : ? # \` after the literal), a named host without a port followed by
+  `\` (`example.com\x`, file-like text), `user@host.com`, any text with whitespace, and `C:\Users\me` (`ForbiddenScheme`, as before).
