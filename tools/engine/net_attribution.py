@@ -12,7 +12,8 @@ import ipaddress
 import re
 import sys
 
-RECV = re.compile(r'recvfrom\(\d+, ("(?:[^"\\]|\\.)*")(\.\.\.)?, \d+, \d+, \{sa_family=AF_INET6?, sin6?_port=htons\(53\)')
+# Also the second half of a call split by `strace -f` (`<... recvfrom resumed>"..."`); flags are numeric or symbolic.
+RECV = re.compile(r'(?:recvfrom\(\d+, |<\.\.\. recvfrom resumed>)("(?:[^"\\]|\\.)*")(\.\.\.)?, \d+, [\w|]+, \{sa_family=AF_INET6?, sin6?_port=htons\(53\)')
 SEND = re.compile(r"^\d+ +(?:connect|sendto|sendmsg|sendmmsg)\(")
 # Adresse inet d'une trace strace 6.13 : `sin_addr=inet_addr("IP")` ou `inet_pton(AF_INET6, "IP", &sin6_addr)`.
 ADDR = re.compile(
@@ -59,8 +60,10 @@ def answers(msg):
 
 
 def main(path):
-    names, dests = {}, []
-    for line in open(path, errors="replace"):
+    names, dests = {}, set()
+    with open(path, errors="replace") as trace:
+        lines = trace.readlines()
+    for line in lines:
         m = RECV.search(line)
         if m and not m.group(2):
             try:
@@ -68,15 +71,14 @@ def main(path):
             except (ValueError, IndexError, SyntaxError):
                 continue
             for ip in ips:
-                if qname not in names.setdefault(ip, []):
-                    names[ip].append(qname)
+                names.setdefault(ip, {})[qname] = None
             continue
         if not SEND.match(line):
             continue
         for m in ADDR.finditer(line):
             port, ip = m.group(1), m.group(2) or m.group(3)
-            if port != "0" and not ipaddress.ip_address(ip).is_loopback and (ip, port) not in dests:
-                dests.append((ip, port))
+            if port != "0" and not ipaddress.ip_address(ip).is_loopback:
+                dests.add((ip, port))
     for ip, port in sorted(dests):
         host = f"[{ip}]" if ":" in ip else ip
         print(f"dest={host}:{port} {' '.join(names.get(ip, ['NON-RATTACHEE']))}")

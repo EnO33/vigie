@@ -76,3 +76,17 @@ mode_verdict() {
   echo "mode=$1 attendu=$2 $([ "$1" = "$2" ] && echo tenu || echo 'non tenu')"
   [ "$1" = "$2" ]
 }
+
+# proc_alive <pid> : the process exists and is not a zombie (/proc/<pid> stays present for a zombie).
+proc_alive() {
+  local state
+  state=$(awk '/^State:/ { print $2 }' "/proc/$1/status" 2>/dev/null) || return 1
+  [ -n "$state" ] && [ "$state" != Z ] && [ "$state" != X ]
+}
+
+# count_text_files <dir> <text> : number of files under <dir> containing <text> in ASCII/UTF-8 or UTF-16LE.
+count_text_files() {
+  local utf16
+  utf16=$(printf '%s' "$2" | iconv -t UTF-16LE | od -An -v -tx1 | tr -d ' \n')
+  { grep -rlF -- "$2" "$1" || true; LC_ALL=C grep -rlaP -- "$(sed 's/../\\x&/g' <<<"$utf16")" "$1" || true; } | sort -u | wc -l
+}
