@@ -26,7 +26,7 @@ fn builder(
     // Explicit provider and roots on every agent: ureq panics on a missing one.
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .root_certs(RootCerts::Specific(Arc::new(roots)))
         .build();
     Agent::config_builder()
@@ -48,7 +48,7 @@ fn builder(
         .max_idle_connections_per_host(0)
 }
 
-/// Agent for remote providers: HTTPS only, ring crypto, native root certificates.
+/// Agent for remote providers: HTTPS only, aws-lc-rs crypto, native root certificates.
 ///
 /// # Errors
 ///

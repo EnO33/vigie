@@ -21,7 +21,7 @@ serde_json = "1.0.154"
 toml = "1.2.2"
 wry = "=0.58.2"
 tao = { version = "=0.38.0", default-features = false, features = ["rwh_06", "x11"] }
-webkit2gtk = { version = "=3.0.0", features = ["v2_38"] }
+webkit2gtk = { version = "=3.1.0", features = ["v2_38"] }
 gtk = "=0.19.0"
 gdkx11 = "=0.19.0"
 sha2 = "=0.11.3"
@@ -33,7 +33,7 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-i
 # Same major as the store uses: the error downcast only matches that exact type (ADR-0009 K4).
 secret-service = { version = "5.2.0", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
 
 # ---------------------------------------------------------------------------
