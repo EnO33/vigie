@@ -723,6 +723,8 @@ mod tests {
             ("192.168.1：8080", Search),
             ("192.168.1 admin\\x", Search),
             ("evil.test\\banque.test", Search),
+            // #630: `%` is not a host and `0a` is not a port.
+            ("%:0a\\", Search),
         ]);
     }
 
@@ -969,7 +971,9 @@ mod tests {
         };
         if !core.contains(char::is_whitespace)
             && (is_bracketed_ipv6(host)
-                || host_port(&judged).is_some_and(|(_, tail)| tail.contains('\\'))
+                || host_port(&judged).is_some_and(|(_, tail)| {
+                    tail.starts_with(['/', '\\', '?', '#']) && tail.contains('\\')
+                })
                 || unc)
         {
             return false;
