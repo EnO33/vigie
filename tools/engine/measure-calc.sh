@@ -91,3 +91,12 @@ count_text_files() {
   [ -n "$utf16" ] || return 1 # an empty pattern would match every file
   { grep -rlF -- "$2" "$1" || true; LC_ALL=C grep -rlaP -- "$(sed 's/../\\x&/g' <<<"$utf16")" "$1" || true; } | sort -u | wc -l
 }
+
+# data_hits <dir> <text> : occurrences (matching lines) of <text> in every file under <dir> (database, journal, WAL),
+# in ASCII/UTF-8 and in UTF-16LE.
+data_hits() {
+  local utf16
+  utf16=$(printf '%s' "$2" | iconv -t UTF-16LE | od -An -v -tx1 | tr -d ' \n')
+  [ -n "$utf16" ] || return 1 # an empty pattern would match every file
+  { grep -rach -- "$2" "$1" || true; LC_ALL=C grep -rcahP -- "$(sed 's/../\\x&/g' <<<"$utf16")" "$1" || true; } | awk '{ s += $1 } END { print s + 0 }'
+}

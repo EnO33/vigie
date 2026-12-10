@@ -32,21 +32,22 @@ if [ "${1:-}" != --inner ]; then
 fi
 shift
 
-SERVER=""
 cleanup() {
   # No background job (shell, strace, server, helper) may outlive the script, whatever the exit path.
   jobs -p | xargs -r kill 2>/dev/null || true
+  wait 2>/dev/null || true # a killed shell may still write to $TMP/data: let it end before rm
   [ -z "$TMP" ] || rm -rf "$TMP"
 }
 trap cleanup EXIT
 TMP=$(mktemp -d)
-mkdir "$TMP/site"
+mkdir "$TMP/site" "$TMP/data" "$TMP/config"
+# Every scenario runs on an empty profile: never the developer's history or config.toml.
+export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config"
 
 # serve : sert $TMP/site sur 127.0.0.1 ; PORT reçoit le port.
 serve() {
   PORT=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I -m http.server "$PORT" --bind 127.0.0.1 --directory "$TMP/site" >/dev/null 2>&1 &
-  SERVER=$!
   local i
   for i in $(seq 50); do
     python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1)' "http://127.0.0.1:$PORT/" 2>/dev/null && return 0
@@ -66,7 +67,7 @@ M=tools/engine/measure-shell.sh
 # start_ui : sert une page de fond rouge, lance le shell dessus (SHELL_PID) et attend le marqueur.
 start_ui() {
   printf '<title>Vigie rouge</title><body style="margin:0;background:#f00">' >"$TMP/site/red.html"; serve
-  provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html"
+  provenance Cargo.lock XDG_DATA_HOME=\$tmp/data XDG_CONFIG_HOME=\$tmp/config "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html"
   "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html" >"$TMP/out" 2>"$TMP/err" &
   SHELL_PID=$!
   wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; cat "$TMP/err" >&2; exit 1; }
@@ -77,8 +78,6 @@ EX="$ROOT/target/release/examples/measure_history"
 gen_db() { "$EX" gen "$1/vigie/history.sqlite" "${2:-10000}"; }
 # history_page : page témoin à l'adresse HIST_URL (serveur local).
 history_page() { printf '<title>Vigie historique</title><p>ok</p>' >"$TMP/site/index.html"; serve; HIST_URL="http://127.0.0.1:$PORT/"; }
-# data_hits <répertoire> <texte> : occurrences du texte dans tous les fichiers du répertoire (base, journal, WAL).
-data_hits() { { grep -rach -- "$2" "$1" || true; } | awk '{ s += $1 } END { print s + 0 }'; }
 # run_case <nom> <XDG_DATA_HOME> [page] [titre] : lance le shell sur la page (témoin par défaut), vérifie le démarrage
 # et que la fenêtre porte le titre de cette page, l'arrête (TERM).
 run_case() {
@@ -94,10 +93,10 @@ run_case() {
 
 case "$1" in
   startup-history)
-    mkdir "$TMP/data"; gen_db "$TMP/data"
+    gen_db "$TMP/data"
     printf '<title>Vigie mesure</title><p>ok</p>' >"$TMP/site/index.html"; serve
     echo "env_base=10000 entrées, XDG_DATA_HOME=\$tmp/data"
-    XDG_DATA_HOME="$TMP/data" "$M" startup --runs 10 -- "$BIN" --ready-marker "http://127.0.0.1:$PORT/" ;;
+    "$M" startup --runs 10 -- "$BIN" --ready-marker "http://127.0.0.1:$PORT/" ;;
   history-net)
     history_page
     for mode in idle history; do
@@ -115,9 +114,9 @@ case "$1" in
     history_net_verdict "$out_idle" "$out_history" ;;
   history-clear)
     witness="witness-$RANDOM$RANDOM"
-    mkdir "$TMP/data"; gen_db "$TMP/data"
+    gen_db "$TMP/data"
     printf '<title>Vigie historique</title><p>ok</p>' >"$TMP/site/$witness.html"; serve
-    XDG_DATA_HOME="$TMP/data" "$BIN" --ready-marker "http://127.0.0.1:$PORT/$witness.html" >"$TMP/out" 2>"$TMP/err" &
+    "$BIN" --ready-marker "http://127.0.0.1:$PORT/$witness.html" >"$TMP/out" 2>"$TMP/err" &
     shell=$!
     wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
     sleep 2
@@ -127,9 +126,9 @@ case "$1" in
     echo "commande=grep -rac $witness \$XDG_DATA_HOME (somme), après « Tout effacer » et fermeture"
     echo "occurrences_apres=$(data_hits "$TMP/data" "$witness") filler_apres=$(data_hits "$TMP/data" filler)" ;;
   history-perms)
-    history_page; mkdir "$TMP/data"
+    history_page
     umask 022 # un umask restrictif masquerait un `.mode(0o600)` oublié
-    XDG_DATA_HOME="$TMP/data" "$BIN" --ready-marker "$HIST_URL" >"$TMP/out" 2>/dev/null &
+    "$BIN" --ready-marker "$HIST_URL" >"$TMP/out" 2>/dev/null &
     shell=$!
     wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
     sleep 2
@@ -165,7 +164,7 @@ case "$1" in
   history-search)
     cargo test --release --locked -p vigie-adapter-sqlite --test history -- --ignored --nocapture search_timing 2>&1 | grep -E 'search over|test result' ;;
   history-record)
-    mkdir "$TMP/data"; gen_db "$TMP/data"
+    gen_db "$TMP/data"
     echo "commande=$EX record \$XDG_DATA_HOME/vigie/history.sqlite 100 (base de 10 000 entrées)"
     "$EX" record "$TMP/data/vigie/history.sqlite" 100 ;;
   startup)
@@ -179,29 +178,30 @@ case "$1" in
     out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 60 -- tools/engine/shell_drive.sh typing 62)
     echo "$out"; drive_verdict "$state" "$out" ;;
   search-unconfigured)
-    # XDG_CONFIG_HOME absolu et vide : config_path ignore un chemin relatif et lirait alors $HOME/.config.
-    mkdir "$TMP/config"
+    # XDG_CONFIG_HOME absolu et vide (exporté plus haut) : config_path ignore un chemin relatif et lirait alors $HOME/.config.
     state="$TMP/driven"
     out=$(VIGIE_DRIVE_OK="$state" XDG_CONFIG_HOME="$TMP/config" "$M" network --duration 10 -- tools/engine/shell_drive.sh search "recette pâtes")
     echo "$out"; drive_verdict "$state" "$out" ;;
   real)
     [ $# -eq 2 ] || { echo "usage: real <url>" >&2; exit 2; }
-    provenance Cargo.lock strace -f -e trace=network -s 512 -o TRACE timeout -s INT 60 "$BIN" --ready-marker "$2"
+    provenance Cargo.lock XDG_DATA_HOME=\$tmp/data XDG_CONFIG_HOME=\$tmp/config strace -f -e trace=network -s 512 -o TRACE timeout -s INT 60 "$BIN" --ready-marker "$2"
     strace -f -e trace=network -s 512 -o "$TMP/trace" timeout -s INT 60 "$BIN" --ready-marker "$2" >"$TMP/out" 2>/dev/null || true
     grep -qxF VIGIE_SPIKE_READY "$TMP/out" || { echo "page non chargée (pas de marqueur)" >&2; exit 1; }
     python3 -I tools/engine/net_attribution.py "$TMP/trace" ;;
   crash)
     # The page alternates its title, so a frozen title after the kill means the page's web process died.
     printf '<title>Vigie crash</title><script>var t = 0; setInterval(function () { document.title = (t = !t) ? "Vigie crash" : "Vigie crash +"; }, 200);</script>' >"$TMP/site/index.html"; serve
-    provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/"
-    XDG_DATA_HOME="$TMP/data" "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>"$TMP/err" &
+    provenance Cargo.lock XDG_DATA_HOME=\$tmp/data XDG_CONFIG_HOME=\$tmp/config "$BIN" --ready-marker "http://127.0.0.1:$PORT/"
+    "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>"$TMP/err" &
     shell=$!
     wait_ready "$TMP/out" && { has_title "Vigie crash" || has_title "Vigie crash +"; } || { echo "démarrage en échec" >&2; exit 1; }
     # Which of the web processes (page or interface view, ADR-0012) is which is not readable before the kill:
     # kill the lowest pid, then name it from what stopped.
-    web=$(pgrep -P "$shell" -f WebKitWebProcess | sort -n | head -n1 || true)
+    webs=$(pgrep -P "$shell" -f WebKitWebProcess | sort -n || true)
+    web=$(head -n1 <<<"$webs")
+    web_count=$(grep -c . <<<"$webs" || true)
     [ -n "$web" ] || { echo "WebKitWebProcess introuvable sous le pid $shell" >&2; exit 1; }
-    echo "web_process_pid=$web"; kill -9 "$web"; sleep 3
+    echo "web_process_pid=$web web_process_count=$web_count"; kill -9 "$web"; sleep 3
     plain=0; plus=0
     for _ in $(seq 12); do
       python3 -I tools/engine/find_window_title.py "Vigie crash" && plain=1
@@ -210,8 +210,12 @@ case "$1" in
     done
     # shortcut: a running page flips its title every 200 ms, so both are seen in ~2 s; a frozen one shows a single title.
     shell_state=$(awk '/^State:/ { print $2, $3 }' "/proc/$shell/status" 2>/dev/null || echo absent)
-    # A dead shell or missing display says nothing about which process was killed.
-    echo "web_process_role=$([ "$shell_state" = absent ] && echo inconnu || { [ "$plain$plus" = 11 ] && echo interface || echo page; })"
+    # A dead shell, a missing display, no title seen or a web process count other than 2 say nothing about which process was killed.
+    role=unknown
+    if [ "$shell_state" != absent ] && [ "$web_count" = 2 ] && [ "$plain$plus" != 00 ]; then
+      [ "$plain$plus" = 11 ] && role=interface || role=page
+    fi
+    echo "web_process_role=$role"
     echo "web_process_vivant=$(proc_alive "$web" && echo oui || echo non)"
     echo "shell_state=$shell_state"
     echo "titre_lisible=$([ "$plain$plus" != 00 ] && echo oui || echo non)" ;;
