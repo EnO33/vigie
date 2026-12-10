@@ -91,7 +91,7 @@ pub(crate) fn report(message: &dyn std::fmt::Display) {
     writeln!(io::stderr(), "vigie-shell : {message}").ok();
 }
 
-/// Hands an event to the loop; reports once if it is closed.
+/// Hands an event to the loop; reports each failed send.
 fn forward<E>(
     send: impl FnOnce(ShellEvent) -> Result<(), E>,
     event: ShellEvent,
@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn forward_reports_a_closed_loop_once() {
+    fn forward_reports_each_failed_send() {
         let blank = || ShellEvent::Ui(Err(vigie_adapter_wry::UiMessageError::Malformed));
         let mut reports = Vec::new();
         forward(

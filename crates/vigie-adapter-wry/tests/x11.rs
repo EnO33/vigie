@@ -1804,6 +1804,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     tab_change_resets_draft(&ui)?;
     notice_not_rewritten(&ui)?;
     set_area_resizes(&ui)?;
+    set_area_skips_unchanged(&ui)?;
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
     abandoned_draft(&ui)
 }
@@ -2278,6 +2279,38 @@ fn set_area_resizes(ui: &Ui) -> Result<(), String> {
         pump(Duration::from_millis(50), || false);
     }
     Ok(())
+}
+
+/// `set_area(A)` again does not place the view; `set_area(B)` does. The view is moved out of band
+/// after the first placement: only a real `ViewHost::place` can bring it back.
+fn set_area_skips_unchanged(ui: &Ui) -> Result<(), String> {
+    let a = PageArea::new(0, 0, 250, 400).map_err(|e| e.to_string())?;
+    let b = PageArea::new(0, 0, 300, 350).map_err(|e| e.to_string())?;
+    let [view] = webviews().try_into().map_err(|_| "expected one view")?;
+    let layout = gtk::prelude::WidgetExt::parent(&view)
+        .and_then(|p| p.downcast::<gtk::Layout>().ok())
+        .ok_or("view is not in a gtk::Layout")?;
+    ui.chrome.set_area(a);
+    check(
+        pump(TIMEOUT, || allocation(&view) == (0, 0, 250, 400)),
+        &format!("placed at A: {:?}", allocation(&view)),
+    )?;
+    gtk::prelude::LayoutExt::move_(&layout, &view, 40, 30);
+    check(
+        pump(TIMEOUT, || allocation(&view).0 == 40),
+        "out-of-band move not applied",
+    )?;
+    ui.chrome.set_area(a);
+    pump(Duration::from_millis(300), || false);
+    check(
+        allocation(&view) == (40, 30, 250, 400),
+        &format!("same area placed again: {:?}", allocation(&view)),
+    )?;
+    ui.chrome.set_area(b);
+    check(
+        pump(TIMEOUT, || allocation(&view) == (0, 0, 300, 350)),
+        &format!("new area not placed: {:?}", allocation(&view)),
+    )
 }
 
 /// Waits until the interface sent exactly `expected`, then clears the sink.
