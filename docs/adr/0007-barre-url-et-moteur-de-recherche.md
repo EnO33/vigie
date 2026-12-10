@@ -380,3 +380,14 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   that starts with `\\word\` and has spaces later is refused; the user can rephrase it. (4) Rows of #591 decision 1 missing from
   the list above, `Search` → `Malformed`: `\.`, `\*`, `\$`, `\d`, `\d+`, `\1` (regex and escape queries; any `\word` reads as a
   host). Cost: such queries are refused.
+- **Amendment (#640, after #620):** two decisions, from VISION principle 1. (1) A user name before a host that a browser
+  reads as IPv4 is never a search: `u@10.0.1`, `u@0x7f.0.0.1`, `u@0177.1`, `u@2130706433`, `u@0x7f.1` are `Malformed`
+  (`Search` → `Malformed`), extending #620 decision 1 beyond the full dotted quad. Exception: one or two plain decimal labels
+  (no leading zero) whose last label is below 16777216 stay a search: `standup@9`, `node@18`, `@2024`, `python@3.12`. Cost,
+  accepted: `u@127.1` and `u@10.1` also stay a search and leak a user name and a loopback or short private address, because they cannot
+  be told apart from `python@3.12`; breaking `package@version` and `meeting@time` queries costs more. (2) A UNC-like prefix is an
+  address even when whitespace comes later, extending #620 decision 3: a run of two or more `/` or `\` with at least one `\`, then
+  a host segment with no whitespace ending at `/` or `\`, judged as for a text without whitespace. `\\nas/My Documents/x.pdf`,
+  `\\192.168.1.10/share/Q3 report.xlsx`, `\\\nas\My Documents\x.pdf`, `/\nas\My Documents\x`, `\/nas\My Documents` are `Malformed`
+  (`Search` → `Malformed`). Cost, accepted: a search that starts with such a run and a host-shaped word is refused. A single leading `\`
+  before whitespace (`\ foo bar`) and `//nas/My Documents/x.pdf` (no `\`, not UNC-shaped; separate decision) stay a search.
