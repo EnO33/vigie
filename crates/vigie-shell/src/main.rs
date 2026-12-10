@@ -18,7 +18,7 @@ use std::time::Duration;
 use tao::dpi::PhysicalSize;
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_config::TomlSettings;
@@ -203,14 +203,13 @@ fn recover_and_arm(
 }
 
 /// Starts the timer that reports `ticket`'s deadline to the loop.
-fn start_deadline_timer(proxy: &EventLoopProxy<ShellEvent>, ticket: ReloadTicket) {
-    let proxy = proxy.clone();
-    let armed = spawn_after(RELOAD_DEADLINE, move || {
-        forward(
-            |e| proxy.send_event(e),
-            ShellEvent::ChromeReloadDue(ticket),
-            report,
-        );
+fn start_deadline_timer<E>(
+    delay: Duration,
+    ticket: ReloadTicket,
+    send: impl FnOnce(ShellEvent) -> Result<(), E> + Send + 'static,
+) {
+    let armed = spawn_after(delay, move || {
+        forward(send, ShellEvent::ChromeReloadDue(ticket), report);
     });
     // Not fatal: without the timer the session runs unguarded.
     if let Err(error) = armed {
@@ -399,7 +398,10 @@ fn main() -> ExitCode {
                     &mut budget,
                     &mut watch,
                     || chrome.reload(),
-                    |ticket| start_deadline_timer(&deadline_proxy, ticket),
+                    |ticket| {
+                        let proxy = deadline_proxy.clone();
+                        start_deadline_timer(RELOAD_DEADLINE, ticket, move |e| proxy.send_event(e));
+                    },
                 ) {
                     Ok(()) => {
                         keys_gate.reloaded();
@@ -570,6 +572,16 @@ mod tests {
             drawn.set(Some(opening));
         });
         assert_eq!(drawn.get(), Some(1));
+    }
+
+    #[test]
+    fn the_timer_sends_the_deadline_of_its_ticket() {
+        let mut watch = ReloadWatch::default();
+        let ticket = watch.arm();
+        let (tx, rx) = std::sync::mpsc::channel();
+        start_deadline_timer(Duration::from_millis(1), ticket, move |e| tx.send(e));
+        let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(got, ShellEvent::ChromeReloadDue(t) if t == ticket));
     }
 
     #[test]
