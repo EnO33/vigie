@@ -569,7 +569,10 @@ mod tests {
                 calls.borrow_mut().push("restart");
                 Ok(())
             },
-            |t| started = Some(t),
+            |t| {
+                calls.borrow_mut().push("start_timer");
+                started = Some(t);
+            },
             || calls.borrow_mut().push("rebuilt"),
         );
         (calls.into_inner(), started, result)
@@ -582,7 +585,7 @@ mod tests {
             let old = watch.arm();
             let (called, started, result) = recovered(recovery, &mut budget, &mut watch);
             assert!(matches!(result, Some(Ok(()))));
-            assert_eq!(called, vec![expected, "rebuilt"]);
+            assert_eq!(called, vec![expected, "start_timer", "rebuilt"]);
             // One rebuild spent: two remain out of three.
             assert!(budget.allow());
             assert!(budget.allow());
@@ -605,15 +608,19 @@ mod tests {
                 Ok(())
             },
             |_| calls.borrow_mut().push("start_timer"),
-            || (),
+            || calls.borrow_mut().push("rebuilt"),
         );
         assert!(result.is_ok());
-        assert_eq!(calls.into_inner(), vec!["rebuild", "start_timer"]);
+        assert_eq!(
+            calls.into_inner(),
+            vec!["rebuild", "start_timer", "rebuilt"]
+        );
     }
 
     #[test]
     fn failed_rebuild_starts_no_timer() {
         let started = std::cell::Cell::new(false);
+        let rebuilt = std::cell::Cell::new(false);
         let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
         let result = rebuild_chrome(
             &mut budget,
@@ -624,10 +631,11 @@ mod tests {
                 })
             },
             |_| started.set(true),
-            || (),
+            || rebuilt.set(true),
         );
         assert!(matches!(result, Err(ShellError::Chrome(_))));
         assert!(!started.get());
+        assert!(!rebuilt.get());
     }
 
     #[test]

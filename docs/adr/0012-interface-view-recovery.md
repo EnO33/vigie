@@ -89,9 +89,10 @@ Option 3.
 - **Reload that never finishes.** F2: `load_html` returns `Ok` even if the page never reaches
   `Finished`. Then `Loading` stays `Pending`, every `render*` is queued and never flushed, and
   no `ChromeLost` fires: the same dead strip this ADR removes. Decision: **guard it in the
-  shell.** After `reload()` the shell arms a deadline; if the page has not reported `Finished`
-  when it expires, the shell counts it as a lost rebuild (it spends the budget and reloads again,
-  or ends with `FAILURE` once the budget is spent). Decided in #625:
+  shell.** After each rebuild (`rebuild_chrome`) and the first load (`guard_first_load`) the shell arms a
+  deadline; if the page has not reported `Finished` when it expires, the shell spends one rebuild
+  and restarts the web process (`restart()`), or ends with `FAILURE` once the budget is spent.
+  Decided in #625, extended in #646, #655 and #656:
   1. One recovery path, one budget: an expired deadline on a page that is not loaded is
      `Recovery::Hung` (`reload_wanted`, `crates/vigie-shell/src/main.rs`). `recover_chrome` spends
      one rebuild and calls `WryChrome::restart()`, not `reload()`, then starts a new deadline
@@ -99,7 +100,8 @@ Option 3.
      Both go through `rebuild_chrome`, which starts the timer only after the rebuild succeeded.
   2. Tickets, not cancellation: each rebuild (`rebuild_chrome`) and the first load
      (`guard_first_load`) arms a new `ReloadTicket` that voids the earlier ones, so a crash before
-     `Finished` spends one rebuild, not two. `Finished` disarms through `chrome.is_loaded()`, read
+     `Finished` spends one rebuild, not two, unless `ChromeReloadDue` is handled first (see known
+     limits). `Finished` disarms through `chrome.is_loaded()`, read
      when the deadline arrives; the adapter has no new callback.
   3. A detached thread sleeps and posts `ShellEvent::ChromeReloadDue` through an
      `EventLoopProxy`, not `ControlFlow::WaitUntil`: in `tao-0.38.0`
@@ -117,7 +119,7 @@ Option 3.
   loads cannot start a navigation); the chrome `web-process-terminated` handler is not
   disconnected on drop (page views do it, ADR-0005 amendment 3; what WebKit emits on destroy is
   not verified).
-- Known limit (PO decision, #656): if `ChromeReloadDue` is handled before a queued `ChromeLost` after a crash near the deadline, the first is `Hung` (`restart()`) and the second `Lost` (`reload()`): two rebuilds are spent. The user sees the interface rebuilt one extra time and the budget still ends in `FAILURE`. Fixing it means making `ChromeLost` carry or check a ticket; not done for a rare race. It comes back as a story if a measurement or report shows it happens.
+- Known limit (PO decision, #656): if `ChromeReloadDue` is handled before a queued `ChromeLost` after a crash near the deadline, the first is `Hung` (`restart()`) and the second `Lost` (`reload()`): two rebuilds are spent. The user sees the interface rebuilt one extra time and the budget stays bounded: once spent, the session ends in `FAILURE`. Fixing it means making `ChromeLost` carry or check a ticket; not done for a rare race. It comes back as a story if a measurement or report shows it happens.
 - Known limit, not verified: a hung web process may be killed by WebKit after the deadline already spent a rebuild; the resulting `ChromeLost` then spends a second one, since `ChromeLost` is never checked against a ticket. The double spend is closed for the `TerminatedByApi` case (`restart()`); a `Crashed` landing after the deadline still spends twice.
 - Not verified (#646): whether WebKit emits `Finished` for a load cancelled by `load_html`, and in which order relative to the new `Started`; whether `web-process-terminated` fires synchronously inside `terminate_web_process`; whether the initial `Started` reaches the handler connected after `build_gtk` (the X11 scenarios "renders at startup" and "after a renderer crash" check it).
 
