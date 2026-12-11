@@ -209,7 +209,8 @@ m_witness() {
   export RUST_LOG=trace RUST_BACKTRACE=1
   start_fake ollama ollama 11434
   echo "=== success: ollama fake (witness keys stored, none used)"
-  echo hello | timeout 30 "$BIN" --ai-send ollama >"$T/w-ok.out" 2>"$T/w-ok.err" || true
+  local ok_rc=0
+  echo hello | timeout 30 "$BIN" --ai-send ollama >"$T/w-ok.out" 2>"$T/w-ok.err" || ok_rc=$?
   echo "category=$(category "$T/w-ok.err") stdout_bytes=$(wc -c <"$T/w-ok.out")"
   echo "=== invalid key to the real host (witness stored as the key; the host answers 401)"
   for p in anthropic openai mistral; do
@@ -229,6 +230,8 @@ m_witness() {
   echo "note: the shell reads no RUST_LOG (no tracing dependency); RUST_LOG=trace is set anyway"
   echo "files_scanned_under_data_config_home=$files outputs_scanned=$(ls "$T"/w-*.out "$T"/w-*.err | wc -l) stderr_bytes=$(cat "$T"/w-*.err | wc -c)"
   local reached=$nonet
+  # the success case must really succeed (same check as M2 Ollama), else "after a successful send" is not covered
+  { [ "$ok_rc" = 0 ] && [ -s "$T/w-ok.out" ]; } || reached=0
   # only a provider answer proves the witness key was sent (same check as M2)
   for p in anthropic openai mistral; do
     { grep -q 'Provider(' "$T/w-$p.err" && ! grep -q 'Unreachable\|Interrupted' "$T/w-$p.err"; } || reached=0
@@ -240,13 +243,14 @@ m_witness() {
 m_nopanic() {
   provenance Cargo.lock "$0" nopanic
   echo "command=cargo test --release -p vigie-app -p vigie-adapter-llm -p vigie-shell"
-  local log="$T/suites.log" panics ok failed
-  cargo test --release --no-fail-fast -p vigie-app -p vigie-adapter-llm -p vigie-shell >"$log" 2>&1 || true
+  local log="$T/suites.log" panics ok failed suites_rc=0
+  # keep cargo's rc: a binary killed by a signal prints no `test result` line
+  cargo test --release --no-fail-fast -p vigie-app -p vigie-adapter-llm -p vigie-shell >"$log" 2>&1 || suites_rc=$?
   grep -E '^test result' "$log" | sort | uniq -c
   panics=$(grep -c 'panicked at' "$log" || true)
   ok=$({ grep -c '^test result: ok' "$log"; } || true)
   failed=$({ grep -c 'test result: FAILED' "$log"; } || true)
-  echo "suites: ok=$ok failed=$failed panicked_at_lines=$panics"
+  echo "suites: ok=$ok failed=$failed panicked_at_lines=$panics cargo_rc=$suites_rc"
   local c rc bad=0 n=0
   for c in malformed truncated empty oversized nonutf8 http500 reset endless; do
     start_fake "bad-$c" bad 11434 "$c"
@@ -258,7 +262,7 @@ m_nopanic() {
     { [ "$rc" = 1 ] && grep -qa 'ai-send: Send(Provider(' "$T/np-$c.err"; } || bad=$((bad + 1))
     grep -qa 'panicked' "$T/np-$c.err" && bad=$((bad + 1))
   done
-  echo "M6 suite_panics=$panics send_cases=$n send_panics=$bad verdict=$(verdict "$([ "$panics$bad$failed" = 000 ] && echo 1 || echo 0)" "$([ "$ok" -gt 0 ] && echo 1 || echo 0)")"
+  echo "M6 suite_panics=$panics send_cases=$n send_panics=$bad verdict=$(verdict "$([ "$panics$bad$failed" = 000 ] && echo 1 || echo 0)" "$([ "$ok" -gt 0 ] && [ "$suites_rc" = 0 ] && echo 1 || echo 0)")"
 }
 
 "m_$MODE"
