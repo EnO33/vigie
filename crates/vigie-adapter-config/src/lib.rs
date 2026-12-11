@@ -64,10 +64,20 @@ impl TomlSettings {
         // nothing races. A swap between this check and the open is only caught by the `fstat`
         // below: the driver's `open` has already run by then (ADR-0007 §3).
         match fs::metadata(path) {
-            Ok(meta) if meta.is_file() => {}
+            Ok(meta) if meta.is_file() => {
+                // Refuse an oversized file without opening it; the `fstat` below still checks.
+                if meta.len() > MAX_BYTES {
+                    return Err(SettingsError::TooLarge);
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             _ => return Err(SettingsError::Unreadable),
         }
+        Self::read_open(path)
+    }
+
+    /// Open, `fstat` and bounded read: the part that survives a swap after the `stat`.
+    fn read_open(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
         // Single, non-blocking open: a FIFO swapped in for the file does not block `open`,
         // and the checks below act on the descriptor (no race). `O_NOCTTY`: a tty swapped in
         // for the file never becomes the controlling terminal.
@@ -244,5 +254,112 @@ mod tests {
             assert_eq!(s.ai_model(p), Ok(None));
         }
         assert_eq!(s.ollama_endpoint(), Ok(None));
+    }
+
+    fn fifo(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("vigie-cfg-unit-{}-{name}", std::process::id()));
+        drop(fs::remove_file(&p));
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &p,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .expect("mkfifo");
+        p
+    }
+
+    /// A FIFO without a writer blocks a plain `open`: `O_NONBLOCK` lets it through to the
+    /// `fstat`, which refuses it. A thread and a timeout turn a regression into a failure.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_open_does_not_block_on_a_fifo() {
+        let p = fifo("nonblock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = p.clone();
+        // Detached on purpose: a blocked thread must not hang the run.
+        std::thread::spawn(move || drop(tx.send(TomlSettings::read_open(&path))));
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(fs::remove_file(&p));
+        assert_eq!(
+            got.expect("read_open blocked on a FIFO"),
+            Err(SettingsError::Unreadable)
+        );
+    }
+
+    const SLAVE_VAR: &str = "VIGIE_TEST_UNIT_PTY_SLAVE";
+
+    /// A tty swapped in after the `stat` must never become the controlling terminal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_open_does_not_acquire_a_controlling_terminal() {
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
+            .expect("cannot open /dev/ptmx: this test needs devpts and must not be skipped");
+        grantpt(&master).expect("grantpt");
+        unlockpt(&master).expect("unlockpt");
+        let slave = ptsname(&master, Vec::new()).expect("ptsname");
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "tests::child_read_open_pty_slave",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(SLAVE_VAR, slave.to_str().expect("slave path is utf-8"))
+            .output()
+            .expect("spawn child test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "child failed: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains("test result: ok. 1 passed;"),
+            "child test did not run (renamed or filtered out?)\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        drop(master);
+    }
+
+    /// Runs only as the child of the test above: it becomes a session leader of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "re-executed by read_open_does_not_acquire_a_controlling_terminal"]
+    fn child_read_open_pty_slave() {
+        use std::os::unix::fs::FileTypeExt;
+        let Some(slave) = std::env::var_os(SLAVE_VAR) else {
+            return;
+        };
+        let slave = PathBuf::from(slave);
+        assert!(
+            fs::metadata(&slave)
+                .expect("stat slave")
+                .file_type()
+                .is_char_device(),
+            "slave path is not a character device"
+        );
+        // Positive control: the slave opens with O_NOCTTY, so a later failure is not an open error.
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(&slave)
+            .expect("pty slave must open with O_NOCTTY");
+        rustix::process::setsid().expect("setsid");
+        assert_eq!(
+            TomlSettings::read_open(&slave),
+            Err(SettingsError::Unreadable)
+        );
+        let err = OpenOptions::new()
+            .read(true)
+            .open("/dev/tty")
+            .expect_err("the pty slave became the controlling terminal");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::NXIO.raw_os_error()),
+            "/dev/tty must fail with ENXIO, got {err}"
+        );
     }
 }

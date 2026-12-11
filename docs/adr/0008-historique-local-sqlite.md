@@ -126,6 +126,14 @@ pub trait Clock { fn now(&self) -> VisitTime; }
   swapped between the `stat` and the open can still be opened once; accepted, since the attacker
   must write to the `0700` data directory (same uid or root). A race-free variant (`O_PATH` plus
   `/proc/self/fd`, or a custom VFS) was rejected: it needs `/proc` or `unsafe`.
+  "The attacker must write to the `0700` data directory" holds only for a directory Vigie
+  created. An existing directory with broader permissions is only reported (`BroadPermissions`),
+  never `chmod`ed, so for that user the threat model widens to whoever can write to that directory.
+  **Hot journal (#495).** The journal `<db>-journal` gets no type check. A symlink is refused by
+  SQLite (`O_NOFOLLOW` on every `unixOpen`). A FIFO or device is opened without `O_NONBLOCK` on any
+  later transaction (`hasHotJournal` runs on every shared lock), so the history can hang or a device
+  can be opened. Accepted under the same threat model; a check at open time would not hold for the
+  whole session, and closing the gap needs a custom VFS (`unsafe`), already rejected.
 - **Settings on every open**: `secure_delete = ON` (H4), `journal_mode` left at `DELETE`
   (H7; WAL would keep deleted pages in `-wal` until the checkpoint), `busy_timeout` of 100 ms,
   `foreign_keys` not applicable.
