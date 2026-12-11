@@ -921,6 +921,9 @@ mod tests {
             ("meeting@10.12.2024", Want::Err(m)),
             ("release@20241210", Want::Err(m)),
             ("u@16777215", Search),
+            ("a@1.", Search),
+            ("u@%39", Search),
+            ("\\\\%?@\\", Search),
             ("u@10:00", Search),
             ("\\nas\\a b", Search),
             ("u@0x7f.1", Want::Err(m)),
@@ -1108,35 +1111,38 @@ mod tests {
             return false;
         }
         // #640 decision 1: `u@` before a host read as IPv4 is never a search, but one or two plain decimal labels below 2^24.
-        let short_decimal = n <= 2
-            && labels.iter().all(|l| {
+        // Judged on the mapped host with one trailing dot stripped, as the classifier does.
+        let mapped = host_text(host).unwrap_or_default();
+        let mapped = mapped.strip_suffix('.').unwrap_or(&mapped);
+        let mapped_labels: Vec<&str> = mapped.split('.').collect();
+        let short_decimal = mapped_labels.len() <= 2
+            && mapped_labels.iter().all(|l| {
                 !l.is_empty()
                     && l.bytes().all(|b| b.is_ascii_digit())
                     && (*l == "0" || !l.starts_with('0'))
             })
-            && labels
+            && mapped_labels
                 .last()
                 .and_then(|l| l.parse::<u64>().ok())
                 .is_some_and(|v| v < 1 << 24);
         let user_ipv4 = authority.contains('@')
             && !core.contains(char::is_whitespace)
             && !short_decimal
-            && matches!(
-                Host::parse(host.strip_suffix('.').unwrap_or(host)),
-                Ok(Host::Ipv4(_))
-            );
-        // #640 decision 2: a run of two or more `/` or `\` with a `\`, then a host segment without whitespace and a separator, is UNC-like.
+            && matches!(Host::parse(mapped), Ok(Host::Ipv4(_)));
+        // #640 decision 2: with whitespace, a run of two or more `/` or `\` with a `\`, then a host segment without whitespace and a separator, is UNC-like.
         let lead = core.trim_start_matches(['/', '\\']);
         let run = core
             .get(..core.len().saturating_sub(lead.len()))
             .unwrap_or_default();
-        let unc_blank = run.chars().count() >= 2
+        let unc_blank = core.contains(char::is_whitespace)
+            && run.chars().count() >= 2
             && run.contains('\\')
             && lead.split_once(['/', '\\']).is_some_and(|(h, _)| {
-                !h.is_empty()
-                    && !h.contains(char::is_whitespace)
-                    && Host::parse(&format!("{}.a", h.rsplit('@').next().unwrap_or_default()))
-                        .is_ok()
+                let (has_user, after) = split_userinfo(h);
+                let (raw, _) = split_host(after);
+                !h.contains(char::is_whitespace)
+                    && ((has_user && raw.is_empty())
+                        || host_text(raw).is_some_and(|t| !t.is_empty() && !t.starts_with('[')))
             });
         if user_ipv4 || unc_blank {
             return false;

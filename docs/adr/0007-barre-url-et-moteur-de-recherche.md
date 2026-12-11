@@ -384,7 +384,7 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   reads as IPv4 is never a search: `u@10.0.1`, `u@0x7f.0.0.1`, `u@0177.1`, `u@2130706433`, `u@0x7f.1` are `Malformed`
   (`Search` → `Malformed`), extending #620 decision 1 beyond the full dotted quad. Exception: one or two plain decimal labels
   (no leading zero) whose last label is below 16777216 stay a search: `standup@9`, `node@18`, `@2024`, `python@3.12`. Cost,
-  accepted: `u@127.1` and `u@10.1` also stay a search and leak a user name and a loopback or short private address, because they cannot
+  accepted: `u@127.1`, `u@10.1` and the whole 0.0.0.0/8 range (`u@0:80`, `u@1`, `u@65535`) also stay a search and leak a user name and a loopback or short private address, because they cannot
   be told apart from `python@3.12`; breaking two-part `package@version` and `meeting@time` queries costs more. The same rule
   also moves `Search` → `Malformed` three-label or larger texts: `lodash@4.17.21`, `react@18.2.0`, `python@3.12.1`,
   `meeting@10.12.2024` (three decimal labels), and `release@20241210`, `order@123456789` (one label of 16777216 or more).
