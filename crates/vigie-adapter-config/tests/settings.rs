@@ -391,6 +391,7 @@ fn leftover_directory_does_not_break_dir_new() {
         0,
     )
     .unwrap();
-    let second = Dir::new("leftover"); // same name: must clear the FIFO, not hit EEXIST
+    // Same name: a leftover FIFO must be cleared (mknodat EEXIST, or a blocking write).
+    let second = Dir::new("leftover");
     assert!(!second.0.join("config.toml").exists());
 }

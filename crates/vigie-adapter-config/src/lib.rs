@@ -62,7 +62,7 @@ impl TomlSettings {
     fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
         // `stat` first: it never calls a driver's `open`, so a device is refused unopened when
         // nothing races. A swap between this check and the open is only caught by the `fstat`
-        // below: the driver's `open` has already run by then (ADR-0007 §3).
+        // in `read_open`: the driver's `open` has already run by then (ADR-0007 §3).
         match fs::metadata(path) {
             Ok(meta) if meta.is_file() => {
                 // Refuse an oversized file without opening it; the `fstat` below still checks.
@@ -272,23 +272,24 @@ mod tests {
     #[test]
     fn read_open_refuses_a_file_that_grows_after_the_fstat() {
         let len = usize::try_from(MAX_BYTES + 1).expect("fits usize");
+        // A zero-padded interval is valid, so the child stays alive (a zombie reads 0 bytes).
         let mut child = std::process::Command::new("sleep")
-            .arg("5")
-            .arg("x".repeat(len))
+            .arg(format!("{}5", "0".repeat(len)))
             .spawn()
             .expect("spawn sleep");
         let p = PathBuf::from(format!("/proc/{}/cmdline", child.id()));
-        // Before `exec` the child still has the parent's (empty-looking) cmdline: wait for it.
-        let comm = PathBuf::from(format!("/proc/{}/comm", child.id()));
-        for _ in 0..500 {
-            if fs::read_to_string(&comm).is_ok_and(|c| c.trim() == "sleep") {
-                break;
+        // `spawn` returns after `exec`, but wait until the cmdline is really that long.
+        let ready = (0..500).any(|_| {
+            let long = fs::read(&p).is_ok_and(|c| c.len() > len);
+            if !long {
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+            long
+        });
         let got = TomlSettings::read_open(&p);
         drop(child.kill());
         drop(child.wait());
+        assert!(ready, "child cmdline never exceeded MAX_BYTES");
         assert_eq!(got, Err(SettingsError::TooLarge));
     }
 
