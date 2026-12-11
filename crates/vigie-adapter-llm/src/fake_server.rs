@@ -275,7 +275,15 @@ mod tests {
         cancel.cancel();
         let started = Instant::now();
         assert_eq!(r.next_line(&cancel).unwrap(), Line::Cancelled);
-        assert!(started.elapsed() < Duration::from_millis(200));
+        let latency = started.elapsed();
+        // read by measure-llm.sh (M5)
+        writeln!(
+            std::io::stderr(),
+            "cancel-latency-ms={}",
+            latency.as_secs_f64() * 1000.0
+        )
+        .ok();
+        assert!(latency < Duration::from_millis(200));
         drop(r);
         assert!(server.wait_client_closed());
     }

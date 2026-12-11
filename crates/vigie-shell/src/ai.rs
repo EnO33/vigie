@@ -310,15 +310,22 @@ mod tests {
 
     #[test]
     fn cancel_ends_at_once_and_nothing_follows() {
+        use std::io::Write;
         let (mut w, rx, _) = worker(|p, c, k, o| Ok(forever(p, c, k, o)));
         let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
-        let mut latencies = Vec::new();
         let started = Instant::now();
         w.cancel();
         let (_, event) = rx.recv_timeout(WAIT).unwrap();
-        latencies.push(started.elapsed());
+        let elapsed = started.elapsed();
         assert!(matches!(event, AiEvent::End(got, Ok(StreamEnd::Cancelled)) if got == id));
-        assert!(latencies[0] < Duration::from_millis(200));
+        // read by measure-llm.sh (M5)
+        writeln!(
+            std::io::stderr(),
+            "cancel-latency-ms={}",
+            elapsed.as_secs_f64() * 1000.0
+        )
+        .ok();
+        assert!(elapsed < Duration::from_millis(200));
         // The thread notices the token and returns: its own End must be dropped.
         assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
     }

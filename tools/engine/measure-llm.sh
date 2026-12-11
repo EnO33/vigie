@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Network measurements of the AI send path (epic #230, story #243): docs/knowledge/moteur/vigie-shell-mesures.md §11.
+#   measure-llm.sh witness   M3 witness key in outputs and files (success, invalid key, network failure), RUST_LOG=trace
+#   measure-llm.sh cancel    M5 cancellation latency, 10 runs (cargo test --release)
+#   measure-llm.sh nopanic   M6 broken streams: test suites on release + --ai-send against a fake that breaks each way
+#   measure-llm.sh coverage  M8 line coverage of the AI port, use case and domain types (cargo llvm-cov)
 #   measure-llm.sh network   M1 startup + 60 s idle with 3 keys stored, M2 one --ai-send per provider, M4 HTTPS_PROXY, M9 no key
 # Requirements: cargo build --release -p vigie-shell; xvfb-run, dbus-run-session, gnome-keyring-daemon, secret-tool, busctl,
 # strace, python3, getent. Run from anywhere. Every row prints its command, raw values and a verdict
@@ -53,14 +57,43 @@ FAKE="python3 -I $ROOT/tools/engine/fake_llm_server.py"
 PASSWORD=throwaway-password
 host_of() { case $1 in mistral) echo api.mistral.ai ;; *) echo "api.$1.com" ;; esac; }
 host_ips() { { getent ahosts "$1" || true; } | awk '{ print $1 }' | sort -u | tr '\n' ' '; }
-usage() { echo "usage: $0 network" >&2; exit 2; }
+# M5: both cancellation tests print their measured latency (`cancel-latency-ms=<n>`); 10 runs on the release profile.
+m_cancel() {
+  local i out=$(mktemp) tests=(-p vigie-adapter-llm -p vigie-shell --release)
+  echo "command=cargo test ${tests[*]} -- endless_answer_is_cancelled cancel_ends_at_once --nocapture --test-threads=1 (x10)"
+  for i in $(seq 10); do
+    cargo test --no-fail-fast "${tests[@]}" -- endless_answer_is_cancelled cancel_ends_at_once --nocapture --test-threads=1 2>&1 | grep -E 'cancel-latency-ms|test result: FAILED|panicked' >>"$out" || true
+  done
+  cat "$out"
+  local n median max failures
+  n=$({ grep -c cancel-latency-ms "$out"; } || true)
+  failures=$({ grep -c 'FAILED\|panicked' "$out"; } || true)
+  # shellcheck disable=SC1091
+  source tools/engine/measure-calc.sh
+  # shellcheck disable=SC2046
+  read -r median max < <(stats $(grep -o 'cancel-latency-ms=[0-9.]*' "$out" | cut -d= -f2) 2>/dev/null | sed -E 's/median=([^ ]+) .*max=([^ ]+) .*/\1 \2/' || true) || true
+  echo "M5 samples=$n (want 20) median_ms=${median:-none} max_ms=${max:-none} failures=$failures verdict=$(verdict "$(awk -v m="${median:-999}" -v x="${max:-999}" -v f="$failures" 'BEGIN { print (m < 200 && x < 200 && f == 0) ? 1 : 0 }')" "$([ "$n" = 20 ] && echo 1 || echo 0)")"
+  rm -f "$out"
+}
+# M8: lines of the port (ports/llm.rs), the use case (send_to_model.rs) and the domain types (ai/*.rs, ai.rs).
+m_coverage() {
+  local out=$(mktemp) total
+  echo "command=cargo llvm-cov --release -p vigie-app --summary-only"
+  cargo llvm-cov --release -p vigie-app --summary-only >"$out" 2>&1 || { cat "$out"; echo "M8 verdict=NOT-VERIFIED (cargo llvm-cov failed)"; rm -f "$out"; return 0; }
+  { grep -E '^Filename|ports/llm.rs|send_to_model.rs|ai(/|\.rs)' "$out"; } || true
+  # columns: name regions missed cover% functions missed cover% lines missed cover% ...
+  total=$({ grep -E 'ports/llm.rs|send_to_model.rs|ai(/|\.rs)' "$out" || true; } | awk '{ l += $8; m += $9 } END { if (l) printf "%.1f", 100 * (l - m) / l; else print "none" }')
+  echo "M8 lines_covered_percent=$total verdict=$(verdict "$(awk -v t="$total" 'BEGIN { print (t + 0 >= 80) ? 1 : 0 }')" "$([ "$total" != none ] && echo 1 || echo 0)")"
+  rm -f "$out"
+}
+usage() { echo "usage: $0 network|witness|cancel|nopanic|coverage" >&2; exit 2; }
 
 if [ "${1:-}" != --inner ]; then
-  [ "${1:-}" = network ] || usage
+  case "${1:-}" in network | witness | nopanic) ;; cancel) m_cancel; exit 0 ;; coverage) m_coverage; exit 0 ;; *) usage ;; esac
   [ -x "$BIN" ] || { echo "missing $BIN: cargo build --release -p vigie-shell" >&2; exit 1; }
   exec xvfb-run -a dbus-run-session -- "$SELF" --inner "$@"
 fi
-shift
+shift; MODE=$1
 source tools/engine/measure-shell.sh
 T=$(mktemp -d)
 # Only the daemons started after this point: on a desktop the user's own keyring must survive.
@@ -101,11 +134,13 @@ TOML
 start_fake() {
   local name=$1 i; shift
   $FAKE "$@" >"$T/$name.out" 2>"$T/$name.err" &
+  FAKE_PID=$!
   for i in $(seq 50); do grep -q READY "$T/$name.out" && return 0; sleep 0.1; done
   echo "fake $name not ready (port taken?): $(cat "$T/$name.err")" >&2
   return 1
 }
 STRACE=(strace -f -qq -s 256 -e trace=connect,sendto,sendmsg,sendmmsg)
+m_network() {
 provenance Cargo.lock "$0" network
 ALL_IPS=$(for p in anthropic openai mistral; do host_ips "$(host_of "$p")"; done)
 echo "provider_ips=$ALL_IPS"
@@ -163,3 +198,71 @@ echo "category=$cat"
 echo "inet_connects:"; inet_connects "$T/m9.strace"
 n=$(grep 'connect(' "$T/m9.strace" | grep -cE 'AF_INET6?' || true)
 echo "M9 inet_connects=$n verdict=$(verdict "$([ "$n" = 0 ] && echo 1 || echo 0)" "$(grep -q KeyMissing <<<"$cat" && echo 1 || echo 0)")"
+}
+
+m_witness() {
+  provenance Cargo.lock "$0" witness
+  local W="sk-vigie-witness-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" p
+  echo "witness_length=${#W} (value not printed)"
+  clear3
+  for p in anthropic openai mistral; do printf '%s' "$W" | secret-tool store --label="vigie $p" service vigie username "$p"; done
+  export RUST_LOG=trace RUST_BACKTRACE=1
+  start_fake ollama ollama 11434
+  echo "=== success: ollama fake (witness keys stored, none used)"
+  local ok_rc=0
+  echo hello | timeout 30 "$BIN" --ai-send ollama >"$T/w-ok.out" 2>"$T/w-ok.err" || ok_rc=$?
+  echo "category=$(category "$T/w-ok.err") stdout_bytes=$(wc -c <"$T/w-ok.out")"
+  echo "=== invalid key to the real host (witness stored as the key; the host answers 401)"
+  for p in anthropic openai mistral; do
+    echo hello | timeout 30 "$BIN" --ai-send "$p" >"$T/w-$p.out" 2>"$T/w-$p.err" || true
+    echo "$p category=$(category "$T/w-$p.err")"
+  done
+  echo "=== network failure: unshare -rn is refused in the container, so strace fails every DNS send (sendto/sendmmsg) with ENETUNREACH"
+  local nonet=0
+  echo hello | timeout 30 strace -f -qq -o /dev/null -e trace=sendto,sendmmsg -e inject=sendto,sendmmsg:error=ENETUNREACH \
+    "$BIN" --ai-send openai >"$T/w-nonet.out" 2>"$T/w-nonet.err" || true
+  echo "dns-failure category=$(category "$T/w-nonet.err")"
+  grep -q 'Unreachable' "$T/w-nonet.err" && nonet=1
+  # The key travels only in the Authorization header: stdout, stderr, and every file under data, config and HOME.
+  local hits=0 files
+  hits=$(grep -rlaF "$W" "$T"/w-*.out "$T"/w-*.err "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" 2>/dev/null | grep -vc '^$' || true)
+  files=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l)
+  echo "note: the shell reads no RUST_LOG (no tracing dependency); RUST_LOG=trace is set anyway"
+  echo "files_scanned_under_data_config_home=$files outputs_scanned=$(ls "$T"/w-*.out "$T"/w-*.err | wc -l) stderr_bytes=$(cat "$T"/w-*.err | wc -c)"
+  local reached=$nonet
+  # the success case must really succeed (same check as M2 Ollama), else "after a successful send" is not covered
+  { [ "$ok_rc" = 0 ] && [ -s "$T/w-ok.out" ]; } || reached=0
+  # only a provider answer proves the witness key was sent (same check as M2)
+  for p in anthropic openai mistral; do
+    { grep -q 'Provider(' "$T/w-$p.err" && ! grep -q 'Unreachable\|Interrupted' "$T/w-$p.err"; } || reached=0
+  done
+  echo "M3 files_or_outputs_containing_the_witness=$hits verdict=$(verdict "$([ "$hits" = 0 ] && echo 1 || echo 0)" "$reached")"
+}
+
+# M6: the table and proptest suites on the release profile, then one --ai-send per way a stream can break.
+m_nopanic() {
+  provenance Cargo.lock "$0" nopanic
+  echo "command=cargo test --release -p vigie-app -p vigie-adapter-llm -p vigie-shell"
+  local log="$T/suites.log" panics ok failed suites_rc=0
+  # keep cargo's rc: a binary killed by a signal prints no `test result` line
+  cargo test --release --no-fail-fast -p vigie-app -p vigie-adapter-llm -p vigie-shell >"$log" 2>&1 || suites_rc=$?
+  grep -E '^test result' "$log" | sort | uniq -c
+  panics=$(grep -c 'panicked at' "$log" || true)
+  ok=$({ grep -c '^test result: ok' "$log"; } || true)
+  failed=$({ grep -c 'test result: FAILED' "$log"; } || true)
+  echo "suites: ok=$ok failed=$failed panicked_at_lines=$panics cargo_rc=$suites_rc"
+  local c rc bad=0 n=0
+  for c in malformed truncated empty oversized nonutf8 http500 reset endless; do
+    start_fake "bad-$c" bad 11434 "$c"
+    rc=0; echo hello | timeout 20 "$BIN" --ai-send ollama >"$T/np-$c.out" 2>"$T/np-$c.err" || rc=$?
+    kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+    echo "$c rc=$rc category=$(category "$T/np-$c.err") stdout_bytes=$(wc -c <"$T/np-$c.out")"
+    n=$((n + 1))
+    # a typed failure exits 1 with an `ai-send: Send(Provider(` line; anything else (101 panic, 124 hang, 134/139 abort, 0 accepted) is bad
+    { [ "$rc" = 1 ] && grep -qa 'ai-send: Send(Provider(' "$T/np-$c.err"; } || bad=$((bad + 1))
+    grep -qa 'panicked' "$T/np-$c.err" && bad=$((bad + 1))
+  done
+  echo "M6 suite_panics=$panics send_cases=$n send_panics=$bad verdict=$(verdict "$([ "$panics$bad$failed" = 000 ] && echo 1 || echo 0)" "$([ "$ok" -gt 0 ] && [ "$suites_rc" = 0 ] && echo 1 || echo 0)")"
+}
+
+"m_$MODE"

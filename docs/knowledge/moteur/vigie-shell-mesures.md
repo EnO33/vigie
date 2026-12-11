@@ -398,7 +398,35 @@ Notes:
 - M1 is idle, not browsing: the GUI has no AI send path (`AiWorker` is only used by `ai_send.rs`, dispatched from `main.rs` on `--ai-send`), so browsing would not change the result.
 - M2/M4 only show port 443 and the host's IPs. TLS: the configuration is tested in the adapter (`https_only`, `RootCerts::Specific`, no proxy), and verification is ureq's default (`disable_verification: false`); rejection of an untrusted certificate is **not measured**.
 - Each row prints PASS, FAIL or NOT-VERIFIED (the send never reached what the row is about: missing ready marker, no `KeyMissing`, provider unreachable). A fake that cannot bind (port taken) aborts the run.
-- Not in this part: M3, M5-M8, the Ollama `RemoteHost`/`RemoteModel` and pre-`v0.18.0` measurements, row 112 of §4. They follow in a second PR (split announced on #243).
+- Part 2 (M3, M5-M8, row 112) follows below. Not measured at all: the Ollama `RemoteHost`/`RemoteModel` 404 and the pre-`v0.18.0` behaviour (no Ollama in the container).
+
+### Part 2: M3, M5, M6, M7, M8, row 112
+
+Release build at `c628176`. Same environment as part 1 (outbound network and real DNS available; Ollama and the `:cloud`
+cases are fakes or absent).
+
+| # | Command | Raw value | Verdict |
+|---|---|---|---|
+| M3 | `measure-llm.sh witness` | witness `sk-vigie-witness-<16 hex>` stored for the 3 remote providers; `--ai-send` to Ollama (fake, rc 0), to anthropic/openai/mistral (real hosts, each `InvalidKey`), and with every DNS send failed (`Unreachable`); `RUST_LOG=trace`. 0 of the 10 stdout/stderr captures and 0 of the 3 files under data, config and `$HOME` contain the witness | pass |
+| M5 | `measure-llm.sh cancel` | 20 samples (2 tests x 10 runs, release): median 0.0002 ms, max 0.0085 ms, 0 failures | pass, see note |
+| M6 | `measure-llm.sh nopanic` | suites of `vigie-app`, `vigie-adapter-llm`, `vigie-shell` on release: 0 failed, 0 `panicked at`. `--ai-send` against a fake that sends malformed, truncated, empty, oversized (20 MiB line), non-UTF-8, HTTP 500, connection reset, endless: 8 typed categories (`MalformedAnswer` x5, `Interrupted`, `ProviderFailure`, `Unreachable`), rc 1, 0 panics, 0 hangs | pass |
+| M7 | `measure-scenarios.sh startup` | median 270 ms, min 269, max 381 | pass (< 1 s) |
+| M8 | `measure-llm.sh coverage` | `ports/llm.rs` 100 %, `ai.rs` 100 %, `ai/conversation.rs` 100 %, `send_to_model.rs` 99.04 % (3 of 311 lines missed): 99.6 % | pass (>= 80 %) |
+| §4 row 112 | `measure-scenarios.sh crash` x3 | `titre_lisible=non`, `web_process_role=unknown`, shell alive | **fail**: bug #667, linked to epic #230 |
+
+Notes:
+
+- M5 measures what the tests measure: the time for the reader/worker to **see** a cancel on an already-cancelled token, and for the worker to post
+  `End(Cancelled)`. It does not measure the teardown of a live socket (that is covered by `wait_client_closed`, which asserts the close, not its delay).
+  An end-to-end figure needs a cancel entry point in `--ai-send`, which does not exist.
+- M3: the witness cannot reach the keyring-free Ollama path, so the success case proves the stored keys are not echoed, not that a used key is not.
+  The used-key case is the three real 401s. `unshare -rn` is refused in the container (`Operation not permitted`), so the network failure is
+  `strace -e inject=sendto,sendmmsg:error=ENETUNREACH`. The shell reads no `RUST_LOG` (no `tracing` dependency), so `RUST_LOG=trace` changes nothing: the log
+  surface is the single `ai-send:` line. The keyring files under `XDG_DATA_HOME` are encrypted and were scanned like the rest.
+- M6: "oversized" sends 20 MiB with no newline; `endless` is cut by the answer-size limit after 204598 bytes of stdout. The proptest suites run with the default case count.
+- Row 112: the old "title readable: yes" does not reproduce on `c628176` in three runs. Which web process was killed is not established (`unknown`).
+- Not verified: Ollama `RemoteHost`/`RemoteModel` (a local model must answer 404 `ModelUnknown` and reach no remote host) and the behaviour of an Ollama older
+  than `v0.18.0` with `<model>:local` (needs a real daemon). The minimum supported Ollama stays `v0.18.0`.
 
 ## Note: `switch` sampling bias
 
