@@ -1138,8 +1138,8 @@ mod tests {
             && run.chars().count() >= 2
             && run.contains('\\')
             && lead.split_once(['/', '\\']).is_some_and(|(h, _)| {
-                let (has_user, after) = split_userinfo(h);
-                let (raw, _) = split_host(after);
+                let (has_user, tail) = split_userinfo(h);
+                let (raw, _) = split_host(tail);
                 !h.contains(char::is_whitespace)
                     && ((has_user && raw.is_empty())
                         || host_text(raw).is_some_and(|t| !t.is_empty() && !t.starts_with('[')))
