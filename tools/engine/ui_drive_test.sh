@@ -72,6 +72,29 @@ PY
   out=$(VIGIE_WINDOW_WAIT_S=0 python3 -I "$tmp/ui_drive.py" shot "$tmp/x.png" 2>&1); rc=$?
   [ "$rc" -ne 0 ] && case $out in *"window not found"*) ;; *) false ;; esac || fail "expected 'window not found' (rc=$rc): $out"
 
+  # layout: a window at (0, 0) on a bare root reaches layout, which fails naming the first condition on stderr.
+  printf 'print("1 0 0 800 600 vigie")\n' >"$tmp/window_tree.py"
+  out=$(python3 -I "$tmp/ui_drive.py" layout 800 600 2>&1); rc=$?
+  [ "$rc" -ne 0 ] && case $out in *"layout: bar color"*) ;; *) false ;; esac || fail "expected 'layout: bar color' (rc=$rc): $out"
+  # marker colour has one source; each condition is named.
+  [ "$(python3 -I "$here/ui_drive.py" marker-color)" = "#0000ff" ] || fail "marker-color output"
+  python3 -I -B - <<PY || fail "layout conditions are not named"
+import sys
+sys.path.insert(0, "$here")
+import ui_drive as u
+colors = {"bar": u.BAR_COLOR, "body": 0xFFFFFF, "marker": u.MARKER_COLOR}
+def setup(bar=colors["bar"], row=1, body=colors["body"], marker=colors["marker"]):
+    def pixel(x, y):
+        if (x, y) == (797, 597): return marker
+        return bar if x < u.CHROME_WIDTH else body
+    u.pixel = pixel
+    u.active_row = lambda h: (row, row)
+for kwargs, want in (({}, None), ({"bar": 0}, "bar color"), ({"row": None}, "active row"),
+                     ({"body": 0}, "page body"), ({"marker": 0}, "marker")):
+    setup(**kwargs)
+    assert u.layout_failure(800, 600) == want, (kwargs, u.layout_failure(800, 600))
+PY
+
   # ui_drive.py: window-relative coordinates, XImage freed, one read per active_row, sleep in wait_pixel.
   python3 -I -B - <<PY || fail "ui_drive.py coordinates / image / sleep checks"
 import sys
