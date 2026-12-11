@@ -1617,6 +1617,22 @@ fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
     wait_until("state replayed after two crashes", || replayed(&ui))
 }
 
+/// #646: `restart` replaces the web process, reloads the page, and raises no `ChromeLost`.
+fn run_chrome_restart(env: &X11Environment) -> Result<(), String> {
+    let (mut ui, lost, _) = open_counting(env)?;
+    replay(&mut ui, "a")?;
+    wait_until("state replayed", || replayed(&ui))?;
+    let before = web_pids()?;
+    ui.chrome.restart().map_err(|e| e.to_string())?;
+    replay(&mut ui, "a")?;
+    wait_until("state replayed after restart", || replayed(&ui))?;
+    check(
+        web_pids()?.iter().any(|p| !before.contains(p)),
+        "restart spawned a new web process",
+    )?;
+    check(lost.get() == 0, "restart does not raise ChromeLost")
+}
+
 /// #576: no `web-process-terminated` handler disconnect is needed for the interface view. Run
 /// proof: after the `WryChrome` is dropped, `kill -9` of its web process, and the drop itself,
 /// do not call `on_lost` (a late call would reach a shell that is gone).
@@ -3915,6 +3931,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_history_query_keeps_typing(&env))
             .and_then(|()| run_chrome_drop_disconnects(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
+            .and_then(|()| run_chrome_restart(&env))
         {
             Ok(()) => finish("scénario moteur en échec :", run_engine(env)),
             Err(e) => finish("chrome scenario failed:", Err(e)),
