@@ -154,6 +154,8 @@ c_outside_field()   { local region=$BAR_REGION before after
   xin type qqq; after=$(digests $region) || { fail "pixel probe failed"; return 1; }
   [ "$before" = "$after" ] || fail "the URL bar changed after typing outside any field"
   expect_input ""; }
+# Positive control for the theft cases: same blank click as c_outside_field, but on theft.html the script must move the caret to its input.
+c_theft_control()   { click "$BLANK_X" "$BLANK_Y"; xin type abc; expect_input abc; }
 keys_types() { local region=$KEY_REGION before
   open_keys; click "$((ox + 150))" "$((oy + 167))"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
@@ -212,6 +214,7 @@ run() {
     run_case bar-then-page          probe.html c_bar_then_page
     run_case click-outside-field    probe.html c_outside_field
     run_case ai-keys-field          probe.html c_keys
+    run_case focus-theft-control    theft.html c_theft_control
     run_case focus-theft-bar        theft.html c_bar_types
     run_case focus-theft-ai-keys    theft.html c_keys
   fi
