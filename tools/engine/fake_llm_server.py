@@ -1,8 +1,12 @@
 """Loopback fake for the LLM measurements (epic #230, story #243). Never a real provider.
   fake_llm_server.py ollama <port>   POST /api/chat -> a two-line NDJSON answer ending with done:true
+  fake_llm_server.py bad <port> <case>   every request gets one broken answer (M6); case: malformed truncated empty oversized
+                                         nonutf8 http500 reset endless
   fake_llm_server.py proxy <port> <log>   accepts, logs the first request line, answers 502 and closes
 Prints READY once listening."""
+import socket
 import socketserver
+import struct
 import sys
 from http.server import BaseHTTPRequestHandler
 
@@ -22,6 +26,48 @@ class Chat(BaseHTTPRequestHandler):
         print("fake-ollama request", file=sys.stderr, flush=True)
 
 
+class Bad(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        case = sys.argv[3]
+        if case == "reset":  # RST instead of FIN
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            self.connection.close()
+            return
+        if case == "http500":
+            self.send_response(500)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("content-type", "application/x-ndjson")
+        self.end_headers()
+        out = self.wfile
+        if case == "malformed":
+            out.write(b'{"message":{"content":\n not json at all\n')
+        elif case == "truncated":
+            out.write(b'{"message":{"content":"par')
+        elif case == "oversized":  # one 20 MiB line, no newline
+            for _ in range(20):
+                out.write(b"x" * 1048576)
+        elif case == "nonutf8":
+            out.write(b'{"message":{"content":"\xff\xfe\xc3"},"done":false}\n')
+        elif case == "endless":
+            while True:
+                out.write(b'{"message":{"content":"x"},"done":false}\n')
+                out.flush()
+        # "empty": 200 and nothing
+
+    def log_message(self, *args):
+        pass
+
+    def handle(self):
+        try:
+            super().handle()
+        except OSError:  # the client hung up: expected for oversized / endless
+            pass
+
+
 class Proxy(socketserver.StreamRequestHandler):
     def handle(self):
         first = self.rfile.readline(512).decode("latin-1").rstrip()
@@ -31,6 +77,6 @@ class Proxy(socketserver.StreamRequestHandler):
 
 
 socketserver.TCPServer.allow_reuse_address = True
-server = socketserver.TCPServer(("127.0.0.1", port), Proxy if mode == "proxy" else Chat)
+server = socketserver.TCPServer(("127.0.0.1", port), {"proxy": Proxy, "bad": Bad}.get(mode, Chat))
 print("READY", flush=True)
 server.serve_forever()

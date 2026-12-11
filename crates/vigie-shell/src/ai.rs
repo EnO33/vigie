@@ -318,6 +318,14 @@ mod tests {
         let (_, event) = rx.recv_timeout(WAIT).unwrap();
         latencies.push(started.elapsed());
         assert!(matches!(event, AiEvent::End(got, Ok(StreamEnd::Cancelled)) if got == id));
+        std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!(
+                "cancel-latency-ms={}\n",
+                latencies[0].as_secs_f64() * 1000.0
+            ),
+        )
+        .ok(); // read by measure-llm.sh (M5)
         assert!(latencies[0] < Duration::from_millis(200));
         // The thread notices the token and returns: its own End must be dropped.
         assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());

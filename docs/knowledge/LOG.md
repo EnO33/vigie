@@ -2,6 +2,13 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-11 — LLM measurements, part 2 (#243)
+
+- Release `c628176`: witness key in 0 outputs/files (3 real 401s, fake Ollama success, DNS failure); 8 broken-stream cases end
+  typed, no panic; cancel seen in < 0.01 ms (test-level, not socket teardown); startup median 270 ms; coverage of the AI
+  port, use case and domain types 99.6 %. Row 112 (title after a web process crash) no longer reproduces: #667.
+  Not verified: Ollama `RemoteHost`, Ollama < v0.18.0. Details: `moteur/vigie-shell-mesures.md` §11.
+
 ## 2026-12-02 — LLM wire facts (#233, ADR-0010)
 
 - Key echo, live with a witness key: Anthropic and Mistral 401 **bodies** contain no part of it (header values: not
