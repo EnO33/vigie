@@ -64,11 +64,12 @@ fn ollama_answer_on_stdout_and_exit_0() {
         .write_all(b"Say hello")
         .expect("write stdin");
     let out = child.wait_with_output().expect("wait");
-    server.join().expect("server thread").expect("server io");
     std::fs::remove_dir_all(&home).ok();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello", "{stderr}");
     assert_eq!(out.status.code(), Some(0), "{stderr}");
+    // After the asserts: a binary that never connects must fail here, not hang in `accept`.
+    server.join().expect("server thread").expect("server io");
 }
 
 #[test]

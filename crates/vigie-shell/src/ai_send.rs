@@ -70,7 +70,8 @@ fn drive(
     let mut worker = make_worker(tx);
     let id = worker.send(provider, conversation)?;
     // The worker holds a sender too: drop it so a thread that dies without `End` disconnects
-    // the channel instead of blocking `recv` forever.
+    // the channel instead of blocking `recv` forever. Relies on `AiWorker` having no `Drop`
+    // (#658 plans a cancelling one: revisit there).
     drop(worker);
     loop {
         match rx.recv().map_err(|_| AiSendError::WorkerLost)? {
@@ -92,18 +93,18 @@ fn drive(
 
 /// Reads at most `MAX_MESSAGE_BYTES` plus one byte: a longer input is refused unsent.
 fn read_conversation(input: impl Read) -> Result<Conversation, AiSendError> {
-    let mut raw = String::new();
-    let limit = u64::try_from(MAX_MESSAGE_BYTES)
-        .map_err(|_| AiSendError::Input)?
-        .saturating_add(1);
+    let mut bytes = Vec::new();
+    // On overflow (never on real targets) the limit is unbounded, so `InputTooLong` still holds.
+    let limit = u64::try_from(MAX_MESSAGE_BYTES).map_or(u64::MAX, |max| max.saturating_add(1));
     input
         .take(limit)
-        .read_to_string(&mut raw)
+        .read_to_end(&mut bytes)
         .map_err(|_| AiSendError::Input)?;
     // shortcut: a message of exactly the maximum plus a trailing newline is refused too.
-    if raw.len() > MAX_MESSAGE_BYTES {
+    if bytes.len() > MAX_MESSAGE_BYTES {
         return Err(AiSendError::InputTooLong);
     }
+    let raw = String::from_utf8(bytes).map_err(|_| AiSendError::Input)?;
     Ok(Conversation::new(vec![Message {
         role: Role::User,
         text: MessageText::parse(&raw)?,
@@ -169,6 +170,14 @@ mod tests {
     #[test]
     fn too_long_input_sends_nothing() {
         let big = vec![b'x'; MAX_MESSAGE_BYTES + 1];
+        let (result, _) = drive_with(&big, |_| panic!("must not send"));
+        assert!(matches!(result, Err(AiSendError::InputTooLong)));
+    }
+
+    #[test]
+    fn too_long_input_cut_mid_char_is_too_long() {
+        let mut big = vec![b'x'; MAX_MESSAGE_BYTES];
+        big.extend("é".as_bytes());
         let (result, _) = drive_with(&big, |_| panic!("must not send"));
         assert!(matches!(result, Err(AiSendError::InputTooLong)));
     }
