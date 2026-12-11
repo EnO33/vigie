@@ -9,6 +9,31 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 static_cases() {
   probe_static() { python3 -I ./wm_probe.py hash 0 0 50 50 "$@"; }
   local out rc err bad errf; errf=$(mktemp) || fail "mktemp failed"; trap 'rm -f "$errf"' RETURN
+  # Guards without a window manager (bare Xvfb, no Vigie window): both must refuse, never pass.
+  python3 -I ./wm_probe.py wm && fail "'wm' passed without a window manager"
+  python3 -I ./wm_probe.py active && fail "'active' passed without a Vigie window"
+  # A Vigie-titled window mapped with no window manager: 'active' must reach its comparison and answer exactly 1.
+  python3 -I -B - "$PWD" <<'PY' &
+import ctypes, sys, time
+sys.path.insert(0, sys.argv[1])
+import xlib
+x = xlib.x11
+d = xlib.open_display()
+x.XCreateSimpleWindow.restype = ctypes.c_ulong
+x.XCreateSimpleWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_int] * 2 + [ctypes.c_uint] * 3 + [ctypes.c_ulong] * 2
+x.XStoreName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_char_p]
+x.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+w = x.XCreateSimpleWindow(d, x.XDefaultRootWindow(d), 10, 10, 50, 50, 0, 0, 0)
+x.XStoreName(d, w, b"in=|f=false")
+x.XMapWindow(d, w); x.XSync(d, 0)
+time.sleep(30)
+PY
+  local win=$!
+  for _ in $(seq 50); do python3 -I ./wm_probe.py title >/dev/null 2>&1 && break; sleep 0.1; done
+  python3 -I ./wm_probe.py title >/dev/null 2>&1 || { kill "$win"; fail "test window never appeared"; }
+  python3 -I ./wm_probe.py active 2>"$errf"; rc=$?
+  kill "$win"; wait "$win" 2>/dev/null
+  [ "$rc" -eq 1 ] && [ ! -s "$errf" ] || fail "'active' with an unmanaged Vigie window should exit 1 silently (rc=$rc, err=$(cat "$errf"))"
   out=$(probe_static --samples 3 --interval 0) || fail "hash --samples 3 failed"
   [ -n "$out" ] && [ "$(wc -l <<<"$out")" -eq 1 ] || fail "static screen should give one digest, got: '$out'"
   for bad in "--samples 0" "--samples 51" "--samples 3 --interval -1" "--samples 3 --interval 2" \
@@ -22,6 +47,12 @@ if [ "${1:-}" = --static ]; then static_cases; exit 0; fi
 # No openbox on PATH: failure with a clear message.
 out=$(PATH=/nonexistent /bin/bash ./wm_focus_scenario.sh 2>&1) && fail "scenario passed without openbox"
 case $out in *"openbox not found"*) ;; *) fail "unclear message without openbox: $out" ;; esac
+
+# The scenario stops with a clear message when openbox runs but does not manage the display (a stub that only sleeps).
+stub=$(mktemp -d) || fail "mktemp failed"; trap 'rm -rf "$stub"' EXIT
+printf '#!/bin/sh\nexec sleep 60\n' >"$stub/openbox"; chmod +x "$stub/openbox"
+out=$(PATH="$stub:$PATH" xvfb-run -a dbus-run-session -- ./wm_focus_scenario.sh --inner 2>&1) && fail "scenario passed with a window manager stub"
+case $out in *"openbox did not take over the display"*) ;; *) fail "unclear message with a stub window manager: $out" ;; esac
 
 xvfb-run -a bash "$self" --static || exit 1
 
