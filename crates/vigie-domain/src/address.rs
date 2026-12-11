@@ -912,7 +912,11 @@ mod tests {
             ("u@10.0.1:80", Want::Err(m)),
             ("u@0x7f.1:80", Want::Err(m)),
             ("u@16777216", Want::Err(m)),
+            // Accepted cost (architect decision on #640, ADR-0007): semver and dotted dates
+            // cannot be told apart from `u@10.0.1`, so they are refused.
             ("lodash@4.17.21", Want::Err(m)),
+            ("python@3.12.1", Want::Err(m)),
+            ("order@123456789", Want::Err(m)),
             ("react@18.2.0", Want::Err(m)),
             ("meeting@10.12.2024", Want::Err(m)),
             ("release@20241210", Want::Err(m)),
