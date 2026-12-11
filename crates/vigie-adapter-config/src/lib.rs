@@ -256,6 +256,43 @@ mod tests {
         assert_eq!(s.ollama_endpoint(), Ok(None));
     }
 
+    #[test]
+    fn read_open_refuses_an_oversized_regular_file() {
+        let p = std::env::temp_dir().join(format!("vigie-cfg-unit-{}-big", std::process::id()));
+        let len = usize::try_from(MAX_BYTES + 1).expect("fits usize");
+        fs::write(&p, vec![b' '; len]).expect("write big file");
+        let got = TomlSettings::read_open(&p);
+        drop(fs::remove_file(&p));
+        assert_eq!(got, Err(SettingsError::TooLarge));
+    }
+
+    /// `/proc/<pid>/cmdline` reports `st_size` 0 but yields more than `MAX_BYTES`: only the
+    /// bounded read can refuse it (a file growing after the `fstat`).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn read_open_refuses_a_file_that_grows_after_the_fstat() {
+        let len = usize::try_from(MAX_BYTES + 1).expect("fits usize");
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .arg("x".repeat(len))
+            .spawn()
+            .expect("spawn sleep");
+        let p = PathBuf::from(format!("/proc/{}/cmdline", child.id()));
+        // Before `exec` the child still has the parent's (empty-looking) cmdline: wait for it.
+        let comm = PathBuf::from(format!("/proc/{}/comm", child.id()));
+        for _ in 0..500 {
+            if fs::read_to_string(&comm).is_ok_and(|c| c.trim() == "sleep") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let got = TomlSettings::read_open(&p);
+        drop(child.kill());
+        drop(child.wait());
+        assert_eq!(got, Err(SettingsError::TooLarge));
+    }
+
+    #[cfg(target_os = "linux")]
     fn fifo(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("vigie-cfg-unit-{}-{name}", std::process::id()));
         drop(fs::remove_file(&p));
@@ -288,6 +325,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     const SLAVE_VAR: &str = "VIGIE_TEST_UNIT_PTY_SLAVE";
 
     /// A tty swapped in after the `stat` must never become the controlling terminal.
