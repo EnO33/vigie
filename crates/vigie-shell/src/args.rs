@@ -175,6 +175,15 @@ mod tests {
     }
 
     #[test]
+    fn ai_send_32_byte_provider_is_echoed() {
+        let value = "x".repeat(32);
+        assert_eq!(
+            parse(&["--ai-send", &value]),
+            Err(ArgsError::UnknownProvider(value))
+        );
+    }
+
+    #[test]
     fn ai_send_twice() {
         assert_eq!(
             parse(&["--ai-send", "ollama", "--ai-send", "openai"]),

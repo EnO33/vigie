@@ -183,6 +183,46 @@ mod tests {
     }
 
     #[test]
+    fn input_of_exactly_the_maximum_is_sent() {
+        let exact = vec![b'x'; MAX_MESSAGE_BYTES];
+        let (result, _) = drive_with(&exact, |_| Ok(StreamEnd::Done));
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn events_of_an_earlier_send_are_ignored() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let mut out = Vec::new();
+        let result = drive(ProviderKind::Ollama, &b"hi"[..], &mut out, |tx| {
+            let mut worker = AiWorker::with_parts(
+                move |event| {
+                    tx.send(event).ok();
+                },
+                |_| {},
+                move |_, _, _: &CancelToken, on_chunk| {
+                    let text = if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        "stale"
+                    } else {
+                        "ok"
+                    };
+                    on_chunk(AnswerChunk::new(text));
+                    Ok(StreamEnd::Done)
+                },
+            );
+            // `drive` sends again: the first send's events now carry an older id.
+            let first = Conversation::new(vec![Message {
+                role: Role::User,
+                text: MessageText::parse("first").unwrap(),
+            }]);
+            worker.send(ProviderKind::Ollama, first.unwrap()).unwrap();
+            worker
+        });
+        assert!(result.is_ok());
+        assert_eq!(out, b"ok");
+    }
+
+    #[test]
     fn empty_input_sends_nothing() {
         let (result, _) = drive_with(b"  \n", |_| panic!("must not send"));
         assert!(matches!(
