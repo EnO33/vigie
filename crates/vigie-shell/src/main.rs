@@ -594,6 +594,43 @@ mod tests {
     }
 
     #[test]
+    fn rebuild_runs_before_the_timer_starts() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
+        let result = rebuild_chrome(
+            &mut budget,
+            &mut watch,
+            || {
+                calls.borrow_mut().push("rebuild");
+                Ok(())
+            },
+            |_| calls.borrow_mut().push("start_timer"),
+            || (),
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls.into_inner(), vec!["rebuild", "start_timer"]);
+    }
+
+    #[test]
+    fn failed_rebuild_starts_no_timer() {
+        let started = std::cell::Cell::new(false);
+        let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
+        let result = rebuild_chrome(
+            &mut budget,
+            &mut watch,
+            || {
+                Err(ChromeError::Build {
+                    reason: "boom".into(),
+                })
+            },
+            |_| started.set(true),
+            || (),
+        );
+        assert!(matches!(result, Err(ShellError::Chrome(_))));
+        assert!(!started.get());
+    }
+
+    #[test]
     fn void_recovers_nothing_but_is_handled() {
         let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
         let (called, started, result) = recovered(Recovery::Void, &mut budget, &mut watch);
