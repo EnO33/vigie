@@ -386,7 +386,7 @@ provider's answer, not a fake. Ollama is a **fake** NDJSON server on `127.0.0.1:
 
 | # | Raw value | Verdict |
 |---|---|---|
-| M1 | 60 s from startup, 3 keys stored: 0 `AF_INET`/`AF_INET6` connects at all; 0 connects to a provider IP; 0 DNS payloads naming `openai`/`anthropic`/`mistral` | pass |
+| M1 | 60 s from startup, idle, 3 keys stored: 0 `AF_INET`/`AF_INET6` connects at all; 0 connects to a provider IP; 0 DNS payloads naming `openai`/`anthropic`/`mistral` | pass |
 | M2 | anthropic, openai, mistral: each `InvalidKey`, connects only to its own host on 443 plus the resolver (127.0.0.11:53) and `getaddrinfo` route probes (port 0); ollama (fake): only `127.0.0.1:11434`, `Done`, 11 bytes | pass |
 | M4 | `HTTPS_PROXY=http://127.0.0.1:18080`: the proxy saw 0 connections; every remote connect is on port 443 | pass |
 | M9 | `--ai-send openai`, no key: category `KeyMissing`, 0 `AF_INET`/`AF_INET6` connects (D-Bus only) | pass |
@@ -395,7 +395,9 @@ Notes:
 
 - M4: the adapter ignores `HTTPS_PROXY`/`ALL_PROXY` on purpose (`vigie-adapter-llm/src/http.rs`, `.proxy(None)`: the key must not travel
   through a proxy). So the proxy sees nothing and the send goes direct on 443. The threshold "0 connection seen by the proxy" holds for that reason.
-- M2/M4 only show port 443 and the host's IPs. That the connection is *verified* TLS is covered by the adapter tests, not measured here.
+- M1 is idle, not browsing: the GUI has no AI send path (`AiWorker` is only used by `ai_send.rs`, dispatched from `main.rs` on `--ai-send`), so browsing would not change the result.
+- M2/M4 only show port 443 and the host's IPs. TLS: the configuration is tested in the adapter (`https_only`, `RootCerts::Specific`, no proxy), and verification is ureq's default (`disable_verification: false`); rejection of an untrusted certificate is **not measured**.
+- Each row prints PASS, FAIL or NOT-VERIFIED (the send never reached what the row is about: missing ready marker, no `KeyMissing`, provider unreachable). A fake that cannot bind (port taken) aborts the run.
 - Not in this part: M3, M5-M8, the Ollama `RemoteHost`/`RemoteModel` and pre-`v0.18.0` measurements, row 112 of §4. They follow in a second PR (split announced on #243).
 
 ## Note: `switch` sampling bias

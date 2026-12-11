@@ -31,10 +31,6 @@ class Proxy(socketserver.StreamRequestHandler):
 
 
 socketserver.TCPServer.allow_reuse_address = True
-server = (
-    socketserver.TCPServer(("127.0.0.1", port), Proxy)
-    if mode == "proxy"
-    else socketserver.TCPServer(("127.0.0.1", port), Chat)
-)
+server = socketserver.TCPServer(("127.0.0.1", port), Proxy if mode == "proxy" else Chat)
 print("READY", flush=True)
 server.serve_forever()
