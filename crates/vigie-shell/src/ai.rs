@@ -10,7 +10,7 @@ use vigie_adapter_config::TomlSettings;
 use vigie_adapter_keyring::KeyringStore;
 use vigie_adapter_llm::HttpLlm;
 use vigie_app::ai::{AnswerChunk, CancelToken, Conversation, ProviderKind};
-use vigie_app::ports::{Settings, StreamEnd};
+use vigie_app::ports::StreamEnd;
 use vigie_app::send_to_model::{SendError, send_to_model};
 
 /// Identifies one send; later sends get larger ids.
@@ -85,7 +85,7 @@ impl AiWorker {
         )
     }
 
-    fn with_parts(
+    pub(crate) fn with_parts(
         post: impl Fn(AiEvent) + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
         run: impl Fn(
@@ -222,7 +222,7 @@ mod tests {
 
     use vigie_app::ai::{ApiKey, Message, MessageText, ModelName, Role};
     use vigie_app::ports::{
-        LlmError, LlmProvider, LlmRequest, SecretStore, SecretStoreError, SettingsError,
+        LlmError, LlmProvider, LlmRequest, SecretStore, SecretStoreError, Settings, SettingsError,
     };
     use vigie_domain::OllamaEndpoint;
 
