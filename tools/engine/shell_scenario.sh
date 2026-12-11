@@ -98,7 +98,9 @@ serve_dir() {
 # bar colour, active row, white page body, blue marker in the corner. It only works with the page
 # built by run() below (white body plus the marker block).
 has_layout() {
-  poll 5 python3 -I "$here/ui_drive.py" layout "$1" "$2"
+  # Transient failures stay quiet; one last run prints the failed condition.
+  poll 5 python3 -I "$here/ui_drive.py" layout "$1" "$2" 2>/dev/null ||
+    python3 -I "$here/ui_drive.py" layout "$1" "$2"
 }
 
 # scenario_profile: the whole --inner run (all cases) shares one empty XDG profile and a private runtime

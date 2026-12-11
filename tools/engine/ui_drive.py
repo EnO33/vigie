@@ -13,7 +13,7 @@
                                        page body (white right of the bar), marker (MARKER_COLOR at the bottom-right corner).
                                        Needs the scenario page of shell_scenario.sh (white body, marker block); views are
                                        no longer X windows (ADR-0011), so layout is read from pixels
-  ui_drive.py marker-color             prints MARKER_COLOR as #rrggbb (no X window needed); shell_scenario.sh builds its page with it
+  ui_drive.py marker-color             prints MARKER_COLOR as #rrggbb (needs DISPLAY, not the shell window); shell_scenario.sh builds its page with it
   ui_drive.py shot FICHIER             PNG screenshot of the shell window (diagnostics)
   ui_drive.py click X Y                XTest click (e.g. the "Cancel" button of the keychain unlock prompt)
   ui_drive.py keys-open|keys-close     opens / closes the "Clés IA" (AI keys) view
@@ -41,6 +41,8 @@ from xlib import XImage, restore_keycode, x11, xtst
 
 CHROME_WIDTH = 300
 ACTIVE = 0xFFFFFF
+BAR_COLOR = 0xF6F5F4
+PAGE_BG = 0xFFFFFF  # body of the scenario page, independent of the active-row colour
 MARKER_COLOR = 0x0000FF  # `position: fixed` block at the bottom-right of the page served by shell_scenario.sh
 PAGE_COLOR = 0xFF0000  # the test page (#f00) that `switch` expects at the window center
 x11.XDefaultScreen.argtypes = [ctypes.c_void_p]
@@ -258,11 +260,11 @@ def layout_failure(w, h):
     body = [(CHROME_WIDTH + 2, h - 3), (w - 3, 2)]
     # Only the interface page draws the active row (the window background is also #F6F5F4), and only a
     # page view sized w - 300 x h shows the scenario's marker at its bottom-right corner.
-    if any(pixel(*p) != 0xF6F5F4 for p in bar):
+    if any(pixel(*p) != BAR_COLOR for p in bar):
         return "bar color"
     if active_row(h)[0] is None:
         return "active row"
-    if any(pixel(*p) != ACTIVE for p in body):
+    if any(pixel(*p) != PAGE_BG for p in body):
         return "page body"
     if pixel(w - 3, h - 3) != MARKER_COLOR:
         return "marker"
