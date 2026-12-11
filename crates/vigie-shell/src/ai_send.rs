@@ -169,6 +169,17 @@ mod tests {
     }
 
     #[test]
+    fn piped_output_is_unchanged() {
+        let raw = "\x1b]0;pwned\x07hi\r\n";
+        let (result, out) = drive_with(b"hi", move |on_chunk| {
+            on_chunk(AnswerChunk::new(raw));
+            Ok(StreamEnd::Done)
+        });
+        assert!(result.is_ok());
+        assert_eq!(out, raw.as_bytes());
+    }
+
+    #[test]
     fn controls_table() {
         for (raw, kept) in [
             ("\x1b]0;pwned\x07hi\n", "]0;pwnedhi\n"),
