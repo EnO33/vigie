@@ -26,7 +26,7 @@ pub(crate) enum ShellEvent {
     KeysStopped,
     /// The interface view's web process died (ADR-0012).
     ChromeLost,
-    /// The deadline armed for this ticket after an interface reload has elapsed.
+    /// The deadline armed for this ticket (first load or rebuild) has elapsed.
     ChromeReloadDue(ReloadTicket),
     /// A termination signal arrived: leave the loop.
     Shutdown,
@@ -51,33 +51,36 @@ impl RebuildBudget {
 }
 
 /// Identifies one armed reload deadline (ADR-0012 §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ReloadTicket(u64);
+
+impl ReloadTicket {
+    /// The ticket after this one.
+    pub(crate) fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
 
 /// The reload deadline currently armed, if any. Arming voids every earlier ticket, so a deadline
 /// of a reload that a crash already replaced is ignored.
 #[derive(Debug, Default)]
 pub(crate) struct ReloadWatch {
-    last: u64,
-    armed: bool,
+    last: ReloadTicket,
+    current: Option<ReloadTicket>,
 }
 
 impl ReloadWatch {
     /// A new ticket, which voids the earlier ones.
     pub(crate) fn arm(&mut self) -> ReloadTicket {
-        self.last = self.last.wrapping_add(1);
-        self.armed = true;
-        ReloadTicket(self.last)
+        self.last = self.last.next();
+        self.current = Some(self.last);
+        self.last
     }
 
     /// `true` only for the current ticket on a page that is not loaded. A current ticket
     /// disarms, whatever the answer.
     pub(crate) fn expired(&mut self, ticket: ReloadTicket, loaded: bool) -> bool {
-        let current = self.armed && ticket.0 == self.last;
-        if current {
-            self.armed = false;
-        }
-        current && !loaded
+        self.current.take_if(|current| *current == ticket).is_some() && !loaded
     }
 }
 
@@ -369,6 +372,15 @@ mod tests {
         assert!(watch.expired(t, false));
         // Disarmed by the first answer.
         assert!(!watch.expired(t, false));
+    }
+
+    #[test]
+    fn arming_twice_leaves_only_the_second_ticket_to_expire_once() {
+        let mut watch = ReloadWatch::default();
+        let (first, second) = (watch.arm(), watch.arm());
+        assert!(!watch.expired(first, false));
+        assert!(watch.expired(second, false));
+        assert!(!watch.expired(second, false));
     }
 
     #[test]
