@@ -211,7 +211,8 @@ pub struct WryChrome {
 impl WryChrome {
     /// Construit la vue dans `area`. Le jeton [`X11Environment`] (copie de celui du moteur)
     /// prouve que GTK est initialisé sur X11. `on_lost` is called, on the GTK thread, each time
-    /// the view's web process dies (any reason); the view then keeps what is rendered until
+    /// the view's web process dies, except a `TerminatedByApi` requested by
+    /// [`WryChrome::restart`]; the view then keeps what is rendered until
     /// [`WryChrome::reload`] brings the page back (ADR-0012).
     ///
     /// # Errors
@@ -266,8 +267,9 @@ impl WryChrome {
         let requested = Rc::clone(&termination_requested);
         // The reason is not passed on (as for page views, ADR-0005).
         webview.connect_web_process_terminated(move |_, reason| {
-            on_death.lose();
+            // A requested kill leaves `Loading` to `restart()`, whatever the signal's timing.
             if lost_reported(reason, &requested) {
+                on_death.lose();
                 on_lost();
             }
         });
@@ -311,7 +313,7 @@ impl WryChrome {
     }
 
     /// Whether the interface page has finished loading: `false` from construction, from a
-    /// web-process death and from [`WryChrome::reload`] until the next `Finished`. The shell
+    /// web-process death and from [`WryChrome::reload`] until the next `Finished` that follows a `Started`. The shell
     /// uses it for its reload deadline (ADR-0012 §2). `true` is not "the reload succeeded":
     /// `WebKit` emits `Finished` after a failed load too.
     #[must_use]
@@ -513,7 +515,6 @@ mod tests {
     fn restart_on_a_loaded_page_goes_pending_and_keeps_later_scripts() {
         let l = loaded();
         l.restart();
-        l.start();
         assert!(!l.is_loaded());
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
         l.start();

@@ -51,8 +51,8 @@ Option 3.
   `WryChrome::restart()` (amendment, #646) is the one place Vigie calls `terminate_web_process`
   on this view, when the reload deadline expired: it sets a "termination requested" flag, kills
   the hung process, then reloads like `reload()`. A `TerminatedByApi` with the flag set consumes
-  it, puts `Loading` back to `Pending` and does **not** call `on_lost`, so it does not raise
-  `ChromeLost`. Any other case (including `TerminatedByApi` without the flag) is reported as
+  it, does **not** call `on_lost` (so no `ChromeLost`) and leaves `Loading` to `restart()`,
+  which already reset it through `reload()`; kept renders survive. Any other case (including `TerminatedByApi` without the flag) is reported as
   before. A non-API reason leaves the flag set: only Vigie calls the API, so that is accepted.
   The flag makes the signal's timing (synchronous or not) irrelevant.
 - `Finished` is gated on `Started` (amendment, #646): `Loading` records whether a
