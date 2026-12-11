@@ -9,12 +9,17 @@ allow-indexing-slicing-in-tests = true
 # Transitive duplicates we cannot remove, as reported by clippy:
 # - wry/gtk stack (#53, 2026-11-29), toml (#149, 2026-12-01);
 # - crypto stack (#224, 2026-12-02): sha2 0.10 via wry 0.57.3, sha2 0.11 via secret-service 5.2.0
-#   (ADR-0009), with digest, block-buffer, crypto-common, cpufeatures.
+#   (ADR-0009), with digest, block-buffer, crypto-common, cpufeatures;
+# - HTTP stack (#361, 2026-12-11): getrandom 0.2 and windows-targets 0.42 (with its seven
+#   windows_* target crates) stay in the `cargo metadata` resolve through the weak feature
+#   `ring?/alloc` of rustls-webpki 0.103, although ring is not enabled (we use aws-lc-rs).
 # Add an entry only for a transitive duplicate that cannot be removed.
 allowed-duplicate-crates = [
-  "bitflags", "block-buffer", "cpufeatures", "crypto-common", "digest", "jni-sys",
+  "bitflags", "block-buffer", "cpufeatures", "crypto-common", "digest", "getrandom", "jni-sys",
   "proc-macro-crate", "serde_spanned", "sha2", "syn", "thiserror", "thiserror-impl",
-  "toml_datetime", "toml_edit", "windows-sys", "winnow",
+  "toml_datetime", "toml_edit", "windows-sys", "windows-targets", "windows_aarch64_gnullvm",
+  "windows_aarch64_msvc", "windows_i686_gnu", "windows_i686_msvc", "windows_x86_64_gnu",
+  "windows_x86_64_gnullvm", "windows_x86_64_msvc", "winnow",
 ]
 
 # Equivalents of `unknown` and `try/catch`
