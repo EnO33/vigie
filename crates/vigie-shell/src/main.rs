@@ -18,7 +18,7 @@ use std::time::Duration;
 use tao::dpi::PhysicalSize;
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_config::TomlSettings;
@@ -149,7 +149,7 @@ fn on_resize(
 const RELOAD_DEADLINE: Duration = Duration::from_secs(10);
 
 /// What an event asks of the interface view.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recovery {
     /// Not a matter of the interface view.
     NotChrome,
@@ -162,29 +162,51 @@ enum Recovery {
 }
 
 /// The one recovery path of the interface view: spends a rebuild, then restarts the web
-/// process for `Hung` or reloads for `Lost`, and starts the timer of the new load's deadline.
-/// `Void` and `NotChrome` ask for nothing.
+/// process for `Hung` or reloads for `Lost`, starts the timer of the new load's deadline and
+/// calls `on_rebuilt`. `None`: not a matter of the interface view. `Void` asks for nothing.
 fn recover_chrome(
-    recovery: &Recovery,
-    (budget, watch): (&mut RebuildBudget, &mut ReloadWatch),
-    (reload, restart): (
-        impl FnOnce() -> Result<(), ChromeError>,
-        impl FnOnce() -> Result<(), ChromeError>,
-    ),
+    recovery: Recovery,
+    budget: &mut RebuildBudget,
+    watch: &mut ReloadWatch,
+    reload: impl FnOnce() -> Result<(), ChromeError>,
+    restart: impl FnOnce() -> Result<(), ChromeError>,
     start_timer: impl FnOnce(ReloadTicket),
-) -> Result<(), ShellError> {
-    if matches!(recovery, Recovery::Void | Recovery::NotChrome) {
-        return Ok(());
+    on_rebuilt: impl FnOnce(),
+) -> Option<Result<(), ShellError>> {
+    match recovery {
+        Recovery::NotChrome => None,
+        Recovery::Void => Some(Ok(())),
+        Recovery::Lost => Some(rebuild_chrome(
+            budget,
+            watch,
+            reload,
+            start_timer,
+            on_rebuilt,
+        )),
+        Recovery::Hung => Some(rebuild_chrome(
+            budget,
+            watch,
+            restart,
+            start_timer,
+            on_rebuilt,
+        )),
     }
+}
+
+/// Spends a rebuild for `rebuild`, then arms and starts the new load's deadline.
+fn rebuild_chrome(
+    budget: &mut RebuildBudget,
+    watch: &mut ReloadWatch,
+    rebuild: impl FnOnce() -> Result<(), ChromeError>,
+    start_timer: impl FnOnce(ReloadTicket),
+    on_rebuilt: impl FnOnce(),
+) -> Result<(), ShellError> {
     if !budget.allow() {
         return Err(ShellError::InterfaceLost);
     }
-    if *recovery == Recovery::Hung {
-        restart()?;
-    } else {
-        reload()?;
-    }
+    rebuild()?;
     start_timer(watch.arm());
+    on_rebuilt();
     Ok(())
 }
 
@@ -227,27 +249,6 @@ fn start_deadline_timer<E>(
     if let Err(error) = armed {
         report(&format_args!("reload deadline: {error}"));
     }
-}
-
-/// Starts the timer of a reload deadline, reported to the event loop behind `proxy`.
-fn start_reload_timer(proxy: &EventLoopProxy<ShellEvent>, ticket: ReloadTicket) {
-    let proxy = proxy.clone();
-    start_deadline_timer(RELOAD_DEADLINE, ticket, move |e| proxy.send_event(e));
-}
-
-/// Recovers the interface view as `recovery` asks.
-fn recover_view(
-    recovery: &Recovery,
-    chrome: &WryChrome,
-    state: (&mut RebuildBudget, &mut ReloadWatch),
-    proxy: &EventLoopProxy<ShellEvent>,
-) -> Result<(), ShellError> {
-    recover_chrome(
-        recovery,
-        state,
-        (|| chrome.reload(), || chrome.restart()),
-        |ticket| start_reload_timer(proxy, ticket),
-    )
 }
 
 /// Carries out a decided "AI keys" step; `render` draws a view for the given opening.
@@ -402,9 +403,11 @@ fn main() -> ExitCode {
         <(KeysGate, RebuildBudget, ReloadWatch, _)>::default();
     let deadline_proxy = event_loop.create_proxy();
     // The first load is guarded like any reload: a hang is recovered by the same path.
-    guard_first_load(&mut watch, |ticket| {
-        start_reload_timer(&deadline_proxy, ticket);
-    });
+    let start_timer = move |ticket| {
+        let proxy = deadline_proxy.clone();
+        start_deadline_timer(RELOAD_DEADLINE, ticket, move |e| proxy.send_event(e));
+    };
+    guard_first_load(&mut watch, &start_timer);
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let refresh_all = |state: &mut Shown, current: &Browser| {
@@ -428,28 +431,22 @@ fn main() -> ExitCode {
         };
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
             *flow = ControlFlow::Exit;
-        } else if let recovery @ (Recovery::Lost | Recovery::Hung | Recovery::Void) =
-            reload_wanted(&event, &mut watch, || chrome.is_loaded())
-        {
-            // A void deadline must not fall through to `apply`.
-            if recovery != Recovery::Void {
-                let result = recover_view(
-                    &recovery,
-                    &chrome,
-                    (&mut budget, &mut watch),
-                    &deadline_proxy,
-                );
-                match result {
-                    Ok(()) => {
-                        keys_gate.reloaded();
-                        shown.reset();
-                        refresh_all(&mut shown, &browser);
-                    }
-                    Err(error) => {
-                        report(&error);
-                        *flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
-                    }
-                }
+        } else if let Some(result) = recover_chrome(
+            reload_wanted(&event, &mut watch, || chrome.is_loaded()),
+            &mut budget,
+            &mut watch,
+            || chrome.reload(),
+            || chrome.restart(),
+            &start_timer,
+            || {
+                keys_gate.reloaded();
+                shown.reset();
+                refresh_all(&mut shown, &browser);
+            },
+        ) {
+            if let Err(error) = result {
+                report(&error);
+                *flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
             }
         } else if let Event::UserEvent(event) = event {
             let event = match keys_step(&mut keys_gate, event) {
@@ -534,31 +531,32 @@ mod tests {
         reload_wanted(&Event::UserEvent(event), watch, || loaded)
     }
 
-    /// Recovers, reporting which closure ran and the started ticket.
-    fn recovered(
-        recovery: &Recovery,
-        budget: &mut RebuildBudget,
-        watch: &mut ReloadWatch,
-    ) -> (Vec<&'static str>, Option<ReloadTicket>) {
-        let (mut called, mut started) = (Vec::new(), None);
-        let calls = std::cell::RefCell::new(&mut called);
-        recover_chrome(
+    /// What `recover_chrome` did: closures called in order, started ticket, result.
+    type Done = (
+        Vec<&'static str>,
+        Option<ReloadTicket>,
+        Option<Result<(), ShellError>>,
+    );
+
+    fn recovered(recovery: Recovery, budget: &mut RebuildBudget, watch: &mut ReloadWatch) -> Done {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let mut started = None;
+        let result = recover_chrome(
             recovery,
-            (budget, watch),
-            (
-                || {
-                    calls.borrow_mut().push("reload");
-                    Ok(())
-                },
-                || {
-                    calls.borrow_mut().push("restart");
-                    Ok(())
-                },
-            ),
+            budget,
+            watch,
+            || {
+                calls.borrow_mut().push("reload");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("restart");
+                Ok(())
+            },
             |t| started = Some(t),
-        )
-        .unwrap();
-        (called, started)
+            || calls.borrow_mut().push("rebuilt"),
+        );
+        (calls.into_inner(), started, result)
     }
 
     #[test]
@@ -566,8 +564,9 @@ mod tests {
         for (recovery, expected) in [(Recovery::Lost, "reload"), (Recovery::Hung, "restart")] {
             let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
             let old = watch.arm();
-            let (called, started) = recovered(&recovery, &mut budget, &mut watch);
-            assert_eq!(called, vec![expected]);
+            let (called, started, result) = recovered(recovery, &mut budget, &mut watch);
+            assert!(matches!(result, Some(Ok(()))));
+            assert_eq!(called, vec![expected, "rebuilt"]);
             // One rebuild spent: two remain out of three.
             assert!(budget.allow());
             assert!(budget.allow());
@@ -579,34 +578,41 @@ mod tests {
     }
 
     #[test]
-    fn void_and_not_chrome_recover_nothing() {
-        for recovery in [Recovery::Void, Recovery::NotChrome] {
-            let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
-            let (called, started) = recovered(&recovery, &mut budget, &mut watch);
-            assert!(called.is_empty() && started.is_none());
-            assert!(budget.allow() && budget.allow() && budget.allow());
-        }
+    fn void_recovers_nothing_but_is_handled() {
+        let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
+        let (called, started, result) = recovered(Recovery::Void, &mut budget, &mut watch);
+        assert!(matches!(result, Some(Ok(()))));
+        assert!(called.is_empty() && started.is_none());
+        assert!(budget.allow() && budget.allow() && budget.allow());
+    }
+
+    #[test]
+    fn not_chrome_is_left_to_the_loop() {
+        let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
+        let (called, started, result) = recovered(Recovery::NotChrome, &mut budget, &mut watch);
+        assert!(result.is_none() && called.is_empty() && started.is_none());
+        assert!(budget.allow() && budget.allow() && budget.allow());
     }
 
     #[test]
     fn recovery_with_a_spent_budget_loses_the_interface_and_starts_nothing() {
         let (mut budget, mut watch) = (RebuildBudget::default(), ReloadWatch::default());
         while budget.allow() {}
-        let (mut called, mut started) = (false, false);
+        let ran = std::cell::Cell::new(false);
         let result = recover_chrome(
-            &Recovery::Hung,
-            (&mut budget, &mut watch),
-            (
-                || {
-                    called = true;
-                    Ok(())
-                },
-                || Ok(()),
-            ),
-            |_| started = true,
+            Recovery::Hung,
+            &mut budget,
+            &mut watch,
+            || Ok(()),
+            || {
+                ran.set(true);
+                Ok(())
+            },
+            |_| ran.set(true),
+            || (),
         );
-        assert!(matches!(result, Err(ShellError::InterfaceLost)));
-        assert!(!called && !started);
+        assert!(matches!(result, Some(Err(ShellError::InterfaceLost))));
+        assert!(!ran.get());
     }
 
     #[test]
@@ -709,21 +715,23 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_reload_is_a_chrome_error() {
+    fn a_failed_reload_is_a_chrome_error_and_is_not_reported_rebuilt() {
+        let mut rebuilt = false;
         let result = recover_chrome(
-            &Recovery::Lost,
-            (&mut RebuildBudget::default(), &mut ReloadWatch::default()),
-            (
-                || {
-                    Err(ChromeError::Build {
-                        reason: "x".to_owned(),
-                    })
-                },
-                || Ok(()),
-            ),
+            Recovery::Lost,
+            &mut RebuildBudget::default(),
+            &mut ReloadWatch::default(),
+            || {
+                Err(ChromeError::Build {
+                    reason: "x".to_owned(),
+                })
+            },
+            || Ok(()),
             |_| (),
+            || rebuilt = true,
         );
-        assert!(matches!(result, Err(ShellError::Chrome(_))));
+        assert!(matches!(result, Some(Err(ShellError::Chrome(_)))));
+        assert!(!rebuilt);
     }
 
     #[test]

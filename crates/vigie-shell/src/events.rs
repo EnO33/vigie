@@ -26,7 +26,7 @@ pub(crate) enum ShellEvent {
     KeysStopped,
     /// The interface view's web process died (ADR-0012).
     ChromeLost,
-    /// The deadline armed for this ticket after an interface reload has elapsed.
+    /// The deadline armed for this ticket (first load or rebuild) has elapsed.
     ChromeReloadDue(ReloadTicket),
     /// A termination signal arrived: leave the loop.
     Shutdown,
