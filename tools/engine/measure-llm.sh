@@ -62,14 +62,17 @@ m_cancel() {
   local i out=$(mktemp) tests=(-p vigie-adapter-llm -p vigie-shell --release)
   echo "command=cargo test ${tests[*]} -- endless_answer_is_cancelled cancel_ends_at_once --nocapture --test-threads=1 (x10)"
   for i in $(seq 10); do
-    cargo test "${tests[@]}" -- endless_answer_is_cancelled cancel_ends_at_once --nocapture --test-threads=1 2>&1 | grep -E 'cancel-latency-ms|test result: FAILED|panicked' >>"$out" || true
+    cargo test --no-fail-fast "${tests[@]}" -- endless_answer_is_cancelled cancel_ends_at_once --nocapture --test-threads=1 2>&1 | grep -E 'cancel-latency-ms|test result: FAILED|panicked' >>"$out" || true
   done
   cat "$out"
-  local n median max
-  n=$(grep -c cancel-latency-ms "$out" || true)
-  median=$(grep -o 'cancel-latency-ms=[0-9.]*' "$out" | cut -d= -f2 | sort -g | awk '{ v[NR] = $1 } END { if (NR) print v[int((NR + 1) / 2)] }')
-  max=$(grep -o 'cancel-latency-ms=[0-9.]*' "$out" | cut -d= -f2 | sort -g | tail -1)
-  echo "M5 samples=$n (want 20) median_ms=${median:-none} max_ms=${max:-none} failures=$(grep -c 'FAILED\|panicked' "$out" || true) verdict=$(verdict "$(awk -v m="${median:-999}" -v x="${max:-999}" 'BEGIN { print (m < 200 && x < 200) ? 1 : 0 }')" "$([ "$n" = 20 ] && echo 1 || echo 0)")"
+  local n median max failures
+  n=$({ grep -c cancel-latency-ms "$out"; } || true)
+  failures=$({ grep -c 'FAILED\|panicked' "$out"; } || true)
+  # shellcheck disable=SC1091
+  source tools/engine/measure-calc.sh
+  # shellcheck disable=SC2046
+  read -r median max < <(stats $(grep -o 'cancel-latency-ms=[0-9.]*' "$out" | cut -d= -f2) 2>/dev/null | sed -E 's/median=([^ ]+) .*max=([^ ]+) .*/\1 \2/' || true) || true
+  echo "M5 samples=$n (want 20) median_ms=${median:-none} max_ms=${max:-none} failures=$failures verdict=$(verdict "$(awk -v m="${median:-999}" -v x="${max:-999}" -v f="$failures" 'BEGIN { print (m < 200 && x < 200 && f == 0) ? 1 : 0 }')" "$([ "$n" = 20 ] && echo 1 || echo 0)")"
   rm -f "$out"
 }
 # M8: lines of the port (ports/llm.rs), the use case (send_to_model.rs) and the domain types (ai/*.rs, ai.rs).
@@ -77,9 +80,9 @@ m_coverage() {
   local out=$(mktemp) total
   echo "command=cargo llvm-cov --release -p vigie-app --summary-only"
   cargo llvm-cov --release -p vigie-app --summary-only >"$out" 2>&1 || { cat "$out"; echo "M8 verdict=NOT-VERIFIED (cargo llvm-cov failed)"; rm -f "$out"; return 0; }
-  grep -E '^Filename|ports/llm.rs|send_to_model.rs|ai(/|\.rs)' "$out"
+  { grep -E '^Filename|ports/llm.rs|send_to_model.rs|ai(/|\.rs)' "$out"; } || true
   # columns: name regions missed cover% functions missed cover% lines missed cover% ...
-  total=$(grep -E 'ports/llm.rs|send_to_model.rs|ai(/|\.rs)' "$out" | awk '{ l += $8; m += $9 } END { if (l) printf "%.1f", 100 * (l - m) / l; else print "none" }')
+  total=$({ grep -E 'ports/llm.rs|send_to_model.rs|ai(/|\.rs)' "$out" || true; } | awk '{ l += $8; m += $9 } END { if (l) printf "%.1f", 100 * (l - m) / l; else print "none" }')
   echo "M8 lines_covered_percent=$total verdict=$(verdict "$(awk -v t="$total" 'BEGIN { print (t + 0 >= 80) ? 1 : 0 }')" "$([ "$total" != none ] && echo 1 || echo 0)")"
   rm -f "$out"
 }
@@ -199,7 +202,7 @@ echo "M9 inet_connects=$n verdict=$(verdict "$([ "$n" = 0 ] && echo 1 || echo 0)
 
 m_witness() {
   provenance Cargo.lock "$0" witness
-  local W="sk-vigie-witness-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" p rc ctx i
+  local W="sk-vigie-witness-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" p
   echo "witness_length=${#W} (value not printed)"
   clear3
   for p in anthropic openai mistral; do printf '%s' "$W" | secret-tool store --label="vigie $p" service vigie username "$p"; done
@@ -226,7 +229,10 @@ m_witness() {
   echo "note: the shell reads no RUST_LOG (no tracing dependency); RUST_LOG=trace is set anyway"
   echo "files_scanned_under_data_config_home=$files outputs_scanned=$(ls "$T"/w-*.out "$T"/w-*.err | wc -l) stderr_bytes=$(cat "$T"/w-*.err | wc -c)"
   local reached=$nonet
-  for p in anthropic openai mistral; do grep -q 'Provider(' "$T/w-$p.err" || reached=0; done
+  # only a provider answer proves the witness key was sent (same check as M2)
+  for p in anthropic openai mistral; do
+    { grep -q 'Provider(' "$T/w-$p.err" && ! grep -q 'Unreachable\|Interrupted' "$T/w-$p.err"; } || reached=0
+  done
   echo "M3 files_or_outputs_containing_the_witness=$hits verdict=$(verdict "$([ "$hits" = 0 ] && echo 1 || echo 0)" "$reached")"
 }
 
@@ -234,12 +240,13 @@ m_witness() {
 m_nopanic() {
   provenance Cargo.lock "$0" nopanic
   echo "command=cargo test --release -p vigie-app -p vigie-adapter-llm -p vigie-shell"
-  local log="$T/suites.log" panics
-  cargo test --release -p vigie-app -p vigie-adapter-llm -p vigie-shell >"$log" 2>&1 || true
+  local log="$T/suites.log" panics ok failed
+  cargo test --release --no-fail-fast -p vigie-app -p vigie-adapter-llm -p vigie-shell >"$log" 2>&1 || true
   grep -E '^test result' "$log" | sort | uniq -c
   panics=$(grep -c 'panicked at' "$log" || true)
-  echo "suites: failed=$(grep -c 'test result: FAILED' "$log" || true) panicked_at_lines=$panics"
-  printf 'sk-vigie-seed' | secret-tool store --label="vigie x" service vigie username openai
+  ok=$({ grep -c '^test result: ok' "$log"; } || true)
+  failed=$({ grep -c 'test result: FAILED' "$log"; } || true)
+  echo "suites: ok=$ok failed=$failed panicked_at_lines=$panics"
   local c rc bad=0 n=0
   for c in malformed truncated empty oversized nonutf8 http500 reset endless; do
     start_fake "bad-$c" bad 11434 "$c"
@@ -247,11 +254,11 @@ m_nopanic() {
     kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
     echo "$c rc=$rc category=$(category "$T/np-$c.err") stdout_bytes=$(wc -c <"$T/np-$c.out")"
     n=$((n + 1))
-    # 101 = Rust panic exit, 134/139 = abort/segfault; 124 = our timeout (a hang is recorded, not a panic)
-    case $rc in 101 | 134 | 139) bad=$((bad + 1)) ;; esac
+    # a typed failure exits 1 with an `ai-send: Send(Provider(` line; anything else (101 panic, 124 hang, 134/139 abort, 0 accepted) is bad
+    { [ "$rc" = 1 ] && grep -qa 'ai-send: Send(Provider(' "$T/np-$c.err"; } || bad=$((bad + 1))
     grep -qa 'panicked' "$T/np-$c.err" && bad=$((bad + 1))
   done
-  echo "M6 suite_panics=$panics send_cases=$n send_panics=$bad verdict=$(verdict "$([ "$panics$bad" = 00 ] && echo 1 || echo 0)" "$([ -s "$log" ] && echo 1 || echo 0)")"
+  echo "M6 suite_panics=$panics send_cases=$n send_panics=$bad verdict=$(verdict "$([ "$panics$bad$failed" = 000 ] && echo 1 || echo 0)" "$([ "$ok" -gt 0 ] && echo 1 || echo 0)")"
 }
 
 "m_$MODE"

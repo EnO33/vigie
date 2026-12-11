@@ -6,7 +6,7 @@ Verified, dated, sourced facts. Most recent first.
 
 - Release `c628176`: witness key in 0 outputs/files (3 real 401s, fake Ollama success, DNS failure); 8 broken-stream cases end
   typed, no panic; cancel seen in < 0.01 ms (test-level, not socket teardown); startup median 270 ms; coverage of the AI
-  port, use case and domain types 99.6 %. Row 112 (title after a web process crash) no longer reproduces: #667.
+  port, use case and domain types 99.6 %. the old "title readable: yes" result of row 112 (title after a web process crash) no longer reproduces (it now fails): #667.
   Not verified: Ollama `RemoteHost`, Ollama < v0.18.0. Details: `moteur/vigie-shell-mesures.md` §11.
 
 ## 2026-12-02 — LLM wire facts (#233, ADR-0010)
