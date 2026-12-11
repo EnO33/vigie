@@ -191,8 +191,6 @@ mod tests {
 
     #[test]
     fn events_of_an_earlier_send_are_ignored() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let calls = AtomicUsize::new(0);
         let mut out = Vec::new();
         let result = drive(ProviderKind::Ollama, &b"hi"[..], &mut out, |tx| {
             let mut worker = AiWorker::with_parts(
@@ -200,13 +198,12 @@ mod tests {
                     tx.send(event).ok();
                 },
                 |_| {},
-                move |_, _, _: &CancelToken, on_chunk| {
-                    let text = if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                        "stale"
-                    } else {
-                        "ok"
-                    };
-                    on_chunk(AnswerChunk::new(text));
+                move |_, conversation, _: &CancelToken, on_chunk| {
+                    let first = conversation
+                        .messages()
+                        .first()
+                        .is_some_and(|m| m.text.as_str() == "first");
+                    on_chunk(AnswerChunk::new(if first { "stale" } else { "ok" }));
                     Ok(StreamEnd::Done)
                 },
             );
