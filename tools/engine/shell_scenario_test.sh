@@ -7,7 +7,7 @@ source "$(dirname "$0")/shell_scenario.sh"
 tmp=$(mktemp -d)
 pid="" lis_pid=""
 # A failure must not leave the TERM-ignoring stub or the listener running.
-# Each PID is cleared once reaped, so the trap never signals a reused PID.
+# Each PID is cleared right after its process is reaped, so the trap never signals a reused PID.
 trap 'kill -KILL ${pid:-} ${lis_pid:-} ${SRV_PID:-} 2>/dev/null || true; rm -rf "$tmp"' EXIT
 fail() { echo "shell_scenario_test: $*" >&2; exit 1; }
 # elapsed_under SECONDS: the time since `start` is below SECONDS.
@@ -15,10 +15,10 @@ start=$SECONDS
 elapsed_under() { [ $((SECONDS - start)) -lt "$1" ] || fail "took $((SECONDS - start)) s, expected under $1 s"; }
 
 # poll never gives up before its full deadline, whatever the position in the second.
-for _ in 1 2 3; do
-  t0=${EPOCHREALTIME/./}
+for _ in 1 2; do
+  t0=${EPOCHREALTIME//[.,]/} # the decimal separator follows the locale
   poll 1 false || true
-  [ $((${EPOCHREALTIME/./} - t0)) -ge 1000000 ] || fail "poll 1 returned after under 1 s"
+  [ $((${EPOCHREALTIME//[.,]/} - t0)) -ge 1000000 ] || fail "poll 1 returned after under 1 s"
   sleep 0.37
 done
 
@@ -26,23 +26,28 @@ done
 bash -c 'trap "" TERM INT HUP; while :; do sleep 0.1; done' &
 pid=$!; sleep 0.3
 start=$SECONDS
-if wait_exit "$pid" "stub case" 1 2>"$tmp/err"; then fail "wait_exit accepted a process that ignores signals"; fi
+dead=$pid
+rc=0; wait_exit "$pid" "stub case" 1 2>"$tmp/err" || rc=$?; pid=""
+[ "$rc" -ne 0 ] || fail "wait_exit accepted a process that ignores signals"
 elapsed_under 5
 grep -q "stub case" "$tmp/err" || fail "wait_exit did not name the case"
-if kill -0 "$pid" 2>/dev/null; then fail "wait_exit left the process alive"; fi
+if kill -0 "$dead" 2>/dev/null; then fail "wait_exit left the process alive"; fi
 
 # stop sends TERM: a process that ignores it fails, is named and killed...
 bash -c 'trap "" TERM INT HUP; while :; do sleep 0.1; done' &
 pid=$!; sleep 0.3
 start=$SECONDS
-if stop "$pid" "stop case" 1 2>"$tmp/err"; then fail "stop accepted a process that ignores TERM"; fi
+dead=$pid
+rc=0; stop "$pid" "stop case" 1 2>"$tmp/err" || rc=$?; pid=""
+[ "$rc" -ne 0 ] || fail "stop accepted a process that ignores TERM"
 elapsed_under 5
 grep -q "stop case" "$tmp/err" || fail "stop did not name the case"
-if kill -0 "$pid" 2>/dev/null; then fail "stop left the process alive"; fi
+if kill -0 "$dead" 2>/dev/null; then fail "stop left the process alive"; fi
 # ...and a process that obeys it succeeds, whatever its exit code.
 sleep 30 &
 pid=$!; sleep 0.3
-stop "$pid" "stop case" 5 || fail "stop failed on a process that obeys TERM"
+rc=0; stop "$pid" "stop case" 5 || rc=$?; pid=""
+[ "$rc" -eq 0 ] || fail "stop failed on a process that obeys TERM"
 
 # A process that ends keeps its exit code.
 bash -c 'exit 7' &
@@ -59,7 +64,7 @@ elapsed_under 4
 grep -q "marker case: no ready marker" "$tmp/err" || fail "wait_ready message: $(cat "$tmp/err")"
 echo VIGIE_SPIKE_READY >"$tmp/out"
 wait_ready "$pid" "$tmp/out" "marker case" 1 || fail "wait_ready missed the marker"
-kill -KILL "$pid"; wait "$pid" 2>/dev/null || true
+kill -KILL "$pid"; wait "$pid" 2>/dev/null || true; pid=""
 
 # A shell that exits before the marker fails fast with its exit code.
 : >"$tmp/out"

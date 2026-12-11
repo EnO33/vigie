@@ -9,7 +9,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 here=$(pwd)/tools/engine
 self=$here/shell_scenario.sh
 
-# poll SECONDS CMD...: CMD succeeds within SECONDS of wall-clock time. CMD runs once more at the deadline.
+# poll SECONDS CMD...: CMD succeeds, waiting at least SECONDS (and under SECONDS + 1) of wall-clock time. CMD runs once more at the deadline.
 # SECONDS is a whole-second counter that may be about to tick: the +1 keeps the wait from being cut short.
 poll() {
   local end=$((SECONDS + $1 + 1))
@@ -283,10 +283,8 @@ close_case() {
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
   pid=$!
   if wait_ready "$pid" "$out" "close scenario"; then
-    local sent=1
     # The top-level may not be mapped right after the marker: retry the send.
-    if poll 3 close_try && [ "$CLOSE_RC" -eq 0 ]; then sent=0; fi
-    if [ "$sent" -ne 0 ]; then
+    if ! poll 5 close_try || [ "$CLOSE_RC" -ne 0 ]; then
       if [ "$CLOSE_RC" -eq 2 ]; then echo "close scenario: setup failure (close_window.py exit 2, see its stderr)" >&2
       else echo "close scenario: no Vigie window to send WM_DELETE_WINDOW to" >&2; fi
       stop "$pid" "close scenario" 2 || true
