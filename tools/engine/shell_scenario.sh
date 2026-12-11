@@ -9,9 +9,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 here=$(pwd)/tools/engine
 self=$here/shell_scenario.sh
 
-# poll SECONDS CMD...: CMD succeeds within SECONDS of wall-clock time. CMD runs once more at the deadline.
+# poll SECONDS CMD...: CMD succeeds, waiting at least SECONDS (and under SECONDS + 1) of wall-clock time. CMD runs once more at the deadline.
+# SECONDS is a whole-second counter that may be about to tick: the +1 keeps the wait from being cut short.
 poll() {
-  local end=$((SECONDS + $1))
+  local end=$((SECONDS + $1 + 1))
   shift
   while :; do
     "$@" && return 0
@@ -25,8 +26,8 @@ free_port() {
   python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
 }
 
-ready_or_gone() { grep -qxF VIGIE_SPIKE_READY "$2" || ! kill -0 "$1" 2>/dev/null; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
+ready_or_gone() { grep -qxF VIGIE_SPIKE_READY "$2" || gone "$1"; }
 
 # wait_ready PID OUT CASE [SECONDS]: waits for the ready marker in OUT. Fails, naming CASE, if the
 # marker never comes or if the process PID ends first (its exit code is reported).
@@ -267,20 +268,26 @@ signal_case() {
   return "$rc"
 }
 
+# close_try: one send of WM_DELETE_WINDOW (CLOSE_RC = close_window.py exit code). Succeeds when poll
+# must stop: sent (0) or setup failure (2, no point retrying).
+close_try() {
+  CLOSE_RC=0
+  python3 -I "$here/close_window.py" || CLOSE_RC=$?
+  [ "$CLOSE_RC" -eq 0 ] || [ "$CLOSE_RC" -eq 2 ]
+}
+
 # Close request: WM_DELETE_WINDOW (a window manager's close button) ends the shell with 0, with no window manager.
 close_case() {
-  local out pid i r rc=1
+  local out pid rc=1
   out=$(mktemp)
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker >"$out" 2>/dev/null &
   pid=$!
   if wait_ready "$pid" "$out" "close scenario"; then
-    local sent=1 setup=0
     # The top-level may not be mapped right after the marker: retry the send.
-    for i in $(seq 30); do r=0; python3 -I "$here/close_window.py" || r=$?; [ "$r" -eq 0 ] && { sent=0; break; }; [ "$r" -eq 2 ] && { setup=1; break; }; sleep 0.1; done
-    if [ "$sent" -ne 0 ]; then
-      if [ "$setup" -eq 1 ]; then echo "close scenario: setup failure (close_window.py exit 2, see its stderr)" >&2
+    if ! poll 5 close_try || [ "$CLOSE_RC" -ne 0 ]; then
+      if [ "$CLOSE_RC" -eq 2 ]; then echo "close scenario: setup failure (close_window.py exit 2, see its stderr)" >&2
       else echo "close scenario: no Vigie window to send WM_DELETE_WINDOW to" >&2; fi
-      stop "$pid" "close scenario" || true
+      stop "$pid" "close scenario" 2 || true
     # Close request ignored: wait_exit fails and kills, we do not trust the exit code of our own kill.
     elif wait_exit "$pid" "close scenario" 5; then
       if [ "$WAIT_CODE" -eq 0 ]; then rc=0; else echo "close scenario: exit code $WAIT_CODE, expected 0" >&2; fi
