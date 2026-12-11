@@ -13,3 +13,6 @@ vigie-app = { path = "../vigie-app", version = "0.1.0" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["std", "pty", "process"] }

@@ -208,11 +208,16 @@ Vigie ships no default engine (decision 2). The documentation gives an example w
 - The file weighs **64 KiB at most** and must be a **regular file**. The adapter applies
   `fs::metadata` (which follows links) before opening: a directory, a FIFO or a device
   (`/dev/zero`) gives `Unreadable`, without opening. After opening, `File::metadata` checks
-  `is_file()` again. The **read itself is bounded** by `Read::take(MAX + 1)`: if more than `MAX`
+  `is_file()` again (#486: the `stat` check is in the code, so a device is refused unopened; the open
+  uses `O_NONBLOCK|O_NOCTTY`, so a FIFO swapped in after the `stat` does not block). The **read itself is bounded** by `Read::take(MAX + 1)`: if more than `MAX`
   bytes are read, `TooLarge`. The metadata size is only a fast refusal, not the bound, since a file
-  can grow between the check and the read. Residual limitation: a file replaced by a FIFO between
-  `metadata` and `open` would block the open. It assumes an attacker who can already write to
+  can grow between the check and the read. Residual limitation: a file replaced by a device
+  between `metadata` and `open` has its driver's `open` run; only the `fstat` after it refuses the
+  file. It assumes an attacker who can already write to
   `$XDG_CONFIG_HOME`; we accept it and it is noted in the story.
+  The settings adapter follows symlinks (the `stat` and the open both do), whereas history recovery
+  treats a symlink as not regular (ADR-0008 H17): the two differ on purpose, since each protects a
+  different operation (reading a user-owned file vs. moving a database aside).
   Format:
 
   ```toml

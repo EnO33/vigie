@@ -7,7 +7,7 @@ pub use recovery::{SqliteRecovery, set_aside_name};
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -67,7 +67,7 @@ impl BroadPermissions {
     /// `None` if both are private, or if a mode cannot be read (best-effort warning).
     #[must_use]
     pub fn check(path: &Path) -> Option<Self> {
-        let broad = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.mode() & 0o077 != 0);
+        let broad = |p: &Path| fs::metadata(p).is_ok_and(|m| m.mode() & 0o077 != 0);
         let dir = path.parent().is_some_and(broad);
         match (broad(path), dir) {
             (true, true) => Some(Self::Both),
@@ -135,6 +135,11 @@ impl SqliteHistory {
             .open(path)
             && e.kind() != ErrorKind::AlreadyExists
         {
+            return Err(HistoryError::Unavailable);
+        }
+        // `stat` does not call a driver's `open`; SQLite cannot pass `O_NOCTTY` (ADR-0008 §5).
+        // Following symlinks matches SQLite. A swap after this check is an accepted race.
+        if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
             return Err(HistoryError::Unavailable);
         }
         // Neither CREATE nor URI: the file already exists, with the right mode.

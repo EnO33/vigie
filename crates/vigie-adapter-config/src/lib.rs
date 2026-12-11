@@ -2,7 +2,7 @@
 //! Le format TOML ne vit qu'ici.
 
 use std::ffi::OsStr;
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::ops::BitOr;
 use std::os::unix::fs::OpenOptionsExt;
@@ -60,6 +60,14 @@ impl TomlSettings {
 
     /// Contenu du fichier, `None` s'il n'existe pas.
     fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
+        // `stat` first: it never calls a driver's `open`, so a device is refused unopened when
+        // nothing races. A swap between this check and the open is only caught by the `fstat`
+        // below: the driver's `open` has already run by then (ADR-0007 §3).
+        match fs::metadata(path) {
+            Ok(meta) if meta.is_file() => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            _ => return Err(SettingsError::Unreadable),
+        }
         // Single, non-blocking open: a FIFO swapped in for the file does not block `open`,
         // and the checks below act on the descriptor (no race). `O_NOCTTY`: a tty swapped in
         // for the file never becomes the controlling terminal.

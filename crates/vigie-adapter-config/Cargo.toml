@@ -14,7 +14,7 @@ vigie-domain = { path = "../vigie-domain", version = "0.1.0" }
 vigie-app = { path = "../vigie-app", version = "0.1.0" }
 
 [dev-dependencies]
-rustix = { workspace = true, features = ["std", "pty", "process"] }
+rustix = { workspace = true, features = ["std", "pty", "process", "fs"] }
 
 [lints]
 workspace = true

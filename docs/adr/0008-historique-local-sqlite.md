@@ -118,6 +118,14 @@ pub trait Clock { fn now(&self) -> VisitTime; }
   SQLITE_OPEN_NO_MUTEX`). The journal inherits `0600` (H6). An existing directory or file is not
   modified (no `chmod` on user data); permissions that are too wide are reported as a warning in
   the log, without the path.
+  **Amendment (#486).** SQLite cannot pass `O_NOCTTY` or `O_NONBLOCK` (`unixOpen` builds its flags
+  from `O_RDONLY`/`O_RDWR`/`O_CREAT`/`O_EXCL` plus `O_LARGEFILE|O_NOFOLLOW`, and `robust_open` adds
+  `O_CLOEXEC`; checked in the bundled SQLite 3.54.1), and it follows symlinks itself. `open` therefore
+  calls `std::fs::metadata` (`stat`, which does not call a driver's `open`) after the `create_new`
+  step and before SQLite opens the file, and refuses a non-regular path with `Unavailable`. A path
+  swapped between the `stat` and the open can still be opened once; accepted, since the attacker
+  must write to the `0700` data directory (same uid or root). A race-free variant (`O_PATH` plus
+  `/proc/self/fd`, or a custom VFS) was rejected: it needs `/proc` or `unsafe`.
 - **Settings on every open**: `secure_delete = ON` (H4), `journal_mode` left at `DELETE`
   (H7; WAL would keep deleted pages in `-wal` until the checkpoint), `busy_timeout` of 100 ms,
   `foreign_keys` not applicable.
