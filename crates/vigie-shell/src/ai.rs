@@ -78,7 +78,8 @@ impl AiWorker {
     pub(crate) fn new(post: impl Fn(AiEvent) + Send + Sync + 'static) -> Self {
         Self::with_parts(
             post,
-            |line| crate::report(&line),
+            // No log line: the caller reports the end category itself.
+            |_| {},
             |provider, conversation, cancel, on_chunk| {
                 run_real(provider, conversation, cancel, on_chunk)
             },

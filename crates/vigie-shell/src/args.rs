@@ -27,17 +27,12 @@ pub(crate) enum ArgsError {
     NotUnicode,
     #[error("--ai-send needs a provider: anthropic, openai, mistral or ollama")]
     MissingProvider,
-    #[error("unknown provider: {0}")]
-    UnknownProvider(String),
-    /// The value is not echoed.
-    #[error("unknown provider (value too long)")]
-    ProviderTooLong,
+    /// The value is never echoed: a key pasted by mistake must not reach the terminal.
+    #[error("unknown provider")]
+    UnknownProvider,
     #[error("--ai-send is accepted only once")]
     TooManyAiSend,
 }
-
-/// Longest provider value echoed back in an error.
-const MAX_ECHO_BYTES: usize = 32;
 
 fn parse_provider(value: &str) -> Result<ProviderKind, ArgsError> {
     match value {
@@ -45,8 +40,7 @@ fn parse_provider(value: &str) -> Result<ProviderKind, ArgsError> {
         "openai" => Ok(ProviderKind::OpenAi),
         "mistral" => Ok(ProviderKind::Mistral),
         "ollama" => Ok(ProviderKind::Ollama),
-        _ if value.len() > MAX_ECHO_BYTES => Err(ArgsError::ProviderTooLong),
-        _ => Err(ArgsError::UnknownProvider(value.to_owned())),
+        _ => Err(ArgsError::UnknownProvider),
     }
 }
 
@@ -159,28 +153,11 @@ mod tests {
     }
 
     #[test]
-    fn ai_send_unknown_provider() {
-        assert_eq!(
-            parse(&["--ai-send", "gpt"]),
-            Err(ArgsError::UnknownProvider("gpt".to_owned()))
-        );
-    }
-
-    #[test]
-    fn ai_send_long_provider_not_echoed() {
-        let long = "x".repeat(33);
-        let error = parse(&["--ai-send", &long]);
-        assert_eq!(error, Err(ArgsError::ProviderTooLong));
-        assert!(!format!("{error:?}").contains(&long));
-    }
-
-    #[test]
-    fn ai_send_32_byte_provider_is_echoed() {
-        let value = "x".repeat(32);
-        assert_eq!(
-            parse(&["--ai-send", &value]),
-            Err(ArgsError::UnknownProvider(value))
-        );
+    fn ai_send_unknown_provider_is_not_echoed() {
+        let error = parse(&["--ai-send", "sk-abc123"]);
+        assert_eq!(error, Err(ArgsError::UnknownProvider));
+        let shown = format!("{error:?} {}", ArgsError::UnknownProvider);
+        assert!(!shown.contains("sk-abc123"));
     }
 
     #[test]
