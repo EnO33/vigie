@@ -94,7 +94,9 @@ serve_dir() {
 
 # has_layout W H: in the window titled "Vigie page locale", the bar takes 300 px on the left and the
 # page view the rest (width W - 300), over the full height H. Views are no longer X windows
-# (ADR-0011): the layout is read from pixels (`ui_drive.py layout`).
+# (ADR-0011): the layout is read from pixels (`ui_drive.py layout`), which checks four conditions:
+# bar colour, active row, white page body, blue marker in the corner. It only works with the page
+# built by run() below (white body plus the marker block).
 has_layout() {
   poll 5 python3 -I "$here/ui_drive.py" layout "$1" "$2"
 }
@@ -114,10 +116,11 @@ scenario_profile() {
 }
 
 run() {
-  local site out err shell_pid size rc=1
+  local site out err shell_pid size marker rc=1
   site=$(mktemp -d) out=$(mktemp) err=$(mktemp)
-  # The blue block (ui_drive.py MARKER_COLOR) sits at the page view's bottom-right corner: it proves the view shrank.
-  printf '<title>Vigie page locale</title><p>ok</p><div style="position:fixed;right:0;bottom:0;width:20px;height:20px;background:#00f"></div>' >"$site/index.html"
+  # The marker block (colour from ui_drive.py) sits at the page view's bottom-right corner: it proves the view shrank.
+  marker=$(python3 -I "$here/ui_drive.py" marker-color) || { rm -rf "$site" "$out" "$err"; return 1; }
+  printf '<title>Vigie page locale</title><p>ok</p><div style="position:fixed;right:0;bottom:0;width:20px;height:20px;background:%s"></div>' "$marker" >"$site/index.html"
   # The page must be served before the shell starts.
   serve_dir "$site" "page scenario" || { rm -rf "$site" "$out" "$err"; return 1; }
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$SRV_PORT/" >"$out" 2>"$err" &
