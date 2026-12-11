@@ -387,7 +387,7 @@ provider's answer, not a fake. Ollama is a **fake** NDJSON server on `127.0.0.1:
 | # | Raw value | Verdict |
 |---|---|---|
 | M1 | 60 s from startup, idle, 3 keys stored: 0 `AF_INET`/`AF_INET6` connects at all; 0 connects to a provider IP; 0 DNS payloads naming `openai`/`anthropic`/`mistral` | pass |
-| M2 | anthropic, openai, mistral: each `InvalidKey`, connects only to its own host on 443 plus the resolver (127.0.0.11:53) and `getaddrinfo` route probes (port 0); ollama (fake): only `127.0.0.1:11434`, `Done`, 11 bytes | pass |
+| M2 | anthropic, openai, mistral: each `InvalidKey`, connects only to its own host on 443 plus the resolver (127.0.0.11:53) and `getaddrinfo` route probes (port 0); ollama (fake): only `127.0.0.1:11434`, rc 0 and 11 bytes on stdout | pass |
 | M4 | `HTTPS_PROXY=http://127.0.0.1:18080`: the proxy saw 0 connections; every remote connect is on port 443 | pass |
 | M9 | `--ai-send openai`, no key: category `KeyMissing`, 0 `AF_INET`/`AF_INET6` connects (D-Bus only) | pass |
 

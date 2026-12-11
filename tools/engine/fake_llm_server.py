@@ -1,7 +1,7 @@
 """Loopback fake for the LLM measurements (epic #230, story #243). Never a real provider.
   fake_llm_server.py ollama <port>   POST /api/chat -> a two-line NDJSON answer ending with done:true
   fake_llm_server.py proxy <port> <log>   accepts, logs the first request line, answers 502 and closes
-Prints READY once listening; one line per connection on stderr."""
+Prints READY once listening."""
 import socketserver
 import sys
 from http.server import BaseHTTPRequestHandler

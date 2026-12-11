@@ -32,10 +32,16 @@ provider_hits() {
   for ip in "$@"; do n=$((n + $(grep 'connect(' "$f" | grep -cF "\"$ip\"" || true))); done
   echo "$n"
 }
-# dns_hits <strace> : DNS queries (port 53 sends) naming a provider.
-dns_hits() { { grep -E 'sendto|sendmsg|sendmmsg' "$1" | grep 'htons(53)' | grep -cE 'openai|anthropic|mistral'; } || true; }
+# dns_hits <strace> : DNS queries naming a provider. glibc connect()s the UDP socket to the resolver, then sends with no
+# address, so match the wire label (length byte, then the name) instead of `htons(53)`. A D-Bus `\0openai\0` has a zero byte
+# before the name and does not match; strace prints the length bytes 7 and 9 as `\a` and `\t`.
+dns_hits() { { grep -E 'sendto|sendmsg|sendmmsg' "$1" | grep -cE '\\([1-9][0-9]*|a|t)(openai|anthropic|mistral)\\'; } || true; }
 # category <stderr file> : last `ai-send:` line.
 category() { { grep -a 'ai-send:' "$1" | tail -1; } || true; }
+
+# verdict <ok 0|1> <reached 0|1> : a measured violation is FAIL whatever `reached` says; PASS needs the send to have
+# reached what the row is about.
+verdict() { if [ "$1" != 1 ]; then echo FAIL; elif [ "$2" != 1 ]; then echo NOT-VERIFIED; else echo PASS; fi; }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
@@ -46,7 +52,7 @@ BIN="$ROOT/target/release/vigie-shell"
 FAKE="python3 -I $ROOT/tools/engine/fake_llm_server.py"
 PASSWORD=throwaway-password
 host_of() { case $1 in mistral) echo api.mistral.ai ;; *) echo "api.$1.com" ;; esac; }
-host_ips() { getent ahosts "$1" | awk '{ print $1 }' | sort -u | tr '\n' ' '; }
+host_ips() { { getent ahosts "$1" || true; } | awk '{ print $1 }' | sort -u | tr '\n' ' '; }
 usage() { echo "usage: $0 network" >&2; exit 2; }
 
 if [ "${1:-}" != --inner ]; then
@@ -99,8 +105,6 @@ start_fake() {
   echo "fake $name not ready (port taken?): $(cat "$T/$name.err")" >&2
   return 1
 }
-# verdict <ok 0|1> <reached 0|1> : PASS needs the send to have reached what the row is about.
-verdict() { if [ "$2" != 1 ]; then echo NOT-VERIFIED; elif [ "$1" = 1 ]; then echo PASS; else echo FAIL; fi; }
 STRACE=(strace -f -qq -s 256 -e trace=connect,sendto,sendmsg,sendmmsg)
 provenance Cargo.lock "$0" network
 ALL_IPS=$(for p in anthropic openai mistral; do host_ips "$(host_of "$p")"; done)
@@ -128,8 +132,8 @@ for p in anthropic openai mistral ollama; do
     allowed=(); reached=$([ "$rc" = 0 ] && [ -s "$T/m2-$p.out" ] && echo 1 || echo 0)
   else
     allowed=($(host_ips "$(host_of "$p")"))
-    # the provider answered (any typed error but a network one) only if the request left the machine
-    reached=$({ [ "$rc" != 124 ] && [ -n "$cat" ] && ! grep -q Unreachable <<<"$cat"; } && echo 1 || echo 0)
+    # only a provider answer proves the request left the machine (KeyMissing, Keychain, Settings fail before any I/O)
+    reached=$({ grep -q 'Provider(' <<<"$cat" && ! grep -q 'Unreachable\|Interrupted' <<<"$cat"; } && echo 1 || echo 0)
   fi
   f=$(foreign_connects "$T/m2-$p.strace" ${allowed[@]+"${allowed[@]}"})
   echo "M2[$p] connects_outside_{its host, loopback, DNS}=$f verdict=$(verdict "$([ "$f" = 0 ] && echo 1 || echo 0)" "$reached")"
