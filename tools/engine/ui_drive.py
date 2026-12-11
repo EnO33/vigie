@@ -37,6 +37,7 @@ from xlib import XImage, restore_keycode, x11, xtst
 
 CHROME_WIDTH = 300
 ACTIVE = 0xFFFFFF
+MARKER_COLOR = 0x0000FF  # `position: fixed` block at the bottom-right of the page served by shell_scenario.sh
 PAGE_COLOR = 0xFF0000  # the test page (#f00) that `switch` expects at the window center
 x11.XDefaultScreen.argtypes = [ctypes.c_void_p]
 x11.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -309,8 +310,15 @@ def main():
     elif cmd == "layout":
         w, h = int(sys.argv[2]), int(sys.argv[3])
         bar = [(2, 2), (CHROME_WIDTH - 3, 2), (2, h - 3), (CHROME_WIDTH - 3, h - 3)]
-        body = [(CHROME_WIDTH + 2, h - 3), (w - 3, 2), (w - 3, h - 3)]
-        if any(pixel(*p) != 0xF6F5F4 for p in bar) or any(pixel(*p) != 0xFFFFFF for p in body):
+        body = [(CHROME_WIDTH + 2, h - 3), (w - 3, 2)]
+        # Only the interface page draws the active row (the window background is also #F6F5F4), and only a
+        # page view sized w - 300 x h shows the scenario's marker (MARKER_COLOR) at its bottom-right corner.
+        if (
+            any(pixel(*p) != 0xF6F5F4 for p in bar)
+            or active_row(h)[0] is None
+            or any(pixel(*p) != 0xFFFFFF for p in body)
+            or pixel(w - 3, h - 3) != MARKER_COLOR
+        ):
             sys.exit(1)
     elif cmd == "shot":
         shot(sys.argv[2], width, height)

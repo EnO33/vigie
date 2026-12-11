@@ -116,7 +116,8 @@ scenario_profile() {
 run() {
   local site out err shell_pid size rc=1
   site=$(mktemp -d) out=$(mktemp) err=$(mktemp)
-  printf '<title>Vigie page locale</title><p>ok</p>' >"$site/index.html"
+  # The blue block (ui_drive.py MARKER_COLOR) sits at the page view's bottom-right corner: it proves the view shrank.
+  printf '<title>Vigie page locale</title><p>ok</p><div style="position:fixed;right:0;bottom:0;width:20px;height:20px;background:#00f"></div>' >"$site/index.html"
   # The page must be served before the shell starts.
   serve_dir "$site" "page scenario" || { rm -rf "$site" "$out" "$err"; return 1; }
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$SRV_PORT/" >"$out" 2>"$err" &
