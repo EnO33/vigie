@@ -47,9 +47,18 @@ Option 3.
 
 ### 1. Adapter: detect, then reload on request
 
-- `WryChrome` connects `web-process-terminated` on the WebKit view, for **every** reason
-  (nothing in Vigie calls `terminate_web_process` on this view, so `TerminatedByApi` is also an
-  unexpected death).
+- `WryChrome` connects `web-process-terminated` on the WebKit view, for **every** reason.
+  `WryChrome::restart()` (amendment, #646) is the one place Vigie calls `terminate_web_process`
+  on this view, when the reload deadline expired: it sets a "termination requested" flag, kills
+  the hung process, then reloads like `reload()`. A `TerminatedByApi` with the flag set consumes
+  it, does **not** call `on_lost` (so no `ChromeLost`) and leaves `Loading` to `restart()`,
+  which already reset it through `reload()`; kept renders survive. Any other case (including `TerminatedByApi` without the flag) is reported as
+  before. A non-API reason leaves the flag set: only Vigie calls the API, so that is accepted.
+  The flag makes the signal's timing (synchronous or not) irrelevant.
+- `Finished` is gated on `Started` (amendment, #646): `Loading` records whether a
+  `LoadEvent::Started` was seen since its last reset (`restart()`, `lose()`). A `Finished` with
+  none does nothing, and kept scripts are not dropped by `Started`. This stops a stray `Finished`
+  of a load cancelled by `load_html` from marking the new load `Loaded`.
 - The handler, synchronously: puts `Loading` back to `Pending` (empty), so every later
   `render*` call is kept and sent once the new page has loaded instead of being lost or
   "succeeding" into a dead page; then calls a new `on_lost` callback given to `WryChrome::new`.
@@ -96,13 +105,14 @@ Option 3.
   4. The deadline is 10 s (`RELOAD_DEADLINE`). A normal reload time is not measured.
   5. If the timer thread cannot start, one stderr line is logged and the session goes on without
      the guard.
-- Known limits, left as follow-ups: `is_loaded()` turns `true` after a failed reload too (WebKit emits `Finished` after `load-failed`), so it does not mean "the reload succeeded"; a stray `Finished` from the cancelled load can land after `reload()` and flip `Loaded` early (not verified; root fix: reset on `LoadEvent::Started` or tag loads by generation); `rearm` admits the next navigation whatever its URI (only
+- Known limits, left as follow-ups: `is_loaded()` turns `true` after a failed reload too (WebKit emits `Finished` after `load-failed`), so it does not mean "the reload succeeded"; `rearm` admits the next navigation whatever its URI (only
   `about:blank` would be tighter); if `load_html` never reaches `decide-policy`, the one-shot
   admission from `rearm` stays armed until a navigation uses it (low risk: a page that never
   loads cannot start a navigation); the chrome `web-process-terminated` handler is not
   disconnected on drop (page views do it, ADR-0005 amendment 3; what WebKit emits on destroy is
   not verified).
-- Known limit, not verified: a hung web process may be killed by WebKit after the deadline already spent a rebuild; the resulting `ChromeLost` then spends a second one, since `ChromeLost` is never checked against a ticket.
+- Known limit, not verified: a hung web process may be killed by WebKit after the deadline already spent a rebuild; the resulting `ChromeLost` then spends a second one, since `ChromeLost` is never checked against a ticket. The double spend is closed for the `TerminatedByApi` case (`restart()`); a `Crashed` landing after the deadline still spends twice.
+- Not verified (#646): whether WebKit emits `Finished` for a load cancelled by `load_html`, and in which order relative to the new `Started`; whether `web-process-terminated` fires synchronously inside `terminate_web_process`; whether the initial `Started` reaches the handler connected after `build_gtk` (the X11 scenarios "renders at startup" and "after a renderer crash" check it).
 
 ### 3. Simplification that falls out of it
 

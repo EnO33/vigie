@@ -15,7 +15,7 @@ use vigie_app::keys_view::KeysView;
 use vigie_app::ports::PageArea;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::UiCommand;
-use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
+use webkit2gtk::{LoadEvent, SettingsExt, WebProcessTerminationReason, WebViewExt};
 use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use crate::engine::{ViewConfig, area_changed, bounds};
@@ -88,16 +88,32 @@ enum Slot {
 /// Scripts requested before the page finished loading: wry drops the callbacks of queued
 /// scripts and replays them on `Committed`, before the page script has defined `window.vigie`.
 /// So the last script of each kind is kept and sent at `Finished`.
+///
+/// `Finished` only counts after a `Started` seen since the last reset: `WebKit` may emit a stray
+/// `Finished` for a load that `load_html` cancelled (not verified), which must not mark the new
+/// load `Loaded` (ADR-0012).
 enum State {
-    Pending(BTreeMap<Slot, String>),
+    Pending {
+        kept: BTreeMap<Slot, String>,
+        started: bool,
+    },
     Loaded,
+}
+
+impl State {
+    fn pending() -> Self {
+        Self::Pending {
+            kept: BTreeMap::new(),
+            started: false,
+        }
+    }
 }
 
 struct Loading(RefCell<State>);
 
 impl Default for Loading {
     fn default() -> Self {
-        Self(RefCell::new(State::Pending(BTreeMap::new())))
+        Self(RefCell::new(State::pending()))
     }
 }
 
@@ -105,7 +121,7 @@ impl Default for Loading {
 impl std::fmt::Debug for Loading {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &*self.0.borrow() {
-            State::Pending(kept) => f
+            State::Pending { kept, .. } => f
                 .debug_struct("Loading")
                 .field("loaded", &false)
                 .field("pending", &kept.keys().collect::<Vec<_>>())
@@ -123,7 +139,7 @@ impl Loading {
     /// `Some(script)` if the page is loaded and `script` can go out; otherwise keeps it.
     fn submit(&self, slot: Slot, script: String) -> Option<String> {
         match &mut *self.0.borrow_mut() {
-            State::Pending(kept) => {
+            State::Pending { kept, .. } => {
                 kept.insert(slot, script);
                 None
             }
@@ -131,34 +147,61 @@ impl Loading {
         }
     }
 
-    /// The page is gone: back to keeping scripts until the next load finishes.
+    /// The page is gone: back to keeping scripts until the next load starts and finishes.
     fn lose(&self) {
-        *self.0.borrow_mut() = State::Pending(BTreeMap::new());
+        *self.0.borrow_mut() = State::pending();
     }
 
-    /// A new load starts: a `Loaded` page goes back to keeping scripts; a `Pending` one keeps
-    /// what it already holds.
+    /// A new load is requested: a `Loaded` page goes back to keeping scripts; a `Pending` one
+    /// keeps what it already holds. Either way, the next `Finished` must follow a new `Started`.
     fn restart(&self) {
         let mut state = self.0.borrow_mut();
-        if matches!(*state, State::Loaded) {
-            *state = State::Pending(BTreeMap::new());
+        match &mut *state {
+            State::Pending { started, .. } => *started = false,
+            State::Loaded => *state = State::pending(),
         }
     }
 
-    /// Marks the page loaded and returns the kept scripts in slot order. Each one is sent on
-    /// its own, so a throwing script cannot hide the next.
-    fn finish(&self) -> Vec<String> {
-        match self.0.replace(State::Loaded) {
-            State::Pending(kept) => kept.into_values().collect(),
-            State::Loaded => Vec::new(),
+    /// A load started: the next `finish` is the one of this load. No effect on a `Loaded` page.
+    fn start(&self) {
+        if let State::Pending { started, .. } = &mut *self.0.borrow_mut() {
+            *started = true;
         }
     }
+
+    /// Marks the page loaded and returns the kept scripts in slot order, if a `start` was seen
+    /// since the last reset; otherwise nothing changes. Each script is sent on its own, so a
+    /// throwing script cannot hide the next.
+    fn finish(&self) -> Vec<String> {
+        let mut state = self.0.borrow_mut();
+        match &mut *state {
+            State::Pending {
+                kept,
+                started: true,
+            } => {
+                let kept = std::mem::take(kept);
+                *state = State::Loaded;
+                kept.into_values().collect()
+            }
+            State::Pending { .. } | State::Loaded => Vec::new(),
+        }
+    }
+}
+
+/// Whether a web-process death must reach `on_lost`. A `TerminatedByApi` that [`WryChrome::restart`]
+/// asked for consumes `requested` and is not a loss. Any other reason is reported and leaves the
+/// flag set: only Vigie calls the API, so a flag left behind by a signal that never came is
+/// accepted rather than cleared on every other death.
+fn lost_reported(reason: WebProcessTerminationReason, requested: &Cell<bool>) -> bool {
+    !(reason == WebProcessTerminationReason::TerminatedByApi && requested.replace(false))
 }
 
 /// wry interface view, hosted in the shell's `ViewHost`.
 pub struct WryChrome {
     view: WebView,
     loading: Rc<Loading>,
+    /// Set by `restart`, consumed by the termination handler.
+    termination_requested: Rc<Cell<bool>>,
     first_load: Rc<InitialLoadOnly>,
     host: ViewHost,
     /// Last area placed; tao resends `Resized` on window moves, which must not re-place the view.
@@ -168,7 +211,8 @@ pub struct WryChrome {
 impl WryChrome {
     /// Construit la vue dans `area`. Le jeton [`X11Environment`] (copie de celui du moteur)
     /// prouve que GTK est initialisé sur X11. `on_lost` is called, on the GTK thread, each time
-    /// the view's web process dies (any reason); the view then keeps what is rendered until
+    /// the view's web process dies, except a `TerminatedByApi` requested by
+    /// [`WryChrome::restart`]; the view then keeps what is rendered until
     /// [`WryChrome::reload`] brings the page back (ADR-0012).
     ///
     /// # Errors
@@ -205,6 +249,10 @@ impl WryChrome {
         settings.set_enable_dns_prefetching(false);
         let on_load = Rc::clone(&loading);
         webview.connect_load_changed(move |wv, event| {
+            if event == LoadEvent::Started {
+                on_load.start();
+                return;
+            }
             if event != LoadEvent::Finished {
                 return;
             }
@@ -215,14 +263,20 @@ impl WryChrome {
             }
         });
         let on_death = Rc::clone(&loading);
+        let termination_requested = Rc::new(Cell::new(false));
+        let requested = Rc::clone(&termination_requested);
         // The reason is not passed on (as for page views, ADR-0005).
-        webview.connect_web_process_terminated(move |_, _| {
-            on_death.lose();
-            on_lost();
+        webview.connect_web_process_terminated(move |_, reason| {
+            // A requested kill leaves `Loading` to `restart()`, whatever the signal's timing.
+            if lost_reported(reason, &requested) {
+                on_death.lose();
+                on_lost();
+            }
         });
         Ok(Self {
             view,
             loading,
+            termination_requested,
             first_load,
             host,
             area: Cell::new(Some(area)),
@@ -245,8 +299,21 @@ impl WryChrome {
             .map_err(|e| build_error(&e))
     }
 
+    /// Kills the (hung) web process, then loads the interface document again. The resulting
+    /// `TerminatedByApi` does not call `on_lost` (ADR-0012 §1). Used by the shell when the
+    /// reload deadline expired.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Build`] if wry fails.
+    pub fn restart(&self) -> Result<(), ChromeError> {
+        self.termination_requested.set(true);
+        self.view.webview().terminate_web_process();
+        self.reload()
+    }
+
     /// Whether the interface page has finished loading: `false` from construction, from a
-    /// web-process death and from [`WryChrome::reload`] until the next `Finished`. The shell
+    /// web-process death and from [`WryChrome::reload`] until the next `Finished` that follows a `Started`. The shell
     /// uses it for its reload deadline (ADR-0012 §2). `true` is not "the reload succeeded":
     /// `WebKit` emits `Finished` after a failed load too.
     #[must_use]
@@ -435,22 +502,22 @@ mod tests {
 
     #[test]
     fn lose_keeps_later_scripts_until_the_next_finish() {
-        let l = Loading::default();
-        l.finish();
+        let l = loaded();
         assert!(l.is_loaded());
         l.lose();
         assert!(!l.is_loaded());
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        l.start();
         assert_eq!(l.finish(), ["r;"]);
     }
 
     #[test]
     fn restart_on_a_loaded_page_goes_pending_and_keeps_later_scripts() {
-        let l = Loading::default();
-        l.finish();
+        let l = loaded();
         l.restart();
         assert!(!l.is_loaded());
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        l.start();
         assert_eq!(l.finish(), ["r;"]);
     }
 
@@ -458,9 +525,11 @@ mod tests {
     fn restart_twice_keeps_what_was_kept() {
         let l = Loading::default();
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        l.start();
         l.restart();
         l.restart();
         assert!(!l.is_loaded());
+        l.start();
         assert_eq!(l.finish(), ["r;"]);
     }
 
@@ -469,6 +538,7 @@ mod tests {
         let l = Loading::default();
         assert_eq!(l.submit(Slot::Render, "old;".into()), None);
         l.lose();
+        l.start();
         assert_eq!(l.finish(), Vec::<String>::new());
     }
 
@@ -477,6 +547,7 @@ mod tests {
         let l = Loading::default();
         assert_eq!(l.submit(Slot::Render, "a;".into()), None);
         assert_eq!(l.submit(Slot::Render, "b;".into()), None);
+        l.start();
         assert_eq!(l.finish(), ["b;"]);
         assert_eq!(l.finish(), Vec::<String>::new());
         assert_eq!(l.submit(Slot::Render, "c;".into()), Some("c;".to_owned()));
@@ -488,6 +559,7 @@ mod tests {
         assert_eq!(l.submit(Slot::History, "h1;".into()), None);
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
         assert_eq!(l.submit(Slot::History, "h2;".into()), None);
+        l.start();
         assert_eq!(l.finish(), ["r;", "h2;"]);
     }
 
@@ -497,7 +569,100 @@ mod tests {
         assert_eq!(l.submit(Slot::Keys, "k;".into()), None);
         assert_eq!(l.submit(Slot::History, "h;".into()), None);
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        l.start();
         assert_eq!(l.finish(), ["r;", "h;", "k;"]);
+    }
+
+    fn loaded() -> Loading {
+        let l = Loading::default();
+        l.start();
+        l.finish();
+        l
+    }
+
+    #[test]
+    fn stray_finish_after_restart_stays_pending() {
+        let l = loaded();
+        l.restart();
+        assert_eq!(l.finish(), Vec::<String>::new());
+        assert!(!l.is_loaded());
+    }
+
+    #[test]
+    fn stray_finish_before_start_keeps_the_render() {
+        let l = loaded();
+        l.restart();
+        assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        assert_eq!(l.finish(), Vec::<String>::new());
+        l.start();
+        assert_eq!(l.finish(), ["r;"]);
+        assert!(l.is_loaded());
+    }
+
+    #[test]
+    fn render_comes_out_once_after_start_then_finish() {
+        let l = loaded();
+        l.restart();
+        assert_eq!(l.submit(Slot::Render, "r;".into()), None);
+        l.start();
+        assert_eq!(l.finish(), ["r;"]);
+        assert_eq!(l.finish(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn finish_without_start_after_lose_is_not_loaded() {
+        let l = loaded();
+        l.lose();
+        assert_eq!(l.finish(), Vec::<String>::new());
+        assert!(!l.is_loaded());
+    }
+
+    #[test]
+    fn second_finish_after_start_changes_nothing() {
+        let l = loaded();
+        l.start();
+        assert_eq!(l.finish(), Vec::<String>::new());
+        assert!(l.is_loaded());
+    }
+
+    #[test]
+    fn lose_between_start_and_finish_is_not_loaded() {
+        let l = Loading::default();
+        l.start();
+        l.lose();
+        assert_eq!(l.finish(), Vec::<String>::new());
+        assert!(!l.is_loaded());
+    }
+
+    #[test]
+    fn requested_api_termination_is_not_a_loss() {
+        let requested = Cell::new(true);
+        assert!(!lost_reported(
+            WebProcessTerminationReason::TerminatedByApi,
+            &requested
+        ));
+        assert!(!requested.get());
+    }
+
+    #[test]
+    fn unrequested_api_termination_is_a_loss() {
+        let requested = Cell::new(false);
+        assert!(lost_reported(
+            WebProcessTerminationReason::TerminatedByApi,
+            &requested
+        ));
+    }
+
+    #[test]
+    fn other_reasons_are_losses_and_leave_the_flag() {
+        for reason in [
+            WebProcessTerminationReason::Crashed,
+            WebProcessTerminationReason::ExceededMemoryLimit,
+        ] {
+            let requested = Cell::new(true);
+            assert!(lost_reported(reason, &requested));
+            assert!(requested.get());
+        }
     }
 
     #[test]
