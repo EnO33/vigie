@@ -2,7 +2,7 @@
 //! without a window (ADR-0010 §5, §8). Reads one user message on stdin, writes the answer to
 //! stdout and the typed end category to stderr. Exit code 0 only on `Done`.
 
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::sync::mpsc::{Sender, channel};
 
@@ -40,10 +40,13 @@ enum AiSendError {
 
 /// Runs the mode on the real stdin, stdout and adapters.
 pub(crate) fn run(provider: ProviderKind) -> ExitCode {
+    let stdout = std::io::stdout();
+    let on_terminal = stdout.is_terminal();
     let result = drive(
         provider,
         std::io::stdin().lock(),
-        &mut std::io::stdout().lock(),
+        &mut stdout.lock(),
+        on_terminal,
         |tx| {
             AiWorker::new(move |event| {
                 tx.send(event).ok();
@@ -63,6 +66,7 @@ fn drive(
     provider: ProviderKind,
     input: impl Read,
     out: &mut impl Write,
+    strip_controls: bool,
     make_worker: impl FnOnce(Sender<AiEvent>) -> AiWorker,
 ) -> Result<(), AiSendError> {
     let conversation = read_conversation(input)?;
@@ -76,19 +80,33 @@ fn drive(
     loop {
         match rx.recv().map_err(|_| AiSendError::WorkerLost)? {
             AiEvent::Chunk(from, _) | AiEvent::End(from, _) if from != id => {}
-            AiEvent::Chunk(_, chunk) => out
-                .write_all(chunk.as_str().as_bytes())
-                .map_err(|_| AiSendError::Output)?,
+            AiEvent::Chunk(_, chunk) => {
+                let text = chunk.as_str();
+                let written = if strip_controls {
+                    out.write_all(without_controls(text).as_bytes())
+                } else {
+                    out.write_all(text.as_bytes())
+                };
+                written.map_err(|_| AiSendError::Output)?;
+            }
             AiEvent::End(_, result) => {
-                out.flush().map_err(|_| AiSendError::Output)?;
+                // Match first: a closed stdout must not hide the real category.
                 return match result {
-                    Ok(StreamEnd::Done) => Ok(()),
+                    Ok(StreamEnd::Done) => out.flush().map_err(|_| AiSendError::Output),
                     Ok(end) => Err(AiSendError::Ended(end)),
                     Err(error) => Err(AiSendError::Send(error)),
                 };
             }
         }
     }
+}
+
+/// Drops control characters other than `\n` and `\t` (ESC, BEL, CR, C1...): a terminal would
+/// interpret them. Applied only when stdout is a terminal.
+fn without_controls(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
 }
 
 /// Reads at most `MAX_MESSAGE_BYTES` plus one byte: a longer input is refused unsent.
@@ -127,7 +145,7 @@ mod tests {
         + 'static,
     ) -> (Result<(), AiSendError>, Vec<u8>) {
         let mut out = Vec::new();
-        let result = drive(ProviderKind::Ollama, input, &mut out, |tx| {
+        let result = drive(ProviderKind::Ollama, input, &mut out, false, |tx| {
             AiWorker::with_parts(
                 move |event| {
                     tx.send(event).ok();
@@ -148,6 +166,72 @@ mod tests {
         });
         assert!(result.is_ok());
         assert_eq!(out, b"ab");
+    }
+
+    #[test]
+    fn controls_table() {
+        for (raw, kept) in [
+            ("\x1b]0;pwned\x07hi\n", "]0;pwnedhi\n"),
+            ("a\x1b[31mb", "a[31mb"),
+            ("a\rb\tc\nd", "ab\tc\nd"),
+            ("é漢😀", "é漢😀"),
+            ("a\u{9b}b", "ab"),
+        ] {
+            assert_eq!(without_controls(raw), kept);
+        }
+    }
+
+    #[test]
+    fn terminal_output_is_filtered() {
+        let mut out = Vec::new();
+        let result = drive(ProviderKind::Ollama, &b"hi"[..], &mut out, true, |tx| {
+            AiWorker::with_parts(
+                move |event| {
+                    tx.send(event).ok();
+                },
+                |_| {},
+                |_, _, _: &CancelToken, on_chunk| {
+                    on_chunk(AnswerChunk::new("\x1b]0;pwned\x07hi\n"));
+                    Ok(StreamEnd::Done)
+                },
+            )
+        });
+        assert!(result.is_ok());
+        assert!(!out.iter().any(|b| *b == 0x1b || *b == 0x07));
+        assert!(out.ends_with(b"hi\n"));
+    }
+
+    struct Unflushable;
+    impl Write for Unflushable {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn failed_flush_keeps_the_real_category() {
+        let result = drive(
+            ProviderKind::Ollama,
+            &b"hi"[..],
+            &mut Unflushable,
+            false,
+            |tx| {
+                AiWorker::with_parts(
+                    move |event| {
+                        tx.send(event).ok();
+                    },
+                    |_| {},
+                    |_, _, _: &CancelToken, _| Err(SendError::KeyMissing),
+                )
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(AiSendError::Send(SendError::KeyMissing))
+        ));
     }
 
     #[test]
@@ -192,7 +276,7 @@ mod tests {
     #[test]
     fn events_of_an_earlier_send_are_ignored() {
         let mut out = Vec::new();
-        let result = drive(ProviderKind::Ollama, &b"hi"[..], &mut out, |tx| {
+        let result = drive(ProviderKind::Ollama, &b"hi"[..], &mut out, false, |tx| {
             let mut worker = AiWorker::with_parts(
                 move |event| {
                     tx.send(event).ok();
