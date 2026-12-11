@@ -376,6 +376,30 @@ view states were read on screenshots). Keys stored, then keyring locked, then vi
 
 One criterion was not met in §10 at measurement time (exit code 0 at the end of the run): `type:bug` #229 opened, met since #252/#253. Every other criterion (§1 to §10) is met.
 
+## 11. AI send path: network (epic #230, story #243, part 1: M1, M2, M4, M9)
+
+Release build at `8b8b4c0` (the measurement script is added on top). Command: `tools/engine/measure-llm.sh network`
+(Xvfb, private D-Bus session, gnome-keyring unlocked with a throwaway password, `strace -f -e trace=connect,sendto,sendmsg,sendmmsg`).
+Setup: 3 witness keys stored (`sk-vigie-seed-<provider>`), `[ai.*]` filled in. The container has outbound network and real DNS,
+so the three remote sends reached the real hosts. They answered `InvalidKey` (the seed keys are not real): this is the real
+provider's answer, not a fake. Ollama is a **fake** NDJSON server on `127.0.0.1:11434` (`tools/engine/fake_llm_server.py`), never a real Ollama.
+
+| # | Raw value | Verdict |
+|---|---|---|
+| M1 | 60 s from startup, idle, 3 keys stored: 0 `AF_INET`/`AF_INET6` connects at all; 0 connects to a provider IP; 0 DNS payloads naming `openai`/`anthropic`/`mistral` | pass |
+| M2 | anthropic, openai, mistral: each `InvalidKey`, connects only to its own host on 443 plus the resolver (127.0.0.11:53) and `getaddrinfo` route probes (port 0); ollama (fake): only `127.0.0.1:11434`, rc 0 and 11 bytes on stdout | pass |
+| M4 | `HTTPS_PROXY=http://127.0.0.1:18080`: the proxy saw 0 connections; every remote connect is on port 443 | pass |
+| M9 | `--ai-send openai`, no key: category `KeyMissing`, 0 `AF_INET`/`AF_INET6` connects (D-Bus only) | pass |
+
+Notes:
+
+- M4: the adapter ignores `HTTPS_PROXY`/`ALL_PROXY` on purpose (`vigie-adapter-llm/src/http.rs`, `.proxy(None)`: the key must not travel
+  through a proxy). So the proxy sees nothing and the send goes direct on 443. The threshold "0 connection seen by the proxy" holds for that reason.
+- M1 is idle, not browsing: the GUI has no AI send path (`AiWorker` is only used by `ai_send.rs`, dispatched from `main.rs` on `--ai-send`), so browsing would not change the result.
+- M2/M4 only show port 443 and the host's IPs. TLS: the configuration is tested in the adapter (`https_only`, `RootCerts::Specific`, no proxy), and verification is ureq's default (`disable_verification: false`); rejection of an untrusted certificate is **not measured**.
+- Each row prints PASS, FAIL or NOT-VERIFIED (the send never reached what the row is about: missing ready marker, no `KeyMissing`, provider unreachable). A fake that cannot bind (port taken) aborts the run.
+- Not in this part: M3, M5-M8, the Ollama `RemoteHost`/`RemoteModel` and pre-`v0.18.0` measurements, row 112 of §4. They follow in a second PR (split announced on #243).
+
 ## Note: `switch` sampling bias
 
 `ui_drive.py switch` polls the pixel with a 1 ms sleep between reads (`wait_pixel`), so each `page` / `vide` figure

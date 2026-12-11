@@ -545,3 +545,10 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
 - `vigie-shell` release at commit `9a52128`: 0 `AF_INET`/`AF_INET6` connections during 60 s of typing without Enter and during the
   search without `config.toml`; median startup 283 ms (10 runs). Details: `moteur/vigie-shell-mesures.md` §8.
 - XTest: remapping a free key (`XChangeKeyboardMapping`, keycode 255) avoids handling Shift and the keyboard layout to type `â`, `?`, `:`.
+
+## 2026-12-11 — AI send path network measurements (#243, part 1)
+
+- Release at `8b8b4c0`: M1, M2, M4, M9 pass (0 provider connects at startup and for 60 s, only the provider's host on 443 per send,
+  0 connections to a proxy, 0 network connections with no key). Remote sends reached the real hosts (`InvalidKey`); Ollama is a fake.
+  Details: `moteur/vigie-shell-mesures.md` §11. Remaining rows (M3, M5-M8) in a second PR.
+- `vigie-adapter-llm` ignores `HTTPS_PROXY` by design, so the M4 proxy never sees a connection.
