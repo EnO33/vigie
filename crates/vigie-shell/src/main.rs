@@ -1,8 +1,7 @@
 //! Racine de composition : une fenêtre tao, la barre d'onglets et les vues de page (ADR-0006).
 
-// Test-only until #360 adds the first caller (`--ai-send`); without one, dead-code lints fail.
-#[cfg(test)]
 mod ai;
+mod ai_send;
 mod args;
 mod clock;
 mod deadline;
@@ -36,7 +35,7 @@ use vigie_app::layout::layout;
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
-use crate::args::{ArgsError, parse_args};
+use crate::args::{Args, ArgsError, parse_args};
 use crate::deadline::spawn_after;
 use crate::events::{
     KeysGate, KeysStep, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown, applied_lines,
@@ -296,8 +295,7 @@ struct Shell {
     history_path: Option<std::path::PathBuf>,
 }
 
-fn start() -> Result<Shell, ShellError> {
-    let args = parse_args(std::env::args_os().skip(1))?;
+fn start(args: &Args) -> Result<Shell, ShellError> {
     // Avant `EventLoop::new()` : tao panique sans display.
     let env = X11Environment::check()?;
     let event_loop = EventLoopBuilder::<ShellEvent>::with_user_event().build();
@@ -384,6 +382,21 @@ fn start() -> Result<Shell, ShellError> {
 }
 
 fn main() -> ExitCode {
+    let args = match parse_args(std::env::args_os().skip(1)) {
+        Ok(args) => args,
+        Err(error) => {
+            report(&error);
+            return ShellError::from(error).exit_code();
+        }
+    };
+    // Diagnostic mode: no window, no event loop.
+    match args.ai_send {
+        Some(provider) => ai_send::run(provider),
+        None => run_window(&args),
+    }
+}
+
+fn run_window(args: &Args) -> ExitCode {
     let Shell {
         event_loop,
         window,
@@ -393,7 +406,7 @@ fn main() -> ExitCode {
         mut marker,
         mut keys,
         history_path,
-    } = match start() {
+    } = match start(args) {
         Ok(shell) => shell,
         Err(error) => {
             report(&error);
