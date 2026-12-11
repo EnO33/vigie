@@ -19,6 +19,7 @@ struct Dir(PathBuf);
 impl Dir {
     fn new(name: &str) -> Self {
         let d = std::env::temp_dir().join(format!("vigie-cfg-{}-{name}", std::process::id()));
+        drop(fs::remove_dir_all(&d)); // a leftover from a crashed run must not leak in
         fs::create_dir_all(&d).unwrap();
         Self(d)
     }
@@ -357,4 +358,40 @@ fn fifo_is_refused_before_any_open() {
         inotify::Reader::new(&ino, &mut buf).next().err(),
         Some(rustix::io::Errno::WOULDBLOCK)
     );
+}
+
+#[test]
+fn oversized_file_is_refused_before_any_open() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        // Skipped: root bypasses the file mode, so the open would succeed.
+        return;
+    }
+    let d = Dir::new("big-unreadable");
+    let p = d.0.join("config.toml");
+    fs::write(&p, vec![b'#'; 64 * 1024 + 1]).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o200)).unwrap();
+    // An open would fail with `Unreadable`: only the `stat` size check gives `TooLarge`.
+    assert_eq!(
+        TomlSettings::at(p).search_engine(),
+        Err(SettingsError::TooLarge)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn leftover_directory_does_not_break_dir_new() {
+    let first = Dir::new("leftover");
+    let p = first.0.join("config.toml");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &p,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    // Same name: a leftover FIFO must be cleared (mknodat EEXIST, or a blocking write).
+    let second = Dir::new("leftover");
+    assert!(!second.0.join("config.toml").exists());
 }
