@@ -7,11 +7,20 @@ source "$(dirname "$0")/shell_scenario.sh"
 tmp=$(mktemp -d)
 pid="" lis_pid=""
 # A failure must not leave the TERM-ignoring stub or the listener running.
-trap 'kill -KILL "$pid" "$lis_pid" ${SRV_PID:-} 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# Each PID is cleared once reaped, so the trap never signals a reused PID.
+trap 'kill -KILL ${pid:-} ${lis_pid:-} ${SRV_PID:-} 2>/dev/null || true; rm -rf "$tmp"' EXIT
 fail() { echo "shell_scenario_test: $*" >&2; exit 1; }
 # elapsed_under SECONDS: the time since `start` is below SECONDS.
 start=$SECONDS
 elapsed_under() { [ $((SECONDS - start)) -lt "$1" ] || fail "took $((SECONDS - start)) s, expected under $1 s"; }
+
+# poll never gives up before its full deadline, whatever the position in the second.
+for _ in 1 2 3; do
+  t0=${EPOCHREALTIME/./}
+  poll 1 false || true
+  [ $((${EPOCHREALTIME/./} - t0)) -ge 1000000 ] || fail "poll 1 returned after under 1 s"
+  sleep 0.37
+done
 
 # A process that ignores TERM must fail the bounded wait in time, be killed, and be named.
 bash -c 'trap "" TERM INT HUP; while :; do sleep 0.1; done' &
@@ -60,6 +69,7 @@ start=$SECONDS
 if wait_ready "$pid" "$tmp/out" "early case" 10 2>"$tmp/err"; then fail "wait_ready accepted an early exit"; fi
 elapsed_under 2
 grep -q "early case: exited before ready marker (code 3)" "$tmp/err" || fail "early exit message: $(cat "$tmp/err")"
+pid=""
 
 # A server that accepts connections but never answers fails within the deadline.
 port=$(free_port)
@@ -72,7 +82,7 @@ start=$SECONDS
 if wait_server "http://127.0.0.1:$port/" "silent server" 2 2>"$tmp/err"; then fail "wait_server accepted a silent server"; fi
 elapsed_under 4
 grep -q "silent server: local server never answered" "$tmp/err" || fail "wait_server message: $(cat "$tmp/err")"
-kill -KILL "$lis_pid"; wait "$lis_pid" 2>/dev/null || true
+kill -KILL "$lis_pid"; wait "$lis_pid" 2>/dev/null || true; lis_pid=""
 
 # A dead port fails naming the server.
 port=$(free_port)
@@ -84,7 +94,7 @@ mkdir "$tmp/site"; echo hello >"$tmp/site/index.html"
 serve_dir "$tmp/site" "site server" || fail "serve_dir failed"
 [ "$(python3 -I -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=2).read().decode().strip())' "http://127.0.0.1:$SRV_PORT/")" = hello ] || fail "serve_dir does not serve the directory"
 wait_server "http://127.0.0.1:$SRV_PORT/" "site server" 2 || fail "wait_server missed a live server"
-kill "$SRV_PID"; wait "$SRV_PID" 2>/dev/null || true
+kill "$SRV_PID"; wait "$SRV_PID" 2>/dev/null || true; SRV_PID=""
 
 # A cases' shell that ignores TERM fails the case; one that exits before the marker fails fast.
 mkdir -p "$tmp/target/debug"
