@@ -129,3 +129,16 @@ the user without protecting anything (rank 4).
 - Not verified, to be established by the research story: effective URI and origin under
   `with_html`, navigation decision on the initial load, CSP and `evaluate_script`, effect and cost
   of `set_visible`/`set_bounds`, cause of the x = 313 offset and of the black view at 150 px.
+
+## Amendment (#686): navigation rule fails closed
+
+G1 is now **verified (wry 0.58.2, #686)**: `with_html` and `load_html(CHROME_HTML)` both call
+`webkit_web_view_load_html(html, None)`; the `decide-policy` handler receives exactly the string
+`about:blank`, one call per load (WebKitGTK 2.54.3, Xvfb; `location = 'about:blank'` presents the same URI, `about:blank#x` and
+`https://…` are distinct strings).
+
+Rule (§4): the interface view's navigation handler admits a navigation only if the gate is armed
+**and** the URI is exactly `about:blank` (string equality). Every call disarms the gate, whatever
+its URI. The gate is armed at build time and by `rearm()` (ADR-0012), under the same rule.
+If the engine stopped calling the handler for the initial load, a script's first navigation is
+refused and so is every later one.
