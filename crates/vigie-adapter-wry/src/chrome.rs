@@ -62,13 +62,17 @@ pub enum ChromeError {
     Encode(#[from] UiMessageError),
 }
 
-/// Seul le chargement initial (`about:blank`, ADR-0006 G1) est admis : le premier appel passe.
+/// URI the engine reports for the interface document (ADR-0006 G1, verified on wry 0.58.2).
+const CHROME_URI: &str = "about:blank";
+
+/// Admits a navigation only if the gate is armed and the URI is exactly [`CHROME_URI`].
+/// Every call disarms the gate, so the rule fails closed (ADR-0006 §4 amendment).
 #[derive(Debug, Default)]
 struct InitialLoadOnly(Cell<bool>);
 
 impl InitialLoadOnly {
-    fn admit(&self) -> bool {
-        !self.0.replace(true)
+    fn admit(&self, uri: &str) -> bool {
+        !self.0.replace(true) && uri == CHROME_URI
     }
 
     /// Admits exactly one more load (the reload of the interface document).
@@ -234,7 +238,7 @@ impl WryChrome {
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_navigation_handler(move |_| gate.admit())
+            .with_navigation_handler(move |uri| gate.admit(&uri))
             .with_ipc_handler(move |request| {
                 sink(decode(request.body()));
             })
@@ -498,21 +502,49 @@ mod tests {
         );
     }
 
+    const OTHER: &str = "https://a.test/";
+
     #[test]
     fn only_initial_load_is_admitted() {
         let gate = InitialLoadOnly::default();
-        assert!(gate.admit());
-        assert!(!gate.admit());
-        assert!(!gate.admit());
+        assert!(gate.admit(CHROME_URI));
+        assert!(!gate.admit(CHROME_URI));
+    }
+
+    #[test]
+    fn foreign_first_call_disarms_the_gate() {
+        let gate = InitialLoadOnly::default();
+        assert!(!gate.admit(OTHER));
+        assert!(!gate.admit(CHROME_URI));
+    }
+
+    #[test]
+    fn near_misses_are_refused() {
+        for uri in ["about:blank#x", "", "ABOUT:BLANK"] {
+            assert!(!InitialLoadOnly::default().admit(uri), "{uri}");
+        }
     }
 
     #[test]
     fn rearm_admits_exactly_one_more_load() {
         let gate = InitialLoadOnly::default();
-        assert!(gate.admit());
+        assert!(gate.admit(CHROME_URI));
         gate.rearm();
-        assert!(gate.admit());
-        assert!(!gate.admit());
+        assert!(gate.admit(CHROME_URI));
+        assert!(!gate.admit(CHROME_URI));
+        gate.rearm();
+        assert!(!gate.admit(OTHER));
+        assert!(!gate.admit(CHROME_URI));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn foreign_uri_is_refused_then_gate_stays_shut(uri in ".*") {
+            proptest::prop_assume!(uri != CHROME_URI);
+            let gate = InitialLoadOnly::default();
+            proptest::prop_assert!(!gate.admit(&uri));
+            proptest::prop_assert!(!gate.admit(CHROME_URI));
+        }
     }
 
     #[test]
