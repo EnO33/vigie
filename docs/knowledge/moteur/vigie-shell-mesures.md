@@ -67,9 +67,12 @@ sends `kill -9` to one of them and waits 3 s. The role is chosen before the kill
 built before the interface view (`main.rs`: `WryPageEngine::new`, then `WryChrome::new`), so the page's web process is the
 lowest pid and the interface's the highest. Result (commit `035ebc4`, 3 runs each, identical): killing the **page**
 process leaves the shell alive (`S`), one web process, and the window title `127.0.0.1` (a single title, no longer the
-page's: the shell shows the fallback title WebKit reports for the dead page); killing the **interface** process leaves
+page's: the shell's own title: WebKit clears the title, the adapter sends `TitleCleared` (`crates/vigie-adapter-wry/src/policy.rs:23-27`), and
+`Browser::window_title` falls back to the host of the address (`crates/vigie-app/src/browse.rs:444-452`, pinned by the test
+`window_title_follows_events`), else `Vigie`); killing the **interface** process leaves
 the shell alive, 2 web processes again (interface restarted, ADR-0012 §2), and the page title still alternating.
-`titre_lisible=oui` in both cases (window title read from `tools/engine/window_tree.py`, whatever it says). Not measured: what the user sees instead of the page (the shell displays no crash message).
+`titre_lisible=oui` in both cases: the window title (read with `tools/engine/find_window_title.py`) is one of `Vigie crash`,
+`Vigie crash +`, `127.0.0.1` (host fallback) or `Vigie`, in at least one of the last 3 of 12 samples. Not measured: what the user sees instead of the page (the shell displays no crash message).
 
 ## 5. Nothing in plain text on disk (fact F5 of ADR-0005) — green
 
@@ -416,7 +419,7 @@ cases are fakes or absent).
 | M6 | `measure-llm.sh nopanic` | suites of `vigie-app`, `vigie-adapter-llm`, `vigie-shell` on release: 0 failed, 0 `panicked at`. `--ai-send` against a fake that sends malformed, truncated, empty, oversized (20 MiB line), non-UTF-8, HTTP 500, connection reset, endless: 8 typed categories (`MalformedAnswer` x5, `Interrupted`, `ProviderFailure`, `Unreachable`), rc 1, 0 panics, 0 hangs | pass |
 | M7 | `measure-scenarios.sh startup` | median 270 ms, min 269, max 381 | pass (< 1 s) |
 | M8 | `measure-llm.sh coverage` | `ports/llm.rs` 100 %, `ai.rs` 100 %, `ai/conversation.rs` 100 %, `send_to_model.rs` 99.04 % (3 of 311 lines missed): 99.6 % | pass (>= 80 %) |
-| §4 row 112 | `measure-scenarios.sh crash` x3 | `titre_lisible=non`, `web_process_role=unknown`, shell alive | was a measurement defect (#667): the tool only looked for the page's own titles. Re-measured on `035ebc4`, `crash page` x3 and `crash interface` x3: `titre_lisible=oui`, shell alive; see §4 |
+| §4 row 112 | `measure-scenarios.sh crash` x3 | `crash page` x3 and `crash interface` x3 (`035ebc4`): `titre_lisible=oui`, shell alive, role named before the kill (was `titre_lisible=non`, `web_process_role=unknown` on `c628176`) | pass: the old failure was a measurement defect (#667), see §4 |
 
 Notes:
 
@@ -428,7 +431,7 @@ Notes:
   `strace -e inject=sendto,sendmmsg:error=ENETUNREACH`. The shell reads no `RUST_LOG` (no `tracing` dependency), so `RUST_LOG=trace` changes nothing: the log
   surface is the single `ai-send:` line. The keyring files under `XDG_DATA_HOME` are encrypted and were scanned like the rest.
 - M6: "oversized" sends 20 MiB with no newline; `endless` is cut by the answer-size limit after 204598 bytes of stdout. The proptest suites run with the default case count.
-- Row 112: the old "title readable: yes" does not reproduce on `c628176` in three runs. Cause: after a page crash the window title becomes `127.0.0.1`, which the old tool did not match. Not verified: that this fallback title is the wanted product behaviour (it is neither the last page title nor the shell's own title).
+- Row 112: the old "title readable: yes" does not reproduce on `c628176` in three runs. Cause: after a page crash the window title becomes `127.0.0.1`, which the old tool did not match. That is the shell's own title by design (`policy.rs:23-27`, `browse.rs:444-452`), not a product question.
 - Not verified: Ollama `RemoteHost`/`RemoteModel` (a local model must answer 404 `ModelUnknown` and reach no remote host) and the behaviour of an Ollama older
   than `v0.18.0` with `<model>:local` (needs a real daemon). The minimum supported Ollama stays `v0.18.0`.
 
