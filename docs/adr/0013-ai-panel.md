@@ -185,8 +185,8 @@ measurement story.
 The message field and the decoder bound a prompt at `PROMPT_MAX_BYTES = 8 192` bytes, the same
 order as the address bar. A textarea `maxlength` counts UTF-16 units, not bytes, so the script
 checks the byte length with `TextEncoder` as the address bar does, and shows a visible notice when
-the prompt is too long, so a prompt fully escaped as `\u00XX` stays under `MAX_MESSAGE_LEN`
-(P8). Longer prompts need a protocol change and are out of scope (no page content in M2).
+the prompt is too long. At that bound a prompt fully escaped as `\u00XX` stays under
+`MAX_MESSAGE_LEN` (P8). Longer prompts need a protocol change and are out of scope (no page content in M2).
 
 ## Consequences
 
