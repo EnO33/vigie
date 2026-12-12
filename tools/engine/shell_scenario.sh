@@ -305,12 +305,155 @@ close_case() {
   return "$rc"
 }
 
+# now_ms: prints the wall-clock time in milliseconds.
+now_ms() { local t=${EPOCHREALTIME//[.,]/}; echo $((t / 1000)); }
+
+# highest_pid: prints the highest of the pids read on stdin (nothing for empty input).
+highest_pid() { sort -n | tail -n1; }
+
+# web_pids SHELL: the WebKitWebProcess children of SHELL, one pid per line (none: empty, status 0).
+web_pids() { pgrep -P "$1" -f WebKitWebProcess || true; }
+
+# dead PID: PID is gone or a zombie (a killed child stays listed until it is reaped).
+dead() {
+  local stat
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  stat=${stat##*) }
+  [ "${stat:0:1}" = Z ]
+}
+
+# interface_of PIDS OLD: the interface process among the 2 web pids: the highest at first (OLD = 0), then the one that is
+# not the page process (pids may wrap around, so the highest is only trusted before the page pid is known).
+interface_of() {
+  if [ "$2" = 0 ]; then highest_pid <<<"$1"; else grep -vx "$PAGE_WEB_PID" <<<"$1" || true; fi
+}
+
+# interface_row: the interface shows an active row (ui_drive.py probe prints "None None" otherwise).
+interface_row() {
+  local seen
+  seen=$(python3 -I "$here/ui_drive.py" probe 2>/dev/null) || return 1
+  [ "$seen" != "None None" ]
+}
+
+# freeze_interface SHELL OLD: waits (10 s, 10 ms steps) for 2 web processes whose highest pid is not OLD (the page
+# view is built before the interface view, as in measure-scenarios.sh crash interface), freezes that one with SIGSTOP
+# (FROZEN_PID, FROZEN_AT in ms, PAGE_WEB_PID) and checks no row was painted yet. 0: frozen before first paint,
+# 3: inconclusive (a row was already visible), 1: no interface process.
+freeze_interface() {
+  local end=$((SECONDS + 11)) pids
+  while :; do
+    pids=$(web_pids "$1")
+    if [ "$(grep -c . <<<"$pids")" -eq 2 ] && [ "$(interface_of "$pids" "$2")" != "$2" ]; then break; fi
+    [ "$SECONDS" -ge "$end" ] && { echo "hung interface scenario: no new interface process within 10 s" >&2; return 1; }
+    sleep 0.01
+  done
+  FROZEN_PID=$(interface_of "$pids" "$2")
+  [ "$2" != 0 ] || PAGE_WEB_PID=$(grep -vx "$FROZEN_PID" <<<"$pids")
+  kill -STOP "$FROZEN_PID" 2>/dev/null || return 1
+  FROZEN_AT=$(now_ms)
+  if interface_row; then
+    echo "hung interface scenario: frozen after the first paint (inconclusive)" >&2
+    return 3
+  fi
+}
+
+# await_gone PID SINCE: PID must still be there before 9 s after SINCE (ms) and gone by 15 s; polls every 10 ms.
+await_gone() {
+  local t
+  while :; do
+    t=$(($(now_ms) - $2))
+    if dead "$1"; then
+      [ "$t" -ge 9000 ] || { echo "hung interface scenario: process $1 gone after only $t ms (expected >= 9000)" >&2; return 1; }
+      echo "hung interface scenario: process $1 gone $t ms after the freeze" >&2
+      return 0
+    fi
+    [ "$t" -le 15000 ] || { echo "hung interface scenario: process $1 still there $t ms after the freeze (deadline not applied)" >&2; return 1; }
+    sleep 0.01
+  done
+}
+
+# await_paint SHELL OLD: a new interface process (not OLD) alongside the page process paints a row within 5 s.
+await_paint() {
+  local end=$((SECONDS + 6)) pids
+  while :; do
+    pids=$(web_pids "$1")
+    if [ "$(grep -c . <<<"$pids")" -eq 2 ] && grep -qx "$PAGE_WEB_PID" <<<"$pids" && [ "$(interface_of "$pids" "$2")" != "$2" ] && interface_row; then
+      NEW_PID=$(interface_of "$pids" "$2")
+      return 0
+    fi
+    [ "$SECONDS" -ge "$end" ] && { echo "hung interface scenario: no repainted interface after the recovery" >&2; return 1; }
+    sleep 0.05
+  done
+}
+
+# hung_try MODE ERR OUT: one attempt. recover: freeze, one recovery, no spurious second one. again: the replacement is frozen as
+# well and a third process paints. Starts and stops its own shell. 0 pass, 3 inconclusive, else failure.
+hung_try() {
+  local mode=$1 err=$2 out=$3 pid rc=0 p1 p2
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$SRV_PORT/" >"$out" 2>"$err" &
+  pid=$!
+  freeze_interface "$pid" 0 || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    p1=$FROZEN_PID
+    await_gone "$p1" "$FROZEN_AT" || rc=1
+  fi
+  if [ "$rc" -eq 0 ] && [ "$mode" = again ]; then
+    # The replacement is frozen as soon as it appears; the freeze rule applies to it too.
+    freeze_interface "$pid" "$p1" || rc=$?
+    p2=$FROZEN_PID
+    [ "$rc" -ne 0 ] || await_gone "$p2" "$FROZEN_AT" || rc=1
+    [ "$rc" -ne 0 ] || await_paint "$pid" "$p2" || rc=1
+  elif [ "$rc" -eq 0 ]; then
+    await_paint "$pid" "$p1" || rc=1
+    if [ "$rc" -eq 0 ]; then
+      p2=$NEW_PID
+      sleep 12
+      [ "$(interface_of "$(web_pids "$pid")" "$p1")" = "$p2" ] || { echo "hung interface scenario: second recovery without a hang" >&2; rc=1; }
+      ! grep -qi 'InterfaceLost\|interface lost' "$err" || { echo "hung interface scenario: InterfaceLost in stderr" >&2; rc=1; }
+    fi
+  fi
+  kill -0 "$pid" 2>/dev/null || { echo "hung interface scenario: shell died" >&2; [ "$rc" -ne 0 ] || rc=1; }
+  # Frozen processes are released before the shell ends.
+  web_pids "$pid" | xargs -r kill -CONT 2>/dev/null || true
+  stop "$pid" "hung interface scenario" || [ "$rc" -ne 0 ] || rc=1
+  return "$rc"
+}
+
+# Hung interface (RELOAD_DEADLINE, #625/#638): the interface web process is frozen with SIGSTOP at the first load, before it
+# paints. MODE recover: one recovery and no spurious one after it. MODE again: a second hang after a recovery. A freeze that
+# came after the first paint is inconclusive: new attempt, 3 at most, never a pass.
+hung_interface_case() {
+  local mode=$1 err out site attempt rc=0
+  err=$(mktemp) out=$(mktemp) site=$(mktemp -d)
+  # Two web processes exist only once a page is loaded: the page view is built with a URL.
+  printf '<title>Vigie hang</title><p>ok</p>' >"$site/index.html"
+  serve_dir "$site" "hung interface scenario" || { rm -rf "$err" "$out" "$site"; return 1; }
+  for attempt in 1 2 3; do
+    rc=0
+    hung_try "$mode" "$err" "$out" || rc=$?
+    [ "$rc" -eq 3 ] || break
+  done
+  if [ "$rc" -eq 3 ]; then
+    echo "hung interface scenario: could not freeze before first paint" >&2
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "hung interface scenario ($mode) failed (attempt $attempt)" >&2
+    cat "$err" >&2
+    rc=1
+  else
+    echo "hung interface scenario ($mode): passed on attempt $attempt" >&2
+  fi
+  kill "$SRV_PID" 2>/dev/null || true
+  rm -rf "$err" "$out" "$site"
+  return "$rc"
+}
+
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   : # sourced: helpers only
 elif [ "${1:-}" = --inner ]; then
   scenario_profile
   trap 'rm -rf "$SCENARIO_PROFILE"' EXIT
-  run && signal_case TERM && signal_case INT && signal_case HUP && close_case && config_case missing && config_case invalid && typed_case && history_case on && history_case off
+  run && signal_case TERM && signal_case INT && signal_case HUP && close_case && config_case missing && config_case invalid && typed_case && history_case on && history_case off && hung_interface_case recover && hung_interface_case again
 else
   cargo build -p vigie-shell --locked
   # The whole inner run is bounded: a stuck Xvfb or X helper cannot hang the gates.

@@ -114,6 +114,21 @@ if config_case missing 2>"$tmp/err"; then fail "config_case passed a shell that 
 elapsed_under 2
 grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "config_case message: $(cat "$tmp/err")"
 
+# highest_pid picks the interface process (highest pid); dead sees gone and zombie processes, not live or stopped ones.
+[ "$(printf '90\n1200\n300\n' | highest_pid)" = 1200 ] || fail "highest_pid is not numeric"
+[ -z "$(highest_pid </dev/null)" ] || fail "highest_pid of nothing"
+sleep 30 &
+pid=$!
+dead "$pid" && fail "dead: live process"
+kill -STOP "$pid"; dead "$pid" && fail "dead: stopped process"
+kill -KILL "$pid"; poll 2 dead "$pid" || true
+kill -CONT "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+dead "$pid" || fail "dead: reaped process"
+pid=""
+# The case is wired after the others in the --inner chain.
+grep -q 'history_case off && hung_interface_case recover && hung_interface_case again$' "$self" || fail "hung_interface_case not wired"
+
 # scenario_profile gives every case an empty XDG profile and no session bus: nothing reaches the caller's HOME.
 home=$(mktemp -d)
 (
