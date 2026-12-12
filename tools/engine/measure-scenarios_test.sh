@@ -61,3 +61,9 @@ sed -n '/^  crash)/,/^  disk)/p' $sh | grep -q '^    provenance ' || fail "crash
 grep -q 'count_text_files' $sh || fail "disk: ASCII-only search"
 sed -n '/^start_ui()/,/^}/p' $sh | grep -q 'provenance Cargo.lock .*"\$BIN"' || fail "switch/memory: provenance must name the shell launch"
 echo OK
+# Crash roles (#667): the killed process is chosen and named before the kill (start order), never from the title afterwards.
+crash=$(sed -n '/^  crash)/,/^  disk)/p' $sh)
+grep -q 'role=unknown' <<<"$crash" && fail "crash: role derived from the title after the kill"
+grep -q 'crash \[page|interface\]' $sh || fail "crash: no page|interface argument"
+grep -q 'titre_apres=' <<<"$crash" || fail "crash: title after the kill not recorded"
+grep -q 'window_tree.py' <<<"$crash" || fail "crash: title must be read from the window tree, not matched against known titles"
