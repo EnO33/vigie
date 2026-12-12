@@ -140,12 +140,6 @@ mod tests {
 
     const OK: &[u8] = b"{\"message\":{\"content\":\"a\"},\"done\":false}\n{\"done\":true}\n";
     const KEY: &str = "sk-vigie-witness-0123456789abcdef";
-    const PROVIDERS: [ProviderKind; 4] = [
-        ProviderKind::Anthropic,
-        ProviderKind::OpenAi,
-        ProviderKind::Mistral,
-        ProviderKind::Ollama,
-    ];
 
     fn inputs(
         provider: ProviderKind,
@@ -185,7 +179,7 @@ mod tests {
 
     #[test]
     fn cancelled_send_never_connects() {
-        for provider in PROVIDERS {
+        for provider in ProviderKind::ALL {
             let server = serve(Script::new(200, b"data: [DONE]\n\n"));
             let llm = HttpLlm::for_test(server.url(""));
             let cancel = CancelToken::default();
@@ -202,7 +196,7 @@ mod tests {
 
     /// Cancels 100 ms after the send starts, while the fake server is still silent.
     fn cancelled_midway(script: impl Fn() -> Script) {
-        for provider in PROVIDERS {
+        for provider in ProviderKind::ALL {
             let server = serve(script());
             let llm = HttpLlm::for_test(server.url(""));
             let cancel = CancelToken::default();

@@ -35,13 +35,7 @@ pub(crate) enum ArgsError {
 }
 
 fn parse_provider(value: &str) -> Result<ProviderKind, ArgsError> {
-    match value {
-        "anthropic" => Ok(ProviderKind::Anthropic),
-        "openai" => Ok(ProviderKind::OpenAi),
-        "mistral" => Ok(ProviderKind::Mistral),
-        "ollama" => Ok(ProviderKind::Ollama),
-        _ => Err(ArgsError::UnknownProvider),
-    }
+    ProviderKind::from_name(value).ok_or(ArgsError::UnknownProvider)
 }
 
 /// Analyse les arguments (programme exclu).
@@ -139,14 +133,9 @@ mod tests {
 
     #[test]
     fn ai_send_providers() {
-        for (name, kind) in [
-            ("anthropic", ProviderKind::Anthropic),
-            ("openai", ProviderKind::OpenAi),
-            ("mistral", ProviderKind::Mistral),
-            ("ollama", ProviderKind::Ollama),
-        ] {
+        for kind in ProviderKind::ALL {
             assert_eq!(
-                parse(&["--ai-send", name]).map(|a| a.ai_send),
+                parse(&["--ai-send", kind.name()]).map(|a| a.ai_send),
                 Ok(Some(kind))
             );
         }

@@ -426,7 +426,7 @@ mod tests {
     fn the_unavailable_view_says_the_keychain_is_unavailable() {
         let view = dispatch(&mut None, g(), KeyCommand::Open, |_| {}).unwrap();
         assert_eq!(view.keychain, KeychainState::Unavailable);
-        assert_eq!(view.rows.len(), vigie_app::keys_view::ORDER.len());
+        assert_eq!(view.rows.len(), ProviderKind::ALL.len());
         assert_eq!(view.notice, None);
     }
 
