@@ -50,7 +50,8 @@ start_daemon() {
   printf '%s' "$PASSWORD" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
   local i
   for i in $(seq 50); do
-    [ "$(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] && break
+    # list first: it never activates, unlike get-property (see above).
+    busctl --user --timeout=2 list 2>/dev/null | grep -q "^$SECRETS " && [ "$(busctl --user --timeout=2 get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] && break
     sleep 0.1
   done
   [ "$(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] \
