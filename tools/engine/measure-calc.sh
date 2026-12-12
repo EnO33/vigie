@@ -52,6 +52,36 @@ network_verdict() {
   [ "$n" -eq 0 ]
 }
 
+# startup_verdict <output of measure.sh startup> : prints the median against the Vigie threshold (VISION principle 5,
+# 1000 ms); exit 1 at or over it, or when the median is unreadable.
+startup_verdict() {
+  local m
+  m=$(sed -n 's/^startup_median_ms=\([0-9][0-9]*\)$/\1/p' <<<"$1" | head -n1)
+  if [ -z "$m" ]; then echo "startup_median_ms=? threshold 1000 ms: unreadable"; return 1; fi
+  if [ "$m" -lt 1000 ]; then echo "startup_median_ms=$m threshold 1000 ms: met"; return 0; fi
+  echo "startup_median_ms=$m threshold 1000 ms: exceeded"; return 1
+}
+
+# tls_verdict <file> : the loopback listener's first received byte (raw file) is 0x16, a TLS handshake record.
+tls_verdict() {
+  local b
+  b=$(head -c1 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  echo "listener_first_byte=${b:-none}"
+  [ "$b" = 16 ]
+}
+
+# search_control_verdict <output of measure.sh network> <first-byte file> : positive control of search-unconfigured.
+# The probe must see >= 1 call AND the listener a ClientHello, else its zero proves nothing.
+search_control_verdict() {
+  local n rc=0
+  n=$(sed -n 's/^network_calls=\([0-9][0-9]*\)$/\1/p' <<<"$1" | head -n1)
+  echo "network_calls=${n:-?}"
+  tls_verdict "$2" || rc=1
+  [ -n "$n" ] && [ "$n" -ge 1 ] || rc=1
+  echo "search_control=$([ "$rc" = 0 ] && echo seen || echo blind)"
+  return "$rc"
+}
+
 # drive_verdict <fichier d'état> <sortie de measure.sh network> : comme network_verdict, mais « tenu » exige
 # que le pilote ait tapé (fichier d'état présent) ; sinon « pilote en échec », code 1.
 drive_verdict() {

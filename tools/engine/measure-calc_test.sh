@@ -100,4 +100,20 @@ rm -rf "$d"
 # #607: only grep's exit 1 (no match) is tolerated; exit 2 (unreadable path, no PCRE) must fail, never print 0.
 n=$(count_text_files /nonexistent-vigie-dir ABC 2>/dev/null) && fail "count_text_files : grep error read as a count ($n)"
 n=$(data_hits /nonexistent-vigie-dir ABC 2>/dev/null) && fail "data_hits : grep error read as a count ($n)"
+
+# #115: Vigie thresholds. startup: median < 1000 ms; search positive control: calls >= 1 and first byte 0x16.
+startup_verdict $'startup_median_ms=999\nstartup_min_ms=900' >/dev/null || fail "999 ms passes"
+v=$(startup_verdict $'startup_median_ms=1000\nstartup_min_ms=900') && fail "1000 ms must fail"
+grep -q 'threshold 1000 ms' <<<"$v" || fail "startup message must name the threshold: $v"
+startup_verdict "nothing" >/dev/null && fail "unreadable startup output must fail"
+t=$(mktemp -d)
+printf '\x16' >"$t/b"; printf '\x17' >"$t/c"; : >"$t/e"
+tls_verdict "$t/b" >/dev/null || fail "0x16 passes"
+tls_verdict "$t/c" >/dev/null && fail "0x17 must fail"
+tls_verdict "$t/e" >/dev/null && fail "empty must fail"
+tls_verdict "$t/none" >/dev/null && fail "missing file must fail"
+search_control_verdict $'network_calls=2' "$t/b" >/dev/null || fail "calls>=1 and 0x16 passes"
+search_control_verdict $'network_calls=0' "$t/b" >/dev/null && fail "0 calls must fail"
+search_control_verdict $'network_calls=2' "$t/c" >/dev/null && fail "wrong byte must fail"
+rm -rf "$t"
 echo OK
