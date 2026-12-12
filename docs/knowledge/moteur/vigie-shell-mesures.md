@@ -449,3 +449,30 @@ carries up to about 1 ms of sampling delay. Keep it in mind if the figures are r
   with the older ones above. #243 records this when it re-measures. `startup` was checked to pass under
   `dbus-run-session` (median 260 ms on this machine, 10 runs).
 - `crash` takes `page` (default) or `interface` and names the killed process from the start order before the kill (#667).
+
+## Note: interface load and reload time (#677)
+
+Command (release build, under Xvfb): `cargo build --release -p vigie-shell && tools/engine/measure-scenarios.sh reload-time`.
+
+Method: the interface counts as loaded when `ui_drive.py probe` finds an active row (a probe failure is not a row). First
+load: shell launch to the first probe with a row, a fresh `XDG_DATA_HOME`/`XDG_CACHE_HOME` per run (the OS file cache is warm
+after run 1). Reload: a `kill -9` of the interface `WebKitWebProcess` (highest pid) does not clear the screen, the dead view
+keeps its last frame. So the "Clés IA" view is opened before the kill (probe `249 341`, against `76 89` for the tab list), and the
+reload ends at the first probe whose row differs from that stale one; it must then equal the first-load row. A first version
+that waited for "row gone or new process" measured a stale frame (about 94 ms): in review, 10 runs of 10 ended on the new
+process while the old row was still there. 10 runs, a fresh shell per run, one kill per shell, each ended with SIGTERM
+then SIGKILL after a deadline. Each probe spawns python (tens of ms), so the figures are upper bounds that include X capture and paint.
+
+Provenance: machine `706c9fb0dc09`, Debian GNU/Linux 13 (trixie), WebKitGTK 2.54.3, wry 0.58.2, tao 0.38.0, base commit `49cbfc0`.
+
+| Measure | median | min | max |
+|---|---|---|---|
+| First load (fresh profile) | 606 ms | 604 ms | 613 ms |
+| Reload after a crash | 195 ms | 194 ms | 338 ms |
+
+`runs=10`. Both maxima are under 2 s, so `RELOAD_DEADLINE` (10 s) stays: the margin over the slowest observed run is
+about 16× (first load) and 29× (reload), above the 5× the rule requires. An earlier replay of the PR's first version showed a first-load
+maximum of 1884 ms on one run: outliers up to about 2 s happen on this machine, which leaves about 5× against 10 s. Not verified:
+slower machines, a loaded CPU, a real X server.
+Adversarial check: the shell and its web processes stopped (`kill -STOP`) before the first paint: the run exits with rc=1 after
+about 36 s (`run 1: interface not painted within 30 s (first load)`), nothing is left running. Every wait is bounded.

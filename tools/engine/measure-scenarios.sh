@@ -6,6 +6,7 @@
 #   measure-scenarios.sh search-unconfigured  sans config.toml : « recette pâtes » + Entrée, connexions pendant 10 s
 #   measure-scenarios.sh real <url>         60 s de trafic d'une vraie page, destinations rattachées à un nom
 #   measure-scenarios.sh crash [page|interface]  kill -9 of the WebKitWebProcess of the page view (default) or of the interface view
+#   measure-scenarios.sh reload-time       first load and reload after a kill -9 of the interface web process: median/min/max over 10 runs (release)
 #   measure-scenarios.sh disk               fichiers écrits, cookie/localStorage en clair ?
 #   measure-scenarios.sh switch            20 bascules entre l'onglet 1 (page rouge) et l'onglet 10 (vide), clics XTest
 #   measure-scenarios.sh memory --tabs N    RSS du shell et de ses descendants avec N onglets, après stabilisation
@@ -27,7 +28,7 @@ BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
 if [ "${1:-}" != --inner ]; then
-  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash [page|interface]|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash [page|interface]|reload-time|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
   # A bus without activatable services: nothing can auto-start gnome-keyring on the developer's real keyring
   # (same config as measure-keychain.sh "absent"). The inner run removes the file.
   NOSVC_CONF=$(mktemp)
@@ -256,6 +257,50 @@ case "$1" in
     echo "distinct_titles_after=$(printf '%s\n' "${seen[@]}" | grep . | sort -u | grep -c . || true)"
     echo "title_after=$last_title"
     echo "titre_lisible=$([ -n "$last_title" ] && echo oui || echo non)" ;;
+  reload-time)
+    printf '<title>Vigie rouge</title><body style="margin:0;background:#f00">' >"$TMP/site/red.html"; serve
+    URL="http://127.0.0.1:$PORT/red.html"
+    provenance Cargo.lock "$BIN" --ready-marker "$URL"
+    # Helpers of the shell scenarios (poll, stop, web_pids, highest_pid, now_ms); it redefines wait_ready, unused in this mode.
+    source tools/engine/shell_scenario.sh
+    # fresh_row <stale>: the interface shows an active row other than <stale>. A probe failure (timeout, X error) is not a row.
+    # Each probe spawns python (tens of ms): the figures are upper bounds on purpose, the deadline must cover that latency.
+    fresh_row() { local o; o=$(timeout 3 python3 -I "$here/ui_drive.py" probe 2>/dev/null) && probe_has_row "$o" && [ "$o" != "$1" ] && ROW=$o; }
+    two_webs() { [ "$(web_pids "$shell" | grep -c .)" = 2 ]; }
+    first=(); reload=()
+    for run in $(seq 10); do
+      # A fresh profile per run: no data or cache left by the previous run.
+      export XDG_DATA_HOME="$TMP/p$run/d" XDG_CACHE_HOME="$TMP/p$run/c"
+      t0=$(now_ms)
+      "$BIN" --ready-marker "$URL" >"$TMP/out" 2>"$TMP/err" &
+      shell=$!
+      poll 30 fresh_row "" || { echo "run $run: interface not painted within 30 s (first load)" >&2; exit 1; }
+      first+=("$(($(now_ms) - t0))")
+      fresh=$ROW
+      poll 10 two_webs || { echo "run $run: expected 2 web processes" >&2; exit 1; }
+      # The interface is the highest pid (see crash). A killed view leaves its last frame on screen, so the old frame must
+      # differ from the new document: the "Clés IA" view is open before the kill (a reload shows the tab list again).
+      python3 -I tools/engine/ui_drive.py keys-open >/dev/null || { echo "run $run: keys-open failed" >&2; exit 1; }
+      stale=$(timeout 3 python3 -I tools/engine/ui_drive.py probe) || { echo "run $run: probe failed before the kill" >&2; exit 1; }
+      [ "$stale" != "$fresh" ] || { echo "run $run: keys view and tab list look the same ($fresh): the reload cannot be told from a stale frame" >&2; exit 1; }
+      old=$(web_pids "$shell" | highest_pid)
+      t0=$(now_ms)
+      kill -9 "$old"
+      poll 30 fresh_row "$stale" || { echo "run $run: no new interface within 30 s of the kill (reload)" >&2; exit 1; }
+      reload+=("$(($(now_ms) - t0))")
+      [ "$ROW" = "$fresh" ] || { echo "run $run: after the reload the row is $ROW, expected the first-load row $fresh" >&2; exit 1; }
+      # One kill per shell: MAX_REBUILDS bounds a shell's rebuilds, so runs stay independent.
+      stop "$shell" "run $run" || { echo "run $run: shell did not end on TERM" >&2; exit 1; }
+    done
+    for kind in first reload; do
+      eval "vals=(\"\${${kind}[@]}\")"
+      st=$(stats "${vals[@]}")
+      for k in median min max; do
+        v=$(sed -n "s/.*$k=\([^ ]*\).*/\1/p" <<<"$st")
+        echo "${kind/first/first_load}_ms_$k=$v"
+      done
+    done
+    echo "runs=10" ;;
   disk)
     home="$TMP/home"; mkdir "$home"
     cookie="COOKIE-$RANDOM$RANDOM"; ls_value="LOCALSTORAGE-$RANDOM$RANDOM"

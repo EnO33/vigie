@@ -118,3 +118,6 @@ data_hits() {
   out=$(text_grep -c "$@") || return 1
   awk '{ s += $1 } END { print s + 0 }' <<<"$out"
 }
+
+# probe_has_row <ui_drive.py probe output> : true if the probe found an active row ("<y> <bottom>", not "None None").
+probe_has_row() { [[ ${1:-} =~ ^[0-9]+\ [0-9]+$ ]]; }
