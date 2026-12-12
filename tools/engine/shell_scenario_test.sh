@@ -118,20 +118,23 @@ grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "config_case me
 # Each case must name itself and the code, finish in time, and leave no listener, local server or temp file.
 unset DISPLAY
 export TMPDIR=$tmp/tmpdir; mkdir "$TMPDIR"
-free_port_real=$(declare -f free_port); eval "${free_port_real/free_port/free_port_real}"
-free_port() { local p; p=$(free_port_real); echo "$p" >"$tmp/port"; echo "$p"; }
 no_leftovers() {
   [ -z "$(ls -A "$TMPDIR")" ] || fail "$1 left temp files: $(ls "$TMPDIR")"
   [ -z "${SRV_PID:-}" ] || poll 3 gone "$SRV_PID" || fail "$1 left its local server running"
-  if [ -s "$tmp/port" ] && pgrep -f -- " $(cat "$tmp/port") /" >/dev/null; then fail "$1 left its listener running"; fi
+  SRV_PID=""
+  # The listener (its hello file) and the local server (its --directory) both live under $TMPDIR.
+  if pgrep -f -- "$TMPDIR" >/dev/null; then fail "$1 left a listener or server running"; fi
   return 0
 }
-for c in "typed_case" "history_case on" "history_case off"; do
-  : >"$tmp/port"; SRV_PID=""
+# "function and arguments|case name|seconds allowed when the shell ignores TERM" (history waits ~11 s for its window title).
+cases=("typed_case|typed address scenario|15" "history_case on|history scenario (on)|20" "history_case off|history scenario (off)|20")
+for entry in "${cases[@]}"; do
+  IFS='|' read -r c n _ <<<"$entry"
+  SRV_PID=""
   start=$SECONDS
   if $c 2>"$tmp/err"; then fail "$c passed a shell that crashes at start"; fi
   elapsed_under 2
-  grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "$c message: $(cat "$tmp/err")"
+  grep -qF "$n: exited before ready marker (code 4)" "$tmp/err" || fail "$c message: $(cat "$tmp/err")"
   no_leftovers "$c"
 done
 # run: no display, so it fails fast and starts no shell.
@@ -144,13 +147,13 @@ no_leftovers "run"
 
 # A TERM-ignoring shell that printed the marker fails the cases, naming them.
 printf '#!/usr/bin/env bash\ntrap "" TERM INT HUP\necho VIGIE_SPIKE_READY\nwhile :; do sleep 0.1; done\n' >"$tmp/target/debug/vigie-shell"
-for c in "typed_case" "history_case on"; do
-  : >"$tmp/port"; SRV_PID=""
+for entry in "${cases[@]:0:2}"; do
+  IFS='|' read -r c n limit <<<"$entry"
+  SRV_PID=""
   start=$SECONDS
   if $c 2>"$tmp/err"; then fail "$c passed a shell that ignores TERM"; fi
-  elapsed_under 15
-  case $c in typed_case) n="typed address scenario" ;; *) n="history scenario (on)" ;; esac
-  grep -q "$n" "$tmp/err" || fail "$c did not name its case: $(cat "$tmp/err")"
+  elapsed_under "$limit"
+  grep -qF "$n" "$tmp/err" || fail "$c did not name its case: $(cat "$tmp/err")"
   no_leftovers "$c"
 done
 # close_case: no display is a setup failure (close_window.py exit 2); the shell is still stopped.
