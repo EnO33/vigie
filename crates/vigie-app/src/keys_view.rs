@@ -64,21 +64,13 @@ pub struct KeysView {
     pub notice: Option<KeyNotice>,
 }
 
-/// Providers in the order the view lists them.
-pub const ORDER: [ProviderKind; 4] = [
-    ProviderKind::Anthropic,
-    ProviderKind::OpenAi,
-    ProviderKind::Mistral,
-    ProviderKind::Ollama,
-];
-
 /// Reads each keyed provider once. After the first vault failure it stops querying,
 /// so the user sees at most one unlock prompt. Loaded keys are dropped here.
 #[must_use]
 pub fn key_statuses<S: SecretStore>(store: &S) -> KeysView {
     let mut keychain = KeychainState::Available;
-    let mut rows = Vec::with_capacity(ORDER.len());
-    for provider in ORDER {
+    let mut rows = Vec::with_capacity(ProviderKind::ALL.len());
+    for provider in ProviderKind::ALL {
         let state = if !provider.requires_api_key() {
             KeyState::NoKeyNeeded
         } else if keychain != KeychainState::Available {
@@ -162,7 +154,7 @@ mod tests {
         assert_eq!(view.keychain, KeychainState::Available);
         assert_eq!(
             view.rows.iter().map(|r| r.provider).collect::<Vec<_>>(),
-            ORDER
+            ProviderKind::ALL
         );
         assert_eq!(
             states(&view),

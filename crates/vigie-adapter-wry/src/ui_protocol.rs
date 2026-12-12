@@ -147,13 +147,18 @@ enum WireCommand {
 #[serde(try_from = "String", into = "&'static str")]
 struct WireProvider(ProviderKind);
 
-impl TryFrom<String> for WireProvider {
-    type Error = String;
+/// A provider name outside [`ProviderKind::ALL`].
+#[derive(Debug, thiserror::Error)]
+#[error("unknown provider")]
+struct UnknownProvider;
 
-    fn try_from(name: String) -> Result<Self, String> {
+impl TryFrom<String> for WireProvider {
+    type Error = UnknownProvider;
+
+    fn try_from(name: String) -> Result<Self, UnknownProvider> {
         ProviderKind::from_name(&name)
             .map(Self)
-            .ok_or_else(|| "unknown provider".to_owned())
+            .ok_or(UnknownProvider)
     }
 }
 
@@ -1546,7 +1551,6 @@ mod tests {
     #[test]
     fn enum_variants_reads_the_source() {
         assert!(enum_variants("WireCommand").contains(&"KeyRemove"));
-        assert!(providers().contains(&"openai".to_owned()));
     }
 
     /// Wire names of every provider.

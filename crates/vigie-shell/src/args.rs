@@ -133,14 +133,9 @@ mod tests {
 
     #[test]
     fn ai_send_providers() {
-        for (name, kind) in [
-            ("anthropic", ProviderKind::Anthropic),
-            ("openai", ProviderKind::OpenAi),
-            ("mistral", ProviderKind::Mistral),
-            ("ollama", ProviderKind::Ollama),
-        ] {
+        for kind in ProviderKind::ALL {
             assert_eq!(
-                parse(&["--ai-send", name]).map(|a| a.ai_send),
+                parse(&["--ai-send", kind.name()]).map(|a| a.ai_send),
                 Ok(Some(kind))
             );
         }

@@ -138,6 +138,21 @@ mod tests {
     }
 
     #[test]
+    fn all_lists_every_variant_once() {
+        // Exhaustive match, no wildcard: a new variant fails to compile here until indexed.
+        for kind in ProviderKind::ALL {
+            let index = match kind {
+                ProviderKind::Anthropic => 0,
+                ProviderKind::OpenAi => 1,
+                ProviderKind::Mistral => 2,
+                ProviderKind::Ollama => 3,
+            };
+            assert_eq!(ProviderKind::ALL.get(index), Some(&kind));
+        }
+        assert_eq!(ProviderKind::ALL.len(), 4);
+    }
+
+    #[test]
     fn names_are_the_stored_ones() {
         let names: Vec<_> = ProviderKind::ALL.map(ProviderKind::name).to_vec();
         assert_eq!(names, ["anthropic", "openai", "mistral", "ollama"]);
