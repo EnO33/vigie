@@ -341,6 +341,7 @@ interface_row() {
 # 3: inconclusive (a row was already visible), 1: no interface process.
 freeze_interface() {
   local end=$((SECONDS + 11)) pids
+  FROZEN_PID=
   while :; do
     pids=$(web_pids "$1")
     if [ "$(grep -c . <<<"$pids")" -eq 2 ] && [ "$(interface_of "$pids" "$2")" != "$2" ]; then break; fi
@@ -351,7 +352,8 @@ freeze_interface() {
   [ "$2" != 0 ] || PAGE_WEB_PID=$(grep -vx "$FROZEN_PID" <<<"$pids")
   kill -STOP "$FROZEN_PID" 2>/dev/null || return 1
   FROZEN_AT=$(now_ms)
-  if interface_row; then
+  # Valid only if the probe says "None None": any other answer (a row, or a probe failure) is inconclusive.
+  if [ "$(python3 -I "$here/ui_drive.py" probe 2>/dev/null)" != "None None" ]; then
     echo "hung interface scenario: frozen after the first paint (inconclusive)" >&2
     return 3
   fi
@@ -389,10 +391,11 @@ await_paint() {
 # hung_try MODE ERR OUT: one attempt. recover: freeze, one recovery, no spurious second one. again: the replacement is frozen as
 # well and a third process paints. Starts and stops its own shell. 0 pass, 3 inconclusive, else failure.
 hung_try() {
-  local mode=$1 err=$2 out=$3 pid rc=0 p1 p2
+  local mode=$1 err=$2 out=$3 pid rc=0 p1 p2 frozen=()
   "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$SRV_PORT/" >"$out" 2>"$err" &
   pid=$!
   freeze_interface "$pid" 0 || rc=$?
+  [ -z "$FROZEN_PID" ] || frozen+=("$FROZEN_PID")
   if [ "$rc" -eq 0 ]; then
     p1=$FROZEN_PID
     await_gone "$p1" "$FROZEN_AT" || rc=1
@@ -400,6 +403,7 @@ hung_try() {
   if [ "$rc" -eq 0 ] && [ "$mode" = again ]; then
     # The replacement is frozen as soon as it appears; the freeze rule applies to it too.
     freeze_interface "$pid" "$p1" || rc=$?
+    [ -z "$FROZEN_PID" ] || frozen+=("$FROZEN_PID")
     p2=$FROZEN_PID
     [ "$rc" -ne 0 ] || await_gone "$p2" "$FROZEN_AT" || rc=1
     [ "$rc" -ne 0 ] || await_paint "$pid" "$p2" || rc=1
@@ -412,10 +416,10 @@ hung_try() {
       ! grep -qi 'InterfaceLost\|interface lost' "$err" || { echo "hung interface scenario: InterfaceLost in stderr" >&2; rc=1; }
     fi
   fi
-  kill -0 "$pid" 2>/dev/null || { echo "hung interface scenario: shell died" >&2; [ "$rc" -ne 0 ] || rc=1; }
-  # Frozen processes are released before the shell ends.
-  web_pids "$pid" | xargs -r kill -CONT 2>/dev/null || true
-  stop "$pid" "hung interface scenario" || [ "$rc" -ne 0 ] || rc=1
+  kill -0 "$pid" 2>/dev/null || { echo "hung interface scenario: shell died" >&2; rc=1; }
+  # Every frozen process is released (it may have been reparented if the shell died), then the shell ends.
+  [ "${#frozen[@]}" -eq 0 ] || kill -CONT "${frozen[@]}" 2>/dev/null || true
+  stop "$pid" "hung interface scenario" || rc=1
   return "$rc"
 }
 

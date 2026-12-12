@@ -114,7 +114,7 @@ if config_case missing 2>"$tmp/err"; then fail "config_case passed a shell that 
 elapsed_under 2
 grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "config_case message: $(cat "$tmp/err")"
 
-# highest_pid picks the interface process (highest pid); dead sees gone and zombie processes, not live or stopped ones.
+# highest_pid picks the interface process (highest pid); dead sees gone processes, not live or stopped ones (zombie branch not covered here).
 [ "$(printf '90\n1200\n300\n' | highest_pid)" = 1200 ] || fail "highest_pid is not numeric"
 [ -z "$(highest_pid </dev/null)" ] || fail "highest_pid of nothing"
 sleep 30 &
