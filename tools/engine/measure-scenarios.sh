@@ -4,6 +4,7 @@
 #   measure-scenarios.sh nonet              60 s sans URL : connexions AF_INET/AF_INET6
 #   measure-scenarios.sh typing            60 s de frappe dans la barre d'URL, sans Entrée : connexions AF_INET/AF_INET6
 #   measure-scenarios.sh search-unconfigured  sans config.toml : « recette pâtes » + Entrée, connexions pendant 10 s
+#   measure-scenarios.sh search-configured  positive control: search template on a loopback listener, calls >= 1 and first byte 0x16
 #   measure-scenarios.sh real <url>         60 s de trafic d'une vraie page, destinations rattachées à un nom
 #   measure-scenarios.sh crash [page|interface]  kill -9 of the WebKitWebProcess of the page view (default) or of the interface view
 #   measure-scenarios.sh reload-time       first load and reload after a kill -9 of the interface web process: median/min/max over 10 runs (release)
@@ -29,7 +30,7 @@ BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
 if [ "${1:-}" != --inner ]; then
-  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash [page|interface]|reload-time|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|search-configured|real <url>|crash [page|interface]|reload-time|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
   # A bus without activatable services: nothing can auto-start gnome-keyring on the developer's real keyring
   # (same config as measure-keychain.sh "absent"). The inner run removes the file.
   NOSVC_CONF=$(mktemp)
@@ -192,9 +193,11 @@ case "$1" in
     "$EX" record "$TMP/data/vigie/history.sqlite" 100 ;;
   startup)
     printf '<title>Vigie mesure</title><p>ok</p>' >"$TMP/site/index.html"; serve
-    "$M" startup --runs 10 -- "$BIN" --ready-marker "http://127.0.0.1:$PORT/" ;;
+    out=$("$M" startup --runs 10 -- "$BIN" --ready-marker "http://127.0.0.1:$PORT/")
+    echo "$out"; startup_verdict "$out" ;;
   nonet)
-    "$M" network --duration 60 -- "$BIN" --ready-marker ;;
+    out=$("$M" network --duration 60 -- "$BIN" --ready-marker)
+    echo "$out"; network_verdict "$out" ;;
   typing)
     # Frappe 62 s : couvre les 60 s de mesure qui suivent le marqueur.
     state="$TMP/driven"
@@ -205,6 +208,19 @@ case "$1" in
     state="$TMP/driven"
     out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 10 -- tools/engine/shell_drive.sh search "recette pâtes")
     echo "$out"; drive_verdict "$state" "$out" ;;
+  search-configured)
+    # Positive control: same drive as search-unconfigured, but the search template points at a loopback listener. The probe
+    # must count >= 1 call and the listener must receive a TLS ClientHello (0x16): otherwise a zero above proves nothing.
+    PORT=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+    mkdir "$TMP/config/vigie"
+    printf '[search]\ntemplate = "https://127.0.0.1:%s/?q={query}"\n' "$PORT" >"$TMP/config/vigie/config.toml"
+    python3 -I tools/engine/tls_listener.py "$PORT" "$TMP/first_byte" >"$TMP/listener.out" &
+    poll 5 grep -q LISTENING "$TMP/listener.out" || { echo "listener not started" >&2; exit 1; }
+    state="$TMP/driven"
+    out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 10 -- tools/engine/shell_drive.sh search "recette pâtes")
+    echo "$out"
+    [ -e "$state" ] || { echo "driver failed: no typing" >&2; exit 1; }
+    search_control_verdict "$out" "$TMP/first_byte" ;;
   real)
     [ $# -eq 2 ] || { echo "usage: real <url>" >&2; exit 2; }
     provenance Cargo.lock strace -f -e trace=network -s 512 -o TRACE timeout -s INT 60 "$BIN" --ready-marker "$2"

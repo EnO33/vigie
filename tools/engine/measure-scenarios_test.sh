@@ -76,4 +76,9 @@ grep -q 'find_window_title.py' <<<"$crash" || fail "crash: title must be read fr
 grep -q 'expected=("Vigie crash" "Vigie crash +" "127.0.0.1" "Vigie")' <<<"$crash" || fail "crash: readable title must be one of the expected titles"
 grep -q 'find_window_title.py "$t" && .* || true' <<<"$crash" || fail "crash: a failed probe must not stop the scenario"
 [ "$(sed -n '/^  crash)/,/provenance/p' $sh | grep -c 'usage: crash')" = 1 ] || fail "crash: argument not validated before the shell starts"
+# #115: thresholds exit non-zero; positive control for search-unconfigured.
+sed -n '/^  startup)/,/^  nonet)/p' $sh | grep -q 'startup_verdict' || fail "startup: no threshold check"
+sed -n '/^  nonet)/,/^  typing)/p' $sh | grep -q 'network_verdict' || fail "nonet: no threshold check"
+grep -q '^  search-configured)' $sh && grep -q '|search-configured|' $sh && grep -q '^#   measure-scenarios.sh search-configured ' $sh || fail "search-configured: branch, usage or header missing"
+sed -n '/^  search-configured)/,/^  real)/p' $sh | grep -q 'search_control_verdict' || fail "search-configured: no verdict"
 echo OK

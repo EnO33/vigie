@@ -160,6 +160,18 @@ A sum of RSS counts shared libraries several times: it is an upper bound of the 
 pages?) is **not verified**. The 9 extra tabs cost 435,404 kB, i.e. about 48 MB per empty tab; an empty page is not
 representative of a real page.
 
+**Two RSS methods, on purpose (#115).** `memory` (`measure-calc.sh` `rss_tree_kb`) sums the `VmRSS` of the process tree
+(`/proc/<pid>/task/*/children`). The spike script `tools/spike-moteur/measure.sh` (`tree_rss_kb`) sums the RSS of every
+process of the instance's *session* (field 6 of `/proc/<pid>/stat`). The spike method produced the ADR-0004 figures, so
+changing it would make them impossible to compare; the tree method is the one used by the Vigie scenarios. Both stay, and
+neither is to be changed. Compare a figure only with one taken by the same method.
+
+**Thresholds and positive control (#115).** `startup` exits non-zero when the median is 1000 ms or more, `nonet` when
+`network_calls` is not 0; both print their figures first. `search-configured` repeats the `search-unconfigured` drive with
+a `config.toml` whose `[search] template` is `https://127.0.0.1:<port>/?q={query}` and a loopback listener
+(`tools/engine/tls_listener.py`): it passes only when `network_calls` is 1 or more and the listener received a first byte
+`0x16` (TLS handshake). It shows that the probe behind a `network_calls=0` can see a search request.
+
 Calculations (median/min/max, RSS sum, stabilisation criterion): `tools/engine/measure-calc.sh`, tested by
 `tools/engine/measure-calc_test.sh`. X11 driving is still launched by hand (ADR-0005 §7).
 
