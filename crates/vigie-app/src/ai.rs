@@ -140,14 +140,15 @@ mod tests {
     #[test]
     fn all_lists_every_variant_once() {
         // Exhaustive match, no wildcard: a new variant fails to compile here until indexed.
-        for kind in ProviderKind::ALL {
+        // shortcut: a new variant must still be appended to ALL by hand; upgrade to a macro if variants churn.
+        for (position, kind) in ProviderKind::ALL.into_iter().enumerate() {
             let index = match kind {
                 ProviderKind::Anthropic => 0,
                 ProviderKind::OpenAi => 1,
                 ProviderKind::Mistral => 2,
                 ProviderKind::Ollama => 3,
             };
-            assert_eq!(ProviderKind::ALL.get(index), Some(&kind));
+            assert_eq!(index, position);
         }
         assert_eq!(ProviderKind::ALL.len(), 4);
     }
