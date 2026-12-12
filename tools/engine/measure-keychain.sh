@@ -50,10 +50,11 @@ start_daemon() {
   printf '%s' "$PASSWORD" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
   local i
   for i in $(seq 50); do
-    [ "$(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] && break
+    # NameHasOwner first: it is false for an activatable-only name and never activates, unlike get-property (see above).
+    [ "$(busctl --user --timeout=2 call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s $SECRETS 2>/dev/null)" = "b true" ] && [ "$(busctl --user --timeout=2 get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] && break
     sleep 0.1
   done
-  [ "$(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] \
+  [ "$(busctl --user --timeout=2 get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] \
     || { echo "setup failed: login collection still locked" >&2; return 1; }
   echo "setup: processes=[$(pgrep -a gnome-keyring | tr '\n' ';')] bus_owner_pid=$(busctl --user list | awk -v n=$SECRETS '$1 == n { print $2 }'), login $(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>&1)"
 }
