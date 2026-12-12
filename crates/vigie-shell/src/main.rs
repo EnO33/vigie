@@ -31,7 +31,7 @@ use vigie_adapter_wry::{
 };
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::keys_view::KeysView;
-use vigie_app::layout::layout;
+use vigie_app::layout::{PanelState, layout};
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
@@ -118,7 +118,7 @@ fn fit(
     episode: &mut Option<Discriminant<PageAreaError>>,
     mut report: impl FnMut(&dyn std::fmt::Display),
 ) {
-    match layout(size.width, size.height) {
+    match layout(size.width, size.height, PanelState::Closed) {
         Ok(l) => {
             *episode = None;
             if let Err(error) = engine.set_page_area(l.pages) {
@@ -327,7 +327,7 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         window.default_vbox().ok_or(ShellError::NoWindowBox)?,
     );
     let size = window.inner_size();
-    let areas = layout(size.width, size.height)?;
+    let areas = layout(size.width, size.height, PanelState::Closed)?;
     let (page_proxy, ui_proxy, lost_proxy) = (
         event_loop.create_proxy(),
         event_loop.create_proxy(),
@@ -841,7 +841,7 @@ mod tests {
             &mut None,
             |_| {},
         );
-        let l = layout(1024, 768).unwrap();
+        let l = layout(1024, 768, PanelState::Closed).unwrap();
         assert_eq!(engine.0, [l.pages]);
         assert_eq!(chrome, Some(l.chrome));
     }
