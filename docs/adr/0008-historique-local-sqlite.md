@@ -1,7 +1,7 @@
 # ADR-0008 — Local history: `History` port, SQLite adapter, real deletion
 
 - Status: proposed (accepted by the board on merge)
-- Date: 2026-12-01; amended 2026-12-02 (#189, decision 10); amended 2026-12-03 (#294, H11b); amended 2026-12-05 (#170, decision 11; #400, decision 11 follow-up); amended 2026-12-06 (#323, H11; #477, H11b)
+- Date: 2026-12-01; amended 2026-12-02 (#189, decision 10); amended 2026-12-03 (#294, H11b); amended 2026-12-05 (#170, decision 11; #400, decision 11 follow-up); amended 2026-12-06 (#323, H11; #477, H11b; #270, H11c and H11b citation)
 - Epic: #155. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0005 (`PageEngine`
   port), ADR-0006 (interface ↔ core protocol), ADR-0007 (local configuration, message limit).
 

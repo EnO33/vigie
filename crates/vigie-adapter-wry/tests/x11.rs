@@ -600,28 +600,66 @@ fn failed_loads(fx: &mut Fx) -> Result<(), String> {
         }),
         "failed_loads: first load",
     )?;
+    // The title of the first page arrives after `UrlChanged`: let it land before the sequences.
     pump(Duration::from_secs(1), || false);
     let m = Meter {
         t0: Rc::new(std::cell::Cell::new(None)),
         seen: std::cell::Cell::new(0),
     };
     probe_signals(dead, &m.t0);
+    let result = failed_loads_run(engine, events, t, dead, &page_url, &m);
+    // The probes stay connected to the page view: silence them for the rest of the suite.
+    m.t0.set(None);
+    result
+}
+
+/// Waits for the second `LoadFinished`, lets late events land, then returns the kind sequence.
+fn settled_kinds(m: &Meter, events: &Events) -> Vec<PageEventKind> {
+    pump(TIMEOUT, || count(events, &PageEventKind::LoadFinished) >= 2);
+    m.wait(events, 500);
+    events.borrow().iter().map(|e| e.kind.clone()).collect()
+}
+
+fn failed_loads_run(
+    engine: &mut WryPageEngine,
+    events: &Events,
+    t: TabId,
+    dead: u16,
+    page_url: &WebUrl,
+    m: &Meter,
+) -> Result<(), String> {
+    use PageEventKind::{LoadFinished, LoadStarted, TitleCleared, UrlChanged};
     m.begin("failed reload (server stopped)", events);
     ok(engine.reload(t))?;
-    m.wait(events, 3000);
+    let got = settled_kinds(m, events);
     log_events("failed reload", events);
     check(
-        url_changed(events) == [page_url.as_str().to_owned()],
-        "failed reload: UrlChanged expected once for the failing address",
+        got == [
+            LoadStarted,
+            LoadFinished,
+            LoadStarted,
+            TitleCleared,
+            UrlChanged(page_url.clone()),
+            LoadFinished,
+        ],
+        &format!("failed reload: unexpected sequence {got:?}"),
     )?;
     m.begin("failed load of a new address", events);
     let other = url(dead, "/other")?;
     ok(engine.load(t, &other))?;
-    m.wait(events, 3000);
+    let got_new = settled_kinds(m, events);
     log_events("failed new address", events);
     check(
-        url_changed(events) == [other.as_str().to_owned(), other.as_str().to_owned()],
-        "failed new address: UrlChanged expected twice for the failing address",
+        got_new
+            == [
+                LoadStarted,
+                LoadFinished,
+                UrlChanged(other.clone()),
+                LoadStarted,
+                UrlChanged(other),
+                LoadFinished,
+            ],
+        &format!("failed new address: unexpected sequence {got_new:?}"),
     )
 }
 
@@ -3804,8 +3842,8 @@ fn abandoned_draft(ui: &Ui) -> Result<(), String> {
     check(v.contains("xyz"), &format!("new draft kept: {v}"))
 }
 
-/// #282 measurement: raw `WebKit` signals next to the `UrlChanged` events of `WryPageEngine`. Logs
-/// only, asserts nothing about the disputed behaviour. Run with `VIGIE_MEASURE_282=1`.
+/// Raw `WebKit` signals next to the `PageEvent`s of `WryPageEngine`, logged on stderr. Used by the
+/// #282 measurement (opt-in `VIGIE_MEASURE_282=1`, asserts nothing) and by `failed_loads` (#270).
 struct Meter {
     t0: Rc<std::cell::Cell<Option<Instant>>>,
     seen: std::cell::Cell<usize>,
