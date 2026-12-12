@@ -10,6 +10,10 @@
 # (PASS, FAIL, or NOT-VERIFIED when the send never reached the point the row is about).
 # Sourced by measure-llm_test.sh: only the helpers below run then.
 
+# Resolved before the `cd` below, so any invocation path works.
+# shellcheck disable=SC1091
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/measure-calc.sh"
+
 # Parsing helpers (strace 6.13 lines: IPv4 is `sin_addr=inet_addr("IP")`, IPv6 is `inet_pton(AF_INET6, "IP", &sin6_addr)`).
 # inet_connects <strace> : `ip:port` of every AF_INET/AF_INET6 connect, counted.
 inet_connects() {
@@ -51,18 +55,17 @@ category() { { grep -a 'ai-send:' "$1" | tail -1; } || true; }
 verdict() { if [ "$1" != 1 ]; then echo FAIL; elif [ "$2" != 1 ]; then echo NOT-VERIFIED; else echo PASS; fi; }
 
 # cancel_stats <label> <file> <want> : one M5 stats line (samples, median, max) for the `cancel-latency-ms=` lines of <file>; sets
-# M5_OK=0 on a failure or a missing sample, M5_REACHED=0 when the sample count is not <want>.
+# M5_OK=0 on a failure or a latency over 200 ms, M5_REACHED=0 when the sample count is not <want> or no median/max came out.
 cancel_stats() {
   local label=$1 file=$2 want=$3 n failures median max
   n=$({ grep -c cancel-latency-ms "$file"; } || true)
   failures=$({ grep -c 'FAILED\|panicked' "$file"; } || true)
-  # shellcheck disable=SC1091
-  source "$(dirname "${BASH_SOURCE[0]}")/measure-calc.sh"
   # shellcheck disable=SC2046
   read -r median max < <(stats $(grep -o 'cancel-latency-ms=[0-9.]*' "$file" | cut -d= -f2) 2>/dev/null | sed -E 's/median=([^ ]+) .*max=([^ ]+) .*/\1 \2/' || true) || true
   echo "M5 $label samples=$n (want $want) median_ms=${median:-none} max_ms=${max:-none} failures=$failures"
-  awk -v m="${median:-0}" -v x="${max:-0}" -v f="$failures" 'BEGIN { exit !(m < 200 && x < 200 && f == 0) }' || M5_OK=0
-  [ "$n" = "$want" ] || M5_REACHED=0
+  # median <= max, so the max bounds both
+  awk -v x="${max:-0}" -v f="$failures" 'BEGIN { exit !(x < 200 && f == 0) }' || M5_OK=0
+  { [ "$n" = "$want" ] && [ -n "${median:-}" ] && [ -n "${max:-}" ]; } || M5_REACHED=0
 }
 # cancel_report <adapter file> <want> <shell file> <want> : both stats lines, then one verdict over both.
 cancel_report() {

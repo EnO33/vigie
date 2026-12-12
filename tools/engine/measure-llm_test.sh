@@ -55,4 +55,9 @@ report=$(cancel_report "$t/adapter" 2 "$t/shell" 100)
 : >"$t/none"
 cancel_report "$t/none" 2 "$t/shell" 100 | grep -q '^M5 verdict=NOT-VERIFIED' || fail "M5: a missing adapter line must not pass"
 cancel_report "$t/adapter" 2 "$t/none" 100 | grep -q '^M5 verdict=NOT-VERIFIED' || fail "M5: a missing shell line must not pass"
+# right sample count but no number: no latency, no PASS; and the helpers work from another cwd.
+printf 'cancel-latency-ms=x\ncancel-latency-ms=x\n' >"$t/nonum"
+cancel_report "$t/nonum" 2 "$t/shell" 100 | grep -q '^M5 verdict=NOT-VERIFIED' || fail "M5: samples without a number must not pass"
+here=$PWD
+[ "$(cd / && bash -c 'source "$1"; cancel_report "$2" 2 "$3" 100' _ "$here/measure-llm.sh" "$t/adapter" "$t/shell" | grep -c '^M5 verdict=PASS')" = 1 ] || fail "M5: cancel_report from another cwd"
 echo OK
