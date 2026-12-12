@@ -5,10 +5,13 @@ use vigie_domain::{PageTitle, WebUrl};
 use webkit2gtk::LoadEvent;
 use wry::NewWindowResponse;
 
+/// The only non-web URI the engine reports for the interface view's initial load.
+pub(crate) const BLANK_URI: &str = "about:blank";
+
 /// `http(s)` et exactement `about:blank` ; tout le reste est refusé.
 pub(crate) fn navigation_allowed(url: &str) -> bool {
     // `Url::parse` retire blancs en bord, tab/CR/LF et contrôles C0 : on refuse tout ce qui n'est pas net.
-    url == "about:blank"
+    url == BLANK_URI
         || (url == url.trim() && !url.chars().any(char::is_control) && WebUrl::parse(url).is_ok())
 }
 

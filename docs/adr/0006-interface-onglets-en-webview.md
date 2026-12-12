@@ -140,5 +140,4 @@ G1 is now **verified (wry 0.58.2, #686)**: `with_html` and `load_html(CHROME_HTM
 Rule (§4): the interface view's navigation handler admits a navigation only if the gate is armed
 **and** the URI is exactly `about:blank` (string equality). Every call disarms the gate, whatever
 its URI. The gate is armed at build time and by `rearm()` (ADR-0012), under the same rule.
-If the engine stopped calling the handler for the initial load, a script's first navigation is
-refused and so is every later one.
+Any navigation other than `about:blank` is refused; a script's `about:blank` can only empty the view.
