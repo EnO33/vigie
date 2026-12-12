@@ -558,6 +558,9 @@ mod tests {
         fn ollama_endpoint(&self) -> Result<Option<OllamaEndpoint>, SettingsError> {
             Ok(None)
         }
+        fn ai_default_provider(&self) -> Result<Option<ProviderKind>, SettingsError> {
+            Ok(None)
+        }
     }
 
     struct Refusing;

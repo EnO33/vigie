@@ -118,6 +118,7 @@ struct Document {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ai {
+    default_provider: Option<String>,
     anthropic: Option<Provider>,
     openai: Option<Provider>,
     mistral: Option<Provider>,
@@ -209,6 +210,15 @@ impl Settings for TomlSettings {
             .transpose()
             .map_err(SettingsError::from)
     }
+
+    fn ai_default_provider(&self) -> Result<Option<ProviderKind>, SettingsError> {
+        let raw = self
+            .document()?
+            .and_then(|d| d.ai)
+            .and_then(|a| a.default_provider);
+        raw.map(|n| ProviderKind::from_name(&n).ok_or(SettingsError::InvalidProvider))
+            .transpose()
+    }
 }
 
 #[cfg(test)]
@@ -254,6 +264,7 @@ mod tests {
             assert_eq!(s.ai_model(p), Ok(None));
         }
         assert_eq!(s.ollama_endpoint(), Ok(None));
+        assert_eq!(s.ai_default_provider(), Ok(None));
     }
 
     #[test]

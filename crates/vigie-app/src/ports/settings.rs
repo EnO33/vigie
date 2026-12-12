@@ -37,6 +37,15 @@ pub trait Settings {
     /// [`SettingsError`] if the configuration is unreadable, too large, malformed or the
     /// endpoint is rejected (for example not loopback). Never replaced by the default.
     fn ollama_endpoint(&self) -> Result<Option<OllamaEndpoint>, SettingsError>;
+
+    /// Provider the AI panel preselects (`[ai] default_provider`), `None` if the user chose
+    /// none. Read-only: Vigie never writes it.
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError`] if the configuration is unreadable, too large, malformed or the name
+    /// is not one of [`ProviderKind::name`] (exact match).
+    fn ai_default_provider(&self) -> Result<Option<ProviderKind>, SettingsError>;
 }
 
 /// Échecs de lecture de la configuration. Aucune variante ne porte de chemin ni de contenu.
@@ -60,6 +69,9 @@ pub enum SettingsError {
     /// The Ollama endpoint is rejected.
     #[error("invalid Ollama endpoint : {0}")]
     InvalidOllamaEndpoint(#[from] OllamaEndpointError),
+    /// The default AI provider name is unknown. Carries no part of the value.
+    #[error("invalid default AI provider")]
+    InvalidProvider,
 }
 
 #[cfg(test)]
@@ -118,6 +130,19 @@ mod tests {
             Err(SettingsError::InvalidOllamaEndpoint(
                 OllamaEndpointError::NotLoopback
             ))
+        );
+    }
+
+    #[test]
+    fn fake_default_provider_defaults_to_none_and_is_programmable() {
+        let fake = FakeSettings::new(Ok(None));
+        assert_eq!(fake.ai_default_provider(), Ok(None));
+        let fake = fake.with_default_provider(Ok(Some(ProviderKind::Mistral)));
+        assert_eq!(fake.ai_default_provider(), Ok(Some(ProviderKind::Mistral)));
+        let fake = fake.with_default_provider(Err(SettingsError::InvalidProvider));
+        assert_eq!(
+            fake.ai_default_provider(),
+            Err(SettingsError::InvalidProvider)
         );
     }
 
