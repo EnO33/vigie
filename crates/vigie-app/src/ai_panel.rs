@@ -1,7 +1,7 @@
 //! In-memory state of the AI panel: provider choice, turns, one send at a time (ADR-0013 §2).
 
 use crate::ai::{Conversation, Message, MessageText, MessageTextError, ProviderKind, Role};
-use crate::keys_view::KeyState;
+use crate::keys_view::{KeyState, KeychainState, KeysView};
 use crate::ports::StreamEnd;
 use crate::send_to_model::SendError;
 
@@ -73,7 +73,7 @@ pub enum SendRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiPanel {
     selected: Option<ProviderKind>,
-    key_states: Vec<(ProviderKind, KeyState)>,
+    keys: Option<KeysView>,
     turns: Vec<Turn>,
     phase: Phase,
 }
@@ -84,7 +84,7 @@ impl AiPanel {
     pub fn new(default: Option<ProviderKind>) -> Self {
         Self {
             selected: default,
-            key_states: Vec::new(),
+            keys: None,
             turns: Vec::new(),
             phase: Phase::Idle,
         }
@@ -101,10 +101,9 @@ impl AiPanel {
         self.selected = provider;
     }
 
-    /// Replaces the known key states. A provider not listed counts as `NotConfigured`
-    /// when it needs a key.
-    pub fn set_key_states(&mut self, states: impl IntoIterator<Item = (ProviderKind, KeyState)>) {
-        self.key_states = states.into_iter().collect();
+    /// Replaces the known key snapshot. Before the first one, nothing is refused for a key.
+    pub fn set_keys(&mut self, keys: KeysView) {
+        self.keys = Some(keys);
     }
 
     /// The turns, oldest first.
@@ -119,20 +118,16 @@ impl AiPanel {
         self.phase
     }
 
-    fn key_state(&self, provider: ProviderKind) -> KeyState {
-        self.key_states
-            .iter()
-            .find(|(p, _)| *p == provider)
-            .map_or_else(
-                || {
-                    if provider.requires_api_key() {
-                        KeyState::NotConfigured
-                    } else {
-                        KeyState::NoKeyNeeded
-                    }
-                },
-                |(_, s)| *s,
-            )
+    /// Refused only when the vault answered and says this keyed provider has no key
+    /// (ADR-0013 §5); an unknown or unreadable vault lets the send through.
+    fn key_missing(&self, provider: ProviderKind) -> bool {
+        provider.requires_api_key()
+            && self.keys.as_ref().is_some_and(|k| {
+                k.keychain == KeychainState::Available
+                    && k.rows
+                        .iter()
+                        .any(|r| r.provider == provider && r.state == KeyState::NotConfigured)
+            })
     }
 
     /// Starts a send: adds the user turn and an empty streaming assistant turn.
@@ -147,14 +142,15 @@ impl AiPanel {
             return Err(SendRefusal::Busy);
         }
         let provider = self.selected.ok_or(SendRefusal::NoProvider)?;
-        if self.key_state(provider) == KeyState::NotConfigured {
+        if self.key_missing(provider) {
             return Err(SendRefusal::KeyMissing(provider));
         }
         let user = MessageText::parse(text).map_err(SendRefusal::InvalidMessage)?;
+        let shown = user.as_str().to_owned();
         let conversation = self.context_with(user)?;
         self.turns.push(Turn {
             role: Role::User,
-            text: text.trim().to_owned(),
+            text: shown,
             state: TurnState::Complete,
         });
         self.turns.push(Turn {
@@ -174,15 +170,18 @@ impl AiPanel {
             if !answered_ok && answered.text.trim().is_empty() {
                 continue;
             }
-            for (turn, role) in [(asked, Role::User), (answered, Role::Assistant)] {
-                let text = if role == Role::User {
-                    MessageText::parse(&turn.text)
-                } else {
-                    MessageText::from_answer(turn.text.clone())
-                }
+            let asked =
+                MessageText::parse(&asked.text).map_err(|_| SendRefusal::ConversationFull)?;
+            let answered = MessageText::from_answer(answered.text.clone())
                 .map_err(|_| SendRefusal::ConversationFull)?;
-                messages.push(Message { role, text });
-            }
+            messages.push(Message {
+                role: Role::User,
+                text: asked,
+            });
+            messages.push(Message {
+                role: Role::Assistant,
+                text: answered,
+            });
         }
         messages.push(Message {
             role: Role::User,
@@ -225,12 +224,14 @@ impl AiPanel {
     }
 
     /// Stops the running answer, keeping its partial text. `false` when idle.
+    #[must_use]
     pub fn stop(&mut self) -> bool {
         self.finish(TurnState::Stopped)
     }
 
     /// Clears the turns, keeps the selection. Returns whether a send was running, so the
     /// caller can cancel it.
+    #[must_use]
     pub fn new_conversation(&mut self) -> bool {
         let was_sending = self.phase == Phase::Sending;
         self.turns.clear();
@@ -243,11 +244,26 @@ impl AiPanel {
 mod tests {
     use super::*;
     use crate::ai::{MAX_MESSAGE_BYTES, MAX_MESSAGES};
+    use crate::keys_view::KeyRow;
     use proptest::prelude::*;
+
+    fn view(keychain: KeychainState, rows: &[(ProviderKind, KeyState)]) -> KeysView {
+        KeysView {
+            keychain,
+            rows: rows
+                .iter()
+                .map(|&(provider, state)| KeyRow { provider, state })
+                .collect(),
+            notice: None,
+        }
+    }
 
     fn keyed(kind: ProviderKind) -> AiPanel {
         let mut p = AiPanel::new(Some(kind));
-        p.set_key_states([(kind, KeyState::Configured)]);
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(kind, KeyState::Configured)],
+        ));
         p
     }
 
@@ -273,17 +289,63 @@ mod tests {
     }
 
     #[test]
-    fn missing_key_refused_but_ollama_is_not() {
+    fn missing_key_refused_when_vault_answers() {
         let mut p = AiPanel::new(Some(ProviderKind::OpenAi));
-        p.set_key_states([(ProviderKind::OpenAi, KeyState::NotConfigured)]);
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::OpenAi, KeyState::NotConfigured)],
+        ));
         assert_eq!(
             p.send("hi").unwrap_err(),
             SendRefusal::KeyMissing(ProviderKind::OpenAi)
         );
         assert_eq!(p.turns(), []);
+    }
+
+    #[test]
+    fn unknown_or_unreadable_keys_let_send_through() {
+        let mut fresh = AiPanel::new(Some(ProviderKind::OpenAi));
+        assert!(fresh.send("no snapshot").is_ok());
+        for keychain in [KeychainState::Unavailable, KeychainState::AccessDenied] {
+            let mut locked = AiPanel::new(Some(ProviderKind::OpenAi));
+            locked.set_keys(view(
+                keychain,
+                &[(ProviderKind::OpenAi, KeyState::NotConfigured)],
+            ));
+            assert!(locked.send("locked").is_ok());
+        }
+        let mut unlisted = AiPanel::new(Some(ProviderKind::OpenAi));
+        unlisted.set_keys(view(KeychainState::Available, &[]));
+        assert!(unlisted.send("not listed").is_ok());
+    }
+
+    #[test]
+    fn ollama_never_refused_for_a_key() {
         let mut o = AiPanel::new(Some(ProviderKind::Ollama));
-        o.set_key_states([(ProviderKind::Ollama, KeyState::NoKeyNeeded)]);
+        o.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::Ollama, KeyState::NotConfigured)],
+        ));
         assert!(o.send("hi").is_ok());
+    }
+
+    #[test]
+    fn select_changes_provider() {
+        let mut p = AiPanel::new(None);
+        p.select(Some(ProviderKind::Mistral));
+        assert_eq!(p.selected(), Some(ProviderKind::Mistral));
+        p.select(None);
+        assert_eq!(p.selected(), None);
+    }
+
+    #[test]
+    fn answer_bytes_kept_user_text_trimmed() {
+        let mut p = keyed(ProviderKind::Anthropic);
+        exchange(&mut p, "  q  ", " a ");
+        assert_eq!(p.turns()[0].text, "q");
+        let (_, conv) = p.send("n").unwrap();
+        assert_eq!(conv.messages()[0].text.as_str(), "q");
+        assert_eq!(conv.messages()[1].text.as_str(), " a ");
     }
 
     #[test]
@@ -416,7 +478,7 @@ mod tests {
         p.end(AnswerEnd::Interrupted);
         p.send("kept").unwrap();
         p.append("half");
-        p.stop();
+        assert!(p.stop());
         let (_, conv) = p.send("next").unwrap();
         let texts: Vec<_> = conv.messages().iter().map(|m| m.text.as_str()).collect();
         assert_eq!(texts, ["kept", "half", "next"]);
@@ -445,15 +507,20 @@ mod tests {
     }
 
     #[test]
-    fn too_many_bytes_refused() {
+    fn too_many_bytes_refused_unchanged() {
         let mut p = keyed(ProviderKind::Anthropic);
         let big = "x".repeat(MAX_MESSAGE_BYTES);
-        for _ in 0..2 {
-            exchange(&mut p, "q", &big);
+        let mut guard = 0;
+        while p.send("q").is_ok() {
+            p.append(&big);
+            p.end(AnswerEnd::Finished(StreamEnd::Done));
+            guard += 1;
+            assert!(guard <= MAX_MESSAGES, "byte limit never hit");
         }
-        exchange(&mut p, "q", &big);
-        exchange(&mut p, "q", &big);
+        let before = p.clone();
         assert_eq!(p.send("q").unwrap_err(), SendRefusal::ConversationFull);
+        assert_eq!(p, before);
+        assert!(guard < MAX_MESSAGES / 2, "refused by count, not bytes");
     }
 
     #[test]
@@ -495,6 +562,7 @@ mod tests {
         fn invariants_hold(ops in proptest::collection::vec(op(), 0..40)) {
             let mut p = keyed(ProviderKind::Mistral);
             for o in ops {
+                let sending = p.phase() == Phase::Sending;
                 match o {
                     Op::Send(t) => {
                         if let Ok((_, c)) = p.send(&t) {
@@ -516,8 +584,8 @@ mod tests {
                         4 => AnswerEnd::Failed(SendError::AnswerTooLong),
                         _ => AnswerEnd::Interrupted,
                     }),
-                    Op::Stop => { p.stop(); }
-                    Op::New => { p.new_conversation(); }
+                    Op::Stop => prop_assert_eq!(p.stop(), sending),
+                    Op::New => prop_assert_eq!(p.new_conversation(), sending),
                 }
                 let streaming = p.turns().iter().filter(|t| t.state == TurnState::Streaming).count();
                 prop_assert!(streaming <= 1);
