@@ -206,12 +206,13 @@ open(sys.argv[2], "wb").write(c.recv(1))' "$port" "$hello" &
     sleep 0.5
     python3 -I "$here/xtest_input.py" type "127.0.0.1:$port/b"
     python3 -I "$here/xtest_input.py" enter
-    # The listener ends by itself: accept times out after 20 s, recv after 5 s.
-    wait "$lis" 2>/dev/null || true
+    # The listener ends once it has read the byte; a shell that never connects must not hold us for its 20 s accept timeout.
+    poll 5 gone "$lis" || true
     [ "$(od -An -tx1 "$hello" | tr -d ' \n')" = 16 ] && rc=0
     [ "$rc" -eq 0 ] || echo "typed address scenario: no https ClientHello received" >&2
   fi
   kill "$lis" 2>/dev/null || true
+  wait "$lis" 2>/dev/null || true
   stop "$pid" "typed address scenario" || rc=1
   rm -f "$out" "$hello"
   return "$rc"

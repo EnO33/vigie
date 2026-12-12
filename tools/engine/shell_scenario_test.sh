@@ -114,6 +114,54 @@ if config_case missing 2>"$tmp/err"; then fail "config_case passed a shell that 
 elapsed_under 2
 grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "config_case message: $(cat "$tmp/err")"
 
+# The other cases fail fast and clean on a shell that exits before the marker (stub still exits 4), with no display.
+# Each case must name itself and the code, finish in time, and leave no listener, local server or temp file.
+unset DISPLAY
+export TMPDIR=$tmp/tmpdir; mkdir "$TMPDIR"
+free_port_real=$(declare -f free_port); eval "${free_port_real/free_port/free_port_real}"
+free_port() { local p; p=$(free_port_real); echo "$p" >"$tmp/port"; echo "$p"; }
+no_leftovers() {
+  [ -z "$(ls -A "$TMPDIR")" ] || fail "$1 left temp files: $(ls "$TMPDIR")"
+  [ -z "${SRV_PID:-}" ] || poll 3 gone "$SRV_PID" || fail "$1 left its local server running"
+  if [ -s "$tmp/port" ] && pgrep -f -- " $(cat "$tmp/port") /" >/dev/null; then fail "$1 left its listener running"; fi
+  return 0
+}
+for c in "typed_case" "history_case on" "history_case off"; do
+  : >"$tmp/port"; SRV_PID=""
+  start=$SECONDS
+  if $c 2>"$tmp/err"; then fail "$c passed a shell that crashes at start"; fi
+  elapsed_under 2
+  grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "$c message: $(cat "$tmp/err")"
+  no_leftovers "$c"
+done
+# run: no display, so it fails fast and starts no shell.
+printf '#!/usr/bin/env bash\ntouch "%s/started"\nexit 4\n' "$tmp" >"$tmp/target/debug/vigie-shell"
+start=$SECONDS; SRV_PID=""
+if run 2>"$tmp/err"; then fail "run passed with no display"; fi
+elapsed_under 2
+[ ! -e "$tmp/started" ] || fail "run started the shell without a display"
+no_leftovers "run"
+
+# A TERM-ignoring shell that printed the marker fails the cases, naming them.
+printf '#!/usr/bin/env bash\ntrap "" TERM INT HUP\necho VIGIE_SPIKE_READY\nwhile :; do sleep 0.1; done\n' >"$tmp/target/debug/vigie-shell"
+for c in "typed_case" "history_case on"; do
+  : >"$tmp/port"; SRV_PID=""
+  start=$SECONDS
+  if $c 2>"$tmp/err"; then fail "$c passed a shell that ignores TERM"; fi
+  elapsed_under 15
+  case $c in typed_case) n="typed address scenario" ;; *) n="history scenario (on)" ;; esac
+  grep -q "$n" "$tmp/err" || fail "$c did not name its case: $(cat "$tmp/err")"
+  no_leftovers "$c"
+done
+# close_case: no display is a setup failure (close_window.py exit 2); the shell is still stopped.
+start=$SECONDS
+if close_case 2>"$tmp/err"; then fail "close_case passed with no display"; fi
+elapsed_under 10
+grep -q "close scenario: setup failure (close_window.py exit 2" "$tmp/err" || fail "close_case message: $(cat "$tmp/err")"
+grep -q "close scenario: shell still running" "$tmp/err" || fail "close_case did not stop the stub: $(cat "$tmp/err")"
+no_leftovers "close_case"
+unset TMPDIR
+
 # highest_pid picks the interface process (highest pid); dead sees gone processes, not live or stopped ones (zombie branch not covered here).
 [ "$(printf '90\n1200\n300\n' | highest_pid)" = 1200 ] || fail "highest_pid is not numeric"
 [ -z "$(highest_pid </dev/null)" ] || fail "highest_pid of nothing"
