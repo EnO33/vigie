@@ -415,7 +415,7 @@ cases are fakes or absent).
 | # | Command | Raw value | Verdict |
 |---|---|---|---|
 | M3 | `measure-llm.sh witness` | witness `sk-vigie-witness-<16 hex>` stored for the 3 remote providers; `--ai-send` to Ollama (fake, rc 0), to anthropic/openai/mistral (real hosts, each `InvalidKey`), and with every DNS send failed (`Unreachable`); `RUST_LOG=trace`. 0 of the 10 stdout/stderr captures and 0 of the 3 files under data, config and `$HOME` contain the witness | pass |
-| M5 | `measure-llm.sh cancel` | 20 samples (2 tests x 10 runs, release): median 0.0002 ms, max 0.0085 ms, 0 failures | pass, see note |
+| M5 | `measure-llm.sh cancel` | 20 samples (2 tests x 10 runs, release): median 0.0002 ms, max 0.0085 ms, 0 failures; the script now prints one stats line per test and one verdict (per-test lines not replayed yet: not verified). Measures the user-visible end of a cancel (`cancel()` posts `End(Cancelled)`), not the thread's exit | pass, see note |
 | M6 | `measure-llm.sh nopanic` | suites of `vigie-app`, `vigie-adapter-llm`, `vigie-shell` on release: 0 failed, 0 `panicked at`. `--ai-send` against a fake that sends malformed, truncated, empty, oversized (20 MiB line), non-UTF-8, HTTP 500, connection reset, endless: 8 typed categories (`MalformedAnswer` x5, `Interrupted`, `ProviderFailure`, `Unreachable`), rc 1, 0 panics, 0 hangs | pass |
 | M7 | `measure-scenarios.sh startup` | median 270 ms, min 269, max 381 | pass (< 1 s) |
 | M8 | `measure-llm.sh coverage` | `ports/llm.rs` 100 %, `ai.rs` 100 %, `ai/conversation.rs` 100 %, `send_to_model.rs` 99.04 % (3 of 311 lines missed): 99.6 % | pass (>= 80 %) |

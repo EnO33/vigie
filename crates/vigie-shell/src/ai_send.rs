@@ -134,31 +134,10 @@ mod tests {
     use vigie_app::ai::{AnswerChunk, CancelToken};
 
     use super::*;
-    use crate::ai::WAIT;
-
-    /// Runs `f` on a thread and fails after `WAIT`: a `drive` that never gets its `End` must
-    /// fail a test, not hang it.
-    fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            tx.send(f()).ok();
-        });
-        rx.recv_timeout(WAIT).expect("drive did not finish in time")
-    }
+    use crate::ai::{TestRun, WAIT};
 
     /// A worker that forwards its events to `tx`, with `run` standing in for the adapters.
-    fn forwarding(
-        tx: Sender<AiEvent>,
-        run: impl Fn(
-            ProviderKind,
-            &Conversation,
-            &CancelToken,
-            &mut dyn FnMut(AnswerChunk),
-        ) -> Result<StreamEnd, SendError>
-        + Send
-        + Sync
-        + 'static,
-    ) -> AiWorker {
+    fn forwarding(tx: Sender<AiEvent>, run: impl TestRun) -> AiWorker {
         AiWorker::with_parts(
             move |event| {
                 tx.send(event).ok();
@@ -176,7 +155,9 @@ mod tests {
         make_worker: impl FnOnce(Sender<AiEvent>) -> AiWorker + Send + 'static,
     ) -> (Result<(), AiSendError>, W) {
         let input = input.to_vec();
-        bounded(move || {
+        // A `drive` that never gets its `End` must fail a test after `WAIT`, not hang it.
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
             let result = drive(
                 ProviderKind::Ollama,
                 &input[..],
@@ -184,8 +165,9 @@ mod tests {
                 strip_controls,
                 make_worker,
             );
-            (result, out)
-        })
+            tx.send((result, out)).ok();
+        });
+        rx.recv_timeout(WAIT).expect("drive did not finish in time")
     }
 
     fn drive_with(
