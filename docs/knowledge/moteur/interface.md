@@ -35,6 +35,7 @@ wry url() = Ok("about:blank")
   first call). Allowing "anything equal to `about:blank`" would be looser: see 2, `about:blank#frag` also reaches the
   handler. Limit: if the engine ever called the handler more than once during the initial load, the interface view
   would stay empty; the test of the story that builds it detects this.
+- Reproduced on wry 0.58.2 / WebKitGTK 2.54.3 for `with_html` **and** `load_html` (reload): one call, `about:blank` (#686).
 
 ## 2. Navigation from the interface, with the rule from 1
 
