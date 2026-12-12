@@ -130,21 +130,62 @@ fn read_conversation(input: impl Read) -> Result<Conversation, AiSendError> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
 
     use vigie_app::ai::{AnswerChunk, CancelToken};
 
     use super::*;
+    use crate::ai::WAIT;
 
-    /// Runs `f` on a thread and fails after 5 s: a `drive` that never gets its `End` must
+    /// Runs `f` on a thread and fails after `WAIT`: a `drive` that never gets its `End` must
     /// fail a test, not hang it.
     fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             tx.send(f()).ok();
         });
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("drive did not finish in 5 s")
+        rx.recv_timeout(WAIT).expect("drive did not finish in time")
+    }
+
+    /// A worker that forwards its events to `tx`, with `run` standing in for the adapters.
+    fn forwarding(
+        tx: Sender<AiEvent>,
+        run: impl Fn(
+            ProviderKind,
+            &Conversation,
+            &CancelToken,
+            &mut dyn FnMut(AnswerChunk),
+        ) -> Result<StreamEnd, SendError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> AiWorker {
+        AiWorker::with_parts(
+            move |event| {
+                tx.send(event).ok();
+            },
+            |_| {},
+            run,
+        )
+    }
+
+    /// `drive` on a bounded thread: returns its result and what it wrote to `out`.
+    fn drive_bounded<W: Write + Send + 'static>(
+        input: &[u8],
+        mut out: W,
+        strip_controls: bool,
+        make_worker: impl FnOnce(Sender<AiEvent>) -> AiWorker + Send + 'static,
+    ) -> (Result<(), AiSendError>, W) {
+        let input = input.to_vec();
+        bounded(move || {
+            let result = drive(
+                ProviderKind::Ollama,
+                &input[..],
+                &mut out,
+                strip_controls,
+                make_worker,
+            );
+            (result, out)
+        })
     }
 
     fn drive_with(
@@ -154,19 +195,8 @@ mod tests {
         + Sync
         + 'static,
     ) -> (Result<(), AiSendError>, Vec<u8>) {
-        let input = input.to_vec();
-        bounded(move || {
-            let mut out = Vec::new();
-            let result = drive(ProviderKind::Ollama, &input[..], &mut out, false, |tx| {
-                AiWorker::with_parts(
-                    move |event| {
-                        tx.send(event).ok();
-                    },
-                    |_| {},
-                    move |_, _, _: &CancelToken, on_chunk| run(on_chunk),
-                )
-            });
-            (result, out)
+        drive_bounded(input, Vec::new(), false, move |tx| {
+            forwarding(tx, move |_, _, _, on_chunk| run(on_chunk))
         })
     }
 
@@ -207,21 +237,11 @@ mod tests {
 
     #[test]
     fn terminal_output_is_filtered() {
-        let (result, out) = bounded(|| {
-            let mut out = Vec::new();
-            let result = drive(ProviderKind::Ollama, &b"hi"[..], &mut out, true, |tx| {
-                AiWorker::with_parts(
-                    move |event| {
-                        tx.send(event).ok();
-                    },
-                    |_| {},
-                    |_, _, _: &CancelToken, on_chunk| {
-                        on_chunk(AnswerChunk::new("\x1b]0;pwned\x07hi\n"));
-                        Ok(StreamEnd::Done)
-                    },
-                )
-            });
-            (result, out)
+        let (result, out) = drive_bounded(b"hi", Vec::new(), true, |tx| {
+            forwarding(tx, |_, _, _, on_chunk| {
+                on_chunk(AnswerChunk::new("\x1b]0;pwned\x07hi\n"));
+                Ok(StreamEnd::Done)
+            })
         });
         assert!(result.is_ok());
         assert!(!out.iter().any(|b| *b == 0x1b || *b == 0x07));
@@ -240,22 +260,8 @@ mod tests {
 
     #[test]
     fn failed_flush_keeps_the_real_category() {
-        let result = bounded(|| {
-            drive(
-                ProviderKind::Ollama,
-                &b"hi"[..],
-                &mut Unflushable,
-                false,
-                |tx| {
-                    AiWorker::with_parts(
-                        move |event| {
-                            tx.send(event).ok();
-                        },
-                        |_| {},
-                        |_, _, _: &CancelToken, _| Err(SendError::KeyMissing),
-                    )
-                },
-            )
+        let (result, _) = drive_bounded(b"hi", Unflushable, false, |tx| {
+            forwarding(tx, |_, _, _, _| Err(SendError::KeyMissing))
         });
         assert!(matches!(
             result,
@@ -304,32 +310,22 @@ mod tests {
 
     #[test]
     fn events_of_an_earlier_send_are_ignored() {
-        let (result, out) = bounded(|| {
-            let mut out = Vec::new();
-            let result = drive(ProviderKind::Ollama, &b"hi"[..], &mut out, false, |tx| {
-                let mut worker = AiWorker::with_parts(
-                    move |event| {
-                        tx.send(event).ok();
-                    },
-                    |_| {},
-                    move |_, conversation, _: &CancelToken, on_chunk| {
-                        let first = conversation
-                            .messages()
-                            .first()
-                            .is_some_and(|m| m.text.as_str() == "first");
-                        on_chunk(AnswerChunk::new(if first { "stale" } else { "ok" }));
-                        Ok(StreamEnd::Done)
-                    },
-                );
-                // `drive` sends again: the first send's events now carry an older id.
-                let first = Conversation::new(vec![Message {
-                    role: Role::User,
-                    text: MessageText::parse("first").unwrap(),
-                }]);
-                worker.send(ProviderKind::Ollama, first.unwrap()).unwrap();
-                worker
+        let (result, out) = drive_bounded(b"hi", Vec::new(), false, |tx| {
+            let mut worker = forwarding(tx, |_, conversation, _, on_chunk| {
+                let first = conversation
+                    .messages()
+                    .first()
+                    .is_some_and(|m| m.text.as_str() == "first");
+                on_chunk(AnswerChunk::new(if first { "stale" } else { "ok" }));
+                Ok(StreamEnd::Done)
             });
-            (result, out)
+            // `drive` sends again: the first send's events now carry an older id.
+            let first = Conversation::new(vec![Message {
+                role: Role::User,
+                text: MessageText::parse("first").unwrap(),
+            }]);
+            worker.send(ProviderKind::Ollama, first.unwrap()).unwrap();
+            worker
         });
         assert!(result.is_ok());
         assert_eq!(out, b"ok");
@@ -356,20 +352,12 @@ mod tests {
     #[test]
     fn lost_events_do_not_hang() {
         // `post` discards and the test's sender is dropped: no `End` ever arrives.
-        let result = bounded(|| {
-            drive(
-                ProviderKind::Ollama,
-                &b"hi"[..],
-                &mut Vec::new(),
-                false,
-                |tx| {
-                    drop(tx);
-                    AiWorker::with_parts(
-                        |_| {},
-                        |_| {},
-                        |_, _, _: &CancelToken, _| Ok(StreamEnd::Done),
-                    )
-                },
+        let (result, _) = drive_bounded(b"hi", Vec::new(), false, |tx| {
+            drop(tx);
+            AiWorker::with_parts(
+                |_| {},
+                |_| {},
+                |_, _, _: &CancelToken, _| Ok(StreamEnd::Done),
             )
         });
         assert!(matches!(result, Err(AiSendError::WorkerLost)));

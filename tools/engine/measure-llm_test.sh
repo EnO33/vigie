@@ -39,6 +39,10 @@ inet_connects "$t/trace" | grep -q 'inet_addr\|sa_family' && fail "raw strace li
 [ "$(provider_hits "$t/empty" 1.2.3.4)" = 0 ] && [ "$(foreign_connects "$t/empty")" = 0 ] && [ "$(dns_hits "$t/empty")" = 0 ] || fail "empty trace"
 printf 'x\nai-send: Provider(InvalidKey)\nai-send: KeyMissing\n' >"$t/err"
 [ "$(category "$t/err")" = 'ai-send: KeyMissing' ] || fail "category"
+provider_answered 'ai-send: Send(Provider(InvalidKey))' || fail "provider_answered: a provider answer"
+provider_answered 'ai-send: Send(Provider(Interrupted))' && fail "provider_answered: a cut stream is not an answer"
+provider_answered 'ai-send: Send(Interrupted)' && fail "provider_answered: a thread panic is not an answer"
+provider_answered 'ai-send: Send(Provider(Unreachable))' && fail "provider_answered: unreachable"
 [ "$(verdict 0 0)" = FAIL ] && [ "$(verdict 0 1)" = FAIL ] || fail "verdict: a violation is FAIL even when not reached"
 [ "$(verdict 1 0)" = NOT-VERIFIED ] && [ "$(verdict 1 1)" = PASS ] || fail "verdict: NOT-VERIFIED / PASS"
 echo OK
