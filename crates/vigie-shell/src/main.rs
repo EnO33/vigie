@@ -234,6 +234,7 @@ fn reload_wanted(
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
         | ShellEvent::KeysStopped
+        | ShellEvent::Ai(_)
         | ShellEvent::Shutdown => Recovery::NotChrome,
     }
 }

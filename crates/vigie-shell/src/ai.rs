@@ -23,13 +23,23 @@ impl fmt::Display for SendId {
     }
 }
 
-/// What a send tells the UI. Carries no key and no request text.
+/// What a send tells the UI. Carries no key, no request text and no answer text: the text
+/// waits in the send's mailbox until [`AiWorker::take`].
 #[derive(Debug)]
 pub(crate) enum AiEvent {
-    /// A piece of the answer.
-    Chunk(SendId, AnswerChunk),
+    /// Text is pending: at most one outstanding per send, until the next `take`.
+    Ready(SendId),
     /// The last event of a send: exactly one per id.
-    End(SendId, Result<StreamEnd, SendError>),
+    End(SendId, SendOutcome),
+}
+
+/// How a send ended.
+#[derive(Debug, PartialEq)]
+pub(crate) enum SendOutcome {
+    Finished(StreamEnd),
+    Failed(SendError),
+    /// The sending thread stopped unexpectedly (a panic in `run`).
+    Interrupted,
 }
 
 /// The worker could not start a send.
@@ -52,15 +62,45 @@ type Run = Arc<
         + Sync,
 >;
 
-/// `true` once the send's `End` is decided. Flipped under the lock; a chunk `post` holds the
-/// lock, so no chunk follows the `End`. The `End` post itself runs after the lock is released.
-type Closed = Arc<Mutex<bool>>;
+/// Per-send hand-over of the answer text. No `post` ever runs under its lock.
+#[derive(Default)]
+struct Mailbox {
+    /// The send's `End` is decided: later chunks are dropped.
+    closed: bool,
+    /// Text not yet taken by the UI.
+    pending: String,
+    /// A `Ready` is outstanding: posted and not yet followed by a `take`.
+    notified: bool,
+}
+
+type Shared = Arc<Mutex<Mailbox>>;
+
+fn lock(mailbox: &Shared) -> std::sync::MutexGuard<'_, Mailbox> {
+    mailbox.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Adds `text`; `true` if the caller must post a `Ready` (none outstanding, send still open).
+fn deposit(mailbox: &Shared, text: &str) -> bool {
+    let mut mail = lock(mailbox);
+    if mail.closed {
+        return false;
+    }
+    mail.pending.push_str(text);
+    !std::mem::replace(&mut mail.notified, true)
+}
+
+/// Takes the pending text and clears the outstanding notification.
+fn drain(mailbox: &Shared) -> Option<String> {
+    let mut mail = lock(mailbox);
+    mail.notified = false;
+    Some(std::mem::take(&mut mail.pending)).filter(|text| !text.is_empty())
+}
 
 struct Active {
     id: SendId,
     provider: ProviderKind,
     cancel: CancelToken,
-    closed: Closed,
+    mailbox: Shared,
 }
 
 /// Holds at most one active send.
@@ -128,17 +168,17 @@ impl AiWorker {
         self.next = self.next.saturating_add(1);
         let id = SendId(self.next);
         let cancel = CancelToken::default();
-        let closed: Closed = Arc::default();
+        let mailbox = Shared::default();
         let (post, log, run) = (
             Arc::clone(&self.post),
             Arc::clone(&self.log),
             Arc::clone(&self.run),
         );
-        let (thread_cancel, thread_closed) = (cancel.clone(), Arc::clone(&closed));
+        let (thread_cancel, thread_mailbox) = (cancel.clone(), Arc::clone(&mailbox));
         Builder::new().name("vigie-ai".into()).spawn(move || {
             // Ends the send when the thread finishes or unwinds from a panic in `run`.
             let mut end = EndGuard {
-                closed: Arc::clone(&thread_closed),
+                mailbox: Arc::clone(&thread_mailbox),
                 post: Arc::clone(&post),
                 log,
                 id,
@@ -146,9 +186,9 @@ impl AiWorker {
                 result: None,
             };
             end.result = Some(run(provider, &conversation, &thread_cancel, &mut |chunk| {
-                let done = thread_closed.lock().unwrap_or_else(PoisonError::into_inner);
-                if !*done {
-                    post(AiEvent::Chunk(id, chunk));
+                // Posted after the lock is released: a blocked `post` never stalls `cancel`.
+                if deposit(&thread_mailbox, chunk.as_str()) {
+                    post(AiEvent::Ready(id));
                 }
             }));
         })?;
@@ -156,24 +196,32 @@ impl AiWorker {
             id,
             provider,
             cancel,
-            closed,
+            mailbox,
         });
         Ok(id)
     }
 
-    /// Cancels the active send, if any, and drops every later chunk of that send. Posts
-    /// `End(Ok(Cancelled))` unless the thread already decided the `End`: then the thread posts
+    /// Drains the text pending for `id`. `None` if `id` is not the active send, was cancelled,
+    /// or has nothing pending. A later chunk posts a new `Ready`.
+    pub(crate) fn take(&self, id: SendId) -> Option<String> {
+        let active = self.active.as_ref().filter(|a| a.id == id)?;
+        drain(&active.mailbox)
+    }
+
+    /// Cancels the active send, if any, discards its pending text and drops every later chunk
+    /// of that send. Posts `End(Finished(Cancelled))` unless the thread already decided the `End`: then the thread posts
     /// its own, possibly after events of a later send (consumers filter by id).
     pub(crate) fn cancel(&mut self) {
         if let Some(active) = self.active.take() {
             active.cancel.cancel();
             finish(
-                &active.closed,
+                &active.mailbox,
                 &self.post,
                 &self.log,
                 active.id,
                 active.provider,
-                Ok(StreamEnd::Cancelled),
+                SendOutcome::Finished(StreamEnd::Cancelled),
+                true,
             );
         }
     }
@@ -182,7 +230,7 @@ impl AiWorker {
 /// Posts the `End` of a thread's send on drop: the run's result, or `Interrupted` if the run
 /// never returned (panic), so every id gets exactly one `End`.
 struct EndGuard {
-    closed: Closed,
+    mailbox: Shared,
     post: Post,
     log: Log,
     id: SendId,
@@ -192,14 +240,19 @@ struct EndGuard {
 
 impl Drop for EndGuard {
     fn drop(&mut self) {
-        let result = self.result.take().unwrap_or(Err(SendError::Interrupted));
+        let outcome = match self.result.take() {
+            Some(Ok(end)) => SendOutcome::Finished(end),
+            Some(Err(error)) => SendOutcome::Failed(error),
+            None => SendOutcome::Interrupted,
+        };
         finish(
-            &self.closed,
+            &self.mailbox,
             &self.post,
             &self.log,
             self.id,
             self.provider,
-            result,
+            outcome,
+            false,
         );
     }
 }
@@ -211,37 +264,39 @@ impl Drop for AiWorker {
     }
 }
 
-/// Posts the `End` of a send unless one was already posted. The lock is held only to flip the
-/// flag, so `cancel` never waits behind `log` or `post` of an `End`.
-///
-/// shortcut: a `Chunk` is still posted under the lock (it keeps events after `End` out), so
-/// `cancel` can wait for one blocked chunk `post`; upgrade if a `post` can block.
+/// Posts the `End` of a send unless one was already posted; `discard` drops the pending text
+/// (cancel). The lock is held only to flip the flag, so nothing waits behind `log` or `post`.
 fn finish(
-    closed: &Closed,
+    mailbox: &Shared,
     post: &Post,
     log: &Log,
     id: SendId,
     provider: ProviderKind,
-    result: Result<StreamEnd, SendError>,
+    outcome: SendOutcome,
+    discard: bool,
 ) {
     {
-        let mut done = closed.lock().unwrap_or_else(PoisonError::into_inner);
-        if *done {
+        let mut mail = lock(mailbox);
+        if mail.closed {
             return;
         }
-        *done = true;
+        mail.closed = true;
+        if discard {
+            mail.pending.clear();
+        }
     }
-    log(&end_line(provider, id, &result));
-    post(AiEvent::End(id, result));
+    log(&end_line(provider, id, &outcome));
+    post(AiEvent::End(id, outcome));
 }
 
 /// The log line for the end of a send: provider, id and category only. Never text, key or
 /// raw error.
-fn end_line(provider: ProviderKind, id: SendId, result: &Result<StreamEnd, SendError>) -> String {
-    let category = match result {
-        Ok(end) => format!("{end:?}"),
+fn end_line(provider: ProviderKind, id: SendId, outcome: &SendOutcome) -> String {
+    let category = match outcome {
+        SendOutcome::Finished(end) => format!("{end:?}"),
         // `SendError` is `Copy`, so it cannot hold a `String`: its `Debug` form has no text.
-        Err(error) => format!("{error:?}"),
+        SendOutcome::Failed(error) => format!("{error:?}"),
+        SendOutcome::Interrupted => "Interrupted".to_owned(),
     };
     format!("ai send {id} ({provider:?}) ended: {category}")
 }
@@ -351,8 +406,22 @@ mod tests {
         StreamEnd::Cancelled
     }
 
+    /// Collects events up to and including the `End` of `id`.
+    fn until_end(rx: &Receiver<(String, AiEvent)>) -> Vec<AiEvent> {
+        let mut seen = Vec::new();
+        loop {
+            let (thread, event) = rx.recv_timeout(WAIT).unwrap();
+            assert_eq!(thread, "vigie-ai");
+            let end = matches!(event, AiEvent::End(..));
+            seen.push(event);
+            if end {
+                return seen;
+            }
+        }
+    }
+
     #[test]
-    fn chunks_then_done_from_the_ai_thread() {
+    fn chunks_coalesce_into_one_ready() {
         let (mut w, rx, _) = worker(|_, _, _, on_chunk| {
             for c in ["a", "b", "c"] {
                 on_chunk(AnswerChunk::new(c));
@@ -360,23 +429,130 @@ mod tests {
             Ok(StreamEnd::Done)
         });
         let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
-        let mut texts = Vec::new();
-        loop {
-            let (thread, event) = rx.recv_timeout(WAIT).unwrap();
-            assert_eq!(thread, "vigie-ai");
-            match event {
-                AiEvent::Chunk(got, chunk) => {
-                    assert_eq!(got, id);
-                    texts.push(chunk.as_str().to_owned());
+        let seen = until_end(&rx);
+        assert!(
+            matches!(seen.as_slice(),
+            [AiEvent::Ready(a), AiEvent::End(b, SendOutcome::Finished(StreamEnd::Done))]
+            if *a == id && *b == id),
+            "{seen:?}"
+        );
+        assert_eq!(w.take(id).as_deref(), Some("abc"));
+        assert_eq!(w.take(id), None);
+    }
+
+    #[test]
+    fn a_drain_allows_a_new_ready() {
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let (mut w, rx, _) = worker(move |_, _, _, on_chunk| {
+            on_chunk(AnswerChunk::new("a"));
+            gate_rx.lock().unwrap().recv_timeout(WAIT).unwrap();
+            on_chunk(AnswerChunk::new("b"));
+            Ok(StreamEnd::Done)
+        });
+        let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        assert!(matches!(rx.recv_timeout(WAIT).unwrap().1, AiEvent::Ready(got) if got == id));
+        assert_eq!(w.take(id).as_deref(), Some("a"));
+        gate_tx.send(()).unwrap();
+        assert!(matches!(rx.recv_timeout(WAIT).unwrap().1, AiEvent::Ready(got) if got == id));
+        assert!(matches!(rx.recv_timeout(WAIT).unwrap().1, AiEvent::End(..)));
+        assert_eq!(w.take(id).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn any_interleaving_keeps_the_text_and_one_ready() {
+        // Every chunk/drain sequence of length 10: bit set = drain, else chunk.
+        for pattern in 0_u32..1 << 10 {
+            let mailbox = Shared::default();
+            let (mut sent, mut taken, mut outstanding) = (String::new(), String::new(), 0_u32);
+            for step in 0..10 {
+                if pattern >> step & 1 == 1 {
+                    outstanding = 0;
+                    taken.extend(drain(&mailbox));
+                } else {
+                    let text = step.to_string();
+                    sent.push_str(&text);
+                    outstanding += u32::from(deposit(&mailbox, &text));
                 }
-                AiEvent::End(got, end) => {
-                    assert_eq!(got, id);
-                    assert_eq!(end, Ok(StreamEnd::Done));
-                    break;
-                }
+                assert!(outstanding <= 1, "pattern {pattern:b}");
+                // Never zero notifications while text is pending.
+                assert!(lock(&mailbox).pending.is_empty() || lock(&mailbox).notified);
             }
+            taken.extend(drain(&mailbox));
+            assert_eq!(taken, sent, "pattern {pattern:b}");
         }
-        assert_eq!(texts, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn cancel_discards_pending_and_stale_ids_take_nothing() {
+        let (mut w, rx, _) = worker(|p, c, k, o| {
+            o(AnswerChunk::new("a"));
+            Ok(forever(p, c, k, o))
+        });
+        let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(WAIT).unwrap().1,
+            AiEvent::Ready(_)
+        ));
+        w.cancel();
+        assert!(matches!(
+            rx.recv_timeout(WAIT).unwrap().1,
+            AiEvent::End(got, SendOutcome::Finished(StreamEnd::Cancelled)) if got == id
+        ));
+        assert_eq!(w.take(id), None);
+    }
+
+    #[test]
+    fn a_second_send_makes_the_first_id_stale() {
+        let (mut w, _rx, _) = worker(|_, _, _, on_chunk| {
+            on_chunk(AnswerChunk::new("a"));
+            Ok(StreamEnd::Done)
+        });
+        let first = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        assert_eq!(w.take(first), None);
+    }
+
+    /// A worker whose first chunk `post` blocks until released; returns once it is blocked.
+    fn blocked_on_ready() -> (AiWorker, mpsc::Sender<()>) {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let mut w = AiWorker::with_parts(
+            move |event| {
+                if matches!(event, AiEvent::Ready(_)) {
+                    entered_tx.lock().unwrap().send(()).ok();
+                    release_rx.lock().unwrap().recv_timeout(WAIT).ok();
+                }
+            },
+            |_| {},
+            |_, _, _, on_chunk| {
+                on_chunk(AnswerChunk::new("a"));
+                Ok(StreamEnd::Done)
+            },
+        );
+        w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        entered_rx.recv_timeout(WAIT).unwrap();
+        (w, release_tx)
+    }
+
+    #[test]
+    fn cancel_does_not_wait_for_a_blocked_ready_post() {
+        let (mut w, release) = blocked_on_ready();
+        let started = Instant::now();
+        w.cancel();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn drop_does_not_wait_for_a_blocked_ready_post() {
+        let (w, release) = blocked_on_ready();
+        let started = Instant::now();
+        drop(w);
+        assert!(started.elapsed() < Duration::from_millis(500));
+        release.send(()).unwrap();
     }
 
     #[test]
@@ -392,7 +568,9 @@ mod tests {
             w.cancel();
             let (_, event) = rx.recv_timeout(WAIT).unwrap();
             latencies.push(started.elapsed());
-            assert!(matches!(event, AiEvent::End(got, Ok(StreamEnd::Cancelled)) if got == id));
+            assert!(
+                matches!(event, AiEvent::End(got, SendOutcome::Finished(StreamEnd::Cancelled)) if got == id)
+            );
             // The thread notices the token and returns: its own End must be dropped.
             assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
         }
@@ -457,7 +635,9 @@ mod tests {
         let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
         drop(w);
         let (_, event) = rx.recv_timeout(WAIT).unwrap();
-        assert!(matches!(event, AiEvent::End(got, Ok(StreamEnd::Cancelled)) if got == id));
+        assert!(
+            matches!(event, AiEvent::End(got, SendOutcome::Finished(StreamEnd::Cancelled)) if got == id)
+        );
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
@@ -466,7 +646,7 @@ mod tests {
         let (mut w, rx, _) = worker(|_, _, _, _| std::panic::panic_any("run lost"));
         let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
         let (_, event) = rx.recv_timeout(WAIT).unwrap();
-        assert!(matches!(event, AiEvent::End(got, Err(SendError::Interrupted)) if got == id));
+        assert!(matches!(event, AiEvent::End(got, SendOutcome::Interrupted) if got == id));
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
@@ -514,9 +694,14 @@ mod tests {
         let second = w.send(ProviderKind::Mistral, conversation("hi")).unwrap();
         assert_ne!(first, second);
         let events: Vec<_> = (0..3).map(|_| rx.recv_timeout(WAIT).unwrap().1).collect();
-        assert!(matches!(&events[0], AiEvent::End(id, Ok(StreamEnd::Cancelled)) if *id == first));
-        assert!(matches!(&events[1], AiEvent::Chunk(id, _) if *id == second));
-        assert!(matches!(&events[2], AiEvent::End(id, Ok(StreamEnd::Done)) if *id == second));
+        assert!(
+            matches!(&events[0], AiEvent::End(id, SendOutcome::Finished(StreamEnd::Cancelled)) if *id == first)
+        );
+        assert!(matches!(&events[1], AiEvent::Ready(id) if *id == second));
+        assert!(
+            matches!(&events[2], AiEvent::End(id, SendOutcome::Finished(StreamEnd::Done)) if *id == second)
+        );
+        assert_eq!(w.take(second).as_deref(), Some("x"));
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
@@ -593,7 +778,7 @@ mod tests {
             .unwrap();
         let (_, event) = rx.recv_timeout(WAIT).unwrap();
         let line = log_rx.recv_timeout(WAIT).unwrap();
-        assert!(matches!(&event, AiEvent::End(got, Err(_)) if *got == id));
+        assert!(matches!(&event, AiEvent::End(got, SendOutcome::Failed(_)) if *got == id));
         assert!(line.contains("InvalidKey"), "{line}");
         for shown in [line, format!("{event:?}")] {
             assert!(!shown.contains("witness"), "{shown}");

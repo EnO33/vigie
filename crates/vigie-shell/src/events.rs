@@ -11,6 +11,7 @@ use vigie_app::ports::{HistoryError, PageEngine, PageEvent};
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
+use crate::ai::AiEvent;
 use crate::history::permissions_warning;
 
 /// Ce qui réveille la boucle : le moteur de pages ou l'interface.
@@ -28,8 +29,16 @@ pub(crate) enum ShellEvent {
     ChromeLost,
     /// The deadline armed for this ticket (first load or rebuild) has elapsed.
     ChromeReloadDue(ReloadTicket),
+    /// The AI worker has something for the UI thread.
+    Ai(AiEvent),
     /// A termination signal arrived: leave the loop.
     Shutdown,
+}
+
+impl From<AiEvent> for ShellEvent {
+    fn from(event: AiEvent) -> Self {
+        Self::Ai(event)
+    }
 }
 
 /// How many times per session the interface view may be rebuilt (ADR-0012 §2).
@@ -170,6 +179,7 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
         | ShellEvent::Ui(_)
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
+        | ShellEvent::Ai(_)
         | ShellEvent::Shutdown) => {
             return Err(other);
         }
@@ -187,6 +197,9 @@ pub(crate) enum EventError {
     Browse(#[from] BrowseError),
 }
 
+/// No-op until the wiring story consumes AI events.
+fn on_ai(_event: &AiEvent) {}
+
 /// Applique l'événement au navigateur.
 ///
 /// # Errors
@@ -202,6 +215,7 @@ pub(crate) fn apply(
         // Saisie refusée : une notice dans la barre, pas une erreur (ADR-0007 §4).
         ShellEvent::Ui(Err(UiMessageError::InputTooLong)) => browser.input_too_long(),
         ShellEvent::Ui(command) => browser.handle(engine, command?)?,
+        ShellEvent::Ai(event) => on_ai(&event),
         // `Keys` is routed by `keys_step` before `apply`, `Shutdown` is handled by the loop
         // itself; nothing for the browser.
         ShellEvent::Keys(..)
