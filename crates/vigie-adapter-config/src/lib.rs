@@ -257,6 +257,25 @@ mod tests {
     }
 
     #[test]
+    fn every_provider_name_is_an_ai_table() {
+        for kind in ProviderKind::ALL {
+            let p = std::env::temp_dir().join(format!(
+                "vigie-cfg-unit-{}-ai-{}",
+                std::process::id(),
+                kind.name()
+            ));
+            fs::write(&p, format!("[ai.{}]\nmodel = \"m\"\n", kind.name())).expect("write");
+            let got = TomlSettings {
+                path: Some(p.clone()),
+            }
+            .ai_model(kind);
+            drop(fs::remove_file(&p));
+            let model = got.expect("table parses").expect("model set");
+            assert_eq!(model.as_str(), "m");
+        }
+    }
+
+    #[test]
     fn read_open_refuses_an_oversized_regular_file() {
         let p = std::env::temp_dir().join(format!("vigie-cfg-unit-{}-big", std::process::id()));
         let len = usize::try_from(MAX_BYTES + 1).expect("fits usize");
