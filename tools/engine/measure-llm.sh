@@ -41,6 +41,9 @@ provider_hits() {
 # before the name and does not match; strace prints the length bytes 7 and 9 as `\a` and `\t`.
 dns_hits() { { grep -E 'sendto|sendmsg|sendmmsg' "$1" | grep -cE '\\([1-9][0-9]*|a|t)(openai|anthropic|mistral)\\'; } || true; }
 # category <stderr file> : last `ai-send:` line.
+# True when the category line is a provider outcome other than a cut stream. A thread panic is
+# `Send(Interrupted)`, a cut stream `Send(Provider(Interrupted))`: never match a bare `Interrupted`.
+provider_answered() { grep -q 'Provider(' <<<"$1" && ! grep -q 'Unreachable\|Provider(Interrupted' <<<"$1"; }
 category() { { grep -a 'ai-send:' "$1" | tail -1; } || true; }
 
 # verdict <ok 0|1> <reached 0|1> : a measured violation is FAIL whatever `reached` says; PASS needs the send to have
@@ -57,7 +60,7 @@ FAKE="python3 -I $ROOT/tools/engine/fake_llm_server.py"
 PASSWORD=throwaway-password
 host_of() { case $1 in mistral) echo api.mistral.ai ;; *) echo "api.$1.com" ;; esac; }
 host_ips() { { getent ahosts "$1" || true; } | awk '{ print $1 }' | sort -u | tr '\n' ' '; }
-# M5: both cancellation tests print their measured latency (`cancel-latency-ms=<n>`); 10 runs on the release profile.
+# M5: the adapter test prints one latency (`cancel-latency-ms=<n>`), the shell test one per cancellation (10); 10 runs on the release profile.
 m_cancel() {
   local i out=$(mktemp) tests=(-p vigie-adapter-llm -p vigie-shell --release)
   echo "command=cargo test ${tests[*]} -- endless_answer_is_cancelled cancel_ends_at_once --nocapture --test-threads=1 (x10)"
@@ -72,7 +75,7 @@ m_cancel() {
   source tools/engine/measure-calc.sh
   # shellcheck disable=SC2046
   read -r median max < <(stats $(grep -o 'cancel-latency-ms=[0-9.]*' "$out" | cut -d= -f2) 2>/dev/null | sed -E 's/median=([^ ]+) .*max=([^ ]+) .*/\1 \2/' || true) || true
-  echo "M5 samples=$n (want 20) median_ms=${median:-none} max_ms=${max:-none} failures=$failures verdict=$(verdict "$(awk -v m="${median:-999}" -v x="${max:-999}" -v f="$failures" 'BEGIN { print (m < 200 && x < 200 && f == 0) ? 1 : 0 }')" "$([ "$n" = 20 ] && echo 1 || echo 0)")"
+  echo "M5 samples=$n (want 110) median_ms=${median:-none} max_ms=${max:-none} failures=$failures verdict=$(verdict "$(awk -v m="${median:-999}" -v x="${max:-999}" -v f="$failures" 'BEGIN { print (m < 200 && x < 200 && f == 0) ? 1 : 0 }')" "$([ "$n" = 110 ] && echo 1 || echo 0)")"
   rm -f "$out"
 }
 # M8: lines of the port (ports/llm.rs), the use case (send_to_model.rs) and the domain types (ai/*.rs, ai.rs).
@@ -168,7 +171,7 @@ for p in anthropic openai mistral ollama; do
   else
     allowed=($(host_ips "$(host_of "$p")"))
     # only a provider answer proves the request left the machine (KeyMissing, Keychain, Settings fail before any I/O)
-    reached=$({ grep -q 'Provider(' <<<"$cat" && ! grep -q 'Unreachable\|Interrupted' <<<"$cat"; } && echo 1 || echo 0)
+    reached=$(provider_answered "$cat" && echo 1 || echo 0)
   fi
   f=$(foreign_connects "$T/m2-$p.strace" ${allowed[@]+"${allowed[@]}"})
   echo "M2[$p] connects_outside_{its host, loopback, DNS}=$f verdict=$(verdict "$([ "$f" = 0 ] && echo 1 || echo 0)" "$reached")"
@@ -234,7 +237,7 @@ m_witness() {
   { [ "$ok_rc" = 0 ] && [ -s "$T/w-ok.out" ]; } || reached=0
   # only a provider answer proves the witness key was sent (same check as M2)
   for p in anthropic openai mistral; do
-    { grep -q 'Provider(' "$T/w-$p.err" && ! grep -q 'Unreachable\|Interrupted' "$T/w-$p.err"; } || reached=0
+    provider_answered "$(category "$T/w-$p.err")" || reached=0
   done
   echo "M3 files_or_outputs_containing_the_witness=$hits verdict=$(verdict "$([ "$hits" = 0 ] && echo 1 || echo 0)" "$reached")"
 }

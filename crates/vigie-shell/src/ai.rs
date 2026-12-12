@@ -74,7 +74,8 @@ pub(crate) struct AiWorker {
 
 impl AiWorker {
     /// Production wiring: real keychain, settings and HTTP adapters, built per send on the
-    /// worker thread. `post` is called from that thread.
+    /// worker thread. `post` is called from that thread and must not panic: see
+    /// [`AiWorker::with_parts`].
     pub(crate) fn new(post: impl Fn(AiEvent) + Send + Sync + 'static) -> Self {
         Self::with_parts(
             post,
@@ -84,6 +85,11 @@ impl AiWorker {
         )
     }
 
+    /// Wires a worker from its parts; nothing runs until [`AiWorker::send`].
+    ///
+    /// `post` and `log` run on the worker thread, also while it unwinds from a panic in `run`
+    /// (in `EndGuard::drop`). They must not panic: a panic there is a double panic and aborts
+    /// the process.
     pub(crate) fn with_parts(
         post: impl Fn(AiEvent) + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
@@ -257,8 +263,13 @@ fn run_real(
     )
 }
 
+/// How long a test waits for an event before it fails instead of hanging.
+#[cfg(test)]
+pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{self, Receiver};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -270,8 +281,6 @@ mod tests {
     use vigie_domain::OllamaEndpoint;
 
     use super::*;
-
-    const WAIT: Duration = Duration::from_secs(5);
 
     fn conversation(text: &str) -> Conversation {
         Conversation::new(vec![Message {
@@ -365,39 +374,62 @@ mod tests {
             // The thread notices the token and returns: its own End must be dropped.
             assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
         }
+        // read by measure-llm.sh (M5): one line per cancellation, so the script sees the tail
+        for latency in &latencies {
+            writeln!(
+                std::io::stderr(),
+                "cancel-latency-ms={}",
+                latency.as_secs_f64() * 1000.0
+            )
+            .ok();
+        }
         latencies.sort();
         let median = latencies.get(latencies.len() / 2).copied().unwrap();
-        // read by measure-llm.sh (M5): one line per run
-        writeln!(
-            std::io::stderr(),
-            "cancel-latency-ms={}",
-            median.as_secs_f64() * 1000.0
-        )
-        .ok();
         assert!(median < Duration::from_millis(200));
     }
 
     #[test]
     fn production_worker_starts_nothing_before_a_send() {
-        // No keychain, no agent, no thread until `send`: cancelling and dropping post nothing.
-        let (tx, rx) = mpsc::channel();
-        let tx = Mutex::new(tx);
-        let mut w = AiWorker::new(move |event| {
-            tx.lock().unwrap().send(event).ok();
-        });
+        // No keychain, no agent, no thread until `send`: building, cancelling and dropping
+        // touch neither `run` (which owns the keychain and the agent), `log` nor `post`.
+        let touched = Arc::new(AtomicUsize::new(0));
+        let counter = |from: &Arc<AtomicUsize>| {
+            let own = Arc::clone(from);
+            move || {
+                own.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let (on_post, on_log, on_run) = (counter(&touched), counter(&touched), counter(&touched));
+        let mut w = AiWorker::with_parts(
+            move |_| on_post(),
+            move |_| on_log(),
+            move |_, _, _, _| {
+                on_run();
+                Ok(StreamEnd::Done)
+            },
+        );
         w.cancel();
         drop(w);
+        // An eager thread would need a moment to reach `run`.
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(touched.load(Ordering::SeqCst), 0);
+
+        // The real wiring posts nothing either.
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut real = AiWorker::new(move |event| {
+            tx.lock().unwrap().send(event).ok();
+        });
+        real.cancel();
+        drop(real);
+        thread::sleep(Duration::from_millis(100));
         assert!(rx.try_recv().is_err());
     }
 
     #[test]
     fn dropping_the_worker_cancels_the_send() {
-        let (w, rx, _) = {
-            let (mut w, rx, log) = worker(|p, c, k, o| Ok(forever(p, c, k, o)));
-            let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
-            ((w, id), rx, log)
-        };
-        let (w, id) = w;
+        let (mut w, rx, _) = worker(|p, c, k, o| Ok(forever(p, c, k, o)));
+        let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
         drop(w);
         let (_, event) = rx.recv_timeout(WAIT).unwrap();
         assert!(matches!(event, AiEvent::End(got, Ok(StreamEnd::Cancelled)) if got == id));
