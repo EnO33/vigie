@@ -243,6 +243,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     initial_and_load(&mut fx)?;
     history_and_reload(&mut fx)?;
     url_changes(&mut fx)?;
+    failed_loads(&mut fx)?;
     push_state_while_loading(&mut fx)?;
     page_navigation_never_shows_early(&mut fx)?;
     if std::env::var_os("VIGIE_MEASURE_282").is_some() {
@@ -562,6 +563,66 @@ fn url_changes(fx: &mut Fx) -> Result<(), String> {
     log("historique hôte", start, events);
     check(url_changed(events).len() == 2, "doublon à l'historique")?;
     url_changes_slow(fx, start)
+}
+
+/// A server that answers one connection, then stops listening: the next connection is refused.
+fn serve_once() -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0_u8; 2048];
+            let _read = stream.read(&mut buf).unwrap_or(0);
+            let body = page("/");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).ok();
+        }
+    });
+    Ok(port)
+}
+
+/// #270: a failed reload and a failed load of a new address. Pins what the adapter emits, hence
+/// whether `Browser` records a visit (ADR-0008 H11c). The raw sequence is written on stderr.
+fn failed_loads(fx: &mut Fx) -> Result<(), String> {
+    let Fx {
+        engine, events, t, ..
+    } = fx;
+    let t = *t;
+    let dead = serve_once()?;
+    let page_url = url(dead, "/")?;
+    ok(engine.load(t, &page_url))?;
+    check(
+        pump(TIMEOUT, || {
+            has(events, &PageEventKind::UrlChanged(page_url.clone()))
+        }),
+        "failed_loads: first load",
+    )?;
+    pump(Duration::from_secs(1), || false);
+    let m = Meter {
+        t0: Rc::new(std::cell::Cell::new(None)),
+        seen: std::cell::Cell::new(0),
+    };
+    probe_signals(dead, &m.t0);
+    m.begin("failed reload (server stopped)", events);
+    ok(engine.reload(t))?;
+    m.wait(events, 3000);
+    log_events("failed reload", events);
+    check(
+        url_changed(events) == [page_url.as_str().to_owned()],
+        "failed reload: UrlChanged expected once for the failing address",
+    )?;
+    m.begin("failed load of a new address", events);
+    let other = url(dead, "/other")?;
+    ok(engine.load(t, &other))?;
+    m.wait(events, 3000);
+    log_events("failed new address", events);
+    check(
+        url_changed(events) == [other.as_str().to_owned(), other.as_str().to_owned()],
+        "failed new address: UrlChanged expected twice for the failing address",
+    )
 }
 
 /// Fin du scénario `url_changes` : chargement hôte lent puis `about:blank`.
