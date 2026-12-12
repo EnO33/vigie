@@ -271,8 +271,7 @@ impl WryChrome {
             if event != LoadEvent::Finished {
                 return;
             }
-            let scripts = on_load.finish();
-            for script in scripts {
+            for script in on_load.finish() {
                 // A failure is dropped, nothing retries it: that kind's part stays unrendered
                 // until the next call of the same kind (render, history or keys).
                 wv.run_javascript(&script, None::<&webkit2gtk::gio::Cancellable>, |_| {});

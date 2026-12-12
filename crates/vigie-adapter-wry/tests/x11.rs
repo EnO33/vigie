@@ -1747,12 +1747,6 @@ fn double_load(
     replay(&mut ui, "a")?;
     wait_until("state replayed after two loads", || replayed(&ui))?;
     check(lost.get() == 0, "no ChromeLost")?;
-    eval_ok(&ui, &format!("location = \"http://127.0.0.1:{port}/\"; 1"))?;
-    pump(Duration::from_secs(1), || false);
-    check(
-        chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
-        "the page navigated",
-    )?;
     // `about:blank` is the one URI the gate can admit: only the counter refuses it. `href` reads
     // `about:blank` either way, so a marker that a real navigation would wipe tells them apart.
     eval_ok(&ui, "window.stay = 1; location = \"about:blank\"; 1")?;
@@ -1760,6 +1754,13 @@ fn double_load(
     check(
         chrome_js(&ui.chrome, "typeof window.stay")? == "\"number\"",
         "the page navigated to about:blank (admission left over)",
+    )?;
+    // Probed second: each refused navigation consumes one admission, so a leftover would hide.
+    eval_ok(&ui, &format!("location = \"http://127.0.0.1:{port}/\"; 1"))?;
+    pump(Duration::from_secs(1), || false);
+    check(
+        chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
+        "the page navigated",
     )
 }
 
