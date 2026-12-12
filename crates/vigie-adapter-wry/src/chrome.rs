@@ -66,8 +66,8 @@ pub enum ChromeError {
 const CHROME_URI: &str = crate::policy::BLANK_URI;
 
 /// Admits a navigation only if an admission is outstanding and the URI is exactly
-/// [`CHROME_URI`]. Every call consumes one admission, whatever the URI, and the interface
-/// document finishing loading clears them all, so the rule fails closed (ADR-0006 §4 amendment).
+/// [`CHROME_URI`]. One admission per `load_html`; every call consumes one, whatever the URI
+/// (ADR-0006 §4 amendment).
 #[derive(Debug)]
 struct InitialLoadOnly(Cell<u8>);
 
@@ -89,11 +89,6 @@ impl InitialLoadOnly {
     /// issued before the first `decide-policy` each need one (#692).
     fn rearm(&self) {
         self.0.set(self.0.get().saturating_add(1));
-    }
-
-    /// Drops the admissions left over once the interface document has loaded.
-    fn reset(&self) {
-        self.0.set(0);
     }
 }
 
@@ -268,7 +263,6 @@ impl WryChrome {
         })?;
         settings.set_enable_dns_prefetching(false);
         let on_load = Rc::clone(&loading);
-        let on_finish_gate = Rc::clone(&first_load);
         webview.connect_load_changed(move |wv, event| {
             if event == LoadEvent::Started {
                 on_load.start();
@@ -278,10 +272,6 @@ impl WryChrome {
                 return;
             }
             let scripts = on_load.finish();
-            // A `Finished` that counts: the interface document is in, admit nothing more.
-            if on_load.is_loaded() {
-                on_finish_gate.reset();
-            }
             for script in scripts {
                 // A failure is dropped, nothing retries it: that kind's part stays unrendered
                 // until the next call of the same kind (render, history or keys).
@@ -311,7 +301,7 @@ impl WryChrome {
 
     /// Loads the interface document again, after the web process died. Renders requested
     /// since the death are sent once the page has loaded. The page still cannot navigate by
-    /// itself: one admission per outstanding `rearm` is open, until the `Finished` that counts.
+    /// itself: one admission per call is added, and every navigation attempt consumes one.
     ///
     /// # Errors
     ///
@@ -557,14 +547,6 @@ mod tests {
     }
 
     #[test]
-    fn reset_closes_the_gate() {
-        let gate = InitialLoadOnly::default();
-        gate.rearm();
-        gate.reset();
-        assert!(!gate.admit(CHROME_URI));
-    }
-
-    #[test]
     fn a_refusal_consumes_an_admission() {
         let gate = InitialLoadOnly::default();
         assert!(!gate.admit(OTHER));
@@ -597,7 +579,6 @@ mod tests {
     #[derive(Debug, Clone)]
     enum Op {
         Rearm,
-        Reset,
         Admit(String),
     }
 
@@ -605,7 +586,6 @@ mod tests {
         use proptest::strategy::Strategy;
         proptest::prop_oneof![
             proptest::strategy::Just(Op::Rearm),
-            proptest::strategy::Just(Op::Reset),
             near_or_any_uri().prop_map(Op::Admit),
             proptest::strategy::Just(Op::Admit(CHROME_URI.to_owned())),
         ]
@@ -613,20 +593,15 @@ mod tests {
 
     proptest::proptest! {
         #[test]
-        fn admissions_never_exceed_arms_since_reset(ops in proptest::collection::vec(op(), 0..40)) {
+        fn gate_mirrors_a_counter(ops in proptest::collection::vec(op(), 0..40)) {
             let gate = InitialLoadOnly::default();
-            let mut allowed = 1_u32;
-            let mut admitted = 0_u32;
+            let mut model = 1_u32;
             for op in ops {
                 match op {
-                    Op::Rearm => { gate.rearm(); allowed = allowed.saturating_add(1); }
-                    Op::Reset => { gate.reset(); allowed = 0; admitted = 0; }
+                    Op::Rearm => { gate.rearm(); model = model.saturating_add(1); }
                     Op::Admit(uri) => {
-                        if gate.admit(&uri) {
-                            proptest::prop_assert_eq!(uri, CHROME_URI);
-                            admitted = admitted.saturating_add(1);
-                            proptest::prop_assert!(admitted <= allowed);
-                        }
+                        proptest::prop_assert_eq!(gate.admit(&uri), model > 0 && uri == CHROME_URI);
+                        model = model.saturating_sub(1);
                     }
                 }
             }

@@ -63,7 +63,7 @@ Option 3.
   `render*` call is kept and sent once the new page has loaded instead of being lost or
   "succeeding" into a dead page; then calls a new `on_lost` callback given to `WryChrome::new`.
   The reason is not passed on (same rule as ADR-0005). Nothing reloads by itself in the adapter.
-- New method `WryChrome::reload(&self) -> Result<(), ChromeError>`: adds one `InitialLoadOnly` admission per call (a counter of outstanding loads, #692; cleared at the `Finished` that counts), puts `Loading` back to `Pending` if it was `Loaded` (a load cut short may never emit `Finished`; scripts already kept are not dropped), then calls `load_html(CHROME_HTML)` (F2, F3). `WryChrome::is_loaded` reports the state. The guard still
+- New method `WryChrome::reload(&self) -> Result<(), ChromeError>`: adds one `InitialLoadOnly` admission per call (counter of outstanding loads, #692), puts `Loading` back to `Pending` if it was `Loaded` (a load cut short may never emit `Finished`; scripts already kept are not dropped), then calls `load_html(CHROME_HTML)` (F2, F3). `WryChrome::is_loaded` reports the state. The guard still
   refuses every navigation the page itself starts.
 - `evaluate_with_callback` keeps refusing while `Pending`, so it refuses between the crash and
   the end of the reload.
@@ -115,8 +115,8 @@ Option 3.
   5. If the timer thread cannot start, one stderr line is logged and the session goes on without
      the guard.
 - Known limits, left as follow-ups: `is_loaded()` turns `true` after a failed reload too (WebKit emits `Finished` after `load-failed`), so it does not mean "the reload succeeded"; `rearm` adds one admission per `load_html` under the
-  ADR-0006 §4 amendment (#686, #692: URI exactly `about:blank`); the count is cleared at the `Finished` that counts, so admissions
-  left by a load that never reaches `decide-policy` do not outlive the loaded document (measured, #692: with a flag, `restart()` then `reload()` back to back left the view unloaded; with the counter, both that and `reload(); reload()` load, under WebKitGTK 2.54.3 via Xvfb); not verified: if a cancelled first load emitted `Started` + `Finished` after the second `load_html` but before its `decide-policy`, the reset would close the gate on the surviving load and `is_loaded()` would be wrong, so no `Hung`; the chrome `web-process-terminated` handler is not
+  ADR-0006 §4 amendment (#686, #692: URI exactly `about:blank`); admissions
+  left by a load that never reaches `decide-policy` stay open until a navigation consumes them, and can only admit `about:blank` (not observed under WebKitGTK 2.54.3 / Xvfb, #692) (measured, #692: with a flag, `restart()` then `reload()` back to back left the view unloaded; with the counter, both that and `reload(); reload()` load, under WebKitGTK 2.54.3 via Xvfb); the chrome `web-process-terminated` handler is not
   disconnected on drop (page views do it, ADR-0005 amendment 3; what WebKit emits on destroy is
   not verified).
 - Known limit (PO decision, #656): if `ChromeReloadDue` is handled before a queued `ChromeLost` after a crash near the deadline, the first is `Hung` (`restart()`) and the second `Lost` (`reload()`): two rebuilds are spent. The user sees the interface rebuilt one extra time and the budget stays bounded: once spent, the session ends in `FAILURE`. Fixing it means making `ChromeLost` carry or check a ticket; not done for a rare race. It comes back as a story if a measurement or report shows it happens.

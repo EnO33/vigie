@@ -140,8 +140,6 @@ G1 is now **verified (wry 0.58.2, #686)**: `with_html` and `load_html(CHROME_HTM
 Rule (§4): the interface view's navigation handler admits a navigation only if the gate is armed
 **and** the URI is exactly `about:blank` (string equality). The gate is a counter of outstanding
 loads (#692): one at build time, plus one per `rearm()` (ADR-0012, one per `load_html`). Every call
-takes one off, whatever its URI, so a refusal consumes an admission. The interface document
-finishing loading (a `Finished` that follows a `Started`) clears the counter: fail closed again.
-The only open window is between a load's `Committed` and `Finished`, for our own document, whose
-CSP admits only its own script by hash.
+takes one off, whatever its URI, so a refusal consumes an admission. Admissions left by a load that never reaches `decide-policy` stay open until a navigation
+consumes them; they can only admit `about:blank`, which can only empty the view.
 Any navigation other than `about:blank` is refused; a script's `about:blank` can only empty the view.
