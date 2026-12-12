@@ -11,6 +11,7 @@ pub(crate) struct FakeSettings {
     history: Result<bool, SettingsError>,
     models: Vec<(ProviderKind, Result<Option<ModelName>, SettingsError>)>,
     endpoint: Result<Option<OllamaEndpoint>, SettingsError>,
+    default_provider: Result<Option<ProviderKind>, SettingsError>,
 }
 
 impl FakeSettings {
@@ -20,6 +21,7 @@ impl FakeSettings {
             history: Ok(true),
             models: Vec::new(),
             endpoint: Ok(None),
+            default_provider: Ok(None),
         }
     }
 
@@ -44,6 +46,14 @@ impl FakeSettings {
         self.endpoint = value;
         self
     }
+
+    pub(crate) fn with_default_provider(
+        mut self,
+        value: Result<Option<ProviderKind>, SettingsError>,
+    ) -> Self {
+        self.default_provider = value;
+        self
+    }
 }
 
 impl Settings for FakeSettings {
@@ -65,5 +75,9 @@ impl Settings for FakeSettings {
 
     fn ollama_endpoint(&self) -> Result<Option<OllamaEndpoint>, SettingsError> {
         self.endpoint.clone()
+    }
+
+    fn ai_default_provider(&self) -> Result<Option<ProviderKind>, SettingsError> {
+        self.default_provider
     }
 }

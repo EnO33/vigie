@@ -395,3 +395,78 @@ fn leftover_directory_does_not_break_dir_new() {
     let second = Dir::new("leftover");
     assert!(!second.0.join("config.toml").exists());
 }
+
+#[test]
+fn ai_default_provider_absent_is_none() {
+    let d = Dir::new("dpnone");
+    assert_eq!(
+        TomlSettings::at(d.0.join("nope")).ai_default_provider(),
+        Ok(None)
+    );
+    for content in [
+        &b""[..],
+        b"[ai]\n",
+        b"[ai.openai]\nmodel = \"m\"",
+        b"[search]\ntemplate = \"https://e.org/?q={query}\"",
+    ] {
+        assert_eq!(d.file(content).ai_default_provider(), Ok(None));
+    }
+}
+
+#[test]
+fn ai_default_provider_reads_every_name_beside_other_keys() {
+    let d = Dir::new("dpok");
+    for kind in ALL {
+        let s = d.file(
+            format!(
+                "[ai]\ndefault_provider = \"{}\"\n[ai.openai]\nmodel = \"gpt-x\"",
+                kind.name()
+            )
+            .as_bytes(),
+        );
+        assert_eq!(s.ai_default_provider(), Ok(Some(kind)));
+        assert_eq!(model(&s, ProviderKind::OpenAi), Ok(Some("gpt-x".into())));
+    }
+}
+
+#[test]
+fn ai_default_provider_rejects_bad_values_without_echoing_them() {
+    let d = Dir::new("dpbad");
+    for name in [
+        "OpenAI",
+        "gpt",
+        "",
+        "openai ",
+        " openai",
+        "opеnai",
+        "ollama\\n",
+    ] {
+        let s = d.file(format!("[ai]\ndefault_provider = \"{name}\"").as_bytes());
+        let err = s.ai_default_provider().expect_err("unknown name");
+        assert_eq!(err, SettingsError::InvalidProvider, "{name:?}");
+        assert!(!format!("{err:?}{err}").contains("gpt"));
+    }
+    for content in [
+        &b"[ai]\ndefault_provider = 3"[..],
+        b"[ai]\ndefault_provider = [\"openai\"]",
+    ] {
+        assert_eq!(
+            d.file(content).ai_default_provider(),
+            Err(SettingsError::Malformed)
+        );
+    }
+}
+
+#[test]
+fn ai_default_provider_file_errors() {
+    let d = Dir::new("dpfile");
+    let len = usize::try_from(64 * 1024 + 1).expect("fits usize");
+    assert_eq!(
+        d.file(&vec![b' '; len]).ai_default_provider(),
+        Err(SettingsError::TooLarge)
+    );
+    assert_eq!(
+        TomlSettings::at(&d.0).ai_default_provider(),
+        Err(SettingsError::Unreadable)
+    );
+}
