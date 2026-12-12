@@ -65,19 +65,35 @@ pub enum ChromeError {
 /// URI the engine reports for the interface document (ADR-0006 G1, verified on wry 0.58.2).
 const CHROME_URI: &str = crate::policy::BLANK_URI;
 
-/// Admits a navigation only if the gate is armed and the URI is exactly [`CHROME_URI`].
-/// Every call disarms the gate, so the rule fails closed (ADR-0006 §4 amendment).
-#[derive(Debug, Default)]
-struct InitialLoadOnly(Cell<bool>);
+/// Admits a navigation only if an admission is outstanding and the URI is exactly
+/// [`CHROME_URI`]. Every call consumes one admission, whatever the URI, and the interface
+/// document finishing loading clears them all, so the rule fails closed (ADR-0006 §4 amendment).
+#[derive(Debug)]
+struct InitialLoadOnly(Cell<u8>);
+
+impl Default for InitialLoadOnly {
+    /// The initial `with_html` load.
+    fn default() -> Self {
+        Self(Cell::new(1))
+    }
+}
 
 impl InitialLoadOnly {
     fn admit(&self, uri: &str) -> bool {
-        !self.0.replace(true) && uri == CHROME_URI
+        let left = self.0.get();
+        self.0.set(left.saturating_sub(1));
+        left > 0 && uri == CHROME_URI
     }
 
-    /// Admits exactly one more load (the reload of the interface document).
+    /// One more admission per `load_html` (the reload of the interface document): two loads
+    /// issued before the first `decide-policy` each need one (#692).
     fn rearm(&self) {
-        self.0.set(false);
+        self.0.set(self.0.get().saturating_add(1));
+    }
+
+    /// Drops the admissions left over once the interface document has loaded.
+    fn reset(&self) {
+        self.0.set(0);
     }
 }
 
@@ -252,6 +268,7 @@ impl WryChrome {
         })?;
         settings.set_enable_dns_prefetching(false);
         let on_load = Rc::clone(&loading);
+        let on_finish_gate = Rc::clone(&first_load);
         webview.connect_load_changed(move |wv, event| {
             if event == LoadEvent::Started {
                 on_load.start();
@@ -260,7 +277,12 @@ impl WryChrome {
             if event != LoadEvent::Finished {
                 return;
             }
-            for script in on_load.finish() {
+            let scripts = on_load.finish();
+            // A `Finished` that counts: the interface document is in, admit nothing more.
+            if on_load.is_loaded() {
+                on_finish_gate.reset();
+            }
+            for script in scripts {
                 // A failure is dropped, nothing retries it: that kind's part stays unrendered
                 // until the next call of the same kind (render, history or keys).
                 wv.run_javascript(&script, None::<&webkit2gtk::gio::Cancellable>, |_| {});
@@ -526,6 +548,30 @@ mod tests {
     }
 
     #[test]
+    fn armed_twice_admits_two_loads() {
+        let gate = InitialLoadOnly::default();
+        gate.rearm();
+        assert!(gate.admit(CHROME_URI));
+        assert!(gate.admit(CHROME_URI));
+        assert!(!gate.admit(CHROME_URI));
+    }
+
+    #[test]
+    fn reset_closes_the_gate() {
+        let gate = InitialLoadOnly::default();
+        gate.rearm();
+        gate.reset();
+        assert!(!gate.admit(CHROME_URI));
+    }
+
+    #[test]
+    fn a_refusal_consumes_an_admission() {
+        let gate = InitialLoadOnly::default();
+        assert!(!gate.admit(OTHER));
+        assert!(!gate.admit(CHROME_URI));
+    }
+
+    #[test]
     fn rearm_admits_exactly_one_more_load() {
         let gate = InitialLoadOnly::default();
         assert!(gate.admit(CHROME_URI));
@@ -548,7 +594,44 @@ mod tests {
         ]
     }
 
+    #[derive(Debug, Clone)]
+    enum Op {
+        Rearm,
+        Reset,
+        Admit(String),
+    }
+
+    fn op() -> impl proptest::strategy::Strategy<Value = Op> {
+        use proptest::strategy::Strategy;
+        proptest::prop_oneof![
+            proptest::strategy::Just(Op::Rearm),
+            proptest::strategy::Just(Op::Reset),
+            near_or_any_uri().prop_map(Op::Admit),
+            proptest::strategy::Just(Op::Admit(CHROME_URI.to_owned())),
+        ]
+    }
+
     proptest::proptest! {
+        #[test]
+        fn admissions_never_exceed_arms_since_reset(ops in proptest::collection::vec(op(), 0..40)) {
+            let gate = InitialLoadOnly::default();
+            let mut allowed = 1_u32;
+            let mut admitted = 0_u32;
+            for op in ops {
+                match op {
+                    Op::Rearm => { gate.rearm(); allowed = allowed.saturating_add(1); }
+                    Op::Reset => { gate.reset(); allowed = 0; admitted = 0; }
+                    Op::Admit(uri) => {
+                        if gate.admit(&uri) {
+                            proptest::prop_assert_eq!(uri, CHROME_URI);
+                            admitted = admitted.saturating_add(1);
+                            proptest::prop_assert!(admitted <= allowed);
+                        }
+                    }
+                }
+            }
+        }
+
         #[test]
         fn foreign_uri_is_refused_then_gate_stays_shut(uri in near_or_any_uri()) {
             proptest::prop_assume!(uri != CHROME_URI);

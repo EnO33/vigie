@@ -16,7 +16,7 @@ use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_wry::UiMessageError;
 use vigie_adapter_wry::{
-    EnvironmentError, OnLost, ViewHost, WryChrome, WryPageEngine, X11Environment,
+    ChromeError, EnvironmentError, OnLost, ViewHost, WryChrome, WryPageEngine, X11Environment,
 };
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::ProviderKind;
@@ -1730,6 +1730,37 @@ fn run_chrome_restart(env: &X11Environment) -> Result<(), String> {
         "restart spawned a new web process",
     )?;
     check(lost.get() == 0, "restart does not raise ChromeLost")
+}
+
+/// #692: two loads issued back to back, without pumping GTK between them, still leave the
+/// interface loaded, raise no `ChromeLost`, and keep the page unable to navigate.
+fn double_load(
+    env: &X11Environment,
+    first: fn(&WryChrome) -> Result<(), ChromeError>,
+    second: fn(&WryChrome) -> Result<(), ChromeError>,
+) -> Result<(), String> {
+    let (mut ui, lost, port) = open_counting(env)?;
+    replay(&mut ui, "a")?;
+    wait_until("state replayed", || replayed(&ui))?;
+    first(&ui.chrome).map_err(|e| e.to_string())?;
+    second(&ui.chrome).map_err(|e| e.to_string())?;
+    replay(&mut ui, "a")?;
+    wait_until("state replayed after two loads", || replayed(&ui))?;
+    check(lost.get() == 0, "no ChromeLost")?;
+    eval_ok(&ui, &format!("location = \"http://127.0.0.1:{port}/\"; 1"))?;
+    pump(Duration::from_secs(1), || false);
+    check(
+        chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
+        "the page navigated",
+    )
+}
+
+fn run_chrome_double_restart_reload(env: &X11Environment) -> Result<(), String> {
+    double_load(env, WryChrome::restart, WryChrome::reload)
+}
+
+fn run_chrome_double_reload(env: &X11Environment) -> Result<(), String> {
+    double_load(env, WryChrome::reload, WryChrome::reload)
 }
 
 /// #576: no `web-process-terminated` handler disconnect is needed for the interface view. Run
@@ -4031,6 +4062,8 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_drop_disconnects(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))
+            .and_then(|()| run_chrome_double_restart_reload(&env))
+            .and_then(|()| run_chrome_double_reload(&env))
         {
             Ok(()) => finish("scénario moteur en échec :", run_engine(env)),
             Err(e) => finish("chrome scenario failed:", Err(e)),

@@ -115,10 +115,9 @@ Option 3.
      [vigie-shell-mesures.md](../knowledge/moteur/vigie-shell-mesures.md), section "interface load and reload time".
   5. If the timer thread cannot start, one stderr line is logged and the session goes on without
      the guard.
-- Known limits, left as follow-ups: `is_loaded()` turns `true` after a failed reload too (WebKit emits `Finished` after `load-failed`), so it does not mean "the reload succeeded"; `rearm` admits one navigation under the
-  ADR-0006 §4 amendment (#686: armed and URI exactly `about:blank`); if `load_html` never reaches `decide-policy`, the one-shot
-  admission from `rearm` stays armed until a navigation uses it (low risk: a page that never
-  loads cannot start a navigation); the chrome `web-process-terminated` handler is not
+- Known limits, left as follow-ups: `is_loaded()` turns `true` after a failed reload too (WebKit emits `Finished` after `load-failed`), so it does not mean "the reload succeeded"; `rearm` adds one admission per `load_html` under the
+  ADR-0006 §4 amendment (#686, #692: URI exactly `about:blank`); the count is cleared at the `Finished` that counts, so admissions
+  left by a load that never reaches `decide-policy` do not outlive the loaded document (measured, #692: with a flag, `restart()` then `reload()` back to back left the view unloaded; with the counter, both that and `reload(); reload()` load, under WebKitGTK via Xvfb); the chrome `web-process-terminated` handler is not
   disconnected on drop (page views do it, ADR-0005 amendment 3; what WebKit emits on destroy is
   not verified).
 - Known limit (PO decision, #656): if `ChromeReloadDue` is handled before a queued `ChromeLost` after a crash near the deadline, the first is `Hung` (`restart()`) and the second `Lost` (`reload()`): two rebuilds are spent. The user sees the interface rebuilt one extra time and the budget stays bounded: once spent, the session ends in `FAILURE`. Fixing it means making `ChromeLost` carry or check a ticket; not done for a rare race. It comes back as a story if a measurement or report shows it happens.
