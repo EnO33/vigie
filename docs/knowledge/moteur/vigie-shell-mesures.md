@@ -120,7 +120,7 @@ Commands run from the root; the interface is part of the measured binary (no opt
 | Switch | `tools/engine/measure-scenarios.sh switch` | see below | < 100 ms: **met** |
 | Memory | `tools/engine/measure-scenarios.sh memory --tabs N` | see below | none (PO decision 3) |
 
-**Startup gap.** 271 ms median without the interface (§1), 277 ms with it: +6 ms, same minimum (271 ms), a 22 ms
+**Startup gap.** 271 ms median without the interface (§1), 277 ms with it: +6 ms, minimum 271 ms against 270 ms in §1, a 22 ms
 spread. The gap is within the measurement noise; its cause was **not investigated**. The marker is emitted at the
 page's first `LoadFinished`: whether the interface view is loaded at that moment is **not verified**.
 
@@ -157,7 +157,7 @@ launch per N.
 
 A sum of RSS counts shared libraries several times: it is an upper bound of the memory actually used. The number of
 `WebKitWebProcess` (2, whatever N) is the one observed; why 2 (one interface view and one process shared by the
-pages?) is **not verified**. The 9 extra tabs cost 435,404 kB, i.e. about 48 MB per empty tab; an empty page is not
+pages?) is **not verified**. The 9 extra tabs cost 435,404 kB, i.e. about 47 MB per empty tab (435,404 / 9 / 1024 = 47.2); an empty page is not
 representative of a real page.
 
 **Two RSS methods, on purpose (#115).** `memory` (`measure-calc.sh` `rss_tree_kb`) sums the `VmRSS` of the process tree
@@ -186,7 +186,7 @@ beforehand.
 |---|---|---|---|
 | Typing | `tools/engine/measure-scenarios.sh typing` | 60 s of continuous typing in the field, without Enter: `network_calls=0` | 0 `AF_INET`/`AF_INET6` connections: **met** |
 | Search without an engine | `tools/engine/measure-scenarios.sh search-unconfigured` | `recette pâtes` + Enter, no `config.toml`, 10 s: `network_calls=0` | 0 connections: **met** |
-| Startup | `tools/engine/measure-scenarios.sh startup` | 10 runs: median **283 ms**, min 271, max 294 | median < 1 s, URL bar included: **met** |
+| Startup | `tools/engine/measure-scenarios.sh startup` | 10 runs: median **283 ms**, min 271, max 294 | median < 1 s: **met**. The figure is page-ready time (the marker fires at the page's `LoadFinished`, `crates/vigie-shell/src/ready.rs`), with the bar built and its render requested but its painting not waited for. The review measured about 420 ms from launch to a painted tab row (upper bound, Python included), still under 1 s |
 
 **Method.** `typing` and `search-unconfigured` run `tools/engine/shell_drive.sh` under the `strace -f` measurement of
 `measure-shell.sh network` (delegates to `tools/spike-moteur/measure.sh network`; `connect`, `sendto`, `sendmsg`,

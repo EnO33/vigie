@@ -16,7 +16,7 @@ xvfb-run -a target/debug/examples/probe <w1|w1slow|w2|w2focus>
 xvfb-run -a tools/engine/measure-shell.sh network --duration 60 --timeout 30 -- target/debug/examples/probe <w3|w3dnsoff>
 ```
 
-Each scenario is a single run, except W1 "normal load" (4 runs, same order every time).
+Most scenarios are a single run. W1 "normal load" ran 4 times (same order every time); `w1slow` was replayed by the review of PR #132, and W3 was replayed on 2026-11-30.
 
 ## W1. `connect_uri_notify` (`webkit2gtk-2.0.2/src/auto/web_view.rs` l. 3229)
 
@@ -93,15 +93,14 @@ xvfb-run -a target/debug/examples/probe w1slow
   A bar that follows only the notification therefore displays a URL not yet validated by a commit, which may never be,
   above different content.
 - **Failure** (refused port): the notification carries the new URL as soon as the call is made (before `Started`), then
-  the log is out of order (notifications of the old URL, `Finished` of the previous page, then
-  `Started`/`Committed`/`Finished` of the error page). A single run: draw no fine-grained rule from it.
+  the log is out of order (notifications of the old URL, a `Finished` (whose `uri()` is `/slow2`; it may be the previous page's or the end of the failed load: **not verified** for a refused port), then
+  `Started`/`Committed`/`Finished` of the error page). A single run: draw no fine-grained rule from it. The `measure_282` section below probes `load-failed` only for same-origin loads that do not commit (`/nocontent`, `/attach`): there the `Finished` of the old page comes after `load-failed Started(new)`. It does not cover a refused port, so it does not settle this point.
 - **Conclusion**: do **not** follow loads through the notification alone. A rule compatible with these measurements:
   the notification for **same-document** changes (`pushState`, `replaceState`, `#fragment`, Back/Forward);
   `Committed` for **loads** (which is what production publishes, `engine.rs:130`). Both carry the same URL during a
   load started by the page: deduplicate a URL equal to the last one displayed. Telling a same-document change from a
-  load when the notification arrives was **not** measured: to be proven before #126.
-- **Not verified**: HTTP redirects; a `title`-only change; `replaceState` with the same URL (no extra event observed,
-  not tested); load failure; `with_url`.
+  load when the notification arrives was not measured in W1; it was measured later by #126 (next bullet).
+- **Not verified**: HTTP redirects; a `title`-only change; `replaceState` with the same URL (not tested); load failure; `with_url`.
 - **Measured by #126** (appendix of the issue, then the X11 scenario `url_changes` through `WryPageEngine`): host
   Back/Forward between documents and the very first `load_url` are measured. `uri` notification during a host call:
   `is_loading() == true`; change started by the page: `false`. Rule adopted: emit on the notification if
@@ -216,12 +215,11 @@ env_uname=Linux 6.6.87.2-microsoft-standard-WSL2 x86_64
 env_nproc=16
 env_memtotal_kb=16335032
 ```
-(`env_commit` is the PR's commit, probe included; `env_command` shows the script's old name, `measure.sh`.)
+(`env_commit` is the PR's commit, probe included; `env_command` records `tools/spike-moteur/measure.sh`, the script that `tools/engine/measure-shell.sh` always delegates to.)
 
 Without strace, the same scenario (`probe w3`) prints `valeur.len = Some("598")`: the typing did happen
 (~10 keys per second). **No difference** measured between the two variants: typing triggers no network traffic, with or
-without the setting. Limits: the page is `about:blank` with an `<input>` and no link; DNS prefetching only kicks in for
-links anyway, and this scenario has none, so it **does not prove** the setting is useful (we keep it as a defence,
+without the setting. Limits: the page is `about:blank` with an `<input>` and no link; this scenario has no link, and whether DNS prefetching only applies to links is **not verified** (no WebKit source cited), so it **does not prove** the setting is useful (we keep it as a defence,
 like `engine.rs`). In the probe, the setting is applied **after** `build_as_child` (the content is already loaded),
 whereas production applies it before any load. A limit of `measure.sh`: a `send()` without an address on an already
 connected socket is not traced.
