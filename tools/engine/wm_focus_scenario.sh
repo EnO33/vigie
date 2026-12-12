@@ -178,12 +178,13 @@ cleanup() {
   rm -rf "${tmp:-}" "${site:-}"
 }
 # keychain_unlocked: re-reads the property on each call (a frozen string would make poll useless).
-# The name owner is checked first with `busctl list`, which never activates a service: reading the property
-# before the unlocked daemon owns the name makes D-Bus start a second, password-less instance that stays
-# locked for good (the race documented in measure-keychain.sh). Not reproduced here (160/160 isolated runs
+# The name owner is checked first with NameHasOwner, which is false for an activatable-only name and never
+# activates a service (plain `busctl list` would match the activatable row): reading the property before the
+# unlocked daemon owns the name makes D-Bus start a second, password-less instance that stays locked for good
+# (the race documented in measure-keychain.sh). Not reproduced here (40/40 isolated runs plus 120/120 under load
 # unlocked on the first poll), so this cause is the likely one, not a proven one. --timeout bounds a hung bus.
 keychain_unlocked() {
-  busctl --user --timeout=2 list 2>/dev/null | awk '$1 == "org.freedesktop.secrets" { f = 1 } END { exit !f }' &&
+  [ "$(busctl --user --timeout=2 call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.freedesktop.secrets)" = "b true" ] &&
   [ "$(busctl --user --timeout=2 get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked)" = "b false" ]
 }
 
@@ -204,10 +205,10 @@ run() {
   poll http_up || fail "the HTTP server never answered"
   # The AI-keys fields are disabled without a keychain service: a private one, unlocked with a throwaway password.
   printf 'throwaway-password' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-  # Bound: 200 x (0.1 s + two busctl calls of at most 2 s each) = 820 s worst case, a hung bus included.
+  # Bound: 200 x (0.1 s + two single-call busctl invocations of at most 2 s each) = 820 s worst case, a hung bus included.
   POLL_TRIES=200 poll keychain_unlocked || fail "the keychain service did not unlock"
   # Its pid is the owner of the secrets name on our private bus; cleanup kills it (as measure-keychain.sh does).
-  keyring=$(busctl --user list | awk '$1 == "org.freedesktop.secrets" { print $2 }')
+  keyring=$(busctl --user --timeout=2 list | awk '$1 == "org.freedesktop.secrets" { print $2 }')
   openbox >"$tmp/openbox.log" 2>&1 &
   wm=$!
   poll probe wm || fail "openbox did not take over the display"
