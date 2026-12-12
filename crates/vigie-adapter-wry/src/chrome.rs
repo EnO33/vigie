@@ -85,6 +85,18 @@ impl InitialLoadOnly {
         left > 0 && uri == CHROME_URI
     }
 
+    /// Runs `load` (a `load_html` call) with one more admission, and takes it back if `load`
+    /// fails: no load is pending then, so a page's `about:blank` must stay refused (#697).
+    /// Sound whether or not `WebKit` decides policy synchronously inside `load`.
+    fn rearm_for<T, E>(&self, load: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        self.rearm();
+        let result = load();
+        if result.is_err() {
+            self.0.set(self.0.get().saturating_sub(1));
+        }
+        result
+    }
+
     /// One more admission per `load_html` (the reload of the interface document): two loads
     /// issued before the first `decide-policy` each need one (#692).
     fn rearm(&self) {
@@ -300,7 +312,7 @@ impl WryChrome {
 
     /// Loads the interface document again, after the web process died. Renders requested
     /// since the death are sent once the page has loaded. The page still cannot navigate by
-    /// itself: one admission per call is added, and every navigation attempt consumes one.
+    /// itself: one admission per successful call is added, and every navigation attempt consumes one.
     ///
     /// # Errors
     ///
@@ -308,9 +320,8 @@ impl WryChrome {
     pub fn reload(&self) -> Result<(), ChromeError> {
         // The previous page stays `Loaded` while the new load may hang or never emit `Finished`.
         self.loading.restart();
-        self.first_load.rearm();
-        self.view
-            .load_html(CHROME_HTML)
+        self.first_load
+            .rearm_for(|| self.view.load_html(CHROME_HTML))
             .map_err(|e| build_error(&e))
     }
 
@@ -561,6 +572,23 @@ mod tests {
         assert!(!gate.admit(CHROME_URI));
         gate.rearm();
         assert!(!gate.admit(OTHER));
+        assert!(!gate.admit(CHROME_URI));
+    }
+
+    #[test]
+    fn failed_load_leaves_no_admission() {
+        let gate = InitialLoadOnly::default();
+        assert!(gate.admit(CHROME_URI)); // initial load done
+        assert_eq!(gate.rearm_for(|| Err::<(), _>("boom")), Err("boom"));
+        assert!(!gate.admit(CHROME_URI));
+    }
+
+    #[test]
+    fn successful_load_admits_exactly_once() {
+        let gate = InitialLoadOnly::default();
+        assert!(gate.admit(CHROME_URI));
+        assert_eq!(gate.rearm_for(|| Ok::<_, ()>(())), Ok(()));
+        assert!(gate.admit(CHROME_URI));
         assert!(!gate.admit(CHROME_URI));
     }
 
