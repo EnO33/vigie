@@ -157,11 +157,10 @@ c_nopanic() {
 
 if [ "${1:-}" = --case ]; then
   MODE=$2 FUNC=$3
+  # The daemons outlive their bus: stop the ones this case starts. Snapshot before case_setup, which starts one.
+  PRE_PIDS=$(keyring_snapshot)
+  trap 'keyring_kill_since "$PRE_PIDS"' EXIT
   case_setup "$MODE" "$FUNC"
-  # The daemons outlive their bus: stop the ones this case started.
-  # Only the processes started after this point: on a desktop the user's own keyring must survive.
-  PRE_PIDS=" $(pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' | tr '\n' ' ') "
-  trap 'for p in $(pgrep -u "$(id -u)" -x "gnome-keyring-d|gcr-prompter"); do case "$PRE_PIDS" in *" $p "*) ;; *) kill "$p" || true ;; esac; done' EXIT
   "$FUNC"
   exit
 fi

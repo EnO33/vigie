@@ -167,10 +167,7 @@ c_keys()            { keys_types; expect_input ""; }
 cleanup() {
   kill "${shell_pid:-}" "${wm:-}" "${srv:-}" 2>/dev/null || true
   # Every keyring daemon started after the run began (as measure-keychain.sh does): the user's own one survives.
-  local p
-  for p in $(pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' || true); do
-    case "${pre_pids:-}" in *" $p "*) ;; *) kill "$p" 2>/dev/null || true ;; esac
-  done
+  keyring_kill_since "${pre_pids:-}"
   wait 2>/dev/null || true
   # Keep the evidence of a failing run: $tmp is deleted below.
   if compgen -G "${tmp:-/nonexistent}/failed.*" >/dev/null; then
@@ -183,17 +180,15 @@ cleanup() {
   fi
   rm -rf "${tmp:-}" "${site:-}"
 }
-# keychain_unlocked: re-reads the state on each call (a frozen string would make poll useless); see secrets_unlocked
-# in measure-shell.sh for the activation race it avoids. Not reproduced here (40/40 isolated runs plus 120/120 under
-# load unlocked on the first poll), so that cause is the likely one, not a proven one.
-keychain_unlocked() { secrets_unlocked; }
+# See secrets_unlocked in measure-shell.sh for the activation race the poll avoids. Not reproduced here (40/40 isolated
+# runs plus 120/120 under load unlocked on the first poll), so that cause is the likely one, not a proven one.
 
 http_up() { python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1)' "http://127.0.0.1:$port/probe.html"; }
 
 run() {
   local rc=0 case_name=setup
   tmp=$(mktemp -d) site=$(mktemp -d)
-  pre_pids=" $({ pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' || true; } | tr '\n' ' ') "
+  pre_pids=$(keyring_snapshot)
   trap cleanup EXIT
   # Never touch the real profile: keyring, history.sqlite and config.toml live under these.
   mkdir -p "$tmp"/{home,data,config,run}; chmod 700 "$tmp/run"
@@ -206,9 +201,10 @@ run() {
   poll http_up || fail "the HTTP server never answered"
   # The AI-keys fields are disabled without a keychain service: a private one, unlocked with a throwaway password.
   printf 'throwaway-password' | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-  # Bound: 200 x (0.1 s + two busctl calls of at most 2 s each) = 820 s worst case with a hung keyring service.
+  # Computed upper bound, not measured: 200 x (0.1 s + two busctl calls of at most 2 s each) = 820 s. With a hung
+  # keyring service only get-property waits (the bus answers NameHasOwner), so about 420 s.
   # A hung bus daemon is not covered: the connection is not bounded by --timeout (measured 91 s per call).
-  POLL_TRIES=200 poll keychain_unlocked || fail "the keychain service did not unlock"
+  POLL_TRIES=200 poll secrets_unlocked || fail "the keychain service did not unlock"
   openbox >"$tmp/openbox.log" 2>&1 &
   wm=$!
   poll probe wm || fail "openbox did not take over the display"

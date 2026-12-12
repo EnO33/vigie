@@ -19,6 +19,16 @@ secrets_unlocked() {
   [ "$(busctl --user --timeout=2 get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ]
 }
 
+# keyring_snapshot: the user's keyring PIDs now, as " p1 p2 " (empty list when none runs, never fails under set -e).
+keyring_snapshot() { echo " $({ pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' || true; } | tr '\n' ' ') "; }
+# keyring_kill_since <snapshot>: kill the keyring daemons started after the snapshot; the user's own ones survive.
+keyring_kill_since() {
+  local p
+  for p in $({ pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' || true; }); do
+    case "$1" in *" $p "*) ;; *) kill "$p" 2>/dev/null || true ;; esac
+  done
+}
+
 # provenance <lock> <commande…> : lignes clé=valeur de contexte.
 provenance() {
   local lock="$1"; shift

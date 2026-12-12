@@ -120,25 +120,20 @@ shift; MODE=$1
 source tools/engine/measure-shell.sh
 T=$(mktemp -d)
 # Only the daemons started after this point: on a desktop the user's own keyring must survive.
-PRE_PIDS=" $({ pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' || true; } | tr '\n' ' ') "
+PRE_PIDS=$(keyring_snapshot)
 cleanup() {
   [ -z "${KEEP:-}" ] || cp -r "$T" "$KEEP"
-  local p
   for p in $(jobs -p); do kill "$p" 2>/dev/null || true; done
-  for p in $(pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' || true); do
-    case "$PRE_PIDS" in *" $p "*) ;; *) kill "$p" 2>/dev/null || true ;; esac
-  done
+  keyring_kill_since "$PRE_PIDS"
   rm -rf "$T"
 }
 trap cleanup EXIT
 mkdir -p "$T"/{home,data,config,run}; chmod 700 "$T/run"
 export HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_RUNTIME_DIR="$T/run"
-LOGIN=/org/freedesktop/secrets/collection/login
-locked() { secrets_unlocked && echo "b false"; }
 
 printf '%s' "$PASSWORD" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-for _ in $(seq 50); do [ "$(locked)" = "b false" ] && break; sleep 0.1; done
-[ "$(locked)" = "b false" ] || { echo "setup failed: login collection still locked" >&2; exit 1; }
+for _ in $(seq 50); do secrets_unlocked && break; sleep 0.1; done
+secrets_unlocked || { echo "setup failed: login collection still locked" >&2; exit 1; }
 store3() { local p; for p in anthropic openai mistral; do printf 'sk-vigie-seed-%s' "$p" | secret-tool store --label="vigie $p" service vigie username "$p"; done; }
 clear3() { local p; for p in anthropic openai mistral; do secret-tool clear service vigie username "$p" || true; done; }
 mkdir -p "$XDG_CONFIG_HOME/vigie"
