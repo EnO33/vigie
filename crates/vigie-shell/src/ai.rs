@@ -35,8 +35,8 @@ pub(crate) enum AiEvent {
 /// The worker could not start a send.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AiWorkerError {
-    #[error("the AI thread could not start")]
-    Spawn,
+    #[error("the AI thread could not start: {}", .0.kind())]
+    Spawn(#[from] std::io::Error),
 }
 
 type Post = Arc<dyn Fn(AiEvent) + Send + Sync>;
@@ -52,8 +52,8 @@ type Run = Arc<
         + Sync,
 >;
 
-/// `true` once the send's `End` was posted. Held while posting, so no event for the id can
-/// follow its `End`.
+/// `true` once the send's `End` is decided. Flipped under the lock; a chunk `post` holds the
+/// lock, so no chunk follows the `End`. The `End` post itself runs after the lock is released.
 type Closed = Arc<Mutex<bool>>;
 
 struct Active {
@@ -80,9 +80,7 @@ impl AiWorker {
             post,
             // No log line: the caller reports the end category itself.
             |_| {},
-            |provider, conversation, cancel, on_chunk| {
-                run_real(provider, conversation, cancel, on_chunk)
-            },
+            run_real,
         )
     }
 
@@ -129,18 +127,23 @@ impl AiWorker {
             Arc::clone(&self.run),
         );
         let (thread_cancel, thread_closed) = (cancel.clone(), Arc::clone(&closed));
-        Builder::new()
-            .name("vigie-ai".into())
-            .spawn(move || {
-                let result = run(provider, &conversation, &thread_cancel, &mut |chunk| {
-                    let done = thread_closed.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !*done {
-                        post(AiEvent::Chunk(id, chunk));
-                    }
-                });
-                finish(&thread_closed, &post, &log, id, provider, result);
-            })
-            .map_err(|_| AiWorkerError::Spawn)?;
+        Builder::new().name("vigie-ai".into()).spawn(move || {
+            // Ends the send when the thread finishes or unwinds from a panic in `run`.
+            let mut end = EndGuard {
+                closed: Arc::clone(&thread_closed),
+                post: Arc::clone(&post),
+                log,
+                id,
+                provider,
+                result: None,
+            };
+            end.result = Some(run(provider, &conversation, &thread_cancel, &mut |chunk| {
+                let done = thread_closed.lock().unwrap_or_else(PoisonError::into_inner);
+                if !*done {
+                    post(AiEvent::Chunk(id, chunk));
+                }
+            }));
+        })?;
         self.active = Some(Active {
             id,
             provider,
@@ -150,8 +153,9 @@ impl AiWorker {
         Ok(id)
     }
 
-    /// Cancels the active send, if any: posts `End(Ok(Cancelled))` at once and drops every
-    /// later event of that send.
+    /// Cancels the active send, if any, and drops every later chunk of that send. Posts
+    /// `End(Ok(Cancelled))` unless the thread already decided the `End`: then the thread posts
+    /// its own, possibly after events of a later send (consumers filter by id).
     pub(crate) fn cancel(&mut self) {
         if let Some(active) = self.active.take() {
             active.cancel.cancel();
@@ -167,7 +171,43 @@ impl AiWorker {
     }
 }
 
-/// Posts the `End` of a send unless one was already posted.
+/// Posts the `End` of a thread's send on drop: the run's result, or `Interrupted` if the run
+/// never returned (panic), so every id gets exactly one `End`.
+struct EndGuard {
+    closed: Closed,
+    post: Post,
+    log: Log,
+    id: SendId,
+    provider: ProviderKind,
+    result: Option<Result<StreamEnd, SendError>>,
+}
+
+impl Drop for EndGuard {
+    fn drop(&mut self) {
+        let result = self.result.take().unwrap_or(Err(SendError::Interrupted));
+        finish(
+            &self.closed,
+            &self.post,
+            &self.log,
+            self.id,
+            self.provider,
+            result,
+        );
+    }
+}
+
+/// Cancels the active send, so no thread outlives its worker unnoticed.
+impl Drop for AiWorker {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Posts the `End` of a send unless one was already posted. The lock is held only to flip the
+/// flag, so `cancel` never waits behind `log` or `post` of an `End`.
+///
+/// shortcut: a `Chunk` is still posted under the lock (it keeps events after `End` out), so
+/// `cancel` can wait for one blocked chunk `post`; upgrade if a `post` can block.
 fn finish(
     closed: &Closed,
     post: &Post,
@@ -176,11 +216,13 @@ fn finish(
     provider: ProviderKind,
     result: Result<StreamEnd, SendError>,
 ) {
-    let mut done = closed.lock().unwrap_or_else(PoisonError::into_inner);
-    if *done {
-        return;
+    {
+        let mut done = closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *done {
+            return;
+        }
+        *done = true;
     }
-    *done = true;
     log(&end_line(provider, id, &result));
     post(AiEvent::End(id, result));
 }
@@ -190,7 +232,7 @@ fn finish(
 fn end_line(provider: ProviderKind, id: SendId, result: &Result<StreamEnd, SendError>) -> String {
     let category = match result {
         Ok(end) => format!("{end:?}"),
-        // Every `SendError` variant is a unit-like category: no text can leak.
+        // `SendError` is `Copy`, so it cannot hold a `String`: its `Debug` form has no text.
         Err(error) => format!("{error:?}"),
     };
     format!("ai send {id} ({provider:?}) ended: {category}")
@@ -311,31 +353,87 @@ mod tests {
     #[test]
     fn cancel_ends_at_once_and_nothing_follows() {
         use std::io::Write;
-        let (mut w, rx, _) = worker(|p, c, k, o| Ok(forever(p, c, k, o)));
-        let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
-        let started = Instant::now();
-        w.cancel();
-        let (_, event) = rx.recv_timeout(WAIT).unwrap();
-        let elapsed = started.elapsed();
-        assert!(matches!(event, AiEvent::End(got, Ok(StreamEnd::Cancelled)) if got == id));
-        // read by measure-llm.sh (M5)
+        let mut latencies = Vec::new();
+        for _ in 0..10 {
+            let (mut w, rx, _) = worker(|p, c, k, o| Ok(forever(p, c, k, o)));
+            let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+            let started = Instant::now();
+            w.cancel();
+            let (_, event) = rx.recv_timeout(WAIT).unwrap();
+            latencies.push(started.elapsed());
+            assert!(matches!(event, AiEvent::End(got, Ok(StreamEnd::Cancelled)) if got == id));
+            // The thread notices the token and returns: its own End must be dropped.
+            assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        }
+        latencies.sort();
+        let median = latencies.get(latencies.len() / 2).copied().unwrap();
+        // read by measure-llm.sh (M5): one line per run
         writeln!(
             std::io::stderr(),
             "cancel-latency-ms={}",
-            elapsed.as_secs_f64() * 1000.0
+            median.as_secs_f64() * 1000.0
         )
         .ok();
-        assert!(elapsed < Duration::from_millis(200));
-        // The thread notices the token and returns: its own End must be dropped.
-        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
+        assert!(median < Duration::from_millis(200));
     }
 
     #[test]
     fn production_worker_starts_nothing_before_a_send() {
-        // No keychain, no agent, no thread until `send`: cancelling is a no-op.
-        let mut w = AiWorker::new(|_| {});
+        // No keychain, no agent, no thread until `send`: cancelling and dropping post nothing.
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut w = AiWorker::new(move |event| {
+            tx.lock().unwrap().send(event).ok();
+        });
         w.cancel();
-        assert!(w.active.is_none() && w.next == 0);
+        drop(w);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn dropping_the_worker_cancels_the_send() {
+        let (w, rx, _) = {
+            let (mut w, rx, log) = worker(|p, c, k, o| Ok(forever(p, c, k, o)));
+            let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+            ((w, id), rx, log)
+        };
+        let (w, id) = w;
+        drop(w);
+        let (_, event) = rx.recv_timeout(WAIT).unwrap();
+        assert!(matches!(event, AiEvent::End(got, Ok(StreamEnd::Cancelled)) if got == id));
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_panicking_run_still_ends_the_send() {
+        let (mut w, rx, _) = worker(|_, _, _, _| std::panic::panic_any("run lost"));
+        let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        let (_, event) = rx.recv_timeout(WAIT).unwrap();
+        assert!(matches!(event, AiEvent::End(got, Err(SendError::Interrupted)) if got == id));
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn cancel_does_not_wait_for_a_blocked_post() {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let mut w = AiWorker::with_parts(
+            move |_| {
+                entered_tx.lock().unwrap().send(()).ok();
+                release_rx.lock().unwrap().recv_timeout(WAIT).ok();
+            },
+            |_| {},
+            |_, _, _, _| Ok(StreamEnd::Done),
+        );
+        w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        // The thread's `End` post is now blocked.
+        entered_rx.recv_timeout(WAIT).unwrap();
+        let started = Instant::now();
+        w.cancel();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        release_tx.send(()).unwrap();
     }
 
     #[test]

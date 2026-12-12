@@ -28,6 +28,9 @@ pub enum SendError {
     /// The answer exceeded [`MAX_MESSAGE_BYTES`]; the stream was cancelled.
     #[error("the answer is too long")]
     AnswerTooLong,
+    /// The sending thread stopped unexpectedly.
+    #[error("the send was interrupted")]
+    Interrupted,
 }
 
 /// Sends `conversation` to `provider` and streams the answer to `on_chunk`.
@@ -412,6 +415,7 @@ mod tests {
             SendError::Settings(SettingsError::Malformed),
             SendError::Provider(LlmError::InvalidKey),
             SendError::AnswerTooLong,
+            SendError::Interrupted,
         ];
         for e in all {
             assert!(!format!("{e} {e:?}").contains(WITNESS));
