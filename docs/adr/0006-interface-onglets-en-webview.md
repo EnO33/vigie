@@ -138,6 +138,8 @@ G1 is now **verified (wry 0.58.2, #686)**: `with_html` and `load_html(CHROME_HTM
 `https://…` are distinct strings).
 
 Rule (§4): the interface view's navigation handler admits a navigation only if the gate is armed
-**and** the URI is exactly `about:blank` (string equality). Every call disarms the gate, whatever
-its URI. The gate is armed at build time and by `rearm()` (ADR-0012), under the same rule.
+**and** the URI is exactly `about:blank` (string equality). The gate is a counter of outstanding
+loads (#692): one at build time, plus one per `rearm()` (ADR-0012, one per `load_html`). Every call
+takes one off, whatever its URI, so a refusal consumes an admission. Admissions left by a load that never reaches `decide-policy` stay open until a navigation
+consumes them; they can only admit `about:blank`, which can only empty the view.
 Any navigation other than `about:blank` is refused; a script's `about:blank` can only empty the view.
