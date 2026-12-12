@@ -52,8 +52,8 @@ type Run = Arc<
         + Sync,
 >;
 
-/// `true` once the send's `End` was posted. Held while posting, so no event for the id can
-/// follow its `End`.
+/// `true` once the send's `End` is decided. Flipped under the lock; a chunk `post` holds the
+/// lock, so no chunk follows the `End`. The `End` post itself runs after the lock is released.
 type Closed = Arc<Mutex<bool>>;
 
 struct Active {
@@ -153,8 +153,9 @@ impl AiWorker {
         Ok(id)
     }
 
-    /// Cancels the active send, if any: posts `End(Ok(Cancelled))` at once and drops every
-    /// later event of that send.
+    /// Cancels the active send, if any, and drops every later chunk of that send. Posts
+    /// `End(Ok(Cancelled))` unless the thread already decided the `End`: then the thread posts
+    /// its own, possibly after events of a later send (consumers filter by id).
     pub(crate) fn cancel(&mut self) {
         if let Some(active) = self.active.take() {
             active.cancel.cancel();

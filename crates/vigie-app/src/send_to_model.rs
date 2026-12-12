@@ -415,6 +415,7 @@ mod tests {
             SendError::Settings(SettingsError::Malformed),
             SendError::Provider(LlmError::InvalidKey),
             SendError::AnswerTooLong,
+            SendError::Interrupted,
         ];
         for e in all {
             assert!(!format!("{e} {e:?}").contains(WITNESS));
