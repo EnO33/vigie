@@ -243,6 +243,7 @@ fn run_engine(env: X11Environment) -> Result<(), String> {
     initial_and_load(&mut fx)?;
     history_and_reload(&mut fx)?;
     url_changes(&mut fx)?;
+    failed_loads(&mut fx)?;
     push_state_while_loading(&mut fx)?;
     page_navigation_never_shows_early(&mut fx)?;
     if std::env::var_os("VIGIE_MEASURE_282").is_some() {
@@ -562,6 +563,104 @@ fn url_changes(fx: &mut Fx) -> Result<(), String> {
     log("historique hôte", start, events);
     check(url_changed(events).len() == 2, "doublon à l'historique")?;
     url_changes_slow(fx, start)
+}
+
+/// A server that answers one connection, then stops listening: the next connection is refused.
+fn serve_once() -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0_u8; 2048];
+            let _read = stream.read(&mut buf).unwrap_or(0);
+            let body = page("/");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).ok();
+        }
+    });
+    Ok(port)
+}
+
+/// #270: a failed reload and a failed load of a new address. Pins what the adapter emits, hence
+/// whether `Browser` records a visit (ADR-0008 H11c). The raw sequence is written on stderr.
+fn failed_loads(fx: &mut Fx) -> Result<(), String> {
+    let Fx {
+        engine, events, t, ..
+    } = fx;
+    let t = *t;
+    let dead = serve_once()?;
+    let page_url = url(dead, "/")?;
+    ok(engine.load(t, &page_url))?;
+    check(
+        pump(TIMEOUT, || {
+            has(events, &PageEventKind::UrlChanged(page_url.clone()))
+        }),
+        "failed_loads: first load",
+    )?;
+    // The title of the first page arrives after `UrlChanged`: let it land before the sequences.
+    pump(Duration::from_secs(1), || false);
+    let m = Meter {
+        t0: Rc::new(std::cell::Cell::new(None)),
+        seen: std::cell::Cell::new(0),
+    };
+    probe_signals(dead, &m.t0);
+    let result = failed_loads_run(engine, events, t, dead, &page_url, &m);
+    // The probes stay connected to the page view: silence them for the rest of the suite.
+    m.t0.set(None);
+    result
+}
+
+/// Waits for the second `LoadFinished`, lets late events land, then returns the kind sequence.
+fn settled_kinds(m: &Meter, events: &Events) -> Vec<PageEventKind> {
+    pump(TIMEOUT, || count(events, &PageEventKind::LoadFinished) >= 2);
+    m.wait(events, 500);
+    events.borrow().iter().map(|e| e.kind.clone()).collect()
+}
+
+fn failed_loads_run(
+    engine: &mut WryPageEngine,
+    events: &Events,
+    t: TabId,
+    dead: u16,
+    page_url: &WebUrl,
+    m: &Meter,
+) -> Result<(), String> {
+    use PageEventKind::{LoadFinished, LoadStarted, TitleCleared, UrlChanged};
+    m.begin("failed reload (server stopped)", events);
+    ok(engine.reload(t))?;
+    let got = settled_kinds(m, events);
+    log_events("failed reload", events);
+    check(
+        got == [
+            LoadStarted,
+            LoadFinished,
+            LoadStarted,
+            TitleCleared,
+            UrlChanged(page_url.clone()),
+            LoadFinished,
+        ],
+        &format!("failed reload: unexpected sequence {got:?}"),
+    )?;
+    m.begin("failed load of a new address", events);
+    let other = url(dead, "/other")?;
+    ok(engine.load(t, &other))?;
+    let got_new = settled_kinds(m, events);
+    log_events("failed new address", events);
+    check(
+        got_new
+            == [
+                LoadStarted,
+                LoadFinished,
+                UrlChanged(other.clone()),
+                LoadStarted,
+                UrlChanged(other),
+                LoadFinished,
+            ],
+        &format!("failed new address: unexpected sequence {got_new:?}"),
+    )
 }
 
 /// Fin du scénario `url_changes` : chargement hôte lent puis `about:blank`.
@@ -3743,8 +3842,8 @@ fn abandoned_draft(ui: &Ui) -> Result<(), String> {
     check(v.contains("xyz"), &format!("new draft kept: {v}"))
 }
 
-/// #282 measurement: raw `WebKit` signals next to the `UrlChanged` events of `WryPageEngine`. Logs
-/// only, asserts nothing about the disputed behaviour. Run with `VIGIE_MEASURE_282=1`.
+/// Raw `WebKit` signals next to the `PageEvent`s of `WryPageEngine`, logged on stderr. Used by the
+/// #282 measurement (opt-in `VIGIE_MEASURE_282=1`, asserts nothing) and by `failed_loads` (#270).
 struct Meter {
     t0: Rc<std::cell::Cell<Option<Instant>>>,
     seen: std::cell::Cell<usize>,
