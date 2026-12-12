@@ -150,7 +150,9 @@ mod tests {
             };
             assert_eq!(index, position);
         }
-        assert_eq!(ProviderKind::ALL.len(), 4);
+        let mut names = ProviderKind::ALL.map(ProviderKind::name);
+        names.sort_unstable();
+        names.windows(2).for_each(|w| assert_ne!(w[0], w[1]));
     }
 
     #[test]

@@ -412,6 +412,21 @@ fn build_error(e: &wry::Error) -> ChromeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vigie_app::ai::ProviderKind;
+
+    #[test]
+    fn chrome_providers_match_provider_names() {
+        let line = CHROME_HTML
+            .lines()
+            .find_map(|l| l.strip_prefix("const PROVIDERS = {"))
+            .expect("PROVIDERS line");
+        let body = line.split('}').next().expect("closing brace");
+        let keys: Vec<&str> = body
+            .split(',')
+            .map(|e| e.split(':').next().expect("key").trim())
+            .collect();
+        assert_eq!(keys, ProviderKind::ALL.map(ProviderKind::name));
+    }
 
     #[test]
     fn focus_of_maps_true_to_focused() {

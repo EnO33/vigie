@@ -139,7 +139,7 @@ impl SecretStore for KeyringStore {
 }
 
 /// Keychain user name. `Ollama` has no key: the use case refuses it, so reaching here is a bug.
-fn provider_id(provider: ProviderKind) -> Result<&'static str, SecretStoreError> {
+const fn provider_id(provider: ProviderKind) -> Result<&'static str, SecretStoreError> {
     if provider.requires_api_key() {
         Ok(provider.name())
     } else {
