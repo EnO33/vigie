@@ -35,13 +35,7 @@ pub(crate) enum ArgsError {
 }
 
 fn parse_provider(value: &str) -> Result<ProviderKind, ArgsError> {
-    match value {
-        "anthropic" => Ok(ProviderKind::Anthropic),
-        "openai" => Ok(ProviderKind::OpenAi),
-        "mistral" => Ok(ProviderKind::Mistral),
-        "ollama" => Ok(ProviderKind::Ollama),
-        _ => Err(ArgsError::UnknownProvider),
-    }
+    ProviderKind::from_name(value).ok_or(ArgsError::UnknownProvider)
 }
 
 /// Analyse les arguments (programme exclu).

@@ -142,34 +142,36 @@ enum WireCommand {
     Unknown,
 }
 
+/// Wire form of a provider: its [`ProviderKind::name`].
 #[derive(Serialize, Deserialize, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum WireProvider {
-    Anthropic,
-    Openai,
-    Mistral,
-    Ollama,
+#[serde(try_from = "String", into = "&'static str")]
+struct WireProvider(ProviderKind);
+
+impl TryFrom<String> for WireProvider {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        ProviderKind::from_name(&name)
+            .map(Self)
+            .ok_or_else(|| "unknown provider".to_owned())
+    }
+}
+
+impl From<WireProvider> for &'static str {
+    fn from(provider: WireProvider) -> Self {
+        provider.0.name()
+    }
 }
 
 impl From<WireProvider> for ProviderKind {
     fn from(provider: WireProvider) -> Self {
-        match provider {
-            WireProvider::Anthropic => Self::Anthropic,
-            WireProvider::Openai => Self::OpenAi,
-            WireProvider::Mistral => Self::Mistral,
-            WireProvider::Ollama => Self::Ollama,
-        }
+        provider.0
     }
 }
 
 impl From<ProviderKind> for WireProvider {
     fn from(provider: ProviderKind) -> Self {
-        match provider {
-            ProviderKind::Anthropic => Self::Anthropic,
-            ProviderKind::OpenAi => Self::Openai,
-            ProviderKind::Mistral => Self::Mistral,
-            ProviderKind::Ollama => Self::Ollama,
-        }
+        Self(provider)
     }
 }
 
@@ -1547,12 +1549,9 @@ mod tests {
         assert!(providers().contains(&"openai".to_owned()));
     }
 
-    /// Wire names of every `WireProvider` variant (all single lowercase words).
+    /// Wire names of every provider.
     fn providers() -> Vec<String> {
-        enum_variants("WireProvider")
-            .into_iter()
-            .map(str::to_lowercase)
-            .collect()
+        ProviderKind::ALL.map(|k| k.name().to_owned()).to_vec()
     }
 
     /// Most fields any `KNOWN` entry has: the fuzzer generates one value per field.

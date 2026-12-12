@@ -24,6 +24,27 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    /// Every provider, in display order.
+    pub const ALL: [Self; 4] = [Self::Anthropic, Self::OpenAi, Self::Mistral, Self::Ollama];
+
+    /// Stable lowercase name: keychain user name, UI protocol, `--ai-send`.
+    /// Changing one orphans the keys already stored under it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::Mistral => "mistral",
+            Self::Ollama => "ollama",
+        }
+    }
+
+    /// Inverse of [`Self::name`]; exact match only.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
     /// Whether the provider requires an API key.
     #[must_use]
     pub const fn requires_api_key(self) -> bool {
@@ -114,6 +135,27 @@ mod tests {
         assert!(ProviderKind::OpenAi.requires_api_key());
         assert!(ProviderKind::Mistral.requires_api_key());
         assert!(!ProviderKind::Ollama.requires_api_key());
+    }
+
+    #[test]
+    fn names_are_the_stored_ones() {
+        let names: Vec<_> = ProviderKind::ALL.map(ProviderKind::name).to_vec();
+        assert_eq!(names, ["anthropic", "openai", "mistral", "ollama"]);
+    }
+
+    #[test]
+    fn name_round_trips_for_every_variant() {
+        for kind in ProviderKind::ALL {
+            assert_eq!(ProviderKind::from_name(kind.name()), Some(kind));
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn from_name_refuses_any_other_string(raw in ".*") {
+            proptest::prop_assume!(ProviderKind::ALL.iter().all(|k| k.name() != raw));
+            proptest::prop_assert_eq!(ProviderKind::from_name(&raw), None);
+        }
     }
 
     fn parsed(raw: &str) -> Result<String, ApiKeyError> {
