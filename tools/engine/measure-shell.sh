@@ -9,6 +9,16 @@ lock_version() {
   awk -v c="$1" '$0 == "name = \"" c "\"" { getline; gsub(/[^0-9.]/, "", $3); print $3; exit }' "${2:-Cargo.lock}"
 }
 
+# secrets_unlocked: true when a daemon owns org.freedesktop.secrets and its login collection is unlocked.
+# NameHasOwner goes first: it is false for an activatable-only name and never activates a service, while reading
+# the property before the unlocked daemon owns the name makes D-Bus start a second, password-less instance that
+# stays locked for good. Each busctl call is bounded by --timeout=2, which bounds the method call only (measured:
+# with the bus daemon stopped, one call took 91 s before failing on the connection), so a hung bus is not bounded.
+secrets_unlocked() {
+  [ "$(busctl --user --timeout=2 call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.freedesktop.secrets 2>/dev/null)" = "b true" ] &&
+  [ "$(busctl --user --timeout=2 get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ]
+}
+
 # provenance <lock> <commande…> : lignes clé=valeur de contexte.
 provenance() {
   local lock="$1"; shift
