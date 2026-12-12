@@ -11,7 +11,7 @@ use vigie_app::ai::{Message, MessageText, MessageTextError, ProviderKind, Role};
 use vigie_app::ports::StreamEnd;
 use vigie_app::send_to_model::SendError;
 
-use crate::ai::{AiEvent, AiWorker, AiWorkerError};
+use crate::ai::{AiEvent, AiWorker, AiWorkerError, SendOutcome};
 
 /// Why the mode did not end in `Done`. Only `Worker(Spawn)` carries OS text (an `io::Error`,
 /// never a secret); every other `Debug` form is the category written to stderr.
@@ -32,6 +32,9 @@ enum AiSendError {
     /// The AI thread ended without posting its `End`.
     #[error("the AI thread ended without a verdict")]
     WorkerLost,
+    /// The AI thread stopped unexpectedly.
+    #[error("the AI thread was interrupted")]
+    Interrupted,
     #[error(transparent)]
     Send(SendError),
     #[error("the send did not finish: {0:?}")]
@@ -77,27 +80,42 @@ fn drive(
     // thread posts `End(Interrupted)` itself (release builds abort instead). This `tx` clone
     // lives in the worker, so `WorkerLost` is reachable only when `post` is replaced.
     loop {
-        match rx.recv().map_err(|_| AiSendError::WorkerLost)? {
-            AiEvent::Chunk(from, _) | AiEvent::End(from, _) if from != id => {}
-            AiEvent::Chunk(_, chunk) => {
-                let text = chunk.as_str();
-                let written = if strip_controls {
-                    out.write_all(without_controls(text).as_bytes())
-                } else {
-                    out.write_all(text.as_bytes())
-                };
-                written.map_err(|_| AiSendError::Output)?;
-            }
-            AiEvent::End(_, result) => {
+        let event = rx.recv().map_err(|_| AiSendError::WorkerLost)?;
+        match event {
+            AiEvent::Ready(from) | AiEvent::End(from, _) if from != id => {}
+            AiEvent::Ready(_) => write_pending(&worker, id, out, strip_controls)?,
+            AiEvent::End(_, outcome) => {
+                // Text still pending at `End` is written before the verdict.
+                write_pending(&worker, id, out, strip_controls)?;
                 // Match first: a closed stdout must not hide the real category.
-                return match result {
-                    Ok(StreamEnd::Done) => out.flush().map_err(|_| AiSendError::Output),
-                    Ok(end) => Err(AiSendError::Ended(end)),
-                    Err(error) => Err(AiSendError::Send(error)),
+                return match outcome {
+                    SendOutcome::Finished(StreamEnd::Done) => {
+                        out.flush().map_err(|_| AiSendError::Output)
+                    }
+                    SendOutcome::Finished(end) => Err(AiSendError::Ended(end)),
+                    SendOutcome::Failed(error) => Err(AiSendError::Send(error)),
+                    SendOutcome::Interrupted => Err(AiSendError::Interrupted),
                 };
             }
         }
     }
+}
+
+fn write_pending(
+    worker: &AiWorker,
+    id: crate::ai::SendId,
+    out: &mut impl Write,
+    strip_controls: bool,
+) -> Result<(), AiSendError> {
+    let Some(text) = worker.take(id) else {
+        return Ok(());
+    };
+    let written = if strip_controls {
+        out.write_all(without_controls(&text).as_bytes())
+    } else {
+        out.write_all(text.as_bytes())
+    };
+    written.map_err(|_| AiSendError::Output)
 }
 
 /// Drops control characters other than `\n` and `\t` (ESC, BEL, CR, C1...): a terminal would
@@ -325,10 +343,7 @@ mod tests {
     #[test]
     fn thread_that_panics_is_interrupted() {
         let (result, _) = drive_with(b"hi", |_| std::panic::panic_any("thread lost"));
-        assert!(matches!(
-            result,
-            Err(AiSendError::Send(SendError::Interrupted))
-        ));
+        assert!(matches!(result, Err(AiSendError::Interrupted)));
     }
 
     #[test]

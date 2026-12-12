@@ -244,6 +244,7 @@ mod tests {
             | ShellEvent::KeysStopped
             | ShellEvent::ChromeLost
             | ShellEvent::ChromeReloadDue(_)
+            | ShellEvent::Ai(_)
             | ShellEvent::Shutdown => true,
         }
     }
@@ -522,6 +523,7 @@ mod tests {
             | ShellEvent::KeysStopped
             | ShellEvent::ChromeLost
             | ShellEvent::ChromeReloadDue(_)
+            | ShellEvent::Ai(_)
             | ShellEvent::Shutdown => true,
         })
         .unwrap();
