@@ -6,6 +6,7 @@
 #   measure-scenarios.sh search-unconfigured  sans config.toml : « recette pâtes » + Entrée, connexions pendant 10 s
 #   measure-scenarios.sh real <url>         60 s de trafic d'une vraie page, destinations rattachées à un nom
 #   measure-scenarios.sh crash [page|interface]  kill -9 of the WebKitWebProcess of the page view (default) or of the interface view
+#   measure-scenarios.sh reload-time       cold first load and reload after a kill -9 of the interface web process: median/min/max over 10 runs (release)
 #   measure-scenarios.sh disk               fichiers écrits, cookie/localStorage en clair ?
 #   measure-scenarios.sh switch            20 bascules entre l'onglet 1 (page rouge) et l'onglet 10 (vide), clics XTest
 #   measure-scenarios.sh memory --tabs N    RSS du shell et de ses descendants avec N onglets, après stabilisation
@@ -27,7 +28,7 @@ BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
 if [ "${1:-}" != --inner ]; then
-  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash [page|interface]|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash [page|interface]|reload-time|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
   # A bus without activatable services: nothing can auto-start gnome-keyring on the developer's real keyring
   # (same config as measure-keychain.sh "absent"). The inner run removes the file.
   NOSVC_CONF=$(mktemp)
@@ -256,6 +257,51 @@ case "$1" in
     echo "distinct_titles_after=$(printf '%s\n' "${seen[@]}" | grep . | sort -u | grep -c . || true)"
     echo "title_after=$last_title"
     echo "titre_lisible=$([ -n "$last_title" ] && echo oui || echo non)" ;;
+  reload-time)
+    printf '<title>Vigie rouge</title><body style="margin:0;background:#f00">' >"$TMP/site/red.html"; serve
+    URL="http://127.0.0.1:$PORT/red.html"
+    provenance Cargo.lock "$BIN" --ready-marker "$URL"
+    # painted : the interface is loaded when ui_drive.py probe finds an active row. Each probe spawns python, so the
+    # figures are an upper bound (probe latency, about 50-100 ms, is included on purpose: the deadline must cover it).
+    painted() { local o; o=$(timeout 3 python3 -I tools/engine/ui_drive.py probe 2>/dev/null) || return 1; probe_has_row "$o"; }
+    # wait_for <seconds> <command…> : polls every 20 ms until the command succeeds.
+    wait_for() {
+      local end=$((SECONDS + $1)); shift
+      until "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.02; done
+    }
+    iface_pid() { pgrep -P "$shell" -f WebKitWebProcess | sort -n | tail -n1; }
+    new_iface() { local p; p=$(iface_pid); [ -n "$p" ] && [ "$p" -gt "$old" ]; }
+    gone_or_new() { ! painted || new_iface; }
+    first=(); reload=()
+    for run in $(seq 10); do
+      : >"$TMP/out"
+      t0=$(date +%s%N)
+      "$BIN" --ready-marker "$URL" >"$TMP/out" 2>"$TMP/err" &
+      shell=$!
+      wait_for 30 painted || { echo "run $run: interface not painted within 30 s (cold first load)" >&2; exit 1; }
+      t1=$(date +%s%N)
+      first+=("$(elapsed_ms "$t0" "$t1")")
+      # Both web processes (page, interface) must exist: the interface one is the highest pid (see crash).
+      wait_for 10 test "$(pgrep -P "$shell" -f WebKitWebProcess | grep -c .)" = 2 || { echo "run $run: expected 2 web processes" >&2; exit 1; }
+      old=$(iface_pid)
+      t0=$(date +%s%N)
+      kill -9 "$old"
+      wait_for 5 gone_or_new || { echo "run $run: interface neither cleared nor rebuilt within 5 s of the kill" >&2; exit 1; }
+      wait_for 30 painted || { echo "run $run: interface not painted within 30 s after the kill (reload)" >&2; exit 1; }
+      t1=$(date +%s%N)
+      reload+=("$(elapsed_ms "$t0" "$t1")")
+      # One kill per shell: MAX_REBUILDS bounds a shell's rebuilds, so runs stay independent.
+      kill "$shell" 2>/dev/null || true; wait "$shell" 2>/dev/null || true
+    done
+    for kind in first reload; do
+      eval "vals=(\"\${${kind}[@]}\")"
+      st=$(stats "${vals[@]}")
+      for k in median min max; do
+        v=$(sed -n "s/.*$k=\([^ ]*\).*/\1/p" <<<"$st")
+        echo "${kind/first/first_load}_ms_$k=$v"
+      done
+    done
+    echo "runs=10" ;;
   disk)
     home="$TMP/home"; mkdir "$home"
     cookie="COOKIE-$RANDOM$RANDOM"; ls_value="LOCALSTORAGE-$RANDOM$RANDOM"

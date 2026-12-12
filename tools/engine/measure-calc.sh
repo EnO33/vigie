@@ -118,3 +118,12 @@ data_hits() {
   out=$(text_grep -c "$@") || return 1
   awk '{ s += $1 } END { print s + 0 }' <<<"$out"
 }
+
+# elapsed_ms <t0_ns> <t1_ns> : whole milliseconds between two `date +%s%N` readings; fails if t1 < t0 or an argument is not a number.
+elapsed_ms() {
+  [[ ${1:-} =~ ^[0-9]+$ && ${2:-} =~ ^[0-9]+$ ]] && [ "$2" -ge "$1" ] || return 1
+  echo $(( ($2 - $1) / 1000000 ))
+}
+
+# probe_has_row <ui_drive.py probe output> : true if the probe found an active row ("<y> <bottom>", not "None None").
+probe_has_row() { [[ ${1:-} =~ ^[0-9]+\ [0-9]+$ ]]; }

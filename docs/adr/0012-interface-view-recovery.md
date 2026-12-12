@@ -109,8 +109,10 @@ Option 3.
      `Instant::now()` when the loop wakes up, the loop blocks in `gtk::main_iteration_do(true)`
      and arms no glib timer.
   4. The deadline is 10 s (`RELOAD_DEADLINE`). The first load is armed too (`guard_first_load`) with
-     the same value, so it also bounds a cold first load. Neither a normal reload time nor a cold
-     first load time is measured.
+     the same value, so it also bounds a cold first load. Measured in #677 (release, Xvfb, 10 runs):
+     cold first load median 371.5 ms, max 580 ms; reload after a crash median 94 ms, max 97 ms. Both maxima are
+     under 2 s, so the margin is at least 5× and the constant stays. See
+     [vigie-shell-mesures.md](../knowledge/moteur/vigie-shell-mesures.md), section "interface load and reload time".
   5. If the timer thread cannot start, one stderr line is logged and the session goes on without
      the guard.
 - Known limits, left as follow-ups: `is_loaded()` turns `true` after a failed reload too (WebKit emits `Finished` after `load-failed`), so it does not mean "the reload succeeded"; `rearm` admits the next navigation whatever its URI (only

@@ -449,3 +449,26 @@ carries up to about 1 ms of sampling delay. Keep it in mind if the figures are r
   with the older ones above. #243 records this when it re-measures. `startup` was checked to pass under
   `dbus-run-session` (median 260 ms on this machine, 10 runs).
 - `crash` takes `page` (default) or `interface` and names the killed process from the start order before the kill (#667).
+
+## Note: interface load and reload time (#677)
+
+Command (release build, under Xvfb): `cargo build --release -p vigie-shell && tools/engine/measure-scenarios.sh reload-time`.
+
+Method: the interface counts as loaded when `ui_drive.py probe` finds an active row. Cold first load: shell launch to first
+probe with a row. Reload: `kill -9` of the interface `WebKitWebProcess` (highest pid) to the first probe with a row, once
+the row has disappeared or a new interface process exists. 10 runs, a fresh shell per run, one kill per shell. Each probe
+spawns python (tens of ms), so the figures are upper bounds that include X capture and paint.
+
+Provenance: machine `706c9fb0dc09`, Debian GNU/Linux 13 (trixie), WebKitGTK 2.54.3, wry 0.58.2, tao 0.38.0, commit `49cbfc0`.
+
+| Measure | median | min | max |
+|---|---|---|---|
+| Cold first load | 371.5 ms | 369 ms | 580 ms |
+| Reload after a crash | 94 ms | 93 ms | 97 ms |
+
+`runs=10`. Both maxima are under 2 s, so `RELOAD_DEADLINE` (10 s) stays: the margin over the slowest observed run is
+about 17× (first load) and 100× (reload), above the 5× required. Not verified: slower machines, a loaded CPU, a real X server.
+Caveat: the reload wait stops on "row gone or new process", so a stale row still on screen when the new process appears could end the
+measure early; whether the row really disappears was not verified.
+Adversarial check: with the shell and its web processes stopped (`kill -STOP`), the run exits non-zero and names the run
+(`run 2: interface neither cleared nor rebuilt within 5 s of the kill`); it does not hang.

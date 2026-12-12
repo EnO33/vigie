@@ -11,6 +11,13 @@ source ./measure-calc.sh
 [ "$(stats 7)" = "median=7.00 min=7.00 max=7.00 n=1" ] || fail "un seul"
 stats >/dev/null && fail "aucune valeur doit échouer"
 
+[ "$(elapsed_ms 1000000000 1250999999)" = 250 ] || fail "elapsed_ms truncates to whole ms"
+elapsed_ms 5 4 >/dev/null 2>&1 && fail "elapsed_ms: t1 < t0 must fail"
+elapsed_ms x 4 >/dev/null 2>&1 && fail "elapsed_ms: non-numeric must fail"
+probe_has_row "412 430" || fail "probe_has_row: a row"
+probe_has_row "None None" && fail "probe_has_row: None is no row"
+probe_has_row "" && fail "probe_has_row: empty is no row"
+
 stable 1000 1009 || fail "0,9 % est stable"
 stable 1000 991 || fail "-0,9 % est stable"
 stable 1000 1010 && fail "1 % n'est pas stable"
