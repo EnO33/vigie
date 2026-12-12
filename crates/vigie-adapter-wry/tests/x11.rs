@@ -1752,6 +1752,14 @@ fn double_load(
     check(
         chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
         "the page navigated",
+    )?;
+    // `about:blank` is the one URI the gate can admit: only the counter refuses it. `href` reads
+    // `about:blank` either way, so a marker that a real navigation would wipe tells them apart.
+    eval_ok(&ui, "window.stay = 1; location = \"about:blank\"; 1")?;
+    pump(Duration::from_secs(1), || false);
+    check(
+        chrome_js(&ui.chrome, "typeof window.stay")? == "\"number\"",
+        "the page navigated to about:blank (admission left over)",
     )
 }
 

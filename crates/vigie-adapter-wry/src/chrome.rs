@@ -311,7 +311,7 @@ impl WryChrome {
 
     /// Loads the interface document again, after the web process died. Renders requested
     /// since the death are sent once the page has loaded. The page still cannot navigate by
-    /// itself: only this one load is admitted.
+    /// itself: one admission per outstanding `rearm` is open, until the `Finished` that counts.
     ///
     /// # Errors
     ///
