@@ -24,6 +24,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 source tools/engine/measure-calc.sh
 source tools/engine/measure-shell.sh # provenance (returns before running anything)
+source tools/engine/shell_scenario.sh # poll, wait_ready PID OUT CASE, stop, ... (returns before running anything)
 BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
@@ -81,12 +82,6 @@ serve() {
   echo "serveur local injoignable" >&2; return 1
 }
 
-# wait_ready <fichier> : attend le marqueur de démarrage (10 s).
-wait_ready() { local i; for i in $(seq 100); do grep -qxF VIGIE_SPIKE_READY "$1" && return 0; sleep 0.1; done; return 1; }
-
-# has_title <titre> : la fenêtre porte ce titre, après 5 s d'attente au plus.
-has_title() { local i; for i in $(seq 50); do python3 -I tools/engine/find_window_title.py "$1" && return 0; sleep 0.1; done; return 1; }
-
 M=tools/engine/measure-shell.sh
 
 # start_ui : sert une page de fond rouge, lance le shell dessus (SHELL_PID) et attend le marqueur.
@@ -95,7 +90,7 @@ start_ui() {
   provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html"
   "$BIN" --ready-marker "http://127.0.0.1:$PORT/red.html" >"$TMP/out" 2>"$TMP/err" &
   SHELL_PID=$!
-  wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; cat "$TMP/err" >&2; exit 1; }
+  wait_ready "$SHELL_PID" "$TMP/out" start_ui || { echo "démarrage en échec" >&2; cat "$TMP/err" >&2; exit 1; }
   sleep 1
 }
 EX="$ROOT/target/release/examples/measure_history"
@@ -109,7 +104,7 @@ run_case() {
   local pid code=0 page="${3:-}" title="${4:-Vigie historique}"
   XDG_DATA_HOME="$2" "$BIN" --ready-marker "$HIST_URL$page" >"$TMP/out" 2>"$TMP/err" &
   pid=$!
-  if wait_ready "$TMP/out" && has_title "$title"; then started=oui; else started=non; fi
+  if wait_ready "$pid" "$TMP/out" run_case && poll 5 python3 -I tools/engine/find_window_title.py "$title"; then started=oui; else started=non; fi
   sleep 2; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || code=$?
   echo "cas=$1 demarre_et_navigue=$started panics=$(grep -c panicked "$TMP/err" || true) sortie=$code journal_lignes=$(wc -l <"$TMP/err")"
   sed 's/^/  journal: /' "$TMP/err"
@@ -143,7 +138,7 @@ case "$1" in
     printf '<title>Vigie historique</title><p>ok</p>' >"$TMP/site/$witness.html"; serve
     "$BIN" --ready-marker "http://127.0.0.1:$PORT/$witness.html" >"$TMP/out" 2>"$TMP/err" &
     shell=$!
-    wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
+    wait_ready "$shell" "$TMP/out" "$1" || { echo "démarrage en échec" >&2; exit 1; }
     sleep 2
     # Plain assignments, so a grep error fails the scenario (inside echo "$(...)" it would be masked).
     before=$(data_hits "$TMP/data" "$witness"); filler_before=$(data_hits "$TMP/data" filler)
@@ -158,7 +153,7 @@ case "$1" in
     umask 022 # un umask restrictif masquerait un `.mode(0o600)` oublié
     "$BIN" --ready-marker "$HIST_URL" >"$TMP/out" 2>/dev/null &
     shell=$!
-    wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
+    wait_ready "$shell" "$TMP/out" "$1" || { echo "démarrage en échec" >&2; exit 1; }
     sleep 2
     ok=0
     echo "commande=stat -c %a \$XDG_DATA_HOME/vigie \$XDG_DATA_HOME/vigie/history.sqlite"
@@ -179,7 +174,7 @@ case "$1" in
     kill "$locker" 2>/dev/null || true
     mkdir "$TMP/two"; gen_db "$TMP/two" 10
     XDG_DATA_HOME="$TMP/two" "$BIN" --ready-marker "$HIST_URL" >"$TMP/out-a" 2>"$TMP/err-a" &
-    first=$!; wait_ready "$TMP/out-a" || { echo "première instance en échec" >&2; exit 1; }
+    first=$!; wait_ready "$first" "$TMP/out-a" first-instance || { echo "première instance en échec" >&2; exit 1; }
     # Titre propre à la seconde page : la première instance affiche déjà « Vigie historique ».
     printf '<title>Vigie seconde</title><p>ok</p>' >"$TMP/site/two.html"
     run_case deuxieme_instance "$TMP/two" two.html "Vigie seconde"
@@ -224,7 +219,7 @@ case "$1" in
     provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/"
     "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>"$TMP/err" &
     shell=$!
-    wait_ready "$TMP/out" && { has_title "Vigie crash" || has_title "Vigie crash +"; } || { echo "démarrage en échec" >&2; exit 1; }
+    wait_ready "$shell" "$TMP/out" crash && { poll 5 python3 -I tools/engine/find_window_title.py "Vigie crash" || poll 5 python3 -I tools/engine/find_window_title.py "Vigie crash +"; } || { echo "démarrage en échec" >&2; exit 1; }
     # The page view is built before the interface view (main.rs: WryPageEngine::new, then WryChrome::new), so the page's
     # web process is the lowest pid and the interface's the highest: the role is known before the kill, not guessed after.
     webs=$(pgrep -P "$shell" -f WebKitWebProcess | sort -n || true)
@@ -261,8 +256,6 @@ case "$1" in
     printf '<title>Vigie rouge</title><body style="margin:0;background:#f00">' >"$TMP/site/red.html"; serve
     URL="http://127.0.0.1:$PORT/red.html"
     provenance Cargo.lock "$BIN" --ready-marker "$URL"
-    # Helpers of the shell scenarios (poll, stop, web_pids, highest_pid, now_ms); it redefines wait_ready, unused in this mode.
-    source tools/engine/shell_scenario.sh
     # fresh_row <stale>: the interface shows an active row other than <stale>. A probe failure (timeout, X error) is not a row.
     # Each probe spawns python (tens of ms): the figures are upper bounds on purpose, the deadline must cover that latency.
     fresh_row() { local o; o=$(timeout 3 python3 -I "$here/ui_drive.py" probe 2>/dev/null) && probe_has_row "$o" && [ "$o" != "$1" ] && ROW=$o; }
@@ -309,7 +302,7 @@ case "$1" in
     env HOME="$home" XDG_CONFIG_HOME="$home/c" XDG_DATA_HOME="$home/d" XDG_CACHE_HOME="$home/ca" XDG_STATE_HOME="$home/s" \
       "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>/dev/null &
     shell=$!
-    wait_ready "$TMP/out" && has_title "Vigie stocke" || { echo "page non exécutée" >&2; exit 1; }
+    wait_ready "$shell" "$TMP/out" storage && poll 5 python3 -I tools/engine/find_window_title.py "Vigie stocke" || { echo "page non exécutée" >&2; exit 1; }
     sleep 3; kill "$shell"; wait "$shell" 2>/dev/null || true; sleep 1
     echo "env_command=HOME=\$tmp XDG_{CONFIG,DATA,CACHE,STATE}_HOME=\$tmp/… $BIN --ready-marker http://127.0.0.1:PORT/ puis kill (SIGTERM)"
     echo "fichiers_crees=$(find "$home" -type f | wc -l)"
@@ -356,7 +349,7 @@ HTML
     echo "env_command=strace -f -e trace=openat -o TRACE $BIN --ready-marker http://127.0.0.1:$PORT/ (page avec 4 iframes : http témoin, data:, file:///etc/passwd, file://sonde)"
     strace -I1 --kill-on-exit -f -e trace=openat -o "$TMP/trace" "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>/dev/null &
     shell=$!
-    wait_ready "$TMP/out" || { echo "démarrage en échec" >&2; exit 1; }
+    wait_ready "$shell" "$TMP/out" "$1" || { echo "démarrage en échec" >&2; exit 1; }
     sleep 5
     for t in "iframes:http" "iframes:data,http"; do
       echo "titre_$t=$(python3 -I tools/engine/find_window_title.py "$t" && echo present || echo absent)"

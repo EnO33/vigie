@@ -29,6 +29,12 @@ grep -q 'somme, ASCII et UTF-16LE\|XDG_CONFIG_HOME absolu et vide' $sh && fail "
 grep -q 'SERVER' $sh && fail "SERVER is unused"
 grep -q 'inconnu)\|echo inconnu' $sh && fail "new output value must be English"
 sed -n '/^  crash)/,/^  disk)/p' $sh | grep -q 'web_process_count=' || fail "crash: process count not reported"
+# Shared waits (#83): no private copy of wait_ready/has_title; the 3-argument wait_ready of shell_scenario.sh is the one in force.
+grep -qE '^(wait_ready|has_title)\(\)' $sh && fail "private wait_ready/has_title definition"
+grep -q '^source tools/engine/shell_scenario.sh' $sh || fail "shell_scenario.sh not sourced at the top"
+grep -qE 'wait_ready "\$TMP' $sh && fail "wait_ready called with the old one-file signature"
+out=$(bash -c 'source ./shell_scenario.sh; (exit 3) & p=$!; : >"$0"; wait_ready "$p" "$0" demo' "$(mktemp)" 2>&1) && fail "wait_ready on an early exit must fail"
+echo "$out" | grep -q 'demo: exited before ready marker (code 3)' || fail "early-exit message: $out"
 # cleanup: functional. It must wait for a short TERM-ignoring job, kill -9 a job that ignores TERM for good (and its
 # child), return within its bound, keep the exit status and remove $TMP.
 t=$(mktemp -d)
