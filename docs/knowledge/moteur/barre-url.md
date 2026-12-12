@@ -93,8 +93,13 @@ xvfb-run -a target/debug/examples/probe w1slow
   A bar that follows only the notification therefore displays a URL not yet validated by a commit, which may never be,
   above different content.
 - **Failure** (refused port): the notification carries the new URL as soon as the call is made (before `Started`), then
-  the log is out of order (notifications of the old URL, a `Finished` (whose `uri()` is `/slow2`; it may be the previous page's or the end of the failed load: **not verified** for a refused port), then
-  `Started`/`Committed`/`Finished` of the error page). A single run: draw no fine-grained rule from it. The `measure_282` section below probes `load-failed` only for same-origin loads that do not commit (`/nocontent`, `/attach`): there the `Finished` of the old page comes after `load-failed Started(new)`. It does not cover a refused port, so it does not settle this point.
+  the log is out of order (notifications of the old URL, a `Finished` whose `uri()` is `/slow2`, then
+  `Started`/`Committed`/`Finished` of the error page). A single run: draw no fine-grained rule from it.
+  Which load that `Finished` ends is **not verified** for a refused port: `uri()` is the view's current URI, not the
+  URI of the load that ended. The GIR doc of `load-failed` (`/usr/share/gir-1.0/WebKit2-4.1.gir` l. 34473-34479) says
+  `load-changed` is always emitted with `Finished` right after `load-failed`, and the `measure_282` section below
+  shows it (case 1 bis: `load-failed Started uri=/hang`, then `load-changed Finished uri()=/nocontent`). So the
+  `/slow2` `Finished` probably ends the failed load. W1 did not log `load-failed`: only a replay settles it.
 - **Conclusion**: do **not** follow loads through the notification alone. A rule compatible with these measurements:
   the notification for **same-document** changes (`pushState`, `replaceState`, `#fragment`, Back/Forward);
   `Committed` for **loads** (which is what production publishes, `engine.rs:130`). Both carry the same URL during a

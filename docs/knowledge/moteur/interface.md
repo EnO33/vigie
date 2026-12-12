@@ -70,7 +70,7 @@ CSP tested: `default-src 'none'; style-src 'unsafe-inline'; script-src 'none'` i
 The scenario sets an inline script (`inline`), an `evaluate_script` sent right after `build_as_child`, hence before
 `Committed` (`pre`), then another after `Finished` (`post`); each one appends its name to `document.title`, runs
 `fetch("http://127.0.0.1:<port>/…")`, `fetch("https://a.test/…")` and adds an `<img src=http://127.0.0.1:<port>/…>`.
-(The story asked for `<img src=https://…>`; the probe loads it from `http://127.0.0.1`. The conclusion holds: `default-src 'none'` blocks by source, not by scheme.)
+(The story asked for `<img src=https://…>`; the probe loads it from `http://127.0.0.1`. The conclusion is a deduction from the CSP spec, `default-src 'none'` blocking by source, not by scheme; an https `<img>` was not tested.)
 A local server counts the requests; `strace -f -e trace=connect` counts the `AF_INET*` `connect` calls.
 
 ```
@@ -107,7 +107,7 @@ xvfb-run -a target/debug/examples/probe q4
 ```
 Page under the CSP from 3. For each string, the probe builds `serde_json::to_string(&[{"label": s}])`, evaluates
 `var v = <literal>; JSON.stringify(v[0].label)` and compares the returned string with `s`.
-(Reformatted, not copied verbatim from the probe output: ranges and labels are condensed or translated, e.g. "314..455 = black" is inferred from a few sample points.)
+(Reformatted, not copied verbatim from the probe output: the labels are still the probe's French, and the per-string `input=` lines are dropped.)
 ```
 a\u{2028}b\u{2029}c                         littéral_brut_dangereux=true  identique=true
 x</script>y                                  littéral_brut_dangereux=true  identique=true
@@ -158,7 +158,7 @@ xvfb-run -a target/debug/examples/probe q6
 ```
 Red view placed by `with_bounds(rect(x, 0, w, 500))`; reading of the `WebView`'s GTK allocation, of the origin of its
 GDK window, and of pixels (`import`) on the line y = 250; then `set_bounds` with the same bounds.
-(Reformatted, not copied verbatim from the probe output: ranges and labels are condensed or translated, e.g. "314..455 = black" is inferred from a few sample points.)
+(Reformatted, not copied verbatim from the probe output: lines are condensed and translated, and the pixel ranges ("314..455 = black") are inferred from a few sampled points.)
 ```
 -- x=300 w=150  after with_bounds : alloc=(x -1, y -1, 1×1)    origin x=312   pixels 314..455 = noir (0,0,0)
                 after set_bounds : alloc=(0, 0, 150×500)       origin x=300   pixels 302..448 = rouge, 455 = fond (F6F5F4)
@@ -177,7 +177,7 @@ GDK window, and of pixels (`import`) on the line y = 250; then `set_bounds` with
   ADR-0004). After `set_bounds` with the same bounds: exact allocation, origin at 300, red pixels from 302 to 598.
 - **A view placed at x = 300 is displayed at 300** (probed pixels: background at 295, red from 302 to 598, background
   at 605). The last q6 scenario (`set_bounds(300,0,300,500)` afterwards, `interface-sonde.rs.txt` l. 309) measured the edge: `first red=300 last=599`, as replayed in the review of PR #97; that line is not in the output block above. This holds provided `set_bounds` is called after `build_as_child`.
-- Not established: why 313 × 521 rather than another size (GTK natural values, not read); why, at w = 150, the view is black up to x = 455, beyond the requested bounds (300..450): the 1×1 allocation does not explain it.
+- Not established: why 313 × 521 rather than another size (GTK natural values, not read); why, at w = 150, the view is black at every sampled point up to x = 455 (the last one sampled, not a measured edge), beyond the requested bounds (300..450): the 1×1 allocation does not explain it.
 
 ## 7. View born hidden (outside the six questions, but contradicts ADR-0006 §1)
 
@@ -185,7 +185,7 @@ GDK window, and of pixels (`import`) on the line y = 250; then `set_bounds` with
 xvfb-run -a target/debug/examples/probe q7      # with_visible(false)
 xvfb-run -a target/debug/examples/probe q8      # created visible, then set_visible(false)
 ```
-(Reformatted, not copied verbatim from the probe output: ranges and labels are condensed or translated, e.g. "314..455 = black" is inferred from a few sample points.)
+(Reformatted, not copied verbatim from the probe output: the labels are the probe's French here, whereas the probe prints English for q7 (`-- born hidden, set_bounds before show=…`); the `set_before=true` run is not shown.)
 ```
 née masquée (with_visible(false)) : x=450 -> #000000000000   (le fond est #F6F6F5F5F4F4 : un rectangle noir est visible)
 créée visible puis set_visible(false) aussitôt : x=450 -> #F6F6F5F5F4F4 (fond : rien d'affiché)
@@ -199,7 +199,7 @@ hidden" leaves a black rectangle. `set_visible(false)` called after the build do
 
 1. §1 "a view is born hidden": `with_visible(false)` leaves a black rectangle (7). Create it visible, then
    `set_visible(false)` immediately.
-2. §1 `set_page_area`: a `set_bounds` right after `build_as_child` is also needed (6). Both measured `with_bounds`-only cases are wrong; whether `with_bounds` alone could ever be enough is **not verified**.
+2. §1 `set_page_area`: a `set_bounds` right after `build_as_child` is also needed (6). All three measured `with_bounds`-only cases are wrong; whether `with_bounds` alone could ever be enough is **not verified**.
 3. §4 CSP: variant `script-src 'none'` (3). The interface script then cannot be inline: it would have to be injected
    by `evaluate_script` (or `with_initialization_script`, not tested), or the `sha256` variant is used with the inline
    script. For the architect to decide.
