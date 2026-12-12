@@ -283,12 +283,14 @@ impl Shown {
         Ok(())
     }
 
-    /// What `browser` shows right now, recorded without being rendered or logged.
-    pub(crate) fn recorded(browser: &Browser) -> Self {
+    /// What `browser` shows right now, recorded without being rendered or logged. The window
+    /// title is the one the window was built with, so a change during `start` is still applied
+    /// by the first refresh.
+    pub(crate) fn recorded(browser: &Browser, window_title: String) -> Self {
         Self {
             rows: Some(browser.tab_bar()),
             bar: Some(browser.address_bar()),
-            title: Some(browser.window_title()),
+            title: Some(window_title),
             history: browser.history_view(),
             status: browser.history_status(),
         }
@@ -830,7 +832,7 @@ mod tests {
         let mut engine = Fake;
         let mut browser = Browser::new().with_history_unavailable(HistoryError::Corrupt);
         browser.open_blank(&mut engine).unwrap();
-        Shown::recorded(&browser).refresh_all(
+        Shown::recorded(&browser, browser.window_title()).refresh_all(
             &browser,
             (
                 |_: &[TabRow], _: &AddressBar| Err::<(), _>("render"),
@@ -842,6 +844,28 @@ mod tests {
             ),
             |_| panic!("nothing to render"),
         );
+    }
+
+    #[test]
+    fn a_title_changed_since_the_window_was_built_is_set_once() {
+        let mut engine = Fake;
+        let mut browser = Browser::new();
+        browser.open_blank(&mut engine).unwrap();
+        let mut shown = Shown::recorded(&browser, "Old".to_owned());
+        let titles = Cell::new(0);
+        for _ in 0..2 {
+            shown
+                .refresh(
+                    &browser,
+                    |_: &[TabRow], _: &AddressBar| Ok::<(), String>(()),
+                    |title| {
+                        assert_eq!(title, browser.window_title());
+                        titles.set(titles.get() + 1);
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(titles.get(), 1);
     }
 
     #[test]
