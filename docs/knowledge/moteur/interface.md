@@ -31,10 +31,11 @@ wry url() = Ok("about:blank")
 
 - Effective URI: **`about:blank`**. `location.origin` as seen by the script: **`null`** (opaque origin).
 - `with_navigation_handler` receives **a single** URI during the initial load: `about:blank`, before `Started`.
-- **Rule**: "the handler's first call is allowed, all later ones are refused" (an atomic flag set to false on the
-  first call). Allowing "anything equal to `about:blank`" would be looser: see 2, `about:blank#frag` also reaches the
-  handler. Limit: if the engine ever called the handler more than once during the initial load, the interface view
-  would stay empty; the test of the story that builds it detects this.
+- **Rule**: a navigation is admitted only if the gate is armed **and** the URI is exactly `about:blank`; every
+  call disarms the gate (see the amendment in ADR-0006 §4, `docs/adr/0006-interface-onglets-en-webview.md`).
+  `about:blank#frag` also reaches the handler, hence the exact match. Limit: if the engine called the handler more
+  than once during the initial load, the interface view would stay empty; the test of the story that builds it
+  detects this.
 - Reproduced on wry 0.58.2 / WebKitGTK 2.54.3 for `with_html` **and** `load_html` (reload): one call, `about:blank` (#686).
 
 ## 2. Navigation from the interface, with the rule from 1

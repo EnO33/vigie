@@ -63,7 +63,7 @@ pub enum ChromeError {
 }
 
 /// URI the engine reports for the interface document (ADR-0006 G1, verified on wry 0.58.2).
-const CHROME_URI: &str = "about:blank";
+const CHROME_URI: &str = crate::policy::BLANK_URI;
 
 /// Admits a navigation only if the gate is armed and the URI is exactly [`CHROME_URI`].
 /// Every call disarms the gate, so the rule fails closed (ADR-0006 §4 amendment).
@@ -537,9 +537,20 @@ mod tests {
         assert!(!gate.admit(CHROME_URI));
     }
 
+    /// Arbitrary strings plus strings close to `about:blank` (suffix, prefix, case change).
+    fn near_or_any_uri() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::strategy::Strategy;
+        proptest::prop_oneof![
+            ".*",
+            ".+".prop_map(|s| format!("{CHROME_URI}{s}")),
+            ".+".prop_map(|s| format!("{s}{CHROME_URI}")),
+            "[aA][bB][oO][uU][tT]:[bB][lL][aA][nN][kK]",
+        ]
+    }
+
     proptest::proptest! {
         #[test]
-        fn foreign_uri_is_refused_then_gate_stays_shut(uri in ".*") {
+        fn foreign_uri_is_refused_then_gate_stays_shut(uri in near_or_any_uri()) {
             proptest::prop_assume!(uri != CHROME_URI);
             let gate = InitialLoadOnly::default();
             proptest::prop_assert!(!gate.admit(&uri));
