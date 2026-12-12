@@ -134,7 +134,7 @@ trap cleanup EXIT
 mkdir -p "$T"/{home,data,config,run}; chmod 700 "$T/run"
 export HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_RUNTIME_DIR="$T/run"
 LOGIN=/org/freedesktop/secrets/collection/login
-locked() { [ "$(busctl --user --timeout=2 call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.freedesktop.secrets 2>/dev/null)" = "b true" ] && busctl --user --timeout=2 get-property org.freedesktop.secrets $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null; }
+locked() { secrets_unlocked && echo "b false"; }
 
 printf '%s' "$PASSWORD" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
 for _ in $(seq 50); do [ "$(locked)" = "b false" ] && break; sleep 0.1; done

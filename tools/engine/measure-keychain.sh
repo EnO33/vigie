@@ -50,13 +50,12 @@ start_daemon() {
   printf '%s' "$PASSWORD" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
   local i
   for i in $(seq 50); do
-    # NameHasOwner first: it is false for an activatable-only name and never activates, unlike get-property (see above).
-    [ "$(busctl --user --timeout=2 call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s $SECRETS 2>/dev/null)" = "b true" ] && [ "$(busctl --user --timeout=2 get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] && break
+    secrets_unlocked && break
     sleep 0.1
   done
-  [ "$(busctl --user --timeout=2 get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>/dev/null)" = "b false" ] \
+  secrets_unlocked \
     || { echo "setup failed: login collection still locked" >&2; return 1; }
-  echo "setup: processes=[$(pgrep -a gnome-keyring | tr '\n' ';')] bus_owner_pid=$(busctl --user list | awk -v n=$SECRETS '$1 == n { print $2 }'), login $(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>&1)"
+  echo "setup: processes=[$(pgrep -a gnome-keyring | tr '\n' ';')] bus_owner_pid=$(busctl --user --timeout=2 list | awk -v n=$SECRETS '$1 == n { print $2 }'), login unlocked"
 }
 case_setup() { # <mode>
   CASE="$KC_TMP/$1-$2"; mkdir -p "$CASE"/{home,data,config,run}; chmod 700 "$CASE/run"
@@ -65,8 +64,8 @@ case_setup() { # <mode>
     keyring|invalid) start_daemon ;;
     locked)
       start_daemon
-      busctl --user call $SECRETS /org/freedesktop/secrets org.freedesktop.Secret.Service Lock ao 1 $LOGIN >/dev/null
-      echo "setup: login collection locked through D-Bus (Service.Lock), $(busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked)" ;;
+      busctl --user --timeout=2 call $SECRETS /org/freedesktop/secrets org.freedesktop.Secret.Service Lock ao 1 $LOGIN >/dev/null
+      echo "setup: login collection locked through D-Bus (Service.Lock), $(busctl --user --timeout=2 get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked)" ;;
     nounlock) gnome-keyring-daemon --start --components=secrets >/dev/null 2>&1; echo "setup: daemon started without --unlock and without password" ;;
     absent) echo "setup: no daemon, D-Bus session without activatable services" ;;
     *) echo "unknown mode $1" >&2; return 2 ;;
@@ -75,10 +74,10 @@ case_setup() { # <mode>
 
 c_env() {
   echo "mode=$MODE gnome-keyring-daemon processes: $(pgrep -c gnome-keyring || true)"
-  busctl --user list 2>/dev/null | grep -E "^($SECRETS|org.gnome.keyring) " | awk '{ print "bus_name=" $1 " pid=" $2 " " $3 }' || echo "bus_name=$SECRETS absent"
-  busctl --user call $SECRETS /org/freedesktop/secrets org.freedesktop.DBus.Properties Get ss org.freedesktop.Secret.Service Collections 2>&1 | sed 's/^/collections: /' || true
-  busctl --user call $SECRETS /org/freedesktop/secrets org.freedesktop.Secret.Service ReadAlias s default 2>&1 | sed 's/^/alias_default: /' || true
-  busctl --user get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>&1 | sed 's/^/login_locked: /' || true
+  busctl --user --timeout=2 list 2>/dev/null | grep -E "^($SECRETS|org.gnome.keyring) " | awk '{ print "bus_name=" $1 " pid=" $2 " " $3 }' || echo "bus_name=$SECRETS absent"
+  busctl --user --timeout=2 call $SECRETS /org/freedesktop/secrets org.freedesktop.DBus.Properties Get ss org.freedesktop.Secret.Service Collections 2>&1 | sed 's/^/collections: /' || true
+  busctl --user --timeout=2 call $SECRETS /org/freedesktop/secrets org.freedesktop.Secret.Service ReadAlias s default 2>&1 | sed 's/^/alias_default: /' || true
+  busctl --user --timeout=2 get-property $SECRETS $LOGIN org.freedesktop.Secret.Collection Locked 2>&1 | sed 's/^/login_locked: /' || true
   local out rc=0
   out=$(printf 'probe-secret' | timeout 20 secret-tool store --label=probe service vigie-probe username probe 2>&1) || rc=$?
   echo "store_rc=$rc ${out:+output=$out}"
