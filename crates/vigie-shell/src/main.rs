@@ -285,6 +285,8 @@ fn run_keys_step(
 struct Shell {
     event_loop: EventLoop<ShellEvent>,
     window: Rc<Window>,
+    /// The title the window was built with, before the first tab opened.
+    window_title: String,
     engine: WryPageEngine,
     chrome: WryChrome,
     browser: Browser,
@@ -314,9 +316,10 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
     let (xdg, home) = (std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"));
     let history_path = data_path(xdg.as_deref(), home.as_deref());
     let mut browser = compose_history(browser, &settings, xdg.as_deref(), home.as_deref(), report);
+    let window_title = browser.window_title();
     let window = Rc::new(
         WindowBuilder::new()
-            .with_title(browser.window_title())
+            .with_title(&window_title)
             .build(&event_loop)?,
     );
     let host = ViewHost::new(
@@ -372,6 +375,7 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
     Ok(Shell {
         event_loop,
         window,
+        window_title,
         engine,
         chrome,
         browser,
@@ -400,6 +404,7 @@ fn run_window(args: &Args) -> ExitCode {
     let Shell {
         event_loop,
         window,
+        window_title,
         mut engine,
         chrome,
         mut browser,
@@ -414,7 +419,7 @@ fn run_window(args: &Args) -> ExitCode {
         }
     };
     // The first render is already out, and an opening failure of the history was already logged.
-    let mut shown = Shown::recorded(&browser);
+    let mut shown = Shown::recorded(&browser, window_title);
     let (mut keys_gate, mut budget, mut watch, mut episode) =
         <(KeysGate, RebuildBudget, ReloadWatch, _)>::default();
     let deadline_proxy = event_loop.create_proxy();
