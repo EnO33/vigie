@@ -73,10 +73,8 @@ fn drive(
     let (tx, rx) = channel();
     let mut worker = make_worker(tx);
     let id = worker.send(provider, conversation)?;
-    // The worker holds a sender too: drop it so a thread that dies without `End` disconnects
-    // the channel instead of blocking `recv` forever. Relies on `AiWorker` having no `Drop`
-    // (#658 plans a cancelling one: revisit there).
-    drop(worker);
+    // Keep the worker until `End`: dropping it would cancel the send. A thread that dies
+    // posts `End(Interrupted)` itself, so `recv` cannot block forever.
     loop {
         match rx.recv().map_err(|_| AiSendError::WorkerLost)? {
             AiEvent::Chunk(from, _) | AiEvent::End(from, _) if from != id => {}
@@ -324,11 +322,33 @@ mod tests {
     }
 
     #[test]
+    fn thread_that_panics_is_interrupted() {
+        let (result, _) = drive_with(b"hi", |_| std::panic::panic_any("thread lost"));
+        assert!(matches!(
+            result,
+            Err(AiSendError::Send(SendError::Interrupted))
+        ));
+    }
+
+    #[test]
     fn thread_without_end_does_not_hang() {
-        // The worker thread dies before it can post `End`.
+        // Events are lost (the channel's sender is dropped, `post` discards): no `End` arrives.
         let (done_tx, done_rx) = channel();
         std::thread::spawn(move || {
-            let (result, _) = drive_with(b"hi", |_| std::panic::panic_any("thread lost"));
+            let result = drive(
+                ProviderKind::Ollama,
+                &b"hi"[..],
+                &mut Vec::new(),
+                false,
+                |tx| {
+                    drop(tx);
+                    AiWorker::with_parts(
+                        |_| {},
+                        |_| {},
+                        |_, _, _: &CancelToken, _| Ok(StreamEnd::Done),
+                    )
+                },
+            );
             done_tx.send(result).ok();
         });
         let result = done_rx.recv_timeout(Duration::from_secs(5));

@@ -28,6 +28,9 @@ pub enum SendError {
     /// The answer exceeded [`MAX_MESSAGE_BYTES`]; the stream was cancelled.
     #[error("the answer is too long")]
     AnswerTooLong,
+    /// The sending thread stopped unexpectedly.
+    #[error("the send was interrupted")]
+    Interrupted,
 }
 
 /// Sends `conversation` to `provider` and streams the answer to `on_chunk`.
