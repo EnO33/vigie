@@ -74,8 +74,8 @@ pub(crate) struct AiWorker {
 
 impl AiWorker {
     /// Production wiring: real keychain, settings and HTTP adapters, built per send on the
-    /// worker thread. `post` is called from that thread and must not panic: see
-    /// [`AiWorker::with_parts`].
+    /// worker thread. `post` may run on the worker thread and on the owner's thread, and must
+    /// not panic on either: see [`AiWorker::with_parts`].
     pub(crate) fn new(post: impl Fn(AiEvent) + Send + Sync + 'static) -> Self {
         Self::with_parts(
             post,
@@ -88,8 +88,10 @@ impl AiWorker {
     /// Wires a worker from its parts; nothing runs until [`AiWorker::send`].
     ///
     /// `post` and `log` run on the worker thread, also while it unwinds from a panic in `run`
-    /// (in `EndGuard::drop`). They must not panic: a panic there is a double panic and aborts
-    /// the process.
+    /// (in `EndGuard::drop`), and on the owner's thread: `cancel`, `send` and `Drop` post the
+    /// end through the same path. They must not panic on either thread: on the worker it is a
+    /// double panic that aborts the process, and on the owner a worker dropped while the UI
+    /// thread unwinds is a double panic as well.
     pub(crate) fn with_parts(
         post: impl Fn(AiEvent) + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
@@ -263,6 +265,34 @@ fn run_real(
     )
 }
 
+/// The `run` bound of [`AiWorker::with_parts`], shared by the test helpers.
+#[cfg(test)]
+pub(crate) trait TestRun:
+    Fn(
+        ProviderKind,
+        &Conversation,
+        &CancelToken,
+        &mut dyn FnMut(AnswerChunk),
+    ) -> Result<StreamEnd, SendError>
+    + Send
+    + Sync
+    + 'static
+{
+}
+#[cfg(test)]
+impl<F> TestRun for F where
+    F: Fn(
+            ProviderKind,
+            &Conversation,
+            &CancelToken,
+            &mut dyn FnMut(AnswerChunk),
+        ) -> Result<StreamEnd, SendError>
+        + Send
+        + Sync
+        + 'static
+{
+}
+
 /// How long a test waits for an event before it fails instead of hanging.
 #[cfg(test)]
 pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -291,17 +321,7 @@ mod tests {
     }
 
     /// A worker whose events land in a channel; `run` stands in for the adapters.
-    fn worker(
-        run: impl Fn(
-            ProviderKind,
-            &Conversation,
-            &CancelToken,
-            &mut dyn FnMut(AnswerChunk),
-        ) -> Result<StreamEnd, SendError>
-        + Send
-        + Sync
-        + 'static,
-    ) -> (AiWorker, Receiver<(String, AiEvent)>, Receiver<String>) {
+    fn worker(run: impl TestRun) -> (AiWorker, Receiver<(String, AiEvent)>, Receiver<String>) {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let (log_tx, log_rx) = mpsc::channel();
@@ -361,6 +381,8 @@ mod tests {
 
     #[test]
     fn cancel_ends_at_once_and_nothing_follows() {
+        // M5 measures what the user sees: `cancel()` posts `End(Cancelled)` synchronously, so the
+        // conversation ends at once. When the background thread exits is not timed here.
         use std::io::Write;
         let mut latencies = Vec::new();
         for _ in 0..10 {
@@ -410,6 +432,9 @@ mod tests {
         );
         w.cancel();
         drop(w);
+        // shortcut: blind to an eager keychain or agent build inside `AiWorker::new` itself (only
+        // seen through the `with_parts` seam), and the 100 ms sleep is a lower bound on a loaded
+        // runner (a false pass is possible, a false fail is not); rework if either bites.
         // An eager thread would need a moment to reach `run`.
         thread::sleep(Duration::from_millis(100));
         assert_eq!(touched.load(Ordering::SeqCst), 0);

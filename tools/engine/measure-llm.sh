@@ -40,15 +40,37 @@ provider_hits() {
 # address, so match the wire label (length byte, then the name) instead of `htons(53)`. A D-Bus `\0openai\0` has a zero byte
 # before the name and does not match; strace prints the length bytes 7 and 9 as `\a` and `\t`.
 dns_hits() { { grep -E 'sendto|sendmsg|sendmmsg' "$1" | grep -cE '\\([1-9][0-9]*|a|t)(openai|anthropic|mistral)\\'; } || true; }
-# category <stderr file> : last `ai-send:` line.
-# True when the category line is a provider outcome other than a cut stream. A thread panic is
+# provider_answered <category line> : true when the category line is a provider outcome other than a cut stream. A thread panic is
 # `Send(Interrupted)`, a cut stream `Send(Provider(Interrupted))`: never match a bare `Interrupted`.
 provider_answered() { grep -q 'Provider(' <<<"$1" && ! grep -q 'Unreachable\|Provider(Interrupted' <<<"$1"; }
+# category <stderr file> : last `ai-send:` line.
 category() { { grep -a 'ai-send:' "$1" | tail -1; } || true; }
 
 # verdict <ok 0|1> <reached 0|1> : a measured violation is FAIL whatever `reached` says; PASS needs the send to have
 # reached what the row is about.
 verdict() { if [ "$1" != 1 ]; then echo FAIL; elif [ "$2" != 1 ]; then echo NOT-VERIFIED; else echo PASS; fi; }
+
+# cancel_stats <label> <file> <want> : one M5 stats line (samples, median, max) for the `cancel-latency-ms=` lines of <file>; sets
+# M5_OK=0 on a failure or a missing sample, M5_REACHED=0 when the sample count is not <want>.
+cancel_stats() {
+  local label=$1 file=$2 want=$3 n failures median max
+  n=$({ grep -c cancel-latency-ms "$file"; } || true)
+  failures=$({ grep -c 'FAILED\|panicked' "$file"; } || true)
+  # shellcheck disable=SC1091
+  source "$(dirname "${BASH_SOURCE[0]}")/measure-calc.sh"
+  # shellcheck disable=SC2046
+  read -r median max < <(stats $(grep -o 'cancel-latency-ms=[0-9.]*' "$file" | cut -d= -f2) 2>/dev/null | sed -E 's/median=([^ ]+) .*max=([^ ]+) .*/\1 \2/' || true) || true
+  echo "M5 $label samples=$n (want $want) median_ms=${median:-none} max_ms=${max:-none} failures=$failures"
+  awk -v m="${median:-0}" -v x="${max:-0}" -v f="$failures" 'BEGIN { exit !(m < 200 && x < 200 && f == 0) }' || M5_OK=0
+  [ "$n" = "$want" ] || M5_REACHED=0
+}
+# cancel_report <adapter file> <want> <shell file> <want> : both stats lines, then one verdict over both.
+cancel_report() {
+  M5_OK=1 M5_REACHED=1
+  cancel_stats adapter "$1" "$2"
+  cancel_stats shell "$3" "$4"
+  echo "M5 verdict=$(verdict "$M5_OK" "$M5_REACHED")"
+}
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
@@ -61,22 +83,17 @@ PASSWORD=throwaway-password
 host_of() { case $1 in mistral) echo api.mistral.ai ;; *) echo "api.$1.com" ;; esac; }
 host_ips() { { getent ahosts "$1" || true; } | awk '{ print $1 }' | sort -u | tr '\n' ' '; }
 # M5: the adapter test prints one latency (`cancel-latency-ms=<n>`), the shell test one per cancellation (10); 10 runs on the release profile.
+# One stats line per test: pooled, the 100 shell samples would hide the 10 adapter ones.
 m_cancel() {
-  local i out=$(mktemp) tests=(-p vigie-adapter-llm -p vigie-shell --release)
-  echo "command=cargo test ${tests[*]} -- endless_answer_is_cancelled cancel_ends_at_once --nocapture --test-threads=1 (x10)"
+  local i adapter=$(mktemp) shell=$(mktemp) keep='cancel-latency-ms|test result: FAILED|panicked'
+  echo "command=cargo test --release -p vigie-adapter-llm endless_answer_is_cancelled, then -p vigie-shell cancel_ends_at_once (--nocapture --test-threads=1, x10)"
   for i in $(seq 10); do
-    cargo test --no-fail-fast "${tests[@]}" -- endless_answer_is_cancelled cancel_ends_at_once --nocapture --test-threads=1 2>&1 | grep -E 'cancel-latency-ms|test result: FAILED|panicked' >>"$out" || true
+    cargo test --no-fail-fast -p vigie-adapter-llm --release -- endless_answer_is_cancelled --nocapture --test-threads=1 2>&1 | grep -E "$keep" >>"$adapter" || true
+    cargo test --no-fail-fast -p vigie-shell --release -- cancel_ends_at_once --nocapture --test-threads=1 2>&1 | grep -E "$keep" >>"$shell" || true
   done
-  cat "$out"
-  local n median max failures
-  n=$({ grep -c cancel-latency-ms "$out"; } || true)
-  failures=$({ grep -c 'FAILED\|panicked' "$out"; } || true)
-  # shellcheck disable=SC1091
-  source tools/engine/measure-calc.sh
-  # shellcheck disable=SC2046
-  read -r median max < <(stats $(grep -o 'cancel-latency-ms=[0-9.]*' "$out" | cut -d= -f2) 2>/dev/null | sed -E 's/median=([^ ]+) .*max=([^ ]+) .*/\1 \2/' || true) || true
-  echo "M5 samples=$n (want 110) median_ms=${median:-none} max_ms=${max:-none} failures=$failures verdict=$(verdict "$(awk -v m="${median:-999}" -v x="${max:-999}" -v f="$failures" 'BEGIN { print (m < 200 && x < 200 && f == 0) ? 1 : 0 }')" "$([ "$n" = 110 ] && echo 1 || echo 0)")"
-  rm -f "$out"
+  cat "$adapter" "$shell"
+  cancel_report "$adapter" 10 "$shell" 100
+  rm -f "$adapter" "$shell"
 }
 # M8: lines of the port (ports/llm.rs), the use case (send_to_model.rs) and the domain types (ai/*.rs, ai.rs).
 m_coverage() {

@@ -45,4 +45,14 @@ provider_answered 'ai-send: Send(Interrupted)' && fail "provider_answered: a thr
 provider_answered 'ai-send: Send(Provider(Unreachable))' && fail "provider_answered: unreachable"
 [ "$(verdict 0 0)" = FAIL ] && [ "$(verdict 0 1)" = FAIL ] || fail "verdict: a violation is FAIL even when not reached"
 [ "$(verdict 1 0)" = NOT-VERIFIED ] && [ "$(verdict 1 1)" = PASS ] || fail "verdict: NOT-VERIFIED / PASS"
+# M5 report: one stats line per test, one verdict over both; a missing line must not pass.
+printf 'cancel-latency-ms=0.5\ncancel-latency-ms=1.5\n' >"$t/adapter"
+seq 100 | sed 's/.*/cancel-latency-ms=0.1/' >"$t/shell"
+report=$(cancel_report "$t/adapter" 2 "$t/shell" 100)
+[ "$(grep -c '^M5 adapter samples=2 (want 2) median_ms=1.00 max_ms=1.50' <<<"$report")" = 1 ] || fail "M5 adapter line: $report"
+[ "$(grep -c '^M5 shell samples=100 (want 100) median_ms=0.10 max_ms=0.10' <<<"$report")" = 1 ] || fail "M5 shell line: $report"
+[ "$(grep -c '^M5 verdict=PASS' <<<"$report")" = 1 ] || fail "M5 verdict: $report"
+: >"$t/none"
+cancel_report "$t/none" 2 "$t/shell" 100 | grep -q '^M5 verdict=NOT-VERIFIED' || fail "M5: a missing adapter line must not pass"
+cancel_report "$t/adapter" 2 "$t/none" 100 | grep -q '^M5 verdict=NOT-VERIFIED' || fail "M5: a missing shell line must not pass"
 echo OK
