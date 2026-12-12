@@ -60,4 +60,14 @@ grep -q 'web_process_role=' $sh || fail "crash: killed process not named"
 sed -n '/^  crash)/,/^  disk)/p' $sh | grep -q '^    provenance ' || fail "crash: no provenance"
 grep -q 'count_text_files' $sh || fail "disk: ASCII-only search"
 sed -n '/^start_ui()/,/^}/p' $sh | grep -q 'provenance Cargo.lock .*"\$BIN"' || fail "switch/memory: provenance must name the shell launch"
+# Crash roles (#667): the killed process is chosen and named before the kill (start order), never from the title afterwards.
+crash=$(sed -n '/^  crash)/,/^  disk)/p' $sh)
+grep -q 'role=unknown' <<<"$crash" && fail "crash: role derived from the title after the kill"
+grep -q 'page) web=$(head' <<<"$crash" || fail "crash: no page role"
+grep -q 'interface) web=$(tail' <<<"$crash" || fail "crash: no interface role"
+grep -q 'title_after=' <<<"$crash" || fail "crash: title after the kill not recorded"
+grep -q 'find_window_title.py' <<<"$crash" || fail "crash: title must be read from the window tree"
+grep -q 'expected=("Vigie crash" "Vigie crash +" "127.0.0.1" "Vigie")' <<<"$crash" || fail "crash: readable title must be one of the expected titles"
+grep -q 'find_window_title.py "$t" && .* || true' <<<"$crash" || fail "crash: a failed probe must not stop the scenario"
+[ "$(sed -n '/^  crash)/,/provenance/p' $sh | grep -c 'usage: crash')" = 1 ] || fail "crash: argument not validated before the shell starts"
 echo OK

@@ -5,7 +5,7 @@
 #   measure-scenarios.sh typing            60 s de frappe dans la barre d'URL, sans Entrée : connexions AF_INET/AF_INET6
 #   measure-scenarios.sh search-unconfigured  sans config.toml : « recette pâtes » + Entrée, connexions pendant 10 s
 #   measure-scenarios.sh real <url>         60 s de trafic d'une vraie page, destinations rattachées à un nom
-#   measure-scenarios.sh crash              kill -9 du WebKitWebProcess
+#   measure-scenarios.sh crash [page|interface]  kill -9 of the WebKitWebProcess of the page view (default) or of the interface view
 #   measure-scenarios.sh disk               fichiers écrits, cookie/localStorage en clair ?
 #   measure-scenarios.sh switch            20 bascules entre l'onglet 1 (page rouge) et l'onglet 10 (vide), clics XTest
 #   measure-scenarios.sh memory --tabs N    RSS du shell et de ses descendants avec N onglets, après stabilisation
@@ -27,7 +27,7 @@ BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
 if [ "${1:-}" != --inner ]; then
-  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|real <url>|crash [page|interface]|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
   # A bus without activatable services: nothing can auto-start gnome-keyring on the developer's real keyring
   # (same config as measure-keychain.sh "absent"). The inner run removes the file.
   NOSVC_CONF=$(mktemp)
@@ -216,36 +216,46 @@ case "$1" in
     grep -qxF VIGIE_SPIKE_READY "$TMP/out" || { echo "page non chargée (pas de marqueur)" >&2; exit 1; }
     python3 -I tools/engine/net_attribution.py "$TMP/trace" ;;
   crash)
+    role=${2:-page}
+    case "$role" in page|interface) ;; *) echo "usage: crash [page|interface]" >&2; exit 2 ;; esac
     # The page alternates its title, so a frozen title after the kill means the page's web process died.
     printf '<title>Vigie crash</title><script>var t = 0; setInterval(function () { document.title = (t = !t) ? "Vigie crash" : "Vigie crash +"; }, 200);</script>' >"$TMP/site/index.html"; serve
     provenance Cargo.lock "$BIN" --ready-marker "http://127.0.0.1:$PORT/"
     "$BIN" --ready-marker "http://127.0.0.1:$PORT/" >"$TMP/out" 2>"$TMP/err" &
     shell=$!
     wait_ready "$TMP/out" && { has_title "Vigie crash" || has_title "Vigie crash +"; } || { echo "démarrage en échec" >&2; exit 1; }
-    # Which of the web processes (page or interface view, ADR-0012) is which is not readable before the kill:
-    # kill the lowest pid, then name it from what stopped.
+    # The page view is built before the interface view (main.rs: WryPageEngine::new, then WryChrome::new), so the page's
+    # web process is the lowest pid and the interface's the highest: the role is known before the kill, not guessed after.
     webs=$(pgrep -P "$shell" -f WebKitWebProcess | sort -n || true)
-    web=$(head -n1 <<<"$webs")
     web_count=$(grep -c . <<<"$webs" || true)
-    [ -n "$web" ] || { echo "WebKitWebProcess introuvable sous le pid $shell" >&2; exit 1; }
-    echo "web_process_pid=$web web_process_count=$web_count"; kill -9 "$web"; sleep 3
-    plain=0; plus=0
+    [ "$web_count" = 2 ] || { echo "expected 2 web processes under pid $shell, found $web_count" >&2; exit 1; }
+    case "$role" in
+      page) web=$(head -n1 <<<"$webs") ;;
+      interface) web=$(tail -n1 <<<"$webs") ;;
+    esac
+    echo "web_process_pid=$web web_process_count=$web_count web_process_role=$role"
+    kill -9 "$web"; sleep 3
+    # Window title after the kill: the last page title or the shell's own title (page_label: tab title, else host, else "Vigie").
+    # A failed probe (X window torn down mid-walk) counts as an unreadable sample, it does not stop the scenario.
+    expected=("Vigie crash" "Vigie crash +" "127.0.0.1" "Vigie")
+    seen=(); title=""
     for _ in $(seq 12); do
-      python3 -I tools/engine/find_window_title.py "Vigie crash" && plain=1
-      python3 -I tools/engine/find_window_title.py "Vigie crash +" && plus=1
+      title=""
+      for t in "${expected[@]}"; do
+        python3 -I tools/engine/find_window_title.py "$t" && { title=$t; break; } || true
+      done
+      seen+=("$title")
       sleep 0.15
     done
-    # shortcut: a running page flips its title every 200 ms, so both are seen in ~2 s; a frozen one shows a single title.
-    shell_state=$(awk '/^State:/ { print $2, $3 }' "/proc/$shell/status" 2>/dev/null || echo absent)
-    # A dead shell, a missing display, no title seen or a web process count other than 2 say nothing about which process was killed.
-    role=unknown
-    if [ "$shell_state" != absent ] && [ "$web_count" = 2 ] && [ "$plain$plus" != 00 ]; then
-      [ "$plain$plus" = 11 ] && role=interface || role=page
-    fi
-    echo "web_process_role=$role"
+    # shortcut: a running page flips its title every 200 ms, so a live page shows two titles in ~2 s; a dead one shows one.
+    # Readable = one of the last 3 samples matched (a single empty sample is tolerated).
+    last_title=$(printf '%s\n' "${seen[@]: -3}" | grep . | tail -n1 || true)
     echo "web_process_vivant=$(proc_alive "$web" && echo oui || echo non)"
-    echo "shell_state=$shell_state"
-    echo "titre_lisible=$([ "$plain$plus" != 00 ] && echo oui || echo non)" ;;
+    echo "shell_state=$(awk '/^State:/ { print $2, $3 }' "/proc/$shell/status" 2>/dev/null || echo absent)"
+    echo "web_process_count_after=$(pgrep -P "$shell" -f WebKitWebProcess | grep -c . || true)"
+    echo "distinct_titles_after=$(printf '%s\n' "${seen[@]}" | grep . | sort -u | grep -c . || true)"
+    echo "title_after=$last_title"
+    echo "titre_lisible=$([ -n "$last_title" ] && echo oui || echo non)" ;;
   disk)
     home="$TMP/home"; mkdir "$home"
     cookie="COOKIE-$RANDOM$RANDOM"; ls_value="LOCALSTORAGE-$RANDOM$RANDOM"
