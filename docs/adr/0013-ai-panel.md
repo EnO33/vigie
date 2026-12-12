@@ -24,7 +24,7 @@ are the ones in `Cargo.lock` (tao 0.38.0, gtk 0.19.0, wry 0.58.2). No crate is a
 | # | Fact | Proof |
 |---|---|---|
 | P1 | The interface view's CSP is `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-…'`: no image, font, frame, media or `connect-src` load is allowed, and only the one hashed inline script runs. A test keeps the hash in step with the script. | `crates/vigie-adapter-wry/assets/chrome.html` l. 5; `crates/vigie-adapter-wry/src/chrome.rs` test `csp_hash_matches_script` |
-| P2 | The interface view already hosts the history panel and the "AI keys" view as `<section>`s, written with `textContent` only; ADR-0012 already names the AI panel as a future part of that view. | `chrome.html` l. 54-69 and its `textContent` uses; ADR-0012 "Context" |
+| P2 | The interface view already hosts the history panel and the "AI keys" view as `<section>`s, written with `textContent` only; ADR-0012 already names the AI panel as a future part of that view. | `chrome.html` l. 54-70 and its `textContent` uses; ADR-0012 "Context" |
 | P3 | The window is split by `vigie_app::layout::layout(width, height)` into a fixed 300 px interface column and the pages; the shell applies it on every resize through `WryChrome::set_area` and `PageEngine::set_page_area`. | `crates/vigie-app/src/layout.rs`; `crates/vigie-shell/src/main.rs` `fit`; `crates/vigie-adapter-wry/src/chrome.rs` `set_area` |
 | P4 | tao 0.38.0 connects `key-press-event` on the GTK toplevel and returns `Propagation::Proceed` after emitting `WindowEvent::KeyboardInput`; it never consumes a key. The toplevel is reachable with `WindowExtUnix::gtk_window()`. | `tao-0.38.0/src/platform_impl/linux/event_loop.rs` l. 884-889; `tao-0.38.0/src/platform/unix.rs` l. 79, 92 |
 | P5 | gtk 0.19.0 exposes `WidgetExt::connect_key_press_event(Fn(&Self, &gdk::EventKey) -> glib::Propagation)`. | `gtk-0.19.0/src/auto/widget.rs` l. 3099-3100 |
@@ -47,8 +47,10 @@ When the panel is open, the interface view widens from 300 px to `300 + AI_PANEL
 (`AI_PANEL_WIDTH = 380`) and the page area shrinks by the same amount; closing it gives the space
 back to the pages (epic criterion). `layout(width, height, panel: PanelState)` gains a closed enum
 `PanelState { Closed, Open }`. If the window is too narrow, the panel width is reduced so that the
-pages keep at least `MIN_PAGES_WIDTH = 1` px, as today; a window of 300 px or less is still
-`TooNarrow`.
+pages keep at least 1 px, as today (`layout.rs` filters on a width above 0); a window of 300 px or
+less is still `TooNarrow`. The panel also has a minimum width, `AI_PANEL_MIN_WIDTH = 200`: when
+the window cannot give it, opening is refused (`Ctrl+Shift+A` does nothing, the focus stays where
+it is) and an open panel is closed on resize, so the focus never sits in an invisible field.
 
 The panel is a `<section id="ai">` in that second column, in the same document as the tabs, the
 history panel and the "AI keys" view. The tab column does not move.
@@ -67,22 +69,30 @@ this decision.
 New module `crates/vigie-app/src/ai_panel.rs`, std only:
 
 - `AiPanel`: `selected: Option<ProviderKind>`, `turns: Vec<Turn>`, `phase: Phase { Idle, Sending }`,
-  key states per provider (`KeyState`, from the keys worker), `open: bool`.
+  `keys: KeysView` (the existing view, so it carries the `KeychainState` and the per-provider
+  `KeyState`, from the keys worker), `panel: PanelState` (the §1 enum, the one source of truth for
+  open or closed).
 - `Turn { role: Role, text: String, state: TurnState }`, `TurnState { Complete, Streaming,
   Stopped, Failed(AiNotice) }`. The assistant text is bounded by the use case
   (`MAX_MESSAGE_BYTES`).
 - Inputs: `select`, `send(MessageText) -> Result<(ProviderKind, Conversation), SendRefusal>`,
-  `append(&str)`, `end(AnswerEnd)`, `stop`, `new_conversation`. `AnswerEnd { Finished(StreamEnd),
-  Failed(SendError), Interrupted }` is a panel input: the "thread stopped" outcome lives here and
-  in the shell, no longer in `SendError` (#671 point 2).
+  `append(&str)`, `end(AnswerEnd)`, `stop`, `new_conversation`, `set_keys(KeysView)`.
+  `AnswerEnd { Finished(StreamEnd), Failed(SendError), Interrupted, SpawnFailed }` is a panel
+  input: the "thread stopped" and "thread never started" outcomes live here and in the shell, no
+  longer in `SendError` (#671 point 2).
+- Spawn failure: the shell calls `AiWorker::send` after `AiPanel::send` has returned the
+  conversation, and if it returns `AiWorkerError::Spawn` it feeds `end(AnswerEnd::SpawnFailed)` at
+  once. The turn ends `Failed(AiNotice)`, the phase goes back to `Idle`, and the user can retry.
+  No `End` is awaited for a thread that never ran.
 - `SendRefusal { NoProvider, Busy, KeyMissing(ProviderKind), ConversationFull }`. A refusal
   starts no thread and opens no connection (decision 4 of the epic, P7 as a second line).
-- Context rule: an exchange whose answer is empty (failed or stopped before the first chunk) stays
+- Context rule: an exchange whose answer is blank (failed or stopped before any text, judged like
+  `MessageText::from_answer`, which rejects `text.trim().is_empty()`, so `"\n\n"` is blank) stays
   on screen, marked, but is **left out** of the next conversation, so the context stays an
   alternation of user and assistant turns. A partial answer (stopped or failed mid-stream) is sent
   as context with its partial text.
 - `AiNotice`: a closed enum, one variant per category the user must act on, built from
-  `(ProviderKind, SendError | StreamEnd | SendRefusal)`. It never carries provider text. Ollama's
+  `(ProviderKind, AnswerEnd | SendRefusal)`, so `Interrupted` and `SpawnFailed` each have a message. It never carries provider text. Ollama's
   `Unreachable` is its own variant ("start Ollama"). The English strings live in `chrome.html`,
   keyed by the wire name, like the key states.
 - `AiPanelView`: the projection sent to the view (no key, no key material, only `KeyState`).
@@ -100,10 +110,10 @@ Each send owns a `Mutex<Mailbox { closed: bool, pending: String, notified: bool 
 - UI thread on `Ready(id)`: if `id` is the active send, `AiWorker::take(id)` locks, clears
   `notified`, takes `pending`, unlocks; the shell appends the text to the panel and runs one
   `vigie.aiAppend(…)`.
-- End: the thread sets `closed` under the lock, then posts `End(id, SendOutcome)` after unlocking.
-  The UI drains what is left before applying the end. `SendOutcome { Finished(StreamEnd),
-  Failed(SendError), Interrupted }` is a shell type (#671 point 2); the shell maps it to
-  `AnswerEnd`.
+- End: the thread sets `closed` under the lock, then posts `End(id, AnswerEnd)` after unlocking.
+  The UI drains what is left before applying the end. The shell posts the app type `AnswerEnd`
+  itself, so there is one enum and no mapping (#671 point 2). Exactly one `End` is posted per id,
+  cancel included (`cancel()` posts `End(Cancelled)` through `finish`, as today).
 
 At most one `Ready` per send is in the event queue at any time, whatever the chunk rate: the UI
 thread does one script call per drain, and a slow UI simply receives bigger drains. No timer, no
@@ -131,16 +141,22 @@ shown is dropped (what the user saw is what stays). Later events of that id are 
   `[ai] default_provider = "<name>"` (names from `ProviderKind::name`). An unknown name is
   `SettingsError::InvalidProvider`; the panel then preselects nothing and shows the settings
   notice. Read when the panel first opens, never written (epic decision 3).
-- Key states: when the panel opens, the shell asks the existing keys worker for `key_statuses`
-  (ADR-0009 §5). This reads the keychain, never the network (epic decision 4). A send to a keyed
-  provider marked `NotConfigured` is refused (`SendRefusal::KeyMissing`) and the panel offers the
-  "AI keys" view.
+- Key states: when the panel opens, and after every action in the "AI keys" view, the shell asks
+  the existing keys worker for `key_statuses` (ADR-0009 §5) and calls `set_keys`. This reads the
+  keychain, never the network (epic decision 4). `KeyState::NotConfigured` also means "the vault
+  could not be read" (`keys_view.rs`), so the pre-check refuses with `SendRefusal::KeyMissing` only
+  when `KeychainState` is `Available` and the provider is `NotConfigured`; the panel then offers
+  the "AI keys" view. In any other case (vault locked or unknown, or a stale snapshot) the send
+  goes through and `send_to_model` decides: it returns `KeyMissing` or the keychain error without
+  any connection (P7), which gives the "keychain locked" message and lets the user retry.
 
 ### 6. Keyboard
 
 - `Ctrl+Shift+A` toggles the panel from anywhere, including when a page has the focus. The shell
   connects its own `key-press-event` handler on `gtk_window()` (P4, P5) and returns
-  `Propagation::Stop` for that chord only; every other key proceeds. Opening focuses the message
+  `Propagation::Stop` for that chord only; every other key proceeds. The chord is "not forwarded
+  to the page", not hidden from tao: its handler is connected first and still emits
+  `KeyboardInput` (P4), which the shell ignores. Opening focuses the message
   field; closing returns the focus to the page view.
 - `Escape` in the panel stops a running answer; when idle it does nothing (it never closes the
   panel, to avoid losing a half-typed message). `Enter` sends, `Shift+Enter` inserts a line break.
@@ -167,13 +183,15 @@ measurement story.
 ### 9. Size of a message
 
 The message field and the decoder bound a prompt at `PROMPT_MAX_BYTES = 8 192` bytes, the same
-order as the address bar, so a prompt fully escaped as `\u00XX` stays under `MAX_MESSAGE_LEN`
+order as the address bar. A textarea `maxlength` counts UTF-16 units, not bytes, so the script
+checks the byte length with `TextEncoder` as the address bar does, and shows a visible notice when
+the prompt is too long, so a prompt fully escaped as `\u00XX` stays under `MAX_MESSAGE_LEN`
 (P8). Longer prompts need a protocol change and are out of scope (no page content in M2).
 
 ## Consequences
 
-- `SendError::Interrupted` disappears from `vigie-app`; `--ai-send` and the AI worker use the shell
-  type `SendOutcome`.
+- `SendError::Interrupted` disappears from `vigie-app`; `--ai-send` and the AI worker use
+  `AnswerEnd`.
 - `layout` takes a `PanelState`; every caller passes one.
 - `UiCommand::Ai(AiCommand)` joins the closed protocol: `Open`, `Close`, `Select(ProviderKind)`,
   `Send(MessageText)`, `Stop`, `NewConversation`.
