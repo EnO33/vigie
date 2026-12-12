@@ -6,7 +6,7 @@
 #   measure-scenarios.sh search-unconfigured  sans config.toml : « recette pâtes » + Entrée, connexions pendant 10 s
 #   measure-scenarios.sh real <url>         60 s de trafic d'une vraie page, destinations rattachées à un nom
 #   measure-scenarios.sh crash [page|interface]  kill -9 of the WebKitWebProcess of the page view (default) or of the interface view
-#   measure-scenarios.sh reload-time       cold first load and reload after a kill -9 of the interface web process: median/min/max over 10 runs (release)
+#   measure-scenarios.sh reload-time       first load and reload after a kill -9 of the interface web process: median/min/max over 10 runs (release)
 #   measure-scenarios.sh disk               fichiers écrits, cookie/localStorage en clair ?
 #   measure-scenarios.sh switch            20 bascules entre l'onglet 1 (page rouge) et l'onglet 10 (vide), clics XTest
 #   measure-scenarios.sh memory --tabs N    RSS du shell et de ses descendants avec N onglets, après stabilisation
@@ -261,37 +261,36 @@ case "$1" in
     printf '<title>Vigie rouge</title><body style="margin:0;background:#f00">' >"$TMP/site/red.html"; serve
     URL="http://127.0.0.1:$PORT/red.html"
     provenance Cargo.lock "$BIN" --ready-marker "$URL"
-    # painted : the interface is loaded when ui_drive.py probe finds an active row. Each probe spawns python, so the
-    # figures are an upper bound (probe latency, about 50-100 ms, is included on purpose: the deadline must cover it).
-    painted() { local o; o=$(timeout 3 python3 -I tools/engine/ui_drive.py probe 2>/dev/null) || return 1; probe_has_row "$o"; }
-    # wait_for <seconds> <command…> : polls every 20 ms until the command succeeds.
-    wait_for() {
-      local end=$((SECONDS + $1)); shift
-      until "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 0.02; done
-    }
-    iface_pid() { pgrep -P "$shell" -f WebKitWebProcess | sort -n | tail -n1; }
-    new_iface() { local p; p=$(iface_pid); [ -n "$p" ] && [ "$p" -gt "$old" ]; }
-    gone_or_new() { ! painted || new_iface; }
+    # Helpers of the shell scenarios (poll, stop, web_pids, highest_pid, now_ms); it redefines wait_ready, unused in this mode.
+    source tools/engine/shell_scenario.sh
+    # fresh_row <stale>: the interface shows an active row other than <stale>. A probe failure (timeout, X error) is not a row.
+    # Each probe spawns python (tens of ms): the figures are upper bounds on purpose, the deadline must cover that latency.
+    fresh_row() { local o; o=$(timeout 3 python3 -I "$here/ui_drive.py" probe 2>/dev/null) && probe_has_row "$o" && [ "$o" != "$1" ] && ROW=$o; }
+    two_webs() { [ "$(web_pids "$shell" | grep -c .)" = 2 ]; }
     first=(); reload=()
     for run in $(seq 10); do
-      : >"$TMP/out"
-      t0=$(date +%s%N)
+      # A fresh profile per run: no data or cache left by the previous run.
+      export XDG_DATA_HOME="$TMP/p$run/d" XDG_CACHE_HOME="$TMP/p$run/c"
+      t0=$(now_ms)
       "$BIN" --ready-marker "$URL" >"$TMP/out" 2>"$TMP/err" &
       shell=$!
-      wait_for 30 painted || { echo "run $run: interface not painted within 30 s (cold first load)" >&2; exit 1; }
-      t1=$(date +%s%N)
-      first+=("$(elapsed_ms "$t0" "$t1")")
-      # Both web processes (page, interface) must exist: the interface one is the highest pid (see crash).
-      wait_for 10 test "$(pgrep -P "$shell" -f WebKitWebProcess | grep -c .)" = 2 || { echo "run $run: expected 2 web processes" >&2; exit 1; }
-      old=$(iface_pid)
-      t0=$(date +%s%N)
+      poll 30 fresh_row "" || { echo "run $run: interface not painted within 30 s (first load)" >&2; exit 1; }
+      first+=("$(($(now_ms) - t0))")
+      fresh=$ROW
+      poll 10 two_webs || { echo "run $run: expected 2 web processes" >&2; exit 1; }
+      # The interface is the highest pid (see crash). A killed view leaves its last frame on screen, so the old frame must
+      # differ from the new document: the "Clés IA" view is open before the kill (a reload shows the tab list again).
+      python3 -I tools/engine/ui_drive.py keys-open >/dev/null || { echo "run $run: keys-open failed" >&2; exit 1; }
+      stale=$(timeout 3 python3 -I tools/engine/ui_drive.py probe) || { echo "run $run: probe failed before the kill" >&2; exit 1; }
+      [ "$stale" != "$fresh" ] || { echo "run $run: keys view and tab list look the same ($fresh): the reload cannot be told from a stale frame" >&2; exit 1; }
+      old=$(web_pids "$shell" | highest_pid)
+      t0=$(now_ms)
       kill -9 "$old"
-      wait_for 5 gone_or_new || { echo "run $run: interface neither cleared nor rebuilt within 5 s of the kill" >&2; exit 1; }
-      wait_for 30 painted || { echo "run $run: interface not painted within 30 s after the kill (reload)" >&2; exit 1; }
-      t1=$(date +%s%N)
-      reload+=("$(elapsed_ms "$t0" "$t1")")
+      poll 30 fresh_row "$stale" || { echo "run $run: no new interface within 30 s of the kill (reload)" >&2; exit 1; }
+      reload+=("$(($(now_ms) - t0))")
+      [ "$ROW" = "$fresh" ] || { echo "run $run: after the reload the row is $ROW, expected the first-load row $fresh" >&2; exit 1; }
       # One kill per shell: MAX_REBUILDS bounds a shell's rebuilds, so runs stay independent.
-      kill "$shell" 2>/dev/null || true; wait "$shell" 2>/dev/null || true
+      stop "$shell" "run $run" || { echo "run $run: shell did not end on TERM" >&2; exit 1; }
     done
     for kind in first reload; do
       eval "vals=(\"\${${kind}[@]}\")"

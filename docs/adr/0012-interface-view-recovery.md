@@ -110,8 +110,8 @@ Option 3.
      and arms no glib timer.
   4. The deadline is 10 s (`RELOAD_DEADLINE`). The first load is armed too (`guard_first_load`) with
      the same value, so it also bounds a cold first load. Measured in #677 (release, Xvfb, 10 runs):
-     cold first load median 371.5 ms, max 580 ms; reload after a crash median 94 ms, max 97 ms. Both maxima are
-     under 2 s, so the margin is at least 5× and the constant stays. See
+     first load (fresh profile) median 606 ms, max 613 ms; reload after a crash (stale frame told from the new
+     document) median 195 ms, max 338 ms. Both maxima are under 2 s, so the margin is at least 5× and the constant stays. See
      [vigie-shell-mesures.md](../knowledge/moteur/vigie-shell-mesures.md), section "interface load and reload time".
   5. If the timer thread cannot start, one stderr line is logged and the session goes on without
      the guard.
