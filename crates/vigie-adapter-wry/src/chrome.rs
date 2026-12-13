@@ -508,6 +508,57 @@ mod tests {
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
     }
 
+    fn ai_section() -> &'static str {
+        let start = CHROME_HTML.find("<section id=\"ai\"").expect("ai section");
+        let rest = CHROME_HTML.get(start..).expect("tail");
+        rest.split("</section>").next().expect("section end")
+    }
+
+    #[test]
+    fn ai_status_is_a_live_line_outside_the_turn_list() {
+        let section = ai_section();
+        assert!(section.contains(r#"<p id="ai-status" role="status">"#));
+        let turns = section
+            .lines()
+            .find(|l| l.contains("id=\"ai-turns\""))
+            .expect("turns");
+        assert!(!turns.contains("role=\"status\"") && !turns.contains("aria-live"));
+        assert!(!CHROME_HTML.contains("aria-live"));
+        assert!(turns.contains("tabindex=\"0\""));
+        assert!(CHROME_HTML.contains("setAttribute(\"aria-busy\", \"true\")"));
+    }
+
+    #[test]
+    fn ai_tab_order_is_dom_order() {
+        let section = ai_section();
+        let ids = [
+            "ai-provider",
+            "ai-close",
+            "ai-turns",
+            "ai-prompt",
+            "ai-send",
+            "ai-stop",
+            "ai-new",
+            "ai-keys",
+        ];
+        let at: Vec<usize> = ids
+            .iter()
+            .map(|id| section.find(&format!("id=\"{id}\"")).expect(id))
+            .collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
+        assert!(!section.contains("tabindex=\"1") && !section.contains("tabindex=\"2"));
+    }
+
+    #[test]
+    fn ai_keys_ignore_ime_composition() {
+        for guard in [
+            r#"event.key !== "Enter" || event.shiftKey || event.isComposing"#,
+            r#"event.key === "Escape" && !event.isComposing && aiSending"#,
+        ] {
+            assert!(CHROME_HTML.contains(guard), "{guard}");
+        }
+    }
+
     #[test]
     fn csp_hash_matches_script() {
         use base64::Engine as _;

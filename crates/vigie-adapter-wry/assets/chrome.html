@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-CPIlBLkgFH7tAAF+jgMc1+K6QpiHqnm1CyQTpg1sutQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-7ZHbboKv+8J0aGeYgmfopXZxzEzx2LinnkYQ2JCLKo0='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -50,7 +50,7 @@
   #ai-turns .turn-notice { margin: 2px 0 0; font-size: 13px; color: #8a1c1c; }
   #ai-status { margin: 0; padding: 2px 4px; min-height: 1.2em; font-size: 13px; color: #8a1c1c; }
   #ai-prompt { box-sizing: border-box; width: 100%; min-height: 4em; font: inherit; padding: 6px 8px; border: 1px solid #6b6b6b; border-radius: 4px; background: #fff; color: #222; resize: vertical; }
-  #ai-prompt:focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
+  #ai :focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
   #ai-actions { display: flex; gap: 4px; padding: 4px 0; }
   #ai-actions button { flex: 1; padding: 4px 8px; }
   button:disabled, #keys-rows input:disabled { cursor: not-allowed; opacity: 0.6; }
@@ -90,15 +90,15 @@
 <select id="ai-provider" aria-label="Provider"></select>
 <button id="ai-close" type="button">Close</button>
 </div>
-<ul id="ai-turns"></ul>
+<ul id="ai-turns" tabindex="0" aria-label="Conversation"></ul>
 <p id="ai-status" role="status"></p>
-<button id="ai-keys" type="button" hidden>Open AI keys</button>
 <textarea id="ai-prompt" maxlength="8192" aria-label="Message" spellcheck="false"></textarea>
 <div id="ai-actions">
 <button id="ai-send" type="button">Send</button>
 <button id="ai-stop" type="button" disabled>Stop</button>
 <button id="ai-new" type="button">New conversation</button>
 </div>
+<button id="ai-keys" type="button" hidden>Open AI keys</button>
 </section>
 <script data-vigie>
 "use strict";
@@ -609,6 +609,13 @@ const aiNoticeText = (notice) => {
 let aiTail = null;
 // Turn count of the last render: the prompt is cleared only once the shell accepted the send.
 let aiCount = 0;
+let aiSending = false;
+let aiWasOpen = false;
+// Status of a send that ended while the panel was hidden: announced when it opens again.
+let aiPending = null;
+const AI_ENDED = { complete: "Answer complete", stopped: "Answer stopped" };
+// True when the user has not scrolled up (or the panel is hidden, so nothing was read yet).
+const aiAtBottom = () => aiPanel.hidden || aiTurns.scrollHeight - aiTurns.scrollTop - aiTurns.clientHeight <= 4;
 aiOpenButton.onclick = () => post({ cmd: "ai_open" });
 document.getElementById("ai-close").onclick = () => post({ cmd: "ai_close" });
 document.getElementById("ai-new").onclick = () => post({ cmd: "ai_new" });
@@ -618,6 +625,15 @@ aiKeys.onclick = () => {
   keysOpenButton.onclick();
 };
 aiSelect.onchange = () => { if (aiSelect.value !== "") post({ cmd: "ai_select", provider: aiSelect.value }); };
+// Enter sends and Shift+Enter breaks the line; Enter and Escape that act on an IME composition are not commands.
+aiPrompt.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  if (!aiSending) aiSendButton.onclick();
+});
+aiPanel.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.isComposing && aiSending) post({ cmd: "ai_stop" });
+});
 aiSendButton.onclick = () => {
   const text = aiPrompt.value;
   if (text.trim() === "") return;
@@ -628,8 +644,12 @@ aiSendButton.onclick = () => {
   post({ cmd: "ai_send", text: text.toWellFormed() });
 };
 window.vigie.renderAi = (state) => {
-  aiPanel.hidden = state.open !== true;
+  const stick = aiAtBottom();
+  const open = state.open === true;
+  const opening = open && !aiWasOpen;
+  aiPanel.hidden = !open;
   const turns = state.turns ?? [];
+  const aiCountBefore = aiCount;
   if (turns.length > aiCount) aiPrompt.value = "";
   aiCount = turns.length;
   aiTurns.replaceChildren();
@@ -657,18 +677,38 @@ window.vigie.renderAi = (state) => {
       line.textContent = note;
       item.appendChild(line);
     }
+    if (state.sending === true && turn === turns[turns.length - 1]) item.setAttribute("aria-busy", "true");
     aiTurns.appendChild(item);
   }
-  aiTurns.scrollTop = aiTurns.scrollHeight;
-  aiStatus.textContent = aiNoticeText(state.notice);
+  if (stick || turns.length > aiCountBefore) aiTurns.scrollTop = aiTurns.scrollHeight;
+  // One announcement per send: the status changes when a send ends, not on every render.
+  const sending = state.sending === true;
+  const noticeText = aiNoticeText(state.notice);
+  let status = null;
+  if (aiSending && !sending) {
+    status = noticeText !== "" ? noticeText : known(AI_ENDED, turns[turns.length - 1]?.state) ?? "";
+    if (!open) aiPending = status;
+  } else if (noticeText !== "") status = noticeText;
+  else if (sending || turns.length === 0) status = "";
+  if (open && opening && aiPending !== null) {
+    // A region filled while hidden is not announced: fill it after it is shown.
+    const late = aiPending;
+    aiPending = null;
+    aiStatus.textContent = "";
+    setTimeout(() => { aiStatus.textContent = late; }, 100);
+  } else if (open && status !== null && aiStatus.textContent !== status) aiStatus.textContent = status;
+  aiSending = sending;
+  if (opening) aiPrompt.focus();
+  aiWasOpen = open;
   aiKeys.hidden = state.notice?.code !== "key_missing";
   aiSendButton.disabled = state.sending === true;
   aiStopButton.disabled = state.sending !== true;
 };
 window.vigie.aiAppend = (text) => {
   if (aiTail === null || typeof text !== "string") return;
+  const stick = aiAtBottom();
   aiTail.appendData(text);
-  aiTurns.scrollTop = aiTurns.scrollHeight;
+  if (stick) aiTurns.scrollTop = aiTurns.scrollHeight;
 };
 </script>
 </body>
