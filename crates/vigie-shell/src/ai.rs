@@ -194,6 +194,11 @@ impl AiWorker {
         Ok(id)
     }
 
+    /// Whether `id` is the active send: its `End` is still to be handled.
+    pub(crate) fn is_active(&self, id: SendId) -> bool {
+        self.active.as_ref().is_some_and(|a| a.id == id)
+    }
+
     /// Drains the text pending for `id`. `None` if `id` is not the active send, was cancelled,
     /// or has nothing pending. A later chunk posts a new `Ready`.
     pub(crate) fn take(&self, id: SendId) -> Option<String> {
@@ -204,18 +209,27 @@ impl AiWorker {
     /// Cancels the active send, if any: its text can no longer be taken, and every later chunk
     /// is dropped. Posts `End(Finished(Cancelled))` unless the thread already decided the `End`:
     /// then the thread posts its own, possibly after events of a later send (consumers filter by id).
-    pub(crate) fn cancel(&mut self) {
-        if let Some(active) = self.active.take() {
-            active.cancel.cancel();
-            finish(
-                &active.mailbox,
-                &self.post,
-                &self.log,
-                active.id,
-                active.provider,
-                AnswerEnd::Finished(StreamEnd::Cancelled),
-            );
+    ///
+    /// Returns `true` if it posted the end. `false`: nothing was active, or the thread had already
+    /// decided its end, which is queued with its real outcome; that send stays active, so
+    /// its remaining text can still be taken.
+    pub(crate) fn cancel(&mut self) -> bool {
+        let Some(active) = self.active.take() else {
+            return false;
+        };
+        active.cancel.cancel();
+        let posted = finish(
+            &active.mailbox,
+            &self.post,
+            &self.log,
+            active.id,
+            active.provider,
+            AnswerEnd::Finished(StreamEnd::Cancelled),
+        );
+        if !posted {
+            self.active = Some(active);
         }
+        posted
     }
 }
 
@@ -255,7 +269,7 @@ impl Drop for AiWorker {
     }
 }
 
-/// Posts the `End` of a send unless one was already posted. The lock is held only to flip the
+/// Posts the `End` of a send unless one was already posted; `true` if it posted. The lock is held only to flip the
 /// flag, so nothing waits behind `log` or `post`.
 fn finish(
     mailbox: &Shared,
@@ -264,16 +278,17 @@ fn finish(
     id: SendId,
     provider: ProviderKind,
     outcome: AnswerEnd,
-) {
+) -> bool {
     {
         let mut mail = lock(mailbox);
         if mail.closed {
-            return;
+            return false;
         }
         mail.closed = true;
     }
     log(&end_line(provider, id, &outcome));
     post(AiEvent::End(id, outcome));
+    true
 }
 
 /// The log line for the end of a send: provider, id and category only. Never text, key or
@@ -490,6 +505,31 @@ mod tests {
     }
 
     #[test]
+    fn cancel_reports_whether_it_posted_the_end() {
+        let (mut w, rx, _) = worker(|p, c, k, o| Ok(forever(p, c, k, o)));
+        assert!(!w.cancel(), "nothing active");
+        w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        assert!(w.cancel());
+        assert!(matches!(rx.recv_timeout(WAIT).unwrap().1, AiEvent::End(..)));
+    }
+
+    #[test]
+    fn cancel_after_the_end_was_decided_keeps_the_text_takeable() {
+        let (mut w, rx, _) = worker(|_, _, _, on_chunk| {
+            on_chunk(AnswerChunk::new("tail"));
+            Ok(StreamEnd::Done)
+        });
+        let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        let seen = until_end(&rx);
+        assert!(matches!(
+            seen.last(),
+            Some(AiEvent::End(_, AnswerEnd::Finished(StreamEnd::Done)))
+        ));
+        assert!(!w.cancel());
+        assert_eq!(w.take(id).as_deref(), Some("tail"));
+    }
+
+    #[test]
     fn a_second_send_makes_the_first_id_stale() {
         let (mut w, _rx, _) = worker(|_, _, _, on_chunk| {
             on_chunk(AnswerChunk::new("a"));
@@ -545,7 +585,9 @@ mod tests {
     #[test]
     fn cancel_does_not_wait_for_a_blocked_ready_post() {
         let (w, release) = blocked_on_ready();
-        returns_while_blocked(w, &release, |mut w| w.cancel());
+        returns_while_blocked(w, &release, |mut w| {
+            let _posted: bool = w.cancel();
+        });
     }
 
     #[test]
@@ -676,7 +718,9 @@ mod tests {
         w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
         // The thread's `End` post is now blocked.
         entered_rx.recv_timeout(WAIT).unwrap();
-        returns_while_blocked(w, &release_tx, |mut w| w.cancel());
+        returns_while_blocked(w, &release_tx, |mut w| {
+            let _posted: bool = w.cancel();
+        });
     }
 
     #[test]

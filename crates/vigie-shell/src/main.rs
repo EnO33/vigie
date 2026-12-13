@@ -2,6 +2,7 @@
 
 mod ai;
 mod ai_send;
+mod ai_step;
 mod args;
 mod clock;
 mod deadline;
@@ -20,7 +21,7 @@ use std::time::Duration;
 use tao::dpi::PhysicalSize;
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_config::TomlSettings;
@@ -29,12 +30,15 @@ use vigie_adapter_sqlite::data_path;
 use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
 };
+use vigie_app::ai_panel::AiPanel;
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::keys_view::KeysView;
 use vigie_app::layout::{PanelState, layout};
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
+use crate::ai::AiWorker;
+use crate::ai_step::{AiStep, ai_step};
 use crate::args::{Args, ArgsError, parse_args};
 use crate::deadline::spawn_after;
 use crate::events::{
@@ -282,6 +286,42 @@ fn run_keys_step(
     }
 }
 
+/// Starts the reload deadline timer of a ticket; its expiry reaches the loop through `proxy`.
+fn timer_starter(proxy: EventLoopProxy<ShellEvent>) -> impl Fn(ReloadTicket) {
+    move |ticket| {
+        let proxy = proxy.clone();
+        start_deadline_timer(RELOAD_DEADLINE, ticket, move |e| proxy.send_event(e));
+    }
+}
+
+/// Emits the ready marker on the page event that completes it.
+fn mark_ready(marker: &mut ReadyMarker, event: &ShellEvent) {
+    if let ShellEvent::Page(page) = event
+        && marker.on_event(&page.kind)
+    {
+        // Un échec d'écriture sur stdout n'a nulle part où être signalé.
+        emit(&mut io::stdout()).ok();
+    }
+}
+
+/// Builds the AI worker on demand; its events reach the loop through `proxy`.
+fn ai_worker_factory(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() -> AiWorker {
+    move || {
+        let proxy = proxy.clone();
+        AiWorker::new(move |event| forward(|e| proxy.send_event(e), event.into(), report))
+    }
+}
+
+/// Draws a decided AI step; a failure is reported, not fatal.
+fn draw_ai(chrome: &WryChrome, panel: &AiPanel, step: AiStep) {
+    match step {
+        AiStep::Render => chrome.render_ai(&panel.view()),
+        AiStep::Append(text) => chrome.append_ai(&text),
+        AiStep::Nothing => Ok(()),
+    }
+    .unwrap_or_else(|e| report(&e));
+}
+
 /// Tout ce que la boucle d'événements possède.
 struct Shell {
     event_loop: EventLoop<ShellEvent>,
@@ -423,13 +463,12 @@ fn run_window(args: &Args) -> ExitCode {
     let mut shown = Shown::recorded(&browser, window_title);
     let (mut keys_gate, mut budget, mut watch, mut episode) =
         <(KeysGate, RebuildBudget, ReloadWatch, _)>::default();
-    let deadline_proxy = event_loop.create_proxy();
     // The first load is guarded like any reload: a hang is recovered by the same path.
-    let start_timer = move |ticket| {
-        let proxy = deadline_proxy.clone();
-        start_deadline_timer(RELOAD_DEADLINE, ticket, move |e| proxy.send_event(e));
-    };
+    let start_timer = timer_starter(event_loop.create_proxy());
     guard_first_load(&mut watch, &start_timer);
+    // The worker starts nothing before the first send: no thread, no keychain, no connection.
+    let (mut ai_panel, mut ai_worker) = (AiPanel::new(None), None);
+    let new_ai_worker = ai_worker_factory(event_loop.create_proxy());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let refresh_all = |state: &mut Shown, current: &Browser| {
@@ -452,6 +491,7 @@ fn run_window(args: &Args) -> ExitCode {
                 .unwrap_or_else(|e| report(&e));
         };
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
+            ai_worker = None;
             *flow = ControlFlow::Exit;
         } else if let Some(result) = recover_chrome(
             reload_wanted(&event, &mut watch, || chrome.is_loaded()),
@@ -478,12 +518,14 @@ fn run_window(args: &Args) -> ExitCode {
                 }
                 Err(event) => event,
             };
-            if let ShellEvent::Page(page) = &event
-                && marker.on_event(&page.kind)
-            {
-                // Un échec d'écriture sur stdout n'a nulle part où être signalé.
-                emit(&mut io::stdout()).ok();
-            }
+            let event = match ai_step(&mut ai_panel, &mut ai_worker, &new_ai_worker, event) {
+                Ok(step) => {
+                    draw_ai(&chrome, &ai_panel, step);
+                    return;
+                }
+                Err(event) => event,
+            };
+            mark_ready(&mut marker, &event);
             let recovering = matches!(&event, ShellEvent::Ui(Ok(UiCommand::HistoryRecover)));
             let applied = apply(&mut browser, &mut engine, event);
             // A recovery's own line is the one for this attempt: no second one from the status.
@@ -498,6 +540,8 @@ fn run_window(args: &Args) -> ExitCode {
             if let WindowEvent::Resized(size) = event {
                 on_resize(&mut engine, |a| chrome.set_area(a), size, &mut episode);
             } else if matches!(event, WindowEvent::CloseRequested) {
+                // Dropping the worker cancels a running send.
+                ai_worker = None;
                 *flow = ControlFlow::Exit;
             }
         }

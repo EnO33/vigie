@@ -197,9 +197,6 @@ pub(crate) enum EventError {
     Browse(#[from] BrowseError),
 }
 
-/// No-op until the wiring story consumes AI events.
-fn on_ai(_event: &AiEvent) {}
-
 /// Applique l'événement au navigateur.
 ///
 /// # Errors
@@ -215,10 +212,10 @@ pub(crate) fn apply(
         // Saisie refusée : une notice dans la barre, pas une erreur (ADR-0007 §4).
         ShellEvent::Ui(Err(UiMessageError::InputTooLong)) => browser.input_too_long(),
         ShellEvent::Ui(command) => browser.handle(engine, command?)?,
-        ShellEvent::Ai(event) => on_ai(&event),
-        // `Keys` is routed by `keys_step` before `apply`, `Shutdown` is handled by the loop
-        // itself; nothing for the browser.
-        ShellEvent::Keys(..)
+        // `Keys` and `Ai` are routed by `keys_step` and `ai_step` before `apply`, `Shutdown` is
+        // handled by the loop itself; nothing for the browser.
+        ShellEvent::Ai(_)
+        | ShellEvent::Keys(..)
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use vigie_app::address_bar::AddressBar;
+use vigie_app::ai_panel::AiPanelView;
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
 use vigie_app::ports::PageArea;
@@ -21,7 +22,8 @@ use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, Web
 use crate::engine::{ViewConfig, area_changed, bounds};
 use crate::environment::X11Environment;
 use crate::ui_protocol::{
-    InterfaceFocus, UiMessageError, decode, encode_history, encode_keys, encode_render,
+    InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_history,
+    encode_keys, encode_render,
 };
 use crate::view_host::ViewHost;
 
@@ -110,6 +112,7 @@ enum Slot {
     Render,
     History,
     Keys,
+    Ai,
 }
 
 /// Scripts requested before the page finished loading: wry drops the callbacks of queued
@@ -381,6 +384,32 @@ impl WryChrome {
         self.send(Slot::Keys, encode_keys(view, opening)?)
     }
 
+    /// Renders the whole AI panel. Before the page has loaded, the last panel is kept and sent
+    /// then, after the keys view.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Encode`] or [`ChromeError::Script`].
+    pub fn render_ai(&self, view: &AiPanelView<'_>) -> Result<(), ChromeError> {
+        self.send(Slot::Ai, encode_ai(view)?)
+    }
+
+    /// Appends answer text to the streaming turn. Dropped before the page has loaded: the next
+    /// `render_ai` carries the full text.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Encode`] or [`ChromeError::Script`].
+    pub fn append_ai(&self, text: &str) -> Result<(), ChromeError> {
+        let script = encode_ai_append(text)?;
+        if !self.is_loaded() {
+            return Ok(());
+        }
+        self.view
+            .evaluate_script(&script)
+            .map_err(|e| script_error(&e))
+    }
+
     fn send(&self, slot: Slot, script: String) -> Result<(), ChromeError> {
         match self.loading.submit(slot, script) {
             Some(script) => self
@@ -634,7 +663,7 @@ mod tests {
                 sending: false,
                 notice: Some(notice),
             };
-            let script = crate::ui_protocol::encode_ai(&view).expect("encode");
+            let script = encode_ai(&view).expect("encode");
             let code = script
                 .split("\"code\":\"")
                 .nth(1)
@@ -834,6 +863,15 @@ mod tests {
         assert_eq!(l.submit(Slot::Render, "r;".into()), None);
         l.start();
         assert_eq!(l.finish(), ["r;", "h;", "k;"]);
+    }
+
+    #[test]
+    fn ai_follows_keys_before_load() {
+        let l = Loading::default();
+        assert_eq!(l.submit(Slot::Ai, "a;".into()), None);
+        assert_eq!(l.submit(Slot::Keys, "k;".into()), None);
+        l.start();
+        assert_eq!(l.finish(), ["k;", "a;"]);
     }
 
     fn loaded() -> Loading {
