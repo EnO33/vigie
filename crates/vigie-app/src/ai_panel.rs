@@ -1,8 +1,10 @@
 //! In-memory state of the AI panel: provider choice, turns, one send at a time (ADR-0013 §2).
 
-use crate::ai::{Conversation, Message, MessageText, MessageTextError, ProviderKind, Role};
+use crate::ai::{
+    Conversation, MAX_MESSAGES, Message, MessageText, MessageTextError, ProviderKind, Role,
+};
 use crate::keys_view::{KeyState, KeychainState, KeysView};
-use crate::ports::StreamEnd;
+use crate::ports::{LlmError, SecretStoreError, StreamEnd};
 use crate::send_to_model::SendError;
 
 /// Whether an answer is being streamed.
@@ -35,7 +37,107 @@ pub enum TurnState {
     /// Cancelled by the user.
     Stopped,
     /// Ended badly; the partial text is kept.
-    Failed(AnswerEnd),
+    Failed(AiNotice),
+}
+
+/// One user-facing category per failure or refusal. Vigie writes the message for each
+/// (epic #704); nothing here comes from a provider or holds a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiNotice {
+    /// No provider is selected.
+    ChooseProvider,
+    /// The provider needs a key and none is stored.
+    KeyMissing(ProviderKind),
+    /// The conversation is full; start a new one.
+    ConversationFull,
+    /// The keychain is locked or refused access.
+    KeychainLocked,
+    /// The keychain does not answer.
+    KeychainUnavailable,
+    /// The stored key cannot be read.
+    KeyUnreadable(ProviderKind),
+    /// The settings are invalid.
+    SettingsInvalid,
+    /// The provider refused the key.
+    InvalidKey(ProviderKind),
+    /// Quota or rate limit reached.
+    QuotaOrRateLimit(ProviderKind),
+    /// The provider cannot be reached.
+    Unreachable(ProviderKind),
+    /// The local Ollama server is not running.
+    OllamaNotRunning,
+    /// The provider does not know the model.
+    ModelUnknown(ProviderKind),
+    /// The provider rejected the request.
+    Rejected(ProviderKind),
+    /// The provider failed on its side.
+    ProviderFailure(ProviderKind),
+    /// The provider's stream was cut in the middle of an answer.
+    StreamCut(ProviderKind),
+    /// Vigie's sending thread stopped without a result.
+    Interrupted,
+    /// The provider answer could not be understood.
+    MalformedAnswer(ProviderKind),
+    /// The answer exceeded the size limit.
+    AnswerTooLong,
+    /// The model stopped before finishing.
+    Truncated,
+    /// The provider refused or filtered the answer.
+    Refused(ProviderKind),
+}
+
+impl AiNotice {
+    /// The notice for a refused send. `None` when the view handles it (busy, invalid text).
+    #[must_use]
+    pub fn from_refusal(refusal: SendRefusal) -> Option<Self> {
+        match refusal {
+            SendRefusal::NoProvider => Some(Self::ChooseProvider),
+            SendRefusal::KeyMissing(p) => Some(Self::KeyMissing(p)),
+            SendRefusal::ConversationFull => Some(Self::ConversationFull),
+            SendRefusal::Busy | SendRefusal::InvalidMessage(_) => None,
+        }
+    }
+
+    /// The notice for a failed send to `provider`.
+    #[must_use]
+    pub fn from_send_error(provider: ProviderKind, error: SendError) -> Self {
+        match error {
+            SendError::KeyMissing => Self::KeyMissing(provider),
+            SendError::Keychain(e) => match e {
+                SecretStoreError::AccessDenied => Self::KeychainLocked,
+                SecretStoreError::Unavailable | SecretStoreError::Failed => {
+                    Self::KeychainUnavailable
+                }
+                SecretStoreError::Malformed => Self::KeyUnreadable(provider),
+            },
+            SendError::Settings(_) => Self::SettingsInvalid,
+            SendError::Provider(e) => match e {
+                LlmError::InvalidKey => Self::InvalidKey(provider),
+                LlmError::QuotaOrRateLimit => Self::QuotaOrRateLimit(provider),
+                LlmError::Unreachable if provider == ProviderKind::Ollama => Self::OllamaNotRunning,
+                LlmError::Unreachable => Self::Unreachable(provider),
+                LlmError::ModelUnknown => Self::ModelUnknown(provider),
+                LlmError::Rejected => Self::Rejected(provider),
+                LlmError::ProviderFailure => Self::ProviderFailure(provider),
+                LlmError::Interrupted => Self::StreamCut(provider),
+                LlmError::MalformedAnswer => Self::MalformedAnswer(provider),
+            },
+            SendError::AnswerTooLong => Self::AnswerTooLong,
+        }
+    }
+
+    /// The notice for the end of an answer from `provider`. `None` when it ended well or
+    /// was cancelled.
+    #[must_use]
+    pub fn from_end(provider: ProviderKind, end: AnswerEnd) -> Option<Self> {
+        match end {
+            AnswerEnd::Finished(StreamEnd::Done | StreamEnd::Cancelled) => None,
+            AnswerEnd::Finished(StreamEnd::Truncated) => Some(Self::Truncated),
+            AnswerEnd::Finished(StreamEnd::Refused) => Some(Self::Refused(provider)),
+            AnswerEnd::Failed(e) => Some(Self::from_send_error(provider, e)),
+            AnswerEnd::Interrupted => Some(Self::Interrupted),
+        }
+    }
 }
 
 /// One turn shown in the panel.
@@ -76,6 +178,38 @@ pub struct AiPanel {
     keys: Option<KeysView>,
     turns: Vec<Turn>,
     phase: Phase,
+    open: bool,
+    /// Provider of the running send, for the notice of its end.
+    running: Option<ProviderKind>,
+    notice: Option<AiNotice>,
+}
+
+/// One turn, as the view renders it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnView<'a> {
+    /// Author.
+    pub role: Role,
+    /// Text as received.
+    pub text: &'a str,
+    /// State.
+    pub state: TurnState,
+}
+
+/// What the interface renders for the AI panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiPanelView<'a> {
+    /// Whether the panel is shown.
+    pub open: bool,
+    /// The selected provider.
+    pub selected: Option<ProviderKind>,
+    /// Key state of every provider, in [`ProviderKind::ALL`] order.
+    pub providers: [(ProviderKind, KeyState); 4],
+    /// The turns, oldest first.
+    pub turns: Vec<TurnView<'a>>,
+    /// Whether a send is running.
+    pub sending: bool,
+    /// The last refusal or failure.
+    pub notice: Option<AiNotice>,
 }
 
 impl AiPanel {
@@ -87,6 +221,55 @@ impl AiPanel {
             keys: None,
             turns: Vec::new(),
             phase: Phase::Idle,
+            open: false,
+            running: None,
+            notice: None,
+        }
+    }
+
+    /// Shows or hides the panel.
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open;
+    }
+
+    /// What the interface renders. Before any send, a selected keyed provider known to
+    /// have no key yields [`AiNotice::KeyMissing`].
+    #[must_use]
+    pub fn view(&self) -> AiPanelView<'_> {
+        let providers = ProviderKind::ALL.map(|provider| {
+            let state = self
+                .keys
+                .as_ref()
+                .and_then(|k| k.rows.iter().find(|r| r.provider == provider))
+                .map_or(
+                    if provider.requires_api_key() {
+                        KeyState::NotConfigured
+                    } else {
+                        KeyState::NoKeyNeeded
+                    },
+                    |r| r.state,
+                );
+            (provider, state)
+        });
+        let missing = self
+            .selected
+            .filter(|&p| self.key_missing(p))
+            .map(AiNotice::KeyMissing);
+        AiPanelView {
+            open: self.open,
+            selected: self.selected,
+            providers,
+            turns: self
+                .turns
+                .iter()
+                .map(|t| TurnView {
+                    role: t.role,
+                    text: &t.text,
+                    state: t.state,
+                })
+                .collect(),
+            sending: self.phase == Phase::Sending,
+            notice: self.notice.or(missing),
         }
     }
 
@@ -138,12 +321,25 @@ impl AiPanel {
     ///
     /// [`SendRefusal`]; the panel is unchanged.
     pub fn send(&mut self, text: &str) -> Result<(ProviderKind, Conversation), SendRefusal> {
+        let sent = self.try_send(text);
+        match &sent {
+            Ok(_) => self.notice = None,
+            Err(refusal) => self.notice = AiNotice::from_refusal(*refusal).or(self.notice),
+        }
+        sent
+    }
+
+    fn try_send(&mut self, text: &str) -> Result<(ProviderKind, Conversation), SendRefusal> {
         if self.phase == Phase::Sending {
             return Err(SendRefusal::Busy);
         }
         let provider = self.selected.ok_or(SendRefusal::NoProvider)?;
         if self.key_missing(provider) {
             return Err(SendRefusal::KeyMissing(provider));
+        }
+        // Every turn on screen counts, answered or not (#722 point 10).
+        if self.turns.len().saturating_add(2) > MAX_MESSAGES {
+            return Err(SendRefusal::ConversationFull);
         }
         let user = MessageText::parse(text).map_err(SendRefusal::InvalidMessage)?;
         let shown = user.as_str().to_owned();
@@ -159,6 +355,7 @@ impl AiPanel {
             state: TurnState::Streaming,
         });
         self.phase = Phase::Sending;
+        self.running = Some(provider);
         Ok((provider, conversation))
     }
 
@@ -202,14 +399,15 @@ impl AiPanel {
 
     /// Ends the running answer. Ignored when idle.
     pub fn end(&mut self, end: AnswerEnd) {
-        let state = match end {
-            AnswerEnd::Finished(StreamEnd::Done) => TurnState::Complete,
-            AnswerEnd::Finished(StreamEnd::Cancelled) => TurnState::Stopped,
-            AnswerEnd::Finished(StreamEnd::Truncated | StreamEnd::Refused)
-            | AnswerEnd::Failed(_)
-            | AnswerEnd::Interrupted => TurnState::Failed(end),
+        let Some(provider) = self.running else { return };
+        let state = match (end, AiNotice::from_end(provider, end)) {
+            (AnswerEnd::Finished(StreamEnd::Cancelled), _) => TurnState::Stopped,
+            (_, None) => TurnState::Complete,
+            (_, Some(notice)) => TurnState::Failed(notice),
         };
-        self.finish(state);
+        if self.finish(state) {
+            self.notice = AiNotice::from_end(provider, end);
+        }
     }
 
     fn finish(&mut self, state: TurnState) -> bool {
@@ -220,6 +418,7 @@ impl AiPanel {
             turn.state = state;
         }
         self.phase = Phase::Idle;
+        self.running = None;
         true
     }
 
@@ -236,6 +435,8 @@ impl AiPanel {
         let was_sending = self.phase == Phase::Sending;
         self.turns.clear();
         self.phase = Phase::Idle;
+        self.running = None;
+        self.notice = None;
         was_sending
     }
 }
@@ -245,7 +446,9 @@ mod tests {
     use super::*;
     use crate::ai::{MAX_MESSAGE_BYTES, MAX_MESSAGES};
     use crate::keys_view::KeyRow;
+    use crate::ports::SettingsError;
     use proptest::prelude::*;
+    use vigie_domain::OllamaEndpoint;
 
     fn view(keychain: KeychainState, rows: &[(ProviderKind, KeyState)]) -> KeysView {
         KeysView {
@@ -424,19 +627,19 @@ mod tests {
             ),
             (
                 AnswerEnd::Finished(StreamEnd::Truncated),
-                TurnState::Failed(AnswerEnd::Finished(StreamEnd::Truncated)),
+                TurnState::Failed(AiNotice::Truncated),
             ),
             (
                 AnswerEnd::Finished(StreamEnd::Refused),
-                TurnState::Failed(AnswerEnd::Finished(StreamEnd::Refused)),
+                TurnState::Failed(AiNotice::Refused(ProviderKind::Anthropic)),
             ),
             (
                 AnswerEnd::Failed(SendError::KeyMissing),
-                TurnState::Failed(AnswerEnd::Failed(SendError::KeyMissing)),
+                TurnState::Failed(AiNotice::KeyMissing(ProviderKind::Anthropic)),
             ),
             (
                 AnswerEnd::Interrupted,
-                TurnState::Failed(AnswerEnd::Interrupted),
+                TurnState::Failed(AiNotice::Interrupted),
             ),
         ];
         for (end, state) in cases {
@@ -448,6 +651,150 @@ mod tests {
             assert_eq!(p.turns()[1].text, "part");
             assert_eq!(p.phase(), Phase::Idle);
         }
+    }
+
+    #[test]
+    fn notice_table() {
+        use AiNotice as N;
+        use ProviderKind::{Anthropic as A, Ollama as O};
+        let send = |p, e| AiNotice::from_end(p, AnswerEnd::Failed(e));
+        let prov = |p, e| send(p, SendError::Provider(e));
+        let kc = |e| send(A, SendError::Keychain(e));
+        assert_eq!(
+            AiNotice::from_refusal(SendRefusal::NoProvider),
+            Some(N::ChooseProvider)
+        );
+        assert_eq!(
+            AiNotice::from_refusal(SendRefusal::KeyMissing(A)),
+            Some(N::KeyMissing(A))
+        );
+        assert_eq!(
+            AiNotice::from_refusal(SendRefusal::ConversationFull),
+            Some(N::ConversationFull)
+        );
+        assert_eq!(AiNotice::from_refusal(SendRefusal::Busy), None);
+        assert_eq!(send(A, SendError::KeyMissing), Some(N::KeyMissing(A)));
+        assert_eq!(kc(SecretStoreError::AccessDenied), Some(N::KeychainLocked));
+        assert_eq!(
+            kc(SecretStoreError::Unavailable),
+            Some(N::KeychainUnavailable)
+        );
+        assert_eq!(kc(SecretStoreError::Failed), Some(N::KeychainUnavailable));
+        assert_eq!(kc(SecretStoreError::Malformed), Some(N::KeyUnreadable(A)));
+        assert_eq!(
+            send(
+                A,
+                SendError::Settings(SettingsError::InvalidOllamaEndpoint(
+                    OllamaEndpoint::parse("x").unwrap_err()
+                ))
+            ),
+            Some(N::SettingsInvalid)
+        );
+        assert_eq!(prov(A, LlmError::InvalidKey), Some(N::InvalidKey(A)));
+        assert_eq!(
+            prov(A, LlmError::QuotaOrRateLimit),
+            Some(N::QuotaOrRateLimit(A))
+        );
+        assert_eq!(prov(A, LlmError::Unreachable), Some(N::Unreachable(A)));
+        assert_eq!(prov(O, LlmError::Unreachable), Some(N::OllamaNotRunning));
+        assert_eq!(prov(A, LlmError::ModelUnknown), Some(N::ModelUnknown(A)));
+        assert_eq!(prov(A, LlmError::Rejected), Some(N::Rejected(A)));
+        assert_eq!(
+            prov(A, LlmError::ProviderFailure),
+            Some(N::ProviderFailure(A))
+        );
+        assert_eq!(prov(A, LlmError::Interrupted), Some(N::StreamCut(A)));
+        assert_eq!(
+            prov(A, LlmError::MalformedAnswer),
+            Some(N::MalformedAnswer(A))
+        );
+        assert_eq!(send(A, SendError::AnswerTooLong), Some(N::AnswerTooLong));
+        assert_eq!(
+            AiNotice::from_end(A, AnswerEnd::Interrupted),
+            Some(N::Interrupted)
+        );
+        assert_eq!(
+            AiNotice::from_end(A, AnswerEnd::Finished(StreamEnd::Truncated)),
+            Some(N::Truncated)
+        );
+        assert_eq!(
+            AiNotice::from_end(A, AnswerEnd::Finished(StreamEnd::Refused)),
+            Some(N::Refused(A))
+        );
+        assert_eq!(
+            AiNotice::from_end(A, AnswerEnd::Finished(StreamEnd::Done)),
+            None
+        );
+        assert_eq!(
+            AiNotice::from_end(A, AnswerEnd::Finished(StreamEnd::Cancelled)),
+            None
+        );
+        assert!(!format!("{:?}", N::KeyMissing(A)).contains(' '));
+    }
+
+    #[test]
+    fn failed_send_marks_only_assistant_turn() {
+        let mut p = keyed(ProviderKind::Anthropic);
+        exchange(&mut p, "q", "a");
+        let before = p.turns()[..2].to_vec();
+        p.send("q2").unwrap();
+        p.end(AnswerEnd::Failed(SendError::Provider(LlmError::InvalidKey)));
+        assert_eq!(p.turns()[..2], before[..]);
+        assert_eq!(
+            p.turns()[3].state,
+            TurnState::Failed(AiNotice::InvalidKey(ProviderKind::Anthropic))
+        );
+    }
+
+    #[test]
+    fn view_notice_lifecycle() {
+        let mut p = keyed(ProviderKind::Anthropic);
+        assert_eq!(p.view().notice, None);
+        p.select(None);
+        p.send("q").unwrap_err();
+        assert_eq!(p.view().notice, Some(AiNotice::ChooseProvider));
+        p.select(Some(ProviderKind::Anthropic));
+        p.send("q").unwrap();
+        assert_eq!(p.view().notice, None);
+        assert!(p.view().sending);
+        p.send("busy").unwrap_err();
+        assert_eq!(p.view().notice, None);
+        p.end(AnswerEnd::Finished(StreamEnd::Truncated));
+        assert_eq!(p.view().notice, Some(AiNotice::Truncated));
+        assert!(!p.new_conversation());
+        assert_eq!(p.view().notice, None);
+    }
+
+    #[test]
+    fn view_projects_providers_and_turns() {
+        let mut p = AiPanel::new(Some(ProviderKind::OpenAi));
+        p.set_open(true);
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::OpenAi, KeyState::NotConfigured)],
+        ));
+        let v = p.view();
+        assert!(v.open);
+        assert_eq!(v.providers.map(|(k, _)| k), ProviderKind::ALL);
+        assert_eq!(v.providers[3].1, KeyState::NoKeyNeeded);
+        assert_eq!(v.notice, Some(AiNotice::KeyMissing(ProviderKind::OpenAi)));
+        let mut q = keyed(ProviderKind::Anthropic);
+        exchange(&mut q, "q", "a");
+        let t = q.view().turns;
+        assert_eq!((t[1].role, t[1].text), (Role::Assistant, "a"));
+    }
+
+    #[test]
+    fn blank_failed_exchanges_count_toward_limit() {
+        let mut p = keyed(ProviderKind::Anthropic);
+        for _ in 0..MAX_MESSAGES / 2 {
+            p.send("q").unwrap();
+            p.end(AnswerEnd::Interrupted);
+        }
+        let before = p.clone();
+        assert_eq!(p.send("q").unwrap_err(), SendRefusal::ConversationFull);
+        assert_eq!(p.turns(), before.turns());
+        assert_eq!(p.view().notice, Some(AiNotice::ConversationFull));
     }
 
     #[test]
@@ -503,7 +850,8 @@ mod tests {
         }
         let before = p.clone();
         assert_eq!(p.send("q").unwrap_err(), SendRefusal::ConversationFull);
-        assert_eq!(p, before);
+        assert_eq!(p.turns(), before.turns());
+        assert_eq!(p.phase(), Phase::Idle);
     }
 
     #[test]
@@ -519,7 +867,7 @@ mod tests {
         }
         let before = p.clone();
         assert_eq!(p.send("q").unwrap_err(), SendRefusal::ConversationFull);
-        assert_eq!(p, before);
+        assert_eq!(p.turns(), before.turns());
         assert!(guard < MAX_MESSAGES / 2, "refused by count, not bytes");
     }
 
