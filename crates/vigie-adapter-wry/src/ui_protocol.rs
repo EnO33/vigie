@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::marker::PhantomData;
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
-use vigie_app::ai::{ApiKey, ApiKeyError, MessageText, ProviderKind, Role};
+use vigie_app::ai::{ApiKey, ApiKeyError, MessageText, MessageTextError, ProviderKind, Role};
 use vigie_app::ai_panel::{AiNotice, AiPanelView, TurnState};
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::{HistoryView, RecoveryOffer};
@@ -247,8 +247,10 @@ struct WireRow<'a> {
 /// [`UiMessageError::InputTooLong`] for a `go` input beyond [`AddressInput::MAX_LEN`];
 /// [`UiMessageError::KeyTooLong`] for a `key_set` key beyond [`ApiKey::MAX_LEN`] once trimmed;
 /// [`UiMessageError::QueryTooLong`] for a `history_search` query beyond [`HistoryQuery::MAX_LEN`];
+/// [`UiMessageError::EmptyPrompt`] for a blank `ai_send` text;
+/// [`UiMessageError::PromptTooLong`] for an `ai_send` text beyond [`PROMPT_MAX_BYTES`];
 /// [`UiMessageError::Unknown`] for an unknown command;
-/// [`UiMessageError::Malformed`] for everything else.
+/// [`UiMessageError::Malformed`] for everything else, including an unknown provider.
 pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     if raw.len() > MAX_MESSAGE_LEN {
         return Err(UiMessageError::TooLong { len: raw.len() });
@@ -296,7 +298,10 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
             }
             MessageText::parse(&text)
                 .map(|text| UiCommand::Ai(AiCommand::Send(text)))
-                .map_err(|_| UiMessageError::EmptyPrompt)
+                .map_err(|e| match e {
+                    MessageTextError::Empty => UiMessageError::EmptyPrompt,
+                    MessageTextError::TooLong { .. } => UiMessageError::PromptTooLong,
+                })
         }
         WireCommand::AiStop {} => Ok(UiCommand::Ai(AiCommand::Stop)),
         WireCommand::AiNew {} => Ok(UiCommand::Ai(AiCommand::NewConversation)),
@@ -2148,9 +2153,16 @@ mod keys_tests {
     }
 
     #[test]
-    fn ai_select_unknown_provider_is_malformed_or_unknown() {
-        assert!(decode(r#"{"cmd":"ai_select","provider":"nope"}"#).is_err());
-        assert!(decode(r#"{"cmd":"ai_select"}"#).is_err());
+    fn ai_select_unknown_provider_is_malformed() {
+        // Same as `key_remove`: the provider is rejected by serde, so `Malformed`.
+        assert_eq!(
+            decode(r#"{"cmd":"ai_select","provider":"nope"}"#),
+            Err(UiMessageError::Malformed)
+        );
+        assert_eq!(
+            decode(r#"{"cmd":"ai_select"}"#),
+            Err(UiMessageError::Malformed)
+        );
     }
 
     #[test]
