@@ -552,10 +552,30 @@ mod tests {
     #[test]
     fn ai_keys_ignore_ime_composition() {
         for guard in [
-            r#"event.key !== "Enter" || event.shiftKey || event.isComposing"#,
+            r#"event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229"#,
+            "!aiSending && !event.repeat",
             r#"event.key === "Escape" && !event.isComposing && aiSending"#,
         ] {
             assert!(CHROME_HTML.contains(guard), "{guard}");
+        }
+    }
+
+    #[test]
+    fn ai_behaviours_are_wired() {
+        // Guards: deleting any of these behaviours must fail a test.
+        for needle in [
+            "aiPrompt.focus()",
+            "#ai :focus-visible",
+            "const aiAtBottom",
+            "if (stick) aiTurns.scrollTop",
+            "if (stick || grew)",
+            "const status = ended ? endText : noticeText;",
+            "if (ended && !open) aiPending = status;",
+            "clearTimeout(aiAnnounce);",
+            "const AI_ENDED",
+            "aiPending ?? status",
+        ] {
+            assert!(CHROME_HTML.contains(needle), "{needle}");
         }
     }
 

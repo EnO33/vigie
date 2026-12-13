@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-7ZHbboKv+8J0aGeYgmfopXZxzEzx2LinnkYQ2JCLKo0='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-bG+bKkAMk8eqlT0vKdXqOlhw5YHvMC4oi8EdSclXOqo='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -613,6 +613,7 @@ let aiSending = false;
 let aiWasOpen = false;
 // Status of a send that ended while the panel was hidden: announced when it opens again.
 let aiPending = null;
+let aiAnnounce = 0; // timer of the reopen announcement
 const AI_ENDED = { complete: "Answer complete", stopped: "Answer stopped" };
 // True when the user has not scrolled up (or the panel is hidden, so nothing was read yet).
 const aiAtBottom = () => aiPanel.hidden || aiTurns.scrollHeight - aiTurns.scrollTop - aiTurns.clientHeight <= 4;
@@ -627,9 +628,9 @@ aiKeys.onclick = () => {
 aiSelect.onchange = () => { if (aiSelect.value !== "") post({ cmd: "ai_select", provider: aiSelect.value }); };
 // Enter sends and Shift+Enter breaks the line; Enter and Escape that act on an IME composition are not commands.
 aiPrompt.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  if (!aiSending) aiSendButton.onclick();
+  if (!aiSending && !event.repeat) aiSendButton.onclick();
 });
 aiPanel.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.isComposing && aiSending) post({ cmd: "ai_stop" });
@@ -646,11 +647,13 @@ aiSendButton.onclick = () => {
 window.vigie.renderAi = (state) => {
   const stick = aiAtBottom();
   const open = state.open === true;
-  const opening = open && !aiWasOpen;
+  const sending = state.sending === true;
+  const opening = !aiWasOpen && open;
   aiPanel.hidden = !open;
+  clearTimeout(aiAnnounce);
   const turns = state.turns ?? [];
-  const aiCountBefore = aiCount;
-  if (turns.length > aiCount) aiPrompt.value = "";
+  const grew = turns.length > aiCount;
+  if (grew) aiPrompt.value = "";
   aiCount = turns.length;
   aiTurns.replaceChildren();
   aiTail = null;
@@ -677,32 +680,31 @@ window.vigie.renderAi = (state) => {
       line.textContent = note;
       item.appendChild(line);
     }
-    if (state.sending === true && turn === turns[turns.length - 1]) item.setAttribute("aria-busy", "true");
+    if (sending && turn === turns[turns.length - 1]) item.setAttribute("aria-busy", "true");
     aiTurns.appendChild(item);
   }
-  if (stick || turns.length > aiCountBefore) aiTurns.scrollTop = aiTurns.scrollHeight;
-  // One announcement per send: the status changes when a send ends, not on every render.
-  const sending = state.sending === true;
+  if (stick || grew) aiTurns.scrollTop = aiTurns.scrollHeight;
+  // One announcement per send; otherwise the line follows the notice (and clears with it).
   const noticeText = aiNoticeText(state.notice);
-  let status = null;
-  if (aiSending && !sending) {
-    status = noticeText !== "" ? noticeText : known(AI_ENDED, turns[turns.length - 1]?.state) ?? "";
-    if (!open) aiPending = status;
-  } else if (noticeText !== "") status = noticeText;
-  else if (sending || turns.length === 0) status = "";
-  if (open && opening && aiPending !== null) {
-    // A region filled while hidden is not announced: fill it after it is shown.
-    const late = aiPending;
-    aiPending = null;
+  const ended = aiSending && !sending;
+  const endText = noticeText !== "" ? noticeText : known(AI_ENDED, turns[turns.length - 1]?.state) ?? (turns.length === 0 ? AI_ENDED.stopped : "");
+  const status = ended ? endText : noticeText;
+  if (ended && !open) aiPending = status;
+  if (opening) {
+    // A region filled while hidden is not announced: fill it once shown; any later render cancels this.
+    const text = aiPending ?? status;
     aiStatus.textContent = "";
-    setTimeout(() => { aiStatus.textContent = late; }, 100);
-  } else if (open && status !== null && aiStatus.textContent !== status) aiStatus.textContent = status;
+    aiAnnounce = setTimeout(() => { aiStatus.textContent = text; aiPending = null; }, 100);
+  } else if (open) {
+    aiPending = null;
+    if (aiStatus.textContent !== status) aiStatus.textContent = status;
+  }
   aiSending = sending;
   if (opening) aiPrompt.focus();
   aiWasOpen = open;
   aiKeys.hidden = state.notice?.code !== "key_missing";
-  aiSendButton.disabled = state.sending === true;
-  aiStopButton.disabled = state.sending !== true;
+  aiSendButton.disabled = sending;
+  aiStopButton.disabled = !sending;
 };
 window.vigie.aiAppend = (text) => {
   if (aiTail === null || typeof text !== "string") return;
