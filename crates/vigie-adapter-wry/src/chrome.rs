@@ -619,6 +619,26 @@ mod tests {
     }
 
     #[test]
+    fn ai_panel_keyboard_guards() {
+        // Source-string checks: the focus and announcement paths need a real WebKit, see the PR.
+        for needle in [
+            "let aiWasOpen = null;",
+            "const opening = aiWasOpen === false && open;",
+            "const held = document.activeElement;",
+            "(held === aiSendButton && sending) || (held === aiStopButton && !sending)",
+            "refocus(aiOpenButton, document.getElementById(keysShown",
+            "if (aiSent || text.trim() === \"\") return;",
+            "setTimeout(() => { aiSent = false; }, SENT_MS)",
+            "} else if (aiAnnounceText !== null) {",
+            "else if (opening && aiPending !== null && !sending)",
+            r#"event.key !== "Escape" || composing(event)"#,
+        ] {
+            assert!(CHROME_HTML.contains(needle), "{needle}");
+        }
+        assert!(!CHROME_HTML.contains("event.isComposing) return;"));
+    }
+
+    #[test]
     fn csp_hash_matches_script() {
         use base64::Engine as _;
         use sha2::{Digest, Sha256};

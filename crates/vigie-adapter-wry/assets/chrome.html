@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-qLCLBO6KBbmVLqMhI05UbYPZePcXOEd/aMyx9YS4YBs='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-4vrF55wRnwmG2Tn9wbeR4oh8Jl90alo1WVy5I0QkmFE='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -362,9 +362,11 @@ const closeHistory = () => {
   post({ cmd: "history_close" });
 };
 document.getElementById("history-close").onclick = closeHistory;
+// WebKit may deliver the committing key with `isComposing` false and `keyCode` 229.
+const composing = (event) => event.isComposing || event.keyCode === 229;
 panel.addEventListener("keydown", (event) => {
   // Escape ends an IME composition; it must not also close the panel.
-  if (event.key !== "Escape" || event.isComposing) return;
+  if (event.key !== "Escape" || composing(event)) return;
   closeHistory();
 });
 // One entry command per gesture: later clicks are ignored until `renderHistory` rebuilds the rows,
@@ -610,15 +612,22 @@ let aiTail = null;
 // Turn count of the last render: the prompt is cleared only once the shell accepted the send.
 let aiCount = 0;
 let aiSending = false;
-let aiWasOpen = false;
+let aiWasOpen = null; // null until the first render: a rebuilt page must not steal focus or announce
 // Status of a send that ended while the panel was hidden: announced when it opens again.
 let aiPending = null;
 let aiAnnounce = 0; // timer of the reopen announcement
+let aiAnnounceText = null; // text the running timer will write; null when no timer runs
+let aiSent = false; // one `ai_send` per gesture, like `entrySent`
+let aiSentTimer = 0;
 const AI_ENDED = { complete: "Answer complete", stopped: "Answer stopped" };
 // True when the user has not scrolled up (or the panel is hidden, so nothing was read yet).
 const aiAtBottom = () => aiPanel.hidden || aiTurns.scrollHeight - aiTurns.scrollTop - aiTurns.clientHeight <= 4;
 aiOpenButton.onclick = () => post({ cmd: "ai_open" });
-document.getElementById("ai-close").onclick = () => post({ cmd: "ai_close" });
+document.getElementById("ai-close").onclick = () => {
+  post({ cmd: "ai_close" });
+  // The Close button had the focus: hand it back to the control that opened the panel.
+  refocus(aiOpenButton, document.getElementById(keysShown ? "keys-close" : "history-close"));
+};
 document.getElementById("ai-new").onclick = () => post({ cmd: "ai_new" });
 aiStopButton.onclick = () => post({ cmd: "ai_stop" });
 aiKeys.onclick = () => {
@@ -626,8 +635,6 @@ aiKeys.onclick = () => {
   keysOpenButton.onclick();
 };
 aiSelect.onchange = () => { if (aiSelect.value !== "") post({ cmd: "ai_select", provider: aiSelect.value }); };
-// WebKit may deliver the committing key with `isComposing` false and `keyCode` 229.
-const composing = (event) => event.isComposing || event.keyCode === 229;
 // Enter sends and Shift+Enter breaks the line; Enter and Escape that act on an IME composition are not commands.
 aiPrompt.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.shiftKey || composing(event)) return;
@@ -639,20 +646,24 @@ aiPanel.addEventListener("keydown", (event) => {
 });
 aiSendButton.onclick = () => {
   const text = aiPrompt.value;
-  if (text.trim() === "") return;
+  if (aiSent || text.trim() === "") return;
   if (encoder.encode(text).length > MAX_PROMPT_BYTES) {
     aiStatus.textContent = AI_PROMPT_TOO_LONG;
     return;
   }
+  aiSent = true;
+  clearTimeout(aiSentTimer);
+  aiSentTimer = setTimeout(() => { aiSent = false; }, SENT_MS);
   post({ cmd: "ai_send", text: text.toWellFormed() });
 };
 window.vigie.renderAi = (state) => {
   const stick = aiAtBottom();
   const open = state.open === true;
   const sending = state.sending === true;
-  const opening = !aiWasOpen && open;
+  const opening = aiWasOpen === false && open;
+  const held = document.activeElement; // read before the buttons below are disabled
+  aiSent = false;
   aiPanel.hidden = !open;
-  clearTimeout(aiAnnounce);
   const turns = state.turns ?? [];
   const grew = turns.length > aiCount;
   if (grew) aiPrompt.value = "";
@@ -691,14 +702,29 @@ window.vigie.renderAi = (state) => {
   const endText = known(AI_ENDED, turns[turns.length - 1]?.state) ?? (turns.length === 0 ? AI_ENDED.stopped : noticeText);
   const status = ended ? endText : noticeText;
   if (ended && !open) aiPending = status;
-  if (opening) {
-    // A region filled while hidden is not announced: fill it once shown; any later render cancels this.
-    const text = sending ? status : aiPending ?? status;
+  const text = sending ? status : aiPending ?? status;
+  // Written while the panel is hidden: the region is filled before it is shown, so it is not announced.
+  const fillQuietly = () => {
+    aiPending = null;
+    aiPanel.hidden = true;
+    aiStatus.textContent = text;
+    aiPanel.hidden = false;
+  };
+  if (!open) {
+    clearTimeout(aiAnnounce);
+    aiAnnounceText = null;
+  } else if (aiAnnounceText !== null) {
+    aiAnnounceText = text; // a render during the delay updates the text but does not cut the delay
+  } else if (opening && aiPending !== null && !sending) {
+    // Only a send that ended while hidden is announced on reopen, once the region is shown.
     aiStatus.textContent = "";
-    aiAnnounce = setTimeout(() => { aiStatus.textContent = text; aiPending = null; }, 100);
-  } else if (open) {
+    aiAnnounceText = text;
+    aiPending = null;
+    aiAnnounce = setTimeout(() => { aiStatus.textContent = aiAnnounceText; aiAnnounceText = null; }, 100);
+  } else if (opening || aiWasOpen === null) {
+    fillQuietly();
+  } else {
     // A pending end text survives renders until shown, unless a new send started.
-    const text = sending ? status : aiPending ?? status;
     aiPending = null;
     if (aiStatus.textContent !== text) aiStatus.textContent = text;
   }
@@ -708,6 +734,8 @@ window.vigie.renderAi = (state) => {
   aiKeys.hidden = state.notice?.code !== "key_missing";
   aiSendButton.disabled = sending;
   aiStopButton.disabled = !sending;
+  // A disabled button loses the focus: keep it in the panel so Escape still reaches `#ai`.
+  if (open && ((held === aiSendButton && sending) || (held === aiStopButton && !sending))) aiPrompt.focus();
   // After the status line and keys button: they can shrink `#ai-turns`.
   if (stick || grew) aiTurns.scrollTop = aiTurns.scrollHeight;
 };
