@@ -89,6 +89,7 @@ pub(crate) fn ai_step(
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
+        | ShellEvent::PanelKeys(_)
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
@@ -202,6 +203,25 @@ mod tests {
             let turn = self.panel.turns().last().unwrap();
             (turn.text.clone(), turn.state)
         }
+    }
+
+    #[test]
+    fn opening_the_panel_builds_no_worker() {
+        let mut panel = AiPanel::new(None);
+        let mut worker = None;
+        let built = Cell::new(false);
+        let step = ai_step(
+            &mut panel,
+            &mut worker,
+            || {
+                built.set(true);
+                no_worker()
+            },
+            ui(AiCommand::Open),
+        );
+        assert!(matches!(step, Ok(AiStep::Nothing)));
+        assert!(!built.get());
+        assert!(worker.is_none());
     }
 
     #[test]
