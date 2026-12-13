@@ -57,7 +57,7 @@ pub(crate) fn run(provider: ProviderKind) -> ExitCode {
                 move |event| {
                     tx.send(event).ok();
                 },
-                // The mode reports the end itself, on the exit path.
+                // No end log here: the mode reports failures on the exit path, `Done` stays silent.
                 |_| {},
             )
         },
