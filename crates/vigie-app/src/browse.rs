@@ -495,7 +495,7 @@ impl Browser {
             UiCommand::HistoryRemove(id) => self.remove_history_entry(id),
             UiCommand::HistoryClear => self.clear_history(),
             UiCommand::HistoryRecover => self.recover_history(),
-            UiCommand::Keys(_) => Err(BrowseError::NotABrowseCommand),
+            UiCommand::Keys(_) | UiCommand::Ai(_) => Err(BrowseError::NotABrowseCommand),
         }
     }
 
@@ -1581,6 +1581,7 @@ mod tests {
                 }
                 UiCommand::HistorySearch(_)
                 | UiCommand::Keys(_)
+                | UiCommand::Ai(_)
                 | UiCommand::HistoryClose
                 | UiCommand::HistoryClear
                 | UiCommand::HistoryRecover

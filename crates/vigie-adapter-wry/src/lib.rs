@@ -11,7 +11,7 @@ pub use chrome::{ChromeError, OnLost, WryChrome};
 pub use engine::WryPageEngine;
 pub use environment::{EnvironmentError, X11Environment};
 pub use ui_protocol::{
-    InterfaceFocus, MAX_MESSAGE_LEN, UiMessageError, decode, encode_history, encode_keys,
-    encode_render,
+    InterfaceFocus, MAX_MESSAGE_LEN, PROMPT_MAX_BYTES, UiMessageError, decode, encode_ai,
+    encode_ai_append, encode_history, encode_keys, encode_render,
 };
 pub use view_host::ViewHost;
