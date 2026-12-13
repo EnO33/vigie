@@ -32,7 +32,10 @@ pub(crate) fn dock_step(
                 match settings.ai_default_provider() {
                     Ok(Some(provider)) => panel.select(Some(provider)),
                     Ok(None) => {}
-                    Err(_) => panel.settings_invalid(),
+                    Err(error) => {
+                        crate::report(&error);
+                        panel.settings_invalid();
+                    }
                 }
             }
             panel.set_open(true);

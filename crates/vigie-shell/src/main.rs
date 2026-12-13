@@ -156,9 +156,29 @@ fn on_resize(
     fit(engine, set_chrome, size, state, episode, report)
 }
 
-/// Whether a resize applied `Closed` to a panel that was open: the layout closed it (#726).
+/// Whether the layout did not apply `Open` to a panel that is open: it closed it (#726), or
+/// the window is too narrow for any layout.
 fn forced_closed(panel: &AiPanel, applied: Option<PanelState>) -> bool {
-    panel.is_open() && applied == Some(PanelState::Closed)
+    panel.is_open() && applied != Some(PanelState::Open)
+}
+
+/// Makes the panel flag follow the layout actually applied: an open the window cannot hold is
+/// refused (ADR-0013).
+fn follow_layout(panel: &mut AiPanel, applied: Option<PanelState>) {
+    if forced_closed(panel, applied) {
+        panel.set_open(false);
+    }
+}
+
+/// Redraws the interface after a rebuild: the tabs first, then the whole AI panel (the keys
+/// come back when the interface asks for them).
+fn replay_interface(
+    panel: &AiPanel,
+    refresh_tabs: impl FnOnce(),
+    render: impl FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
+) {
+    refresh_tabs();
+    draw_ai(AiStep::Render, panel, render, |_| Ok(()));
 }
 
 /// How long an interface being loaded may take to finish loading before it counts as lost.
@@ -410,12 +430,13 @@ fn on_dock(
     engine: &mut WryPageEngine,
     browser: &Browser,
     chrome: &WryChrome,
-    panel: &AiPanel,
+    panel: &mut AiPanel,
     window: &Window,
     episode: &mut Option<Discriminant<PageAreaError>>,
 ) {
     let size = window.inner_size();
-    on_resize(engine, |a| chrome.set_area(a), size, dock.state, episode);
+    let applied = on_resize(engine, |a| chrome.set_area(a), size, dock.state, episode);
+    follow_layout(panel, applied);
     draw_ai(AiStep::Render, panel, |v| chrome.render_ai(v), |_| Ok(()));
     if dock.focus_page
         && let Some(tab) = browser.active_tab()
@@ -580,6 +601,7 @@ fn run_window(args: &Args) -> ExitCode {
         let refresh_all = |state: &mut Shown, current: &Browser| {
             refresh_interface(state, current, &chrome, &window);
         };
+        let render_ai = |view: &AiPanelView<'_>| chrome.render_ai(view);
         let render_keys = |view: &_, opening| {
             chrome
                 .render_keys(view, opening)
@@ -598,9 +620,7 @@ fn run_window(args: &Args) -> ExitCode {
             || {
                 keys_gate.reloaded();
                 shown.reset();
-                refresh_all(&mut shown, &browser);
-                // After the tabs; the keys come back when the interface asks for them.
-                draw_ai(AiStep::Render, &ai, |v| chrome.render_ai(v), |_| Ok(()));
+                replay_interface(&ai, || refresh_all(&mut shown, &browser), render_ai);
             },
         ) {
             if let Err(error) = result {
@@ -617,7 +637,15 @@ fn run_window(args: &Args) -> ExitCode {
             };
             let event = match dock_step(&mut ai, &mut default_read, &settings, event) {
                 Ok(dock) => {
-                    on_dock(&dock, &mut engine, &browser, &chrome, &ai, &window, &mut ep);
+                    on_dock(
+                        &dock,
+                        &mut engine,
+                        &browser,
+                        &chrome,
+                        &mut ai,
+                        &window,
+                        &mut ep,
+                    );
                     return;
                 }
                 Err(event) => event,
@@ -1019,7 +1047,43 @@ mod tests {
         assert_eq!(applied, Some(PanelState::Closed));
         assert!(forced_closed(&open_panel(), applied));
         assert!(!forced_closed(&AiPanel::new(None), applied));
-        assert!(!forced_closed(&open_panel(), None));
+        assert!(forced_closed(&open_panel(), None));
+    }
+
+    #[test]
+    fn a_refused_open_leaves_the_panel_closed() {
+        let mut engine = Recorder::default();
+        let mut p = open_panel();
+        let applied = on_resize(
+            &mut engine,
+            |_| {},
+            PhysicalSize::new(480, 768),
+            PanelState::Open,
+            &mut None,
+        );
+        follow_layout(&mut p, applied);
+        assert!(!p.is_open());
+        let mut fits = open_panel();
+        follow_layout(&mut fits, Some(PanelState::Open));
+        assert!(fits.is_open());
+        follow_layout(&mut fits, None);
+        assert!(!fits.is_open());
+    }
+
+    #[test]
+    fn the_replay_draws_the_tabs_then_the_whole_panel() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let mut p = open_panel();
+        p.select(Some(vigie_app::ai::ProviderKind::Ollama));
+        replay_interface(
+            &p,
+            || calls.borrow_mut().push("tabs".to_owned()),
+            |v| {
+                calls.borrow_mut().push(format!("ai:{}", v.open));
+                Ok(())
+            },
+        );
+        assert_eq!(*calls.borrow(), ["tabs", "ai:true"]);
     }
 
     fn open_panel() -> AiPanel {
