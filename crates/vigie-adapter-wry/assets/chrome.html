@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-bG+bKkAMk8eqlT0vKdXqOlhw5YHvMC4oi8EdSclXOqo='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-qLCLBO6KBbmVLqMhI05UbYPZePcXOEd/aMyx9YS4YBs='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -626,14 +626,16 @@ aiKeys.onclick = () => {
   keysOpenButton.onclick();
 };
 aiSelect.onchange = () => { if (aiSelect.value !== "") post({ cmd: "ai_select", provider: aiSelect.value }); };
+// WebKit may deliver the committing key with `isComposing` false and `keyCode` 229.
+const composing = (event) => event.isComposing || event.keyCode === 229;
 // Enter sends and Shift+Enter breaks the line; Enter and Escape that act on an IME composition are not commands.
 aiPrompt.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (event.key !== "Enter" || event.shiftKey || composing(event)) return;
   event.preventDefault();
   if (!aiSending && !event.repeat) aiSendButton.onclick();
 });
 aiPanel.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !event.isComposing && aiSending) post({ cmd: "ai_stop" });
+  if (event.key === "Escape" && !composing(event) && aiSending) post({ cmd: "ai_stop" });
 });
 aiSendButton.onclick = () => {
   const text = aiPrompt.value;
@@ -683,21 +685,22 @@ window.vigie.renderAi = (state) => {
     if (sending && turn === turns[turns.length - 1]) item.setAttribute("aria-busy", "true");
     aiTurns.appendChild(item);
   }
-  if (stick || grew) aiTurns.scrollTop = aiTurns.scrollHeight;
   // One announcement per send; otherwise the line follows the notice (and clears with it).
   const noticeText = aiNoticeText(state.notice);
   const ended = aiSending && !sending;
-  const endText = noticeText !== "" ? noticeText : known(AI_ENDED, turns[turns.length - 1]?.state) ?? (turns.length === 0 ? AI_ENDED.stopped : "");
+  const endText = known(AI_ENDED, turns[turns.length - 1]?.state) ?? (turns.length === 0 ? AI_ENDED.stopped : noticeText);
   const status = ended ? endText : noticeText;
   if (ended && !open) aiPending = status;
   if (opening) {
     // A region filled while hidden is not announced: fill it once shown; any later render cancels this.
-    const text = aiPending ?? status;
+    const text = sending ? status : aiPending ?? status;
     aiStatus.textContent = "";
     aiAnnounce = setTimeout(() => { aiStatus.textContent = text; aiPending = null; }, 100);
   } else if (open) {
+    // A pending end text survives renders until shown, unless a new send started.
+    const text = sending ? status : aiPending ?? status;
     aiPending = null;
-    if (aiStatus.textContent !== status) aiStatus.textContent = status;
+    if (aiStatus.textContent !== text) aiStatus.textContent = text;
   }
   aiSending = sending;
   if (opening) aiPrompt.focus();
@@ -705,6 +708,8 @@ window.vigie.renderAi = (state) => {
   aiKeys.hidden = state.notice?.code !== "key_missing";
   aiSendButton.disabled = sending;
   aiStopButton.disabled = !sending;
+  // After the status line and keys button: they can shrink `#ai-turns`.
+  if (stick || grew) aiTurns.scrollTop = aiTurns.scrollHeight;
 };
 window.vigie.aiAppend = (text) => {
   if (aiTail === null || typeof text !== "string") return;

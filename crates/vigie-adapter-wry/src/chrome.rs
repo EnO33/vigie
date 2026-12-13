@@ -552,9 +552,10 @@ mod tests {
     #[test]
     fn ai_keys_ignore_ime_composition() {
         for guard in [
-            r#"event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229"#,
+            "const composing = (event) => event.isComposing || event.keyCode === 229;",
+            r#"event.key !== "Enter" || event.shiftKey || composing(event)"#,
             "!aiSending && !event.repeat",
-            r#"event.key === "Escape" && !event.isComposing && aiSending"#,
+            r#"event.key === "Escape" && !composing(event) && aiSending"#,
         ] {
             assert!(CHROME_HTML.contains(guard), "{guard}");
         }
@@ -573,7 +574,7 @@ mod tests {
             "if (ended && !open) aiPending = status;",
             "clearTimeout(aiAnnounce);",
             "const AI_ENDED",
-            "aiPending ?? status",
+            "const text = sending ? status : aiPending ?? status;",
         ] {
             assert!(CHROME_HTML.contains(needle), "{needle}");
         }
