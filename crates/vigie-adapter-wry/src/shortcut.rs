@@ -39,19 +39,21 @@ fn group0_keyval(event: &EventKey) -> Option<u32> {
         .map(|(keyval, ..)| keyval)
 }
 
+/// Whether a key press is the chord: the active keyval matches, or, for a non-Latin active key,
+/// the keyval of the same hardware key in group 0 (`group0`, only called then) does.
+fn is_toggle_press(keyval: u32, state: ModifierType, group0: impl FnOnce() -> Option<u32>) -> bool {
+    is_panel_toggle(keyval, state)
+        || (state & CHORD_MODIFIERS == ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK
+            && !is_latin_letter(keyval)
+            && group0().is_some_and(|k| is_panel_toggle(k, state)))
+}
+
 /// Calls `toggle` on `Ctrl+Shift+A` and swallows the key; every other key goes on unchanged.
 /// Connect it on the toplevel: a handler there runs before the window's default handler, which
 /// is what forwards the key to the focused widget.
 pub fn on_panel_toggle(window: &impl IsA<gtk::Widget>, toggle: impl Fn() + 'static) {
     window.connect_key_press_event(move |_, event| {
-        let state = event.state();
-        let keyval = *event.keyval();
-        // The keymap lookup only runs for the right modifiers and a non-Latin active key.
-        let matched = is_panel_toggle(keyval, state)
-            || (state & CHORD_MODIFIERS == ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK
-                && !is_latin_letter(keyval)
-                && group0_keyval(event).is_some_and(|k| is_panel_toggle(k, state)));
-        if matched {
+        if is_toggle_press(*event.keyval(), event.state(), || group0_keyval(event)) {
             toggle();
             Propagation::Stop
         } else {
@@ -76,6 +78,42 @@ mod tests {
     fn lock_modifiers_are_ignored() {
         let locks = ModifierType::LOCK_MASK | ModifierType::MOD2_MASK;
         assert!(is_panel_toggle(*constants::A, CS | locks));
+    }
+
+    #[test]
+    fn a_non_latin_key_falls_back_to_group_0_only_for_the_right_modifiers() {
+        let ef = *constants::Cyrillic_ef;
+        assert!(is_toggle_press(ef, CS, || Some(*constants::a)));
+        assert!(!is_toggle_press(ef, CS, || Some(*constants::b)));
+        assert!(!is_toggle_press(ef, CS, || None));
+        assert!(!is_toggle_press(ef, ModifierType::CONTROL_MASK, || Some(
+            *constants::a
+        )));
+        assert!(!is_toggle_press(ef, CS | ModifierType::MOD1_MASK, || Some(
+            *constants::a
+        )));
+    }
+
+    #[test]
+    fn a_latin_key_never_asks_group_0() {
+        // AZERTY group 0 with a QWERTY active group: Ctrl+Shift+Q must not toggle.
+        assert!(!is_toggle_press(*constants::Q, CS, || panic!(
+            "group 0 asked"
+        )));
+        assert!(is_toggle_press(*constants::A, CS, || panic!(
+            "group 0 asked"
+        )));
+    }
+
+    #[test]
+    fn exactly_the_two_chord_modifiers_match() {
+        let (c, s) = (ModifierType::CONTROL_MASK, ModifierType::SHIFT_MASK);
+        assert!(!is_panel_toggle(*constants::A, c));
+        assert!(!is_panel_toggle(*constants::A, s));
+        assert!(!is_panel_toggle(
+            *constants::A,
+            c ^ s ^ ModifierType::MOD1_MASK
+        ));
     }
 
     #[test]

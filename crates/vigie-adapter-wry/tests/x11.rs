@@ -1972,10 +1972,46 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     set_area_resizes(&ui)?;
     set_area_skips_unchanged(&ui)?;
     chrome_focus_takes_the_keyboard(&ui, &chrome_view)?;
+    panel_chord_reaches_the_handler(&ui)?;
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
     abandoned_draft(&ui)?;
     // Last: its turn adds a `li`, which the row counts above would see.
     ai_rendering(&ui)
+}
+
+/// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real XTest keys on the toplevel.
+fn panel_chord_reaches_the_handler(ui: &Ui) -> Result<(), String> {
+    let count = Rc::new(std::cell::Cell::new(0_u32));
+    let seen = Rc::clone(&count);
+    vigie_adapter_wry::on_panel_toggle(ui.window.gtk_window(), move || {
+        seen.set(seen.get().saturating_add(1));
+    });
+    // No window manager under Xvfb: take the X input focus by hand, or the keys go nowhere.
+    gtk::prelude::WidgetExt::window(ui.window.gtk_window())
+        .ok_or("window not realized")?
+        .focus(0);
+    pump(Duration::from_millis(300), || false);
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/engine/xtest_input.py");
+    for (mods, key, expected) in [
+        ("ctrl,shift", "a", 1),
+        ("ctrl", "a", 1),
+        ("ctrl,shift", "b", 1),
+    ] {
+        let status = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&script)
+            .args(["chord", mods, key])
+            .status()
+            .map_err(|e| e.to_string())?;
+        check(status.success(), "xtest_input.py")?;
+        pump(Duration::from_millis(300), || false);
+        check(
+            count.get() == expected,
+            &format!("chord {mods}+{key}: count {}", count.get()),
+        )?;
+    }
+    Ok(())
 }
 
 /// `WryChrome::focus` makes the interface view the window's focus widget.

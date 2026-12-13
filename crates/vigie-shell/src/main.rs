@@ -655,15 +655,15 @@ fn main() -> ExitCode {
     }
 }
 
-/// Posts the AI panel toggle to the loop when `Ctrl+Shift+A` is pressed anywhere in the window.
-fn install_panel_toggle(window: &Window, proxy: EventLoopProxy<ShellEvent>) {
-    on_panel_toggle(window.gtk_window(), move || {
+/// What the chord does: posts the AI panel toggle to the loop.
+fn toggle_poster(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() + 'static {
+    move || {
         forward(
             |e| proxy.send_event(e),
             ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle))),
             report,
         );
-    });
+    }
 }
 
 fn run_window(args: &Args) -> ExitCode {
@@ -692,7 +692,8 @@ fn run_window(args: &Args) -> ExitCode {
     // The first load is guarded like any reload: a hang is recovered by the same path.
     let start_timer = timer_starter(event_loop.create_proxy());
     guard_first_load(&mut watch, &start_timer);
-    install_panel_toggle(&window, event_loop.create_proxy());
+    let post = toggle_poster(event_loop.create_proxy());
+    on_panel_toggle(window.gtk_window(), post);
     let mut default_read = false;
     let mut ai = AiPanel::new(None);
     // No worker until the first send: no thread, no keychain, no connection.
