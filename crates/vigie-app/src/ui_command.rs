@@ -1,6 +1,6 @@
 //! Protocole fermé des demandes de l'interface au navigateur.
 
-use crate::ai::ProviderKind;
+use crate::ai::{MessageText, ProviderKind};
 use vigie_domain::{AddressInput, HistoryEntryId, HistoryQuery, TabId};
 
 /// Ce que la barre d'onglets peut demander ; liste fermée, sans sérialisation.
@@ -31,6 +31,25 @@ pub enum UiCommand {
     HistoryRecover,
     /// An "AI keys" command; the shell runs it on the keychain worker, not on the browser.
     Keys(KeyCommand),
+    /// An AI panel command.
+    Ai(AiCommand),
+}
+
+/// What the AI panel can ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiCommand {
+    /// Show the panel.
+    Open,
+    /// Hide the panel.
+    Close,
+    /// Choose the provider.
+    Select(ProviderKind),
+    /// Send a prompt.
+    Send(MessageText),
+    /// Stop the running answer.
+    Stop,
+    /// Start a new conversation.
+    NewConversation,
 }
 
 /// Raw API key text typed in the view. Never shown: `Debug` is masked.

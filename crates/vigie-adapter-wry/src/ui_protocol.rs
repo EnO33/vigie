@@ -6,14 +6,15 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::marker::PhantomData;
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
-use vigie_app::ai::{ApiKey, ApiKeyError, ProviderKind};
+use vigie_app::ai::{ApiKey, ApiKeyError, MessageText, MessageTextError, ProviderKind, Role};
+use vigie_app::ai_panel::{AiNotice, AiPanelView, TurnState};
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::{HistoryView, RecoveryOffer};
 use vigie_app::keys_view::{KeyNotice, KeyState, KeychainState, KeysView};
 use vigie_app::ports::SecretStoreError;
 use vigie_app::ports::{HistoryError, OldDatabase, RecoveryError};
 use vigie_app::tab_bar::TabRow;
-use vigie_app::ui_command::{ApiKeyInput, KeyCommand, UiCommand};
+use vigie_app::ui_command::{AiCommand, ApiKeyInput, KeyCommand, UiCommand};
 use vigie_domain::{
     AddressInput, AddressInputError, HistoryEntryId, HistoryQuery, HistoryQueryError, TabId,
 };
@@ -21,6 +22,9 @@ use vigie_domain::{
 /// Maximum size, in bytes, of an interface message: an input of [`AddressInput::MAX_LEN`]
 /// bytes, all escaped as `\u00XX`, fits within the bound.
 pub const MAX_MESSAGE_LEN: usize = 65_536;
+
+/// Maximum size, in bytes, of a prompt sent from the AI panel (ADR-0013 §9).
+pub const PROMPT_MAX_BYTES: usize = 8_192;
 
 /// Decoding or encoding failure; never contains the raw message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -46,6 +50,12 @@ pub enum UiMessageError {
     /// API key longer than [`ApiKey::MAX_LEN`] once trimmed.
     #[error("key too long")]
     KeyTooLong,
+    /// Prompt empty or only whitespace.
+    #[error("empty prompt")]
+    EmptyPrompt,
+    /// Prompt longer than [`PROMPT_MAX_BYTES`].
+    #[error("prompt too long")]
+    PromptTooLong,
     /// Render serialisation failure.
     #[error("render encoding failed")]
     Encode,
@@ -138,6 +148,16 @@ enum WireCommand {
     KeyRemove {
         provider: WireProvider,
     },
+    AiOpen {},
+    AiClose {},
+    AiSelect {
+        provider: WireProvider,
+    },
+    AiSend {
+        text: String,
+    },
+    AiStop {},
+    AiNew {},
     #[serde(other)]
     Unknown,
 }
@@ -227,8 +247,10 @@ struct WireRow<'a> {
 /// [`UiMessageError::InputTooLong`] for a `go` input beyond [`AddressInput::MAX_LEN`];
 /// [`UiMessageError::KeyTooLong`] for a `key_set` key beyond [`ApiKey::MAX_LEN`] once trimmed;
 /// [`UiMessageError::QueryTooLong`] for a `history_search` query beyond [`HistoryQuery::MAX_LEN`];
+/// [`UiMessageError::EmptyPrompt`] for a blank `ai_send` text;
+/// [`UiMessageError::PromptTooLong`] for an `ai_send` text beyond [`PROMPT_MAX_BYTES`];
 /// [`UiMessageError::Unknown`] for an unknown command;
-/// [`UiMessageError::Malformed`] for everything else.
+/// [`UiMessageError::Malformed`] for everything else, including an unknown provider.
 pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     if raw.len() > MAX_MESSAGE_LEN {
         return Err(UiMessageError::TooLong { len: raw.len() });
@@ -266,6 +288,23 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         WireCommand::KeyRemove { provider } => {
             Ok(UiCommand::Keys(KeyCommand::Remove(provider.into())))
         }
+        WireCommand::AiOpen {} => Ok(UiCommand::Ai(AiCommand::Open)),
+        WireCommand::AiClose {} => Ok(UiCommand::Ai(AiCommand::Close)),
+        WireCommand::AiSelect { provider } => Ok(UiCommand::Ai(AiCommand::Select(provider.into()))),
+        WireCommand::AiSend { text } => {
+            // Bound first: the check must not depend on `MessageText`'s own (larger) limit.
+            if text.len() > PROMPT_MAX_BYTES {
+                return Err(UiMessageError::PromptTooLong);
+            }
+            MessageText::parse(&text)
+                .map(|text| UiCommand::Ai(AiCommand::Send(text)))
+                .map_err(|e| match e {
+                    MessageTextError::Empty => UiMessageError::EmptyPrompt,
+                    MessageTextError::TooLong { .. } => UiMessageError::PromptTooLong,
+                })
+        }
+        WireCommand::AiStop {} => Ok(UiCommand::Ai(AiCommand::Stop)),
+        WireCommand::AiNew {} => Ok(UiCommand::Ai(AiCommand::NewConversation)),
         WireCommand::Unknown => Err(UiMessageError::Unknown),
     }
 }
@@ -648,6 +687,143 @@ pub fn encode_keys(view: &KeysView, opening: u64) -> Result<String, UiMessageErr
         notice: view.notice.map(WireKeyNotice::from),
     };
     encode_call("renderKeys", &wire)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireRole {
+    User,
+    Assistant,
+}
+
+/// Fixed turn-state tokens; a failed turn carries its notice code.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WireTurnState {
+    Complete,
+    Streaming,
+    Stopped,
+    Failed,
+}
+
+#[derive(Serialize)]
+struct WireAiTurn<'a> {
+    role: WireRole,
+    text: &'a str,
+    state: WireTurnState,
+    notice: Option<WireAiNotice>,
+}
+
+#[derive(Serialize)]
+struct WireAiProvider {
+    provider: WireProvider,
+    state: WireKeyState,
+}
+
+/// A notice: a fixed code and the provider it concerns, if any. No text from a provider.
+#[derive(Serialize)]
+struct WireAiNotice {
+    code: &'static str,
+    provider: Option<WireProvider>,
+}
+
+#[derive(Serialize)]
+struct WireAi<'a> {
+    open: bool,
+    selected: Option<WireProvider>,
+    providers: Vec<WireAiProvider>,
+    turns: Vec<WireAiTurn<'a>>,
+    sending: bool,
+    notice: Option<WireAiNotice>,
+}
+
+impl From<AiNotice> for WireAiNotice {
+    fn from(notice: AiNotice) -> Self {
+        let (code, provider) = match notice {
+            AiNotice::ChooseProvider => ("choose_provider", None),
+            AiNotice::KeyMissing(p) => ("key_missing", Some(p)),
+            AiNotice::ConversationFull => ("conversation_full", None),
+            AiNotice::KeychainLocked => ("keychain_locked", None),
+            AiNotice::KeychainUnavailable => ("keychain_unavailable", None),
+            AiNotice::KeyUnreadable(p) => ("key_unreadable", Some(p)),
+            AiNotice::SettingsInvalid => ("settings_invalid", None),
+            AiNotice::InvalidKey(p) => ("invalid_key", Some(p)),
+            AiNotice::QuotaOrRateLimit(p) => ("quota_or_rate_limit", Some(p)),
+            AiNotice::Unreachable(p) => ("unreachable", Some(p)),
+            AiNotice::OllamaNotRunning => ("ollama_not_running", None),
+            AiNotice::ModelUnknown(p) => ("model_unknown", Some(p)),
+            AiNotice::Rejected(p) => ("rejected", Some(p)),
+            AiNotice::ProviderFailure(p) => ("provider_failure", Some(p)),
+            AiNotice::StreamCut(p) => ("stream_cut", Some(p)),
+            AiNotice::Interrupted => ("interrupted", None),
+            AiNotice::MalformedAnswer(p) => ("malformed_answer", Some(p)),
+            AiNotice::AnswerTooLong => ("answer_too_long", None),
+            AiNotice::Truncated => ("truncated", None),
+            AiNotice::Refused(p) => ("refused", Some(p)),
+        };
+        Self {
+            code,
+            provider: provider.map(WireProvider::from),
+        }
+    }
+}
+
+fn wire_turn_state(state: TurnState) -> (WireTurnState, Option<WireAiNotice>) {
+    match state {
+        TurnState::Complete => (WireTurnState::Complete, None),
+        TurnState::Streaming => (WireTurnState::Streaming, None),
+        TurnState::Stopped => (WireTurnState::Stopped, None),
+        TurnState::Failed(n) => (WireTurnState::Failed, Some(n.into())),
+    }
+}
+
+/// Produces the JavaScript call `vigie.renderAi(<json>);`. The wire structs have no field a key
+/// could go in; turn text goes through the same escaping as every render.
+///
+/// # Errors
+///
+/// [`UiMessageError::Encode`] if serialisation fails.
+pub fn encode_ai(view: &AiPanelView<'_>) -> Result<String, UiMessageError> {
+    let wire = WireAi {
+        open: view.open,
+        selected: view.selected.map(WireProvider::from),
+        providers: view
+            .providers
+            .iter()
+            .map(|&(provider, state)| WireAiProvider {
+                provider: provider.into(),
+                state: state.into(),
+            })
+            .collect(),
+        turns: view
+            .turns
+            .iter()
+            .map(|turn| {
+                let (state, notice) = wire_turn_state(turn.state);
+                WireAiTurn {
+                    role: match turn.role {
+                        Role::User => WireRole::User,
+                        Role::Assistant => WireRole::Assistant,
+                    },
+                    text: turn.text,
+                    state,
+                    notice,
+                }
+            })
+            .collect(),
+        sending: view.sending,
+        notice: view.notice.map(WireAiNotice::from),
+    };
+    encode_call("renderAi", &wire)
+}
+
+/// Produces the JavaScript call `vigie.aiAppend(<json string>);` for a text drain.
+///
+/// # Errors
+///
+/// [`UiMessageError::Encode`] if serialisation fails.
+pub fn encode_ai_append(text: &str) -> Result<String, UiMessageError> {
+    encode_call("aiAppend", &text)
 }
 
 #[cfg(test)]
@@ -1477,6 +1653,12 @@ mod tests {
             &[("provider", r#""openai""#), ("key", r#""sk""#)],
         ),
         ("key_remove", &[("provider", r#""openai""#)]),
+        ("ai_open", &[]),
+        ("ai_close", &[]),
+        ("ai_select", &[("provider", r#""openai""#)]),
+        ("ai_send", &[("text", r#""hi""#)]),
+        ("ai_stop", &[]),
+        ("ai_new", &[]),
     ];
 
     /// Exhaustive on purpose: a new `WireCommand` variant does not compile until it is listed
@@ -1499,6 +1681,12 @@ mod tests {
             WireCommand::KeysClose {} => "keys_close",
             WireCommand::KeySet { .. } => "key_set",
             WireCommand::KeyRemove { .. } => "key_remove",
+            WireCommand::AiOpen {} => "ai_open",
+            WireCommand::AiClose {} => "ai_close",
+            WireCommand::AiSelect { .. } => "ai_select",
+            WireCommand::AiSend { .. } => "ai_send",
+            WireCommand::AiStop {} => "ai_stop",
+            WireCommand::AiNew {} => "ai_new",
             WireCommand::Unknown => return None,
         })
     }
@@ -1935,5 +2123,187 @@ mod keys_tests {
         fn key_set_prefix_never_panics(tail in "\\PC{0,200}") {
             drop(decode(&format!(r#"{{"cmd":"key_set",{tail}"#)));
         }
+    }
+
+    fn ai_send(text: &str) -> Result<UiCommand, UiMessageError> {
+        decode(&format!(
+            r#"{{"cmd":"ai_send","text":{}}}"#,
+            serde_json::to_string(text).map_err(|_| UiMessageError::Encode)?
+        ))
+    }
+
+    #[test]
+    fn ai_commands_decode() {
+        let ai = |c| Ok(UiCommand::Ai(c));
+        assert_eq!(decode(r#"{"cmd":"ai_open"}"#), ai(AiCommand::Open));
+        assert_eq!(decode(r#"{"cmd":"ai_close"}"#), ai(AiCommand::Close));
+        assert_eq!(decode(r#"{"cmd":"ai_stop"}"#), ai(AiCommand::Stop));
+        assert_eq!(
+            decode(r#"{"cmd":"ai_new"}"#),
+            ai(AiCommand::NewConversation)
+        );
+        assert_eq!(
+            decode(r#"{"cmd":"ai_select","provider":"openai"}"#),
+            ai(AiCommand::Select(ProviderKind::OpenAi))
+        );
+        assert_eq!(
+            ai_send("  hello "),
+            ai(AiCommand::Send(MessageText::parse("hello").unwrap()))
+        );
+    }
+
+    #[test]
+    fn ai_select_unknown_provider_is_malformed() {
+        // Same as `key_remove`: the provider is rejected by serde, so `Malformed`.
+        assert_eq!(
+            decode(r#"{"cmd":"ai_select","provider":"nope"}"#),
+            Err(UiMessageError::Malformed)
+        );
+        assert_eq!(
+            decode(r#"{"cmd":"ai_select"}"#),
+            Err(UiMessageError::Malformed)
+        );
+    }
+
+    #[test]
+    fn ai_send_bounds() {
+        assert_eq!(ai_send(""), Err(UiMessageError::EmptyPrompt));
+        assert_eq!(ai_send(" \n\t"), Err(UiMessageError::EmptyPrompt));
+        assert!(ai_send(&"a".repeat(PROMPT_MAX_BYTES)).is_ok());
+        assert_eq!(
+            ai_send(&"a".repeat(PROMPT_MAX_BYTES + 1)),
+            Err(UiMessageError::PromptTooLong)
+        );
+        // 2-byte char straddling the boundary: 8 191 + 2 = 8 193 bytes.
+        let straddle = format!("{}é", "a".repeat(PROMPT_MAX_BYTES - 1));
+        assert_eq!(ai_send(&straddle), Err(UiMessageError::PromptTooLong));
+        let fits = format!("{}é", "a".repeat(PROMPT_MAX_BYTES - 2));
+        assert!(ai_send(&fits).is_ok());
+    }
+
+    #[test]
+    fn ai_errors_never_echo_input() {
+        let secret = "sk-secret-prompt";
+        for raw in [
+            ai_send(&format!("{secret}{}", "a".repeat(PROMPT_MAX_BYTES))),
+            decode(&format!(r#"{{"cmd":"ai_select","provider":"{secret}"}}"#)),
+        ] {
+            let error = raw.unwrap_err();
+            assert!(!format!("{error} {error:?}").contains(secret));
+        }
+    }
+
+    const HOSTILE: &str = "</script><!-- \u{2028}\u{2029} \" \\ \0 javascript:alert(1) &lt;b&gt;";
+
+    /// The argument of the single call `vigie.<name>(<json>);`, decoded.
+    fn call_arg<T: serde::de::DeserializeOwned>(script: &str, name: &str) -> T {
+        let inner = script
+            .strip_prefix(&format!("vigie.{name}("))
+            .and_then(|s| s.strip_suffix(");"))
+            .unwrap();
+        assert!(!inner.contains("</") && !inner.contains("<!--"));
+        assert!(!inner.contains(['\u{2028}', '\u{2029}']));
+        serde_json::from_str(inner).unwrap()
+    }
+
+    #[test]
+    fn ai_append_round_trips_hostile_text() {
+        let script = encode_ai_append(HOSTILE).unwrap();
+        assert_eq!(call_arg::<String>(&script, "aiAppend"), HOSTILE);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_text_round_trips_through_append(text in proptest::prelude::any::<String>()) {
+            let script = encode_ai_append(&text).unwrap();
+            proptest::prop_assert_eq!(call_arg::<String>(&script, "aiAppend"), text);
+        }
+
+        #[test]
+        fn any_prompt_round_trips_through_send(text in proptest::prelude::any::<String>()) {
+            proptest::prop_assume!(text.len() <= PROMPT_MAX_BYTES && !text.trim().is_empty());
+            let expected = MessageText::parse(&text).unwrap();
+            proptest::prop_assert_eq!(ai_send(&text), Ok(UiCommand::Ai(AiCommand::Send(expected))));
+        }
+    }
+
+    fn ai_view(turns: Vec<vigie_app::ai_panel::TurnView<'_>>) -> AiPanelView<'_> {
+        AiPanelView {
+            open: true,
+            selected: Some(ProviderKind::OpenAi),
+            providers: ProviderKind::ALL.map(|p| (p, KeyState::Configured)),
+            turns,
+            sending: true,
+            notice: Some(AiNotice::KeyMissing(ProviderKind::Ollama)),
+        }
+    }
+
+    #[test]
+    fn render_ai_maps_fields_and_keeps_hostile_text_verbatim() {
+        use vigie_app::ai_panel::TurnView;
+        let view = ai_view(vec![
+            TurnView {
+                role: Role::User,
+                text: HOSTILE,
+                state: TurnState::Complete,
+            },
+            TurnView {
+                role: Role::Assistant,
+                text: "<script>x</script>",
+                state: TurnState::Failed(AiNotice::Truncated),
+            },
+        ]);
+        let v: OwnedAi = call_arg(&encode_ai(&view).unwrap(), "renderAi");
+        assert!(v.open && v.sending);
+        assert_eq!(v.selected.as_deref(), Some("openai"));
+        assert_eq!(v.providers.len(), 4);
+        assert_eq!(v.providers[0].state, "configured");
+        let notice = v.notice.unwrap();
+        assert_eq!(
+            (notice.code.as_str(), notice.provider.as_deref()),
+            ("key_missing", Some("ollama"))
+        );
+        assert_eq!(v.turns[0].role, "user");
+        assert_eq!(v.turns[0].text, HOSTILE);
+        assert_eq!(v.turns[0].state, "complete");
+        assert_eq!(v.turns[1].role, "assistant");
+        assert_eq!(v.turns[1].text, "<script>x</script>");
+        assert_eq!(v.turns[1].state, "failed");
+        assert_eq!(v.turns[1].notice.as_ref().unwrap().code, "truncated");
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OwnedAiNotice {
+        code: String,
+        provider: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OwnedAiTurn {
+        role: String,
+        text: String,
+        state: String,
+        notice: Option<OwnedAiNotice>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OwnedAiProvider {
+        state: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OwnedAi {
+        open: bool,
+        selected: Option<String>,
+        providers: Vec<OwnedAiProvider>,
+        turns: Vec<OwnedAiTurn>,
+        sending: bool,
+        notice: Option<OwnedAiNotice>,
+    }
+
+    #[test]
+    fn render_ai_never_carries_a_key() {
+        let view = ai_view(Vec::new());
+        assert!(!encode_ai(&view).unwrap().contains("sk-"));
     }
 }
