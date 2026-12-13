@@ -22,6 +22,10 @@ PROBE_PAGE='<body style="margin:0"><input style="position:absolute;left:20px;top
 <script>const i=document.querySelector("input");
 function r(){document.title="in="+i.value+"|f="+document.hasFocus()}
 i.oninput=r;setInterval(r,100);r()</script>'
+# Same page, but the title logs the printable keys the page's keydown handler sees (ai-shortcut cases, #717).
+KEYS_PAGE='<body style="margin:0"><input style="position:absolute;left:20px;top:20px;width:200px;height:30px">
+<script>let log="";function r(){document.title="in="+log+"|f="+document.hasFocus()}
+addEventListener("keydown",e=>{if(e.key.length===1){log+=e.key;r()}});setInterval(r,100);r()</script>'
 # Same page, plus a page script that keeps taking the focus back (security audit of #267).
 THEFT_PAGE="${PROBE_PAGE%</script>}"';setInterval(()=>{window.focus();document.querySelector("input").focus()},50)</script>'
 
@@ -157,6 +161,21 @@ c_outside_field()   { local region=$BAR_REGION before after
   expect_input ""; }
 # Positive control for the theft cases: same blank click as c_outside_field, but on theft.html the script must move the caret to its input.
 c_theft_control()   { click "$BLANK_X" "$BLANK_Y"; xin type abc; expect_input abc; }
+# Ctrl+Shift+A toggles the AI panel from any focus and the page never sees it (#717). Where the focus is shows in
+# the page's key log: a key typed after the chord reaches the page only if the page still holds the focus.
+c_chord_page()  { click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
+  xin chord ctrl,shift a; expect_input ""          # the page saw no keydown for the chord
+  xin type x; expect_input ""                      # opened: the focus left the page, for the panel's field
+  xin chord ctrl,shift a; settle; xin type y; expect_input y; }  # closed: the focus is back on the page
+c_chord_bar()   { local before after  # compared with the caret gone (a click outside), so only inserted text differs
+  click "$BLANK_X" "$BLANK_Y" 0.05; before=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  click "$BAR_X" "$BAR_Y" 0.05; await_focus false
+  xin chord ctrl,shift a; settle; xin chord ctrl,shift a; settle  # open then close: no character inserted in the bar
+  click "$BLANK_X" "$BLANK_Y" 0.05; after=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  [ "$before" = "$after" ] || fail "the URL bar changed after the chord"; }
+c_other_keys()  { click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
+  xin chord ctrl a; xin chord shift a; xin chord ctrl,shift b; xin chord - a
+  expect_input "aABa"; }  # Ctrl+A, Shift+A, Ctrl+Shift+B, A each reach the page (logged as a A B a)
 keys_types() { local region=$KEY_REGION before
   open_keys; click "$((ox + 150))" "$((oy + 167))"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
@@ -192,6 +211,7 @@ run() {
   mkdir -p "$tmp"/{home,data,config,run}; chmod 700 "$tmp/run"
   export HOME="$tmp/home" XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/run"
   printf '%s' "$PROBE_PAGE" >"$site/probe.html"
+  printf '%s' "$KEYS_PAGE" >"$site/keys.html"
   printf '%s' "$THEFT_PAGE" >"$site/theft.html"
   port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$site" >/dev/null 2>"$tmp/http.log" &
@@ -214,6 +234,9 @@ run() {
     run_case bar-then-page          probe.html c_bar_then_page
     run_case click-outside-field    probe.html c_outside_field
     run_case ai-keys-field          probe.html c_keys
+    run_case ai-chord-from-page     keys.html c_chord_page
+    run_case ai-chord-from-bar      keys.html c_chord_bar
+    run_case ai-other-keys-reach    keys.html c_other_keys
     run_case focus-theft-control    theft.html c_theft_control
     run_case focus-theft-bar        theft.html c_bar_types
     run_case focus-theft-ai-keys    theft.html c_keys

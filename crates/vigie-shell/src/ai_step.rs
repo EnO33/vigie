@@ -63,7 +63,7 @@ pub(crate) fn ai_step(
                 panel.select(Some(provider));
                 AiStep::Render
             }
-            AiCommand::Open | AiCommand::Close => AiStep::Nothing,
+            AiCommand::Open | AiCommand::Close | AiCommand::Toggle => AiStep::Nothing,
         },
         ShellEvent::Ai(AiEvent::Ready(id)) => match take_active(panel, worker.as_ref(), id) {
             Some(text) => {

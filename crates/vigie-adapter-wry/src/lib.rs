@@ -4,12 +4,14 @@ mod chrome;
 mod engine;
 mod environment;
 mod policy;
+mod shortcut;
 mod ui_protocol;
 mod view_host;
 
 pub use chrome::{ChromeError, OnLost, WryChrome};
 pub use engine::WryPageEngine;
 pub use environment::{EnvironmentError, X11Environment};
+pub use shortcut::{is_panel_toggle, on_panel_toggle};
 pub use ui_protocol::{
     InterfaceFocus, MAX_MESSAGE_LEN, PROMPT_MAX_BYTES, UiMessageError, decode, encode_ai,
     encode_ai_append, encode_history, encode_keys, encode_render,

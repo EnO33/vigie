@@ -442,6 +442,15 @@ impl WryChrome {
             .map_err(|e| script_error(&e))
     }
 
+    /// Gives the keyboard focus to the interface view (the AI panel opened by its chord).
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Script`] if wry refuses the focus.
+    pub fn focus(&self) -> Result<(), ChromeError> {
+        self.view.focus().map_err(|e| script_error(&e))
+    }
+
     /// Places the interface view.
     pub fn set_area(&self, area: PageArea) {
         if !area_changed(self.area.get(), area) {

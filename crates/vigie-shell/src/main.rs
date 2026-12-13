@@ -30,13 +30,14 @@ use vigie_adapter_keyring::KeyringStore;
 use vigie_adapter_sqlite::data_path;
 use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
+    on_panel_toggle,
 };
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::keys_view::KeysView;
 use vigie_app::layout::{PanelState, layout};
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
-use vigie_app::ui_command::{KeyCommand, UiCommand};
+use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
 use crate::ai_dock::{Dock, close, dock_step, is_open, wanted};
@@ -641,6 +642,26 @@ fn main() -> ExitCode {
     }
 }
 
+/// Hands the keyboard to the interface view when the dock asks for it; a refusal is only logged.
+fn focus_interface(dock: &Dock, focus: impl FnOnce() -> Result<(), ChromeError>) {
+    if dock.focus_interface
+        && let Err(error) = focus()
+    {
+        report(&error);
+    }
+}
+
+/// Posts the AI panel toggle to the loop when `Ctrl+Shift+A` is pressed anywhere in the window.
+fn install_panel_toggle(window: &Window, proxy: EventLoopProxy<ShellEvent>) {
+    on_panel_toggle(window.gtk_window(), move || {
+        forward(
+            |e| proxy.send_event(e),
+            ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle))),
+            report,
+        );
+    });
+}
+
 fn run_window(args: &Args) -> ExitCode {
     let Shell {
         event_loop,
@@ -667,6 +688,7 @@ fn run_window(args: &Args) -> ExitCode {
     // The first load is guarded like any reload: a hang is recovered by the same path.
     let start_timer = timer_starter(event_loop.create_proxy());
     guard_first_load(&mut watch, &start_timer);
+    install_panel_toggle(&window, event_loop.create_proxy());
     let mut default_read = false;
     let mut ai = AiPanel::new(None);
     // No worker until the first send: no thread, no keychain, no connection.
@@ -706,7 +728,7 @@ fn run_window(args: &Args) -> ExitCode {
                 }
                 Err(event) => event,
             };
-            let opens = is_open(&event);
+            let opens = is_open(&event, &ai);
             let event = match dock_step(&mut ai, &mut default_read, &settings, event) {
                 Ok(dock) => {
                     on_dock(
@@ -714,6 +736,7 @@ fn run_window(args: &Args) -> ExitCode {
                         live_surface!(engine, browser, chrome, window, ep),
                         &mut ai,
                     );
+                    focus_interface(&dock, || chrome.focus());
                     read_panel_keys(opens, &mut ai, &mut keys, render_ai);
                     return;
                 }
@@ -1277,6 +1300,7 @@ mod tests {
         let dock = Dock {
             state: PanelState::Open,
             focus_page: false,
+            focus_interface: false,
         };
         on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
         let l = layout(1024, 768, PanelState::Open).unwrap();
@@ -1301,6 +1325,7 @@ mod tests {
         let dock = Dock {
             state: PanelState::Open,
             focus_page: false,
+            focus_interface: false,
         };
         on_dock(&dock, surface_of!(engine, 480, ep, seen), &mut p);
         let seen = seen.into_inner();

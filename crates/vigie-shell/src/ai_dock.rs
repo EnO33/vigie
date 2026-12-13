@@ -16,6 +16,9 @@ pub(crate) struct Dock {
     pub state: PanelState,
     /// Whether the page view takes the focus back.
     pub focus_page: bool,
+    /// Whether the interface view takes the focus (the panel opened from the keyboard chord, so
+    /// its message field can be typed in).
+    pub focus_interface: bool,
 }
 
 /// Opens or closes the panel; anything else comes back. `default_read` is false until the
@@ -27,7 +30,10 @@ pub(crate) fn dock_step(
     event: ShellEvent,
 ) -> Result<Dock, ShellEvent> {
     match event {
-        ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Open))) => {
+        ShellEvent::Ui(Ok(UiCommand::Ai(command @ (AiCommand::Open | AiCommand::Toggle)))) => {
+            if command == AiCommand::Toggle && panel.is_open() {
+                return Ok(close(panel));
+            }
             if !std::mem::replace(default_read, true) {
                 match settings.ai_default_provider() {
                     Ok(Some(provider)) => panel.select(Some(provider)),
@@ -42,6 +48,7 @@ pub(crate) fn dock_step(
             Ok(Dock {
                 state: PanelState::Open,
                 focus_page: false,
+                focus_interface: command == AiCommand::Toggle,
             })
         }
         ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Close))) => Ok(close(panel)),
@@ -58,8 +65,20 @@ pub(crate) fn dock_step(
 }
 
 /// Whether `event` opens the panel: the shell then reads the key states, once per open.
-pub(crate) fn is_open(event: &ShellEvent) -> bool {
-    matches!(event, ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Open))))
+pub(crate) fn is_open(event: &ShellEvent, panel: &AiPanel) -> bool {
+    match event {
+        ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Open))) => true,
+        ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle))) => !panel.is_open(),
+        ShellEvent::Page(_)
+        | ShellEvent::Ui(_)
+        | ShellEvent::Ai(_)
+        | ShellEvent::Keys(..)
+        | ShellEvent::PanelKeys(_)
+        | ShellEvent::KeysStopped
+        | ShellEvent::ChromeLost
+        | ShellEvent::ChromeReloadDue(_)
+        | ShellEvent::Shutdown => false,
+    }
 }
 
 /// Closes the panel and sends the focus back to the page view.
@@ -68,6 +87,7 @@ pub(crate) fn close(panel: &mut AiPanel) -> Dock {
     Dock {
         state: PanelState::Closed,
         focus_page: true,
+        focus_interface: false,
     }
 }
 
@@ -127,7 +147,8 @@ mod tests {
             opened,
             Dock {
                 state: PanelState::Open,
-                focus_page: false
+                focus_page: false,
+                focus_interface: false
             }
         );
         assert!(p.is_open());
@@ -137,10 +158,39 @@ mod tests {
             closed,
             Dock {
                 state: PanelState::Closed,
-                focus_page: true
+                focus_page: true,
+                focus_interface: false
             }
         );
         assert_eq!(wanted(&p), PanelState::Closed);
+    }
+
+    #[test]
+    fn toggle_opens_with_the_interface_focused_then_closes_with_the_page_focused() {
+        let (mut p, mut read) = (AiPanel::new(None), false);
+        let s = Counting(Cell::new(0), Ok(None));
+        assert!(is_open(&cmd(AiCommand::Toggle), &p));
+        let opened = dock_step(&mut p, &mut read, &s, cmd(AiCommand::Toggle)).unwrap();
+        assert_eq!(
+            opened,
+            Dock {
+                state: PanelState::Open,
+                focus_page: false,
+                focus_interface: true
+            }
+        );
+        assert!(p.is_open());
+        assert!(!is_open(&cmd(AiCommand::Toggle), &p));
+        let closed = dock_step(&mut p, &mut read, &s, cmd(AiCommand::Toggle)).unwrap();
+        assert_eq!(
+            closed,
+            Dock {
+                state: PanelState::Closed,
+                focus_page: true,
+                focus_interface: false
+            }
+        );
+        assert!(!p.is_open());
     }
 
     #[test]
@@ -182,7 +232,8 @@ mod tests {
             close(&mut p),
             Dock {
                 state: PanelState::Closed,
-                focus_page: true
+                focus_page: true,
+                focus_interface: false
             }
         );
         assert!(!p.is_open());
@@ -190,9 +241,9 @@ mod tests {
 
     #[test]
     fn only_an_open_reads_the_keys() {
-        assert!(is_open(&cmd(AiCommand::Open)));
-        assert!(!is_open(&cmd(AiCommand::Close)));
-        assert!(!is_open(&ShellEvent::KeysStopped));
+        assert!(is_open(&cmd(AiCommand::Open), &AiPanel::new(None)));
+        assert!(!is_open(&cmd(AiCommand::Close), &AiPanel::new(None)));
+        assert!(!is_open(&ShellEvent::KeysStopped, &AiPanel::new(None)));
     }
 
     #[test]
