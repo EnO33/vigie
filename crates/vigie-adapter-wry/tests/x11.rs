@@ -1981,6 +1981,19 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
 
 /// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real `XTest` keys on the toplevel.
 fn panel_chord_reaches_the_handler(ui: &Ui) -> Result<(), String> {
+    let a = *gtk::gdk::keys::constants::a;
+    let keymap = gtk::gdk::Keymap::for_display(&gtk::gdk::Display::default().ok_or("no display")?)
+        .ok_or("no keymap")?;
+    let entry = keymap
+        .entries_for_keyval(a)
+        .into_iter()
+        .next()
+        .ok_or("no key for a")?;
+    let keycode = u16::try_from(entry.keycode()).map_err(|e| e.to_string())?;
+    check(
+        vigie_adapter_wry::group0_keyval(keycode) == Some(a),
+        "group 0 keyval of the A key",
+    )?;
     let count = Rc::new(std::cell::Cell::new(0_u32));
     let seen = Rc::clone(&count);
     vigie_adapter_wry::on_panel_toggle(ui.window.gtk_window(), move || {

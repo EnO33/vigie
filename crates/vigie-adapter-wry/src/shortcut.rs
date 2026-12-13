@@ -1,7 +1,7 @@
 //! The `Ctrl+Shift+A` chord that toggles the AI panel (ADR-0013 §6), caught on the toplevel
 //! before GTK forwards the key to the focused view, so the page never sees it.
 
-use gtk::gdk::{self, EventKey, ModifierType, keys::constants};
+use gtk::gdk::{self, ModifierType, keys::constants};
 use gtk::glib::Propagation;
 use gtk::prelude::{IsA, WidgetExt};
 
@@ -14,11 +14,12 @@ const CHORD_MODIFIERS: ModifierType = ModifierType::CONTROL_MASK
     .union(ModifierType::HYPER_MASK)
     .union(ModifierType::META_MASK);
 
+const CHORD: ModifierType = ModifierType::CONTROL_MASK.union(ModifierType::SHIFT_MASK);
+
 /// Whether `keyval` with `modifiers` is exactly `Ctrl+Shift+A`; `A` and `a` both match.
 #[must_use]
 pub fn is_panel_toggle(keyval: u32, modifiers: ModifierType) -> bool {
-    modifiers & CHORD_MODIFIERS == ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK
-        && (keyval == *constants::A || keyval == *constants::a)
+    modifiers & CHORD_MODIFIERS == CHORD && (keyval == *constants::A || keyval == *constants::a)
 }
 
 /// Whether `keyval` is an ASCII letter (`A`-`Z`, `a`-`z`).
@@ -26,16 +27,13 @@ fn is_latin_letter(keyval: u32) -> bool {
     char::from_u32(keyval).is_some_and(|c| c.is_ascii_alphabetic())
 }
 
-/// The keyval of `event`'s hardware key in keyboard group 0 with no modifier, so a non-Latin
+/// The keyval of the hardware key `keycode` in keyboard group 0 with no modifier, so a non-Latin
 /// active layout still matches the physical `A` key when group 0 is Latin.
-fn group0_keyval(event: &EventKey) -> Option<u32> {
+#[must_use]
+pub fn group0_keyval(keycode: u16) -> Option<u32> {
     let keymap = gdk::Keymap::for_display(&gdk::Display::default()?)?;
     keymap
-        .translate_keyboard_state(
-            u32::from(event.hardware_keycode()),
-            ModifierType::empty(),
-            0,
-        )
+        .translate_keyboard_state(u32::from(keycode), ModifierType::empty(), 0)
         .map(|(keyval, ..)| keyval)
 }
 
@@ -43,7 +41,7 @@ fn group0_keyval(event: &EventKey) -> Option<u32> {
 /// the keyval of the same hardware key in group 0 (`group0`, only called then) does.
 fn is_toggle_press(keyval: u32, state: ModifierType, group0: impl FnOnce() -> Option<u32>) -> bool {
     is_panel_toggle(keyval, state)
-        || (state & CHORD_MODIFIERS == ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK
+        || (state & CHORD_MODIFIERS == CHORD
             && !is_latin_letter(keyval)
             && group0().is_some_and(|k| is_panel_toggle(k, state)))
 }
@@ -53,7 +51,9 @@ fn is_toggle_press(keyval: u32, state: ModifierType, group0: impl FnOnce() -> Op
 /// is what forwards the key to the focused widget.
 pub fn on_panel_toggle(window: &impl IsA<gtk::Widget>, toggle: impl Fn() + 'static) {
     window.connect_key_press_event(move |_, event| {
-        if is_toggle_press(*event.keyval(), event.state(), || group0_keyval(event)) {
+        if is_toggle_press(*event.keyval(), event.state(), || {
+            group0_keyval(event.hardware_keycode())
+        }) {
             toggle();
             Propagation::Stop
         } else {
