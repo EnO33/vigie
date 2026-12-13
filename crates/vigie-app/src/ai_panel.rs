@@ -3,7 +3,7 @@
 use crate::ai::{
     Conversation, MAX_MESSAGES, Message, MessageText, MessageTextError, ProviderKind, Role,
 };
-use crate::keys_view::{KeyState, KeychainState, KeysView};
+use crate::keys_view::{KeyNotice, KeyState, KeychainState, KeysView};
 use crate::ports::{LlmError, SecretStoreError, StreamEnd};
 use crate::send_to_model::SendError;
 
@@ -88,7 +88,7 @@ pub enum AiNotice {
 
 impl AiNotice {
     /// The notice a refused send stores. Only `ConversationFull`: `ChooseProvider` and
-    /// `KeyMissing` are derived by `view()` and never stored, and busy or invalid text is
+    /// `KeyMissing` are derived by `view()` and never stored by a refusal, and busy or invalid text is
     /// handled by the view. For `None`, the stored notice is kept.
     #[must_use]
     pub fn from_refusal(refusal: SendRefusal) -> Option<Self> {
@@ -317,16 +317,42 @@ impl AiPanel {
     }
 
     /// Replaces the known key snapshot. Before the first one, nothing is refused for a key.
+    /// A snapshot's own `notice` is ignored, so replaying one never clears anything: the
+    /// shell reports a key command once through [`AiPanel::key_action`].
     pub fn set_keys(&mut self, keys: KeysView) {
-        // The first snapshot and a `KeysView::notice`-only change are not key changes.
+        // The first snapshot is not a key change.
+        let KeysView {
+            keychain,
+            rows,
+            notice: _,
+        } = &keys;
         let changed = self
             .keys
             .as_ref()
-            .is_some_and(|old| old.keychain != keys.keychain || old.rows != keys.rows);
+            .is_some_and(|old| old.keychain != *keychain || old.rows != *rows);
         if changed && self.notice.is_some_and(AiNotice::is_about_keys) {
             self.notice = None;
         }
         self.keys = Some(keys);
+    }
+
+    /// Reports the outcome of a key command, once. A saved or removed key clears a stored
+    /// notice about that provider's key, and a vault notice (the vault answered). Anything
+    /// else clears nothing.
+    pub fn key_action(&mut self, outcome: KeyNotice) {
+        let (KeyNotice::Saved(p) | KeyNotice::Removed(p)) = outcome else {
+            return;
+        };
+        let stale = match self.notice {
+            Some(
+                AiNotice::KeyMissing(q) | AiNotice::KeyUnreadable(q) | AiNotice::InvalidKey(q),
+            ) => q == p,
+            Some(AiNotice::KeychainLocked | AiNotice::KeychainUnavailable) => true,
+            _ => false,
+        };
+        if stale {
+            self.notice = None;
+        }
     }
 
     fn running(&self) -> Option<ProviderKind> {
@@ -807,7 +833,7 @@ mod tests {
         assert_eq!(p.view().notice, None);
     }
 
-    fn stored_quota_without_key() -> AiPanel {
+    fn stored_quota() -> AiPanel {
         let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
         p.set_keys(view(
             KeychainState::Available,
@@ -823,7 +849,7 @@ mod tests {
     #[test]
     fn refused_key_missing_keeps_stored_notice() {
         let a = ProviderKind::Anthropic;
-        let mut p = stored_quota_without_key();
+        let mut p = stored_quota();
         p.set_keys(view(
             KeychainState::Available,
             &[(a, KeyState::NotConfigured)],
@@ -841,19 +867,83 @@ mod tests {
         p
     }
 
+    const A: ProviderKind = ProviderKind::Anthropic;
+
+    fn notice_after(stored: AiNotice, action: KeyNotice) -> Option<AiNotice> {
+        let mut p = keyed(A);
+        p.notice = Some(stored);
+        p.key_action(action);
+        p.notice
+    }
+
     #[test]
-    fn set_keys_ignores_notice_only_change() {
-        let mut p = stored_invalid_key();
-        let mut k = view(
-            KeychainState::Available,
-            &[(ProviderKind::Anthropic, KeyState::Configured)],
-        );
-        k.notice = Some(KeyNotice::Saved(ProviderKind::Anthropic));
-        p.set_keys(k);
+    fn key_action_clears_key_notices_about_that_provider() {
+        for stored in [
+            AiNotice::InvalidKey(A),
+            AiNotice::KeyMissing(A),
+            AiNotice::KeyUnreadable(A),
+        ] {
+            assert_eq!(notice_after(stored, KeyNotice::Saved(A)), None);
+            assert_eq!(notice_after(stored, KeyNotice::Removed(A)), None);
+        }
+    }
+
+    #[test]
+    fn key_action_clears_vault_notices_for_any_provider() {
+        for stored in [AiNotice::KeychainLocked, AiNotice::KeychainUnavailable] {
+            assert_eq!(notice_after(stored, KeyNotice::Saved(A)), None);
+            assert_eq!(
+                notice_after(stored, KeyNotice::Removed(ProviderKind::OpenAi)),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn key_action_keeps_notice_of_another_provider() {
+        let stored = AiNotice::InvalidKey(A);
         assert_eq!(
-            p.view().notice,
-            Some(AiNotice::InvalidKey(ProviderKind::Anthropic))
+            notice_after(stored, KeyNotice::Saved(ProviderKind::OpenAi)),
+            Some(stored)
         );
+    }
+
+    #[test]
+    fn key_action_failures_clear_nothing() {
+        let stored = AiNotice::InvalidKey(A);
+        for action in [
+            KeyNotice::KeyNotRequired(A),
+            KeyNotice::Store(SecretStoreError::Failed),
+        ] {
+            assert_eq!(notice_after(stored, action), Some(stored));
+        }
+    }
+
+    #[test]
+    fn key_action_keeps_notice_not_about_keys() {
+        let stored = AiNotice::QuotaOrRateLimit(A);
+        assert_eq!(notice_after(stored, KeyNotice::Saved(A)), Some(stored));
+    }
+
+    #[test]
+    fn replayed_snapshot_with_saved_notice_clears_nothing() {
+        let mut p = stored_invalid_key();
+        let mut k = view(KeychainState::Available, &[(A, KeyState::Configured)]);
+        k.notice = Some(KeyNotice::Saved(A));
+        p.set_keys(k.clone());
+        p.set_keys(k);
+        assert_eq!(p.view().notice, Some(AiNotice::InvalidKey(A)));
+    }
+
+    #[test]
+    fn removed_key_then_shows_derived_key_missing() {
+        let mut p = stored_invalid_key();
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(A, KeyState::NotConfigured)],
+        ));
+        p.key_action(KeyNotice::Removed(A));
+        assert_eq!(p.view().notice, Some(AiNotice::KeyMissing(A)));
     }
 
     #[test]
