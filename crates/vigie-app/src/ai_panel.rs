@@ -226,6 +226,8 @@ pub struct AiPanel {
     phase: Phase,
     open: bool,
     notice: Option<AiNotice>,
+    /// The running send's provider key changed after it started.
+    key_changed_in_send: bool,
 }
 
 /// One turn, as the view renders it.
@@ -267,6 +269,7 @@ impl AiPanel {
             phase: Phase::Idle,
             open: false,
             notice: None,
+            key_changed_in_send: false,
         }
     }
 
@@ -334,34 +337,45 @@ impl AiPanel {
     /// Replaces the known key snapshot. Before the first one, nothing is refused for a key.
     /// A snapshot's own `notice` is ignored, so replaying one never clears anything: the
     /// shell reports a key command once through [`AiPanel::key_action`].
+    /// A stored notice about provider `p` is cleared only when `p`'s row changed, a vault
+    /// notice only when the vault state changed.
     pub fn set_keys(&mut self, keys: KeysView) {
-        // The first snapshot is not a key change.
-        let KeysView {
-            keychain,
-            rows,
-            notice: _,
-        } = &keys;
-        let changed = self
-            .keys
-            .as_ref()
-            .is_some_and(|old| old.keychain != *keychain || old.rows != *rows);
-        if changed && self.notice.is_some_and(AiNotice::is_about_keys) {
-            self.notice = None;
+        if let (Some(old), Some(scope)) = (&self.keys, self.notice.map(AiNotice::key_scope)) {
+            let row = |v: &KeysView, p| v.rows.iter().find(|r| r.provider == p).map(|r| r.state);
+            let stale = match scope {
+                KeyScope::Provider(p) => row(old, p) != row(&keys, p),
+                KeyScope::Vault => old.keychain != keys.keychain,
+                KeyScope::Other => false,
+            };
+            if stale {
+                self.notice = None;
+            }
         }
         self.keys = Some(keys);
     }
 
-    /// Reports the outcome of a key command, once. A saved or removed key clears a stored
-    /// notice about that provider's key, and a vault notice (the vault answered). Anything
+    /// Reports the outcome of a key command, once. A saved key clears a stored notice about
+    /// that provider's key; a removed key clears `InvalidKey` and `KeyUnreadable` (the bad
+    /// key is gone) but not `KeyMissing`, which stays true. A vault notice is cleared only
+    /// when the current snapshot says the vault answers. A change to the key of the provider
+    /// being sent to makes that send's key notice stale (see [`AiPanel::end`]). Anything
     /// else clears nothing.
     pub fn key_action(&mut self, outcome: KeyNotice) {
         let (KeyNotice::Saved(p) | KeyNotice::Removed(p)) = outcome else {
             return;
         };
-        let stale = match self.notice.map(AiNotice::key_scope) {
-            Some(KeyScope::Provider(q)) => q == p,
-            Some(KeyScope::Vault) => true,
-            Some(KeyScope::Other) | None => false,
+        if self.running() == Some(p) {
+            self.key_changed_in_send = true;
+        }
+        let saved = matches!(outcome, KeyNotice::Saved(_));
+        let stale = match self.notice {
+            Some(AiNotice::KeyMissing(q)) => q == p && saved,
+            Some(AiNotice::InvalidKey(q) | AiNotice::KeyUnreadable(q)) => q == p,
+            Some(AiNotice::KeychainLocked | AiNotice::KeychainUnavailable) => self
+                .keys
+                .as_ref()
+                .is_some_and(|k| k.keychain == KeychainState::Available),
+            _ => false,
         };
         if stale {
             self.notice = None;
@@ -441,6 +455,7 @@ impl AiPanel {
             state: TurnState::Streaming,
         });
         self.phase = Phase::Sending(provider);
+        self.key_changed_in_send = false;
         Ok((provider, conversation))
     }
 
@@ -494,7 +509,11 @@ impl AiPanel {
             (_, Some(notice)) => TurnState::Failed(notice),
         };
         if self.finish(state) {
-            self.notice = notice;
+            // The turn keeps the true failure; the panel does not show a key notice about a
+            // key that was replaced or removed meanwhile.
+            let outdated = self.key_changed_in_send
+                && notice.map(AiNotice::key_scope) == Some(KeyScope::Provider(provider));
+            self.notice = if outdated { None } else { notice };
         }
     }
 
@@ -897,19 +916,50 @@ mod tests {
             AiNotice::KeyUnreadable(A),
         ] {
             assert_eq!(notice_after(stored, KeyNotice::Saved(A)), None);
+        }
+        for stored in [AiNotice::InvalidKey(A), AiNotice::KeyUnreadable(A)] {
             assert_eq!(notice_after(stored, KeyNotice::Removed(A)), None);
         }
     }
 
     #[test]
-    fn key_action_clears_vault_notices_for_any_provider() {
+    fn key_action_clears_vault_notices_only_when_vault_answers() {
         for stored in [AiNotice::KeychainLocked, AiNotice::KeychainUnavailable] {
+            // `keyed` snapshot: vault available.
             assert_eq!(notice_after(stored, KeyNotice::Saved(A)), None);
             assert_eq!(
                 notice_after(stored, KeyNotice::Removed(ProviderKind::OpenAi)),
                 None
             );
+            for state in [KeychainState::AccessDenied, KeychainState::Unavailable] {
+                let mut p = keyed(A);
+                p.notice = Some(stored);
+                p.set_keys(view(state, &[(A, KeyState::Configured)]));
+                p.notice = Some(stored);
+                p.key_action(KeyNotice::Saved(A));
+                assert_eq!(p.notice, Some(stored));
+            }
         }
+    }
+
+    #[test]
+    fn removed_keeps_key_missing_but_clears_bad_key() {
+        assert_eq!(
+            notice_after(AiNotice::KeyMissing(A), KeyNotice::Removed(A)),
+            Some(AiNotice::KeyMissing(A))
+        );
+        assert_eq!(
+            notice_after(AiNotice::KeyMissing(A), KeyNotice::Saved(A)),
+            None
+        );
+        assert_eq!(
+            notice_after(AiNotice::InvalidKey(A), KeyNotice::Removed(A)),
+            None
+        );
+        assert_eq!(
+            notice_after(AiNotice::InvalidKey(A), KeyNotice::Saved(A)),
+            None
+        );
     }
 
     #[test]
@@ -955,7 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_key_then_shows_derived_key_missing() {
+    fn removed_key_then_shows_key_missing() {
         let mut p = stored_invalid_key();
         p.set_keys(view(
             KeychainState::Available,
@@ -980,22 +1030,98 @@ mod tests {
         );
     }
 
+    const O: ProviderKind = ProviderKind::OpenAi;
+
     #[test]
-    fn set_keys_row_change_clears_key_notice() {
+    fn set_keys_clears_notice_only_when_its_row_changed() {
         let mut p = stored_invalid_key();
         p.set_keys(view(
             KeychainState::Available,
-            &[(ProviderKind::Anthropic, KeyState::NotConfigured)],
+            &[(A, KeyState::Configured), (O, KeyState::Configured)],
         ));
-        assert_eq!(
-            p.view().notice,
-            Some(AiNotice::KeyMissing(ProviderKind::Anthropic))
-        );
+        assert_eq!(p.notice, Some(AiNotice::InvalidKey(A)));
         p.set_keys(view(
             KeychainState::Available,
-            &[(ProviderKind::Anthropic, KeyState::Configured)],
+            &[(A, KeyState::NotConfigured), (O, KeyState::Configured)],
         ));
+        assert_eq!(p.notice, None);
+    }
+
+    #[test]
+    fn saved_other_provider_keeps_invalid_key_in_shell_order() {
+        let mut p = stored_invalid_key();
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(A, KeyState::Configured), (O, KeyState::Configured)],
+        ));
+        p.key_action(KeyNotice::Saved(O));
+        assert_eq!(p.view().notice, Some(AiNotice::InvalidKey(A)));
+    }
+
+    #[test]
+    fn set_keys_clears_vault_notice_only_when_vault_changed() {
+        let mut p = keyed(A);
+        p.notice = Some(AiNotice::KeychainLocked);
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(A, KeyState::NotConfigured)],
+        ));
+        assert_eq!(p.notice, Some(AiNotice::KeychainLocked));
+        p.set_keys(view(
+            KeychainState::AccessDenied,
+            &[(A, KeyState::NotConfigured)],
+        ));
+        assert_eq!(p.notice, None);
+    }
+
+    fn invalid_key_end(p: &mut AiPanel) {
+        p.end(AnswerEnd::Failed(SendError::Provider(LlmError::InvalidKey)));
+    }
+
+    #[test]
+    fn key_change_during_send_makes_its_key_notice_stale() {
+        let mut p = keyed(A);
+        p.send("q").unwrap();
+        p.key_action(KeyNotice::Saved(A));
+        invalid_key_end(&mut p);
+        assert_eq!(
+            p.turns()[1].state,
+            TurnState::Failed(AiNotice::InvalidKey(A))
+        );
         assert_eq!(p.view().notice, None);
+        // The flag does not carry over to the next send.
+        p.send("again").unwrap();
+        invalid_key_end(&mut p);
+        assert_eq!(p.view().notice, Some(AiNotice::InvalidKey(A)));
+    }
+
+    #[test]
+    fn removed_during_send_also_makes_it_stale() {
+        let mut p = keyed(A);
+        p.send("q").unwrap();
+        p.key_action(KeyNotice::Removed(A));
+        invalid_key_end(&mut p);
+        assert_eq!(p.notice, None);
+    }
+
+    #[test]
+    fn other_provider_key_change_during_send_keeps_notice() {
+        let mut p = keyed(A);
+        p.send("q").unwrap();
+        p.key_action(KeyNotice::Saved(O));
+        invalid_key_end(&mut p);
+        assert_eq!(p.view().notice, Some(AiNotice::InvalidKey(A)));
+    }
+
+    #[test]
+    fn key_change_during_send_keeps_non_key_notice() {
+        let mut p = keyed(A);
+        p.send("q").unwrap();
+        p.key_action(KeyNotice::Saved(A));
+        p.end(AnswerEnd::Failed(SendError::Provider(
+            LlmError::QuotaOrRateLimit,
+        )));
+        assert_eq!(p.view().notice, Some(AiNotice::QuotaOrRateLimit(A)));
     }
 
     #[test]
@@ -1102,6 +1228,12 @@ mod tests {
                 (ProviderKind::Anthropic, KeyState::Configured),
                 (ProviderKind::OpenAi, KeyState::Configured),
             ],
+        ));
+        // Only the OpenAI row changed: the Anthropic notice is still true.
+        assert_eq!(p.view().notice, notice);
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::OpenAi, KeyState::Configured)],
         ));
         assert_eq!(p.view().notice, None);
     }
@@ -1250,6 +1382,8 @@ mod tests {
         End(u8),
         Stop,
         New,
+        Saved(bool),
+        Keys(bool),
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -1259,6 +1393,8 @@ mod tests {
             (0_u8..6).prop_map(Op::End),
             Just(Op::Stop),
             Just(Op::New),
+            any::<bool>().prop_map(Op::Saved),
+            any::<bool>().prop_map(Op::Keys),
         ]
     }
 
@@ -1291,6 +1427,14 @@ mod tests {
                     }),
                     Op::Stop => prop_assert_eq!(p.stop(), sending),
                     Op::New => prop_assert_eq!(p.new_conversation(), sending),
+                    Op::Saved(removed) => {
+                        let m = ProviderKind::Mistral;
+                        p.key_action(if removed { KeyNotice::Removed(m) } else { KeyNotice::Saved(m) });
+                    }
+                    Op::Keys(ok) => p.set_keys(view(
+                        if ok { KeychainState::Available } else { KeychainState::AccessDenied },
+                        &[(ProviderKind::Mistral, KeyState::Configured)],
+                    )),
                 }
                 let streaming = p.turns().iter().filter(|t| t.state == TurnState::Streaming).count();
                 prop_assert!(streaming <= 1);
