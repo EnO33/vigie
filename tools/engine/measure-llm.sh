@@ -50,6 +50,22 @@ provider_answered() { grep -q 'Provider(' <<<"$1" && ! grep -q 'Unreachable\|Pro
 # category <stderr file> : last `ai-send:` line.
 category() { { grep -a 'ai-send:' "$1" | tail -1; } || true; }
 
+# write_config : the [ai.*] settings of the measurements (fake Ollama on the loopback), under $XDG_CONFIG_HOME.
+write_config() {
+  cat >"$XDG_CONFIG_HOME/vigie/config.toml" <<'TOML'
+[ai.anthropic]
+model = "claude-measure"
+[ai.openai]
+model = "gpt-measure"
+[ai.mistral]
+model = "mistral-measure"
+[ai.ollama]
+model = "llama-measure"
+endpoint = "http://127.0.0.1:11434"
+TOML
+}
+STRACE=(strace -f -qq -s 256 -e trace=connect,sendto,sendmsg,sendmmsg)
+
 # verdict <ok 0|1> <reached 0|1> : a measured violation is FAIL whatever `reached` says; PASS needs the send to have
 # reached what the row is about.
 verdict() { if [ "$1" != 1 ]; then echo FAIL; elif [ "$2" != 1 ]; then echo NOT-VERIFIED; else echo PASS; fi; }
@@ -147,18 +163,7 @@ export HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_RU
 
 keyring_start_unlocked "$PASSWORD" || exit 1
 mkdir -p "$XDG_CONFIG_HOME/vigie"
-cat >"$XDG_CONFIG_HOME/vigie/config.toml" <<'TOML'
-[ai.anthropic]
-model = "claude-measure"
-[ai.openai]
-model = "gpt-measure"
-[ai.mistral]
-model = "mistral-measure"
-[ai.ollama]
-model = "llama-measure"
-endpoint = "http://127.0.0.1:11434"
-TOML
-STRACE=(strace -f -qq -s 256 -e trace=connect,sendto,sendmsg,sendmmsg)
+write_config
 m_network() {
 provenance Cargo.lock "$0" network
 ALL_IPS=$(for p in anthropic openai mistral; do host_ips "$(host_of "$p")"; done)

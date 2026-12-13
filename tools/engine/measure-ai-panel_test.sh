@@ -12,13 +12,19 @@ cat >"$t/trace" <<'TRACE'
 1 connect(7, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("1.2.3.4")}, 16) = 0
 1 sendto(3, "x", 1, MSG_NOSIGNAL, NULL, 0) = -1 ENETUNREACH (Network is unreachable) (INJECTED)
 TRACE
-[ "$(ollama_hits "$t/trace")" = 2 ] || fail "ollama_hits counts the loopback port 11434 over IPv4 and IPv6, not 443"
-[ "$(injected "$t/trace")" = 1 ] || fail "injected"
+[ "$(port_hits "$t/trace" 11434)" = 2 ] && [ "$(port_hits "$t/trace" 443)" = 1 ] || fail "port_hits counts the port over IPv4 and IPv6"
 : >"$t/empty"
-[ "$(ollama_hits "$t/empty")" = 0 ] && [ "$(injected "$t/empty")" = 0 ] && [ "$(fake_hits "$t/empty")" = 0 ] || fail "empty files count 0"
+[ "$(port_hits "$t/empty" 11434)" = 0 ] && [ "$(fake_hits "$t/empty")" = 0 ] && [ -z "$(ended_line "$t/empty")" ] || fail "empty files count 0"
 printf 'fake-ollama request\nfake-ollama request\n' >"$t/fake"
 [ "$(fake_hits "$t/fake")" = 2 ] || fail "fake_hits"
-touch "$t/driven"
-[ "$(driven "$t/driven")" = 1 ] && [ "$(driven "$t/none")" = 0 ] || fail "driven"
+cat >"$t/err" <<'ERR'
+vigie-shell : ai send 1 (OpenAi) ended: Failed(Provider(Unreachable))
+vigie-shell : ai send 2 (OpenAi) ended: Failed(Provider(Http(401)))
+ERR
+[ "$(ended_line "$t/err")" = "vigie-shell : ai send 2 (OpenAi) ended: Failed(Provider(Http(401)))" ] || fail "ended_line is the last one"
+[ "$(b provider_answered "$(ended_line "$t/err")")" = 1 ] && [ "$(b provider_answered 'ai send 1 (OpenAi) ended: Failed(Provider(Unreachable))')" = 0 ] || fail "provider_answered"
+[ "$(b provider_answered '')" = 0 ] || fail "no end line is not an answer"
+SECONDS=0; wait_ended "$t/err" 2 || fail "wait_ended sees the line"
+wait_ended "$t/empty" 1 && fail "wait_ended must fail when no send ended"
 [ "$(all_one 1 1 1)" = 1 ] && [ "$(all_one 1 0 1)" = 0 ] && [ "$(all_one)" = 0 ] || fail "all_one: nothing measured must not pass"
 echo OK

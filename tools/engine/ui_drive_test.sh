@@ -120,8 +120,7 @@ assert not u.wait_pixel(0, 0, 1, timeout=0.05)
 assert sleeps, "wait_pixel busy-waits"
 PY
 
-  # AI panel actions: each one clicks its own control (window-relative), types only in the message field, and
-  # ai-wait needs the disabled "Stop" to hold before it returns.
+  # AI panel actions: each one clicks its own control (window-relative) and types only in the message field.
   python3 -I -B - <<PY || fail "ai panel actions"
 import sys
 sys.path.insert(0, "$tmp")
@@ -141,22 +140,6 @@ assert run("ai-open") == [("click", *u.AI_OPEN)], log
 assert run("ai-send") == [("click", *u.AI_SEND)], log
 assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello")], log
 assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D)], log
-# a busy "Stop" never ends the wait; a disabled one does once it held 1 s of the (fake) clock
-clock = [0.0]
-u.time.monotonic = lambda: clock[0]
-u.time.sleep = lambda s: clock.__setitem__(0, clock[0] + s)
-u.pixel = lambda x, y: 0x757575
-try:
-    u.ai_wait(3)
-except SystemExit as e:
-    assert "still enabled" in str(e.code), e.code
-else:
-    raise AssertionError("ai_wait returned while Stop was enabled")
-states = iter([0xCECECD] * 5 + [0x757575] + [0xCECECD] * 100)
-u.pixel = lambda x, y: next(states)
-clock[0] = 0.0
-u.ai_wait(30)
-assert clock[0] >= 1.0 + 0.25, clock[0]  # the busy sample restarted the 1 s hold
 PY
 
   # Keymap: untouched by commands that never type; restore releases keys and waits for the shell before remapping.

@@ -25,7 +25,6 @@
   ui_drive.py ai-select N              picks the Nth provider of the panel list (1 Anthropic, 2 OpenAI, 3 Mistral, 4 Ollama): select, Down x N, Return
   ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
   ui_drive.py ai-send                  clicks "Send"
-  ui_drive.py ai-wait SECONDS          exits 0 once "Stop" has stayed disabled for 1 s (the answer ended), else exits with an error
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
                                        (no capitals: refused before the first key)
@@ -219,23 +218,6 @@ AI_OPEN = (176, 140)  # "AI" button, measured on an 800x600 screenshot
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
-AI_STOP = (490, 570)
-AI_STOP_DISABLED = 0xCECECD  # the "o" of "Stop" while nothing is sending (enabled: 0x757575, measured)
-
-
-def ai_wait(seconds):
-    """Waits until the disabled "Stop" colour has held for 1 s, i.e. the answer (or its failure) is over."""
-    end = time.monotonic() + seconds
-    since = None
-    while time.monotonic() < end:
-        if pixel(*AI_STOP) == AI_STOP_DISABLED:
-            since = since or time.monotonic()
-            if time.monotonic() - since >= 1:
-                return
-        else:
-            since = None
-        time.sleep(0.05)
-    sys.exit(f"ai-wait: Stop still enabled after {seconds} s (pixel {pixel(*AI_STOP):06x})")
 
 
 def shot(path, width, height):
@@ -422,9 +404,6 @@ def main():
     elif cmd == "ai-send":
         click(*AI_SEND)
         time.sleep(0.3)
-        mark_driven()
-    elif cmd == "ai-wait":
-        ai_wait(float(sys.argv[2]))
         mark_driven()
     elif cmd == "idle":
         wait_row(height, None)

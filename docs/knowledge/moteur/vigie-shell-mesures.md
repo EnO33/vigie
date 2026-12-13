@@ -453,10 +453,12 @@ Notes:
 
 `tools/engine/measure-ai-panel.sh` runs the release binary under `strace` and Xvfb (1280x800x24, window 800x600) and drives
 the panel with the mouse and keyboard through `ui_drive.py` (`ai-open` clicks the "AI" button, `ai-select N`, `ai-type`,
-`ai-send`, `ai-wait`). Helpers are sourced from `measure-llm.sh`. Provenance: machine `706c9fb0dc09`, Debian 13, WebKitGTK 2.54.3,
+`ai-send`; the end of a send is the shell's own stderr line `ai send <id> (<Provider>) ended: <category>`). Helpers are sourced from `measure-llm.sh`. Provenance: machine `706c9fb0dc09`, Debian 13, WebKitGTK 2.54.3,
 wry 0.58.2, tao 0.38.0, base commit `a4221a7`.
 
-Raw output of one run (`I` idle, `S` one send per provider, `W` witness key):
+Raw output of one run (`I` idle, `S` one send per provider, `W` witness key). **It comes from the first revision of the script
+(reach rules: a connect to the provider address, `driven` marker); the revision that waits on the `ended:` line has NOT been run
+end to end yet (no release binary in the review environment): re-run before trusting the verdicts below.**
 
 ```
 I ready=1 driven=1 local_page_connects=1 provider_ip_connects=0 ollama_connects=0 dns_lookups_naming_a_provider=0 verdict=PASS
@@ -470,10 +472,11 @@ panel_content=NOT-VERIFIED: the shell logs no IPC message and the page DOM canno
 W files_or_outputs_containing_the_witness=0 verdict=PASS
 ```
 
-How each row proves it reached its point: `I` needs the ready marker, a finished driver action and a connect of the shell to the
-local page server; `S` for a remote provider needs a connect to that provider's own address (the real host answers 401 to the
-witness key), for Ollama a request seen by the fake and a connect to the loopback port 11434; `W` needs all four sends reached and
-the injected `ENETUNREACH` to have hit. A row that did not reach prints NOT-VERIFIED.
+How each row proves it reached its point: `I` needs the ready marker, `ai-open` and `ai-select` both succeeding and a connect of the shell to the
+local page server; `S` for a remote provider needs the `ended:` line to be a provider outcome (the real host answers 401 to the witness key;
+not `Unreachable`, not `Interrupted`) and no connect to the loopback port 11434; for Ollama a request seen by the fake, a
+connect to port 11434 and `ended: Finished`; every `S` row also needs the ready marker. `W` needs all four sends reached and the
+OpenAI send under injection to end `Unreachable`. A row that did not reach prints NOT-VERIFIED.
 
 Limits, stated:
 - **Panel content**: not verified. The shell logs no IPC message and the page DOM cannot be read from outside, so the witness
@@ -484,6 +487,9 @@ Limits, stated:
 - The shell was still running 8 minutes after a `SIGTERM` in the network-failure run (DNS sends failing under `strace`), so the
   script stops it with `SIGKILL`. Cause not investigated.
 - DNS names of providers other than the chosen one are counted together (`dns_hits`), not per provider.
+- The idle row browses one local page (`a.html`), not the scenario pages: the method is the same, the page set is smaller.
+- The injection `-e inject=sendto,sendmmsg` hits every traced socket, not only DNS (not narrowed); the shell is still stopped
+  with `SIGKILL`, which skips its clean shutdown path, so exit-time writes are not seen (matters for #759).
 - Positions of the panel controls are measured on an 800x600 window.
 
 ## Note: `switch` sampling bias
