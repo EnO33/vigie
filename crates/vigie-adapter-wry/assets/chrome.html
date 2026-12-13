@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-FG032xblAsZnEDzKWpEty2aJRZkUJdgZi5QaHENR0/o='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-FfF1sVB04ns+On1Q2hPyxOLS3fkjlKYmiEKV7zRXkjU='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -238,6 +238,7 @@ const statusText = (state) => {
 };
 const keysPanel = document.getElementById("keys");
 const keysOpenButton = document.getElementById("keys-open");
+const aiOpenButton = document.getElementById("ai-open");
 let keysShown = false;
 let keysOpening = 0;
 const layout = () => {
@@ -247,7 +248,7 @@ const layout = () => {
   newButton.hidden = covered;
   openButton.hidden = covered;
   keysOpenButton.hidden = covered;
-  document.getElementById("ai-open").hidden = covered;
+  aiOpenButton.hidden = covered;
 };
 const showPanel = (open) => {
   const wasOpen = !panel.hidden;
@@ -606,11 +607,16 @@ const aiNoticeText = (notice) => {
 };
 // Text node of the last turn: where `aiAppend` writes.
 let aiTail = null;
-document.getElementById("ai-open").onclick = () => post({ cmd: "ai_open" });
+// Turn count of the last render: the prompt is cleared only once the shell accepted the send.
+let aiCount = 0;
+aiOpenButton.onclick = () => post({ cmd: "ai_open" });
 document.getElementById("ai-close").onclick = () => post({ cmd: "ai_close" });
 document.getElementById("ai-new").onclick = () => post({ cmd: "ai_new" });
 aiStopButton.onclick = () => post({ cmd: "ai_stop" });
-aiKeys.onclick = () => keysOpenButton.onclick();
+aiKeys.onclick = () => {
+  showPanel(false); // history and keys must not stack
+  keysOpenButton.onclick();
+};
 aiSelect.onchange = () => { if (aiSelect.value !== "") post({ cmd: "ai_select", provider: aiSelect.value }); };
 aiSendButton.onclick = () => {
   const text = aiPrompt.value;
@@ -619,11 +625,13 @@ aiSendButton.onclick = () => {
     aiStatus.textContent = AI_PROMPT_TOO_LONG;
     return;
   }
-  aiPrompt.value = "";
   post({ cmd: "ai_send", text: text.toWellFormed() });
 };
 window.vigie.renderAi = (state) => {
   aiPanel.hidden = state.open !== true;
+  const turns = state.turns ?? [];
+  if (turns.length > aiCount) aiPrompt.value = "";
+  aiCount = turns.length;
   aiTurns.replaceChildren();
   aiTail = null;
   aiSelect.replaceChildren();
@@ -634,7 +642,7 @@ window.vigie.renderAi = (state) => {
     aiSelect.appendChild(new Option(row.state === "not_configured" ? name + " (no key)" : name, row.provider));
   }
   aiSelect.value = state.selected ?? "";
-  for (const turn of state.turns ?? []) {
+  for (const turn of turns) {
     const item = document.createElement("li");
     item.className = turn.role === "user" ? "user" : "assistant";
     const body = document.createElement("p");
@@ -651,6 +659,7 @@ window.vigie.renderAi = (state) => {
     }
     aiTurns.appendChild(item);
   }
+  aiTurns.scrollTop = aiTurns.scrollHeight;
   aiStatus.textContent = aiNoticeText(state.notice);
   aiKeys.hidden = state.notice?.code !== "key_missing";
   aiSendButton.disabled = state.sending === true;
