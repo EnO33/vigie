@@ -222,6 +222,7 @@ pub struct AiPanel {
     notice: Option<AiNotice>,
     /// The running send's provider key changed after it started.
     key_changed_in_send: bool,
+    /// A key command succeeded during the running send, so the vault answered after it began.
     vault_answered_in_send: bool,
 }
 
@@ -330,27 +331,26 @@ impl AiPanel {
     /// Replaces the known key snapshot. Before the first one, nothing is refused for a key.
     /// A snapshot's own `notice` is ignored, so replaying one never clears anything: the
     /// shell reports a key command once through [`AiPanel::key_action`].
-    /// A stored notice about provider `p` is cleared only when `p`'s row changed, a vault
-    /// notice only when the vault state changed.
+    /// A stored notice about provider `p` is cleared only when `p`'s row changed between two
+    /// answering snapshots; a vault notice is cleared as soon as the vault state no longer
+    /// matches the one it describes, even before the first snapshot.
     pub fn set_keys(&mut self, keys: KeysView) {
-        if let (Some(old), Some(scope)) = (&self.keys, self.notice.map(AiNotice::key_scope)) {
-            let stale = match (scope, self.notice) {
+        let stale = match self.notice {
+            Some(
+                AiNotice::KeyMissing(p) | AiNotice::KeyUnreadable(p) | AiNotice::InvalidKey(p),
+            ) => self.keys.as_ref().is_some_and(|old| {
                 // A failing vault turns every keyed row into `NotConfigured`: that says
                 // nothing about the key, so only two answering snapshots compare.
-                (KeyScope::Provider(p), _) => {
-                    old.keychain == KeychainState::Available
-                        && keys.keychain == KeychainState::Available
-                        && old.state(p) != keys.state(p)
-                }
-                (KeyScope::Vault, Some(AiNotice::KeychainLocked)) => {
-                    keys.keychain != KeychainState::AccessDenied
-                }
-                (KeyScope::Vault, _) => keys.keychain != KeychainState::Unavailable,
-                (KeyScope::Other, _) => false,
-            };
-            if stale {
-                self.notice = None;
-            }
+                old.keychain == KeychainState::Available
+                    && keys.keychain == KeychainState::Available
+                    && old.state(p) != keys.state(p)
+            }),
+            Some(AiNotice::KeychainLocked) => keys.keychain != KeychainState::AccessDenied,
+            Some(AiNotice::KeychainUnavailable) => keys.keychain != KeychainState::Unavailable,
+            _ => false,
+        };
+        if stale {
+            self.notice = None;
         }
         self.keys = Some(keys);
     }
@@ -947,13 +947,11 @@ mod tests {
                 notice_after(stored, KeyNotice::Removed(ProviderKind::OpenAi)),
                 None
             );
-            {
-                let mut p = keyed(A);
-                p.notice = Some(stored);
-                p.set_keys(view(state, &[(A, KeyState::Configured)]));
-                p.key_action(KeyNotice::Saved(A));
-                assert_eq!(p.notice, Some(stored));
-            }
+            let mut p = keyed(A);
+            p.notice = Some(stored);
+            p.set_keys(view(state, &[(A, KeyState::Configured)]));
+            p.key_action(KeyNotice::Saved(A));
+            assert_eq!(p.notice, Some(stored));
         }
     }
 
@@ -1123,16 +1121,28 @@ mod tests {
     }
 
     #[test]
-    fn key_saved_for_any_provider_during_send_makes_vault_notice_stale() {
-        for failure in [
+    fn first_snapshot_clears_a_vault_notice_it_contradicts() {
+        let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
+        p.send("q").unwrap();
+        p.end(AnswerEnd::Failed(SendError::Keychain(
             SecretStoreError::AccessDenied,
-            SecretStoreError::Unavailable,
+        )));
+        assert_eq!(p.notice, Some(AiNotice::KeychainLocked));
+        p.set_keys(view(KeychainState::Available, &[]));
+        assert_eq!(p.notice, None);
+    }
+
+    #[test]
+    fn key_saved_for_any_provider_during_send_makes_vault_notice_stale() {
+        for (failure, expected) in [
+            (SecretStoreError::AccessDenied, AiNotice::KeychainLocked),
+            (SecretStoreError::Unavailable, AiNotice::KeychainUnavailable),
         ] {
             let mut p = keyed(O);
             p.send("q").unwrap();
             p.key_action(KeyNotice::Saved(A));
             p.end(AnswerEnd::Failed(SendError::Keychain(failure)));
-            assert!(matches!(p.turns()[1].state, TurnState::Failed(_)));
+            assert_eq!(p.turns()[1].state, TurnState::Failed(expected));
             assert_eq!(p.notice, None);
         }
     }
@@ -1423,7 +1433,7 @@ mod tests {
         prop_oneof![
             "[a-z ]{0,6}".prop_map(Op::Send),
             "[a-z]{0,4}".prop_map(Op::Append),
-            (0_u8..7).prop_map(Op::End),
+            (0_u8..8).prop_map(Op::End),
             Just(Op::Stop),
             Just(Op::New),
             any::<bool>().prop_map(Op::Saved),
@@ -1452,6 +1462,7 @@ mod tests {
                     Op::Append(t) => p.append(&t),
                     Op::End(n) => p.end(match n {
                         6 => AnswerEnd::Failed(SendError::Provider(LlmError::InvalidKey)),
+                        7 => AnswerEnd::Failed(SendError::Keychain(SecretStoreError::AccessDenied)),
                         0 => AnswerEnd::Finished(StreamEnd::Done),
                         1 => AnswerEnd::Finished(StreamEnd::Cancelled),
                         2 => AnswerEnd::Finished(StreamEnd::Truncated),
