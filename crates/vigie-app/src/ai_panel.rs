@@ -12,8 +12,8 @@ use crate::send_to_model::SendError;
 pub enum Phase {
     /// Nothing is running.
     Idle,
-    /// A send is running: its assistant turn is `Streaming`.
-    Sending,
+    /// A send to this provider is running: its assistant turn is `Streaming`.
+    Sending(ProviderKind),
 }
 
 /// How an answer ended, when it did not complete normally or at all.
@@ -179,8 +179,6 @@ pub struct AiPanel {
     turns: Vec<Turn>,
     phase: Phase,
     open: bool,
-    /// Provider of the running send, for the notice of its end.
-    running: Option<ProviderKind>,
     notice: Option<AiNotice>,
 }
 
@@ -208,7 +206,7 @@ pub struct AiPanelView<'a> {
     pub turns: Vec<TurnView<'a>>,
     /// Whether a send is running.
     pub sending: bool,
-    /// The last refusal or failure.
+    /// What blocks the next send (derived), else the last refusal or failure (stored).
     pub notice: Option<AiNotice>,
 }
 
@@ -222,7 +220,6 @@ impl AiPanel {
             turns: Vec::new(),
             phase: Phase::Idle,
             open: false,
-            running: None,
             notice: None,
         }
     }
@@ -232,8 +229,9 @@ impl AiPanel {
         self.open = open;
     }
 
-    /// What the interface renders. Before any send, a selected keyed provider known to
-    /// have no key yields [`AiNotice::KeyMissing`].
+    /// What the interface renders. The notice is derived first: [`AiNotice::ChooseProvider`]
+    /// without a selection, [`AiNotice::KeyMissing`] for a selected keyed provider known to
+    /// have no key. Otherwise it is the stored one.
     #[must_use]
     pub fn view(&self) -> AiPanelView<'_> {
         let providers = ProviderKind::ALL.map(|provider| {
@@ -251,10 +249,10 @@ impl AiPanel {
                 );
             (provider, state)
         });
-        let missing = self
-            .selected
-            .filter(|&p| self.key_missing(p))
-            .map(AiNotice::KeyMissing);
+        let derived = match self.selected {
+            None => Some(AiNotice::ChooseProvider),
+            Some(p) => self.key_missing(p).then_some(AiNotice::KeyMissing(p)),
+        };
         AiPanelView {
             open: self.open,
             selected: self.selected,
@@ -268,8 +266,8 @@ impl AiPanel {
                     state: t.state,
                 })
                 .collect(),
-            sending: self.phase == Phase::Sending,
-            notice: self.notice.or(missing),
+            sending: self.running().is_some(),
+            notice: derived.or(self.notice),
         }
     }
 
@@ -281,12 +279,37 @@ impl AiPanel {
 
     /// Selects a provider (or none).
     pub fn select(&mut self, provider: Option<ProviderKind>) {
+        if self.selected != provider {
+            self.notice = None;
+        }
         self.selected = provider;
     }
 
     /// Replaces the known key snapshot. Before the first one, nothing is refused for a key.
     pub fn set_keys(&mut self, keys: KeysView) {
+        let changed = self.keys.as_ref() != Some(&keys);
+        if changed
+            && matches!(
+                self.notice,
+                Some(
+                    AiNotice::KeyMissing(_)
+                        | AiNotice::KeyUnreadable(_)
+                        | AiNotice::InvalidKey(_)
+                        | AiNotice::KeychainLocked
+                        | AiNotice::KeychainUnavailable
+                )
+            )
+        {
+            self.notice = None;
+        }
         self.keys = Some(keys);
+    }
+
+    fn running(&self) -> Option<ProviderKind> {
+        match self.phase {
+            Phase::Sending(provider) => Some(provider),
+            Phase::Idle => None,
+        }
     }
 
     /// The turns, oldest first.
@@ -319,7 +342,7 @@ impl AiPanel {
     ///
     /// # Errors
     ///
-    /// [`SendRefusal`]; the panel is unchanged.
+    /// [`SendRefusal`]; the turns are unchanged, the notice may change.
     pub fn send(&mut self, text: &str) -> Result<(ProviderKind, Conversation), SendRefusal> {
         let sent = self.try_send(text);
         match &sent {
@@ -330,7 +353,7 @@ impl AiPanel {
     }
 
     fn try_send(&mut self, text: &str) -> Result<(ProviderKind, Conversation), SendRefusal> {
-        if self.phase == Phase::Sending {
+        if self.running().is_some() {
             return Err(SendRefusal::Busy);
         }
         let provider = self.selected.ok_or(SendRefusal::NoProvider)?;
@@ -354,8 +377,7 @@ impl AiPanel {
             text: String::new(),
             state: TurnState::Streaming,
         });
-        self.phase = Phase::Sending;
-        self.running = Some(provider);
+        self.phase = Phase::Sending(provider);
         Ok((provider, conversation))
     }
 
@@ -389,7 +411,7 @@ impl AiPanel {
 
     /// Appends a chunk to the streaming turn. Ignored when idle.
     pub fn append(&mut self, chunk: &str) {
-        if self.phase != Phase::Sending {
+        if self.running().is_none() {
             return;
         }
         if let Some(turn) = self.turns.last_mut() {
@@ -399,26 +421,28 @@ impl AiPanel {
 
     /// Ends the running answer. Ignored when idle.
     pub fn end(&mut self, end: AnswerEnd) {
-        let Some(provider) = self.running else { return };
-        let state = match (end, AiNotice::from_end(provider, end)) {
+        let Some(provider) = self.running() else {
+            return;
+        };
+        let notice = AiNotice::from_end(provider, end);
+        let state = match (end, notice) {
             (AnswerEnd::Finished(StreamEnd::Cancelled), _) => TurnState::Stopped,
             (_, None) => TurnState::Complete,
             (_, Some(notice)) => TurnState::Failed(notice),
         };
         if self.finish(state) {
-            self.notice = AiNotice::from_end(provider, end);
+            self.notice = notice;
         }
     }
 
     fn finish(&mut self, state: TurnState) -> bool {
-        if self.phase != Phase::Sending {
+        if self.running().is_none() {
             return false;
         }
         if let Some(turn) = self.turns.last_mut() {
             turn.state = state;
         }
         self.phase = Phase::Idle;
-        self.running = None;
         true
     }
 
@@ -432,10 +456,9 @@ impl AiPanel {
     /// caller can cancel it.
     #[must_use]
     pub fn new_conversation(&mut self) -> bool {
-        let was_sending = self.phase == Phase::Sending;
+        let was_sending = self.running().is_some();
         self.turns.clear();
         self.phase = Phase::Idle;
-        self.running = None;
         self.notice = None;
         was_sending
     }
@@ -568,7 +591,7 @@ mod tests {
         assert_eq!(kind, ProviderKind::Anthropic);
         assert_eq!(conv.messages().len(), 1);
         assert_eq!(conv.messages()[0].text.as_str(), "hello");
-        assert_eq!(p.phase(), Phase::Sending);
+        assert!(matches!(p.phase(), Phase::Sending(_)));
         assert_eq!(p.turns().len(), 2);
         assert_eq!(p.turns()[0].state, TurnState::Complete);
         assert_eq!(p.turns()[1].state, TurnState::Streaming);
@@ -751,9 +774,10 @@ mod tests {
         let mut p = keyed(ProviderKind::Anthropic);
         assert_eq!(p.view().notice, None);
         p.select(None);
-        p.send("q").unwrap_err();
         assert_eq!(p.view().notice, Some(AiNotice::ChooseProvider));
+        p.send("q").unwrap_err();
         p.select(Some(ProviderKind::Anthropic));
+        assert_eq!(p.view().notice, None);
         p.send("q").unwrap();
         assert_eq!(p.view().notice, None);
         assert!(p.view().sending);
@@ -762,6 +786,100 @@ mod tests {
         p.end(AnswerEnd::Finished(StreamEnd::Truncated));
         assert_eq!(p.view().notice, Some(AiNotice::Truncated));
         assert!(!p.new_conversation());
+        assert_eq!(p.view().notice, None);
+    }
+
+    fn no_openai_key() -> KeysView {
+        view(
+            KeychainState::Available,
+            &[(ProviderKind::OpenAi, KeyState::NotConfigured)],
+        )
+    }
+
+    #[test]
+    fn new_panel_without_provider_asks_to_choose() {
+        let mut p = AiPanel::new(None);
+        assert_eq!(p.view().notice, Some(AiNotice::ChooseProvider));
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::Anthropic, KeyState::Configured)],
+        ));
+        p.select(Some(ProviderKind::Anthropic));
+        assert_eq!(p.view().notice, None);
+    }
+
+    #[test]
+    fn key_missing_notice_clears_when_key_stored_or_provider_changes() {
+        let mut p = AiPanel::new(Some(ProviderKind::OpenAi));
+        p.set_keys(no_openai_key());
+        p.send("q").unwrap_err();
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::OpenAi, KeyState::Configured)],
+        ));
+        assert_eq!(p.view().notice, None);
+
+        let mut q = AiPanel::new(Some(ProviderKind::OpenAi));
+        q.set_keys(no_openai_key());
+        q.send("q").unwrap_err();
+        q.select(Some(ProviderKind::Ollama));
+        assert_eq!(q.view().notice, None);
+    }
+
+    #[test]
+    fn derived_key_missing_comes_before_stored_notice() {
+        let mut p = keyed(ProviderKind::Anthropic);
+        p.send("q").unwrap();
+        p.end(AnswerEnd::Finished(StreamEnd::Truncated));
+        p.set_keys(view(
+            KeychainState::Available,
+            &[
+                (ProviderKind::Anthropic, KeyState::Configured),
+                (ProviderKind::OpenAi, KeyState::NotConfigured),
+            ],
+        ));
+        assert_eq!(p.view().notice, Some(AiNotice::Truncated));
+        p.select(Some(ProviderKind::OpenAi));
+        assert_eq!(
+            p.view().notice,
+            Some(AiNotice::KeyMissing(ProviderKind::OpenAi))
+        );
+    }
+
+    #[test]
+    fn stored_key_notice_clears_only_on_changed_snapshot() {
+        let mut p = keyed(ProviderKind::Anthropic);
+        p.send("q").unwrap();
+        p.end(AnswerEnd::Failed(SendError::Provider(LlmError::InvalidKey)));
+        let notice = Some(AiNotice::InvalidKey(ProviderKind::Anthropic));
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::Anthropic, KeyState::Configured)],
+        ));
+        assert_eq!(p.view().notice, notice);
+        p.set_keys(view(
+            KeychainState::Available,
+            &[
+                (ProviderKind::Anthropic, KeyState::Configured),
+                (ProviderKind::OpenAi, KeyState::Configured),
+            ],
+        ));
+        assert_eq!(p.view().notice, None);
+    }
+
+    #[test]
+    fn stored_quota_notice_survives_keys_and_same_selection() {
+        let mut p = keyed(ProviderKind::Anthropic);
+        p.send("q").unwrap();
+        p.end(AnswerEnd::Failed(SendError::Provider(
+            LlmError::QuotaOrRateLimit,
+        )));
+        let notice = Some(AiNotice::QuotaOrRateLimit(ProviderKind::Anthropic));
+        p.set_keys(view(KeychainState::Available, &[]));
+        assert_eq!(p.view().notice, notice);
+        p.select(Some(ProviderKind::Anthropic));
+        assert_eq!(p.view().notice, notice);
+        p.select(Some(ProviderKind::Ollama));
         assert_eq!(p.view().notice, None);
     }
 
@@ -910,7 +1028,7 @@ mod tests {
         fn invariants_hold(ops in proptest::collection::vec(op(), 0..40)) {
             let mut p = keyed(ProviderKind::Mistral);
             for o in ops {
-                let sending = p.phase() == Phase::Sending;
+                let sending = matches!(p.phase(), Phase::Sending(_));
                 match o {
                     Op::Send(t) => {
                         if let Ok((_, c)) = p.send(&t) {
@@ -937,7 +1055,7 @@ mod tests {
                 }
                 let streaming = p.turns().iter().filter(|t| t.state == TurnState::Streaming).count();
                 prop_assert!(streaming <= 1);
-                prop_assert_eq!(streaming == 1, p.phase() == Phase::Sending);
+                prop_assert_eq!(streaming == 1, matches!(p.phase(), Phase::Sending(_)));
             }
         }
     }
