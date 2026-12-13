@@ -64,6 +64,17 @@ pub struct KeysView {
     pub notice: Option<KeyNotice>,
 }
 
+impl KeysView {
+    /// The state of `provider`'s row, if it has one.
+    #[must_use]
+    pub fn state(&self, provider: ProviderKind) -> Option<KeyState> {
+        self.rows
+            .iter()
+            .find(|r| r.provider == provider)
+            .map(|r| r.state)
+    }
+}
+
 /// Reads each keyed provider once. After the first vault failure it stops querying,
 /// so the user sees at most one unlock prompt. Loaded keys are dropped here.
 #[must_use]
