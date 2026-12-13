@@ -221,8 +221,8 @@ pub struct AiPanel {
     phase: Phase,
     open: bool,
     notice: Option<AiNotice>,
-    /// The running send's provider key changed after it started.
-    key_changed_in_send: bool,
+    /// The last change to the running send's provider key since it started.
+    key_change_in_send: Option<KeyNotice>,
 }
 
 /// One turn, as the view renders it.
@@ -264,7 +264,7 @@ impl AiPanel {
             phase: Phase::Idle,
             open: false,
             notice: None,
-            key_changed_in_send: false,
+            key_change_in_send: None,
         }
     }
 
@@ -345,7 +345,7 @@ impl AiPanel {
     ///
     /// Stale rules, for the stored notice:
     /// - a vault notice is stale when the new snapshot's vault state differs from the one it
-    ///   describes (see [`AiPanel::vault_contradicted`]);
+    ///   describes (see `vault_contradicted`);
     /// - a notice about provider `p` is cleared when `p`'s row changed between two answering
     ///   snapshots;
     /// - `KeyMissing(p)` is also cleared when an answering snapshot follows one that did not
@@ -392,7 +392,7 @@ impl AiPanel {
             return;
         };
         if self.running() == Some(p) {
-            self.key_changed_in_send = true;
+            self.key_change_in_send = Some(outcome);
         }
         let saved = matches!(outcome, KeyNotice::Saved(_));
         let stale = match self.notice {
@@ -498,7 +498,7 @@ impl AiPanel {
             state: TurnState::Streaming,
         });
         self.phase = Phase::Sending(provider);
-        self.key_changed_in_send = false;
+        self.key_change_in_send = None;
         Ok((provider, conversation))
     }
 
@@ -544,7 +544,7 @@ impl AiPanel {
     ///
     /// The turn always keeps the true failure. The panel notice is not stored when it is stale:
     /// `InvalidKey` or `KeyUnreadable` for this provider after a key change during the send
-    /// (never `KeyMissing`, which a removal leaves true), and a vault notice the latest
+    /// (`KeyMissing` too after a save; a removal leaves it true), and a vault notice the latest
     /// snapshot contradicts (see [`AiPanel::set_keys`]); with no snapshot yet it is stored.
     /// Known limit: a key saved just before
     /// the send read it is indistinguishable from one saved during it (it would need a key
@@ -565,9 +565,20 @@ impl AiPanel {
             // key that was replaced or removed meanwhile.
             let outdated = match notice.map(AiNotice::key_scope) {
                 Some(KeyScope::Provider(p)) => {
-                    self.key_changed_in_send
-                        && p == provider
-                        && !matches!(notice, Some(AiNotice::KeyMissing(_)))
+                    // Only a removal leaves `KeyMissing` true; any other change drops it.
+                    p == provider
+                        && match self.key_change_in_send {
+                            Some(KeyNotice::Removed(_)) => {
+                                !matches!(notice, Some(AiNotice::KeyMissing(_)))
+                            }
+                            Some(KeyNotice::Saved(_)) => true,
+                            Some(
+                                KeyNotice::Rejected(..)
+                                | KeyNotice::KeyNotRequired(_)
+                                | KeyNotice::Store(_),
+                            )
+                            | None => false,
+                        }
                 }
                 Some(KeyScope::Vault(described)) => self.vault_contradicted(described),
                 Some(KeyScope::Other) | None => false,
@@ -1242,6 +1253,15 @@ mod tests {
             p.key_action(KeyNotice::Saved(A));
             assert_eq!(p.notice, Some(AiNotice::KeychainLocked));
         }
+    }
+
+    #[test]
+    fn saved_during_send_drops_key_missing_at_end() {
+        let mut p = keyed(A);
+        p.send("q").unwrap();
+        p.key_action(KeyNotice::Saved(A));
+        p.end(AnswerEnd::Failed(SendError::KeyMissing));
+        assert_eq!(p.notice, None);
     }
 
     #[test]
