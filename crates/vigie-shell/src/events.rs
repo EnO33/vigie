@@ -23,6 +23,9 @@ pub(crate) enum ShellEvent {
     Ui(Result<UiCommand, UiMessageError>),
     /// Answer of the keychain worker to a command of the given opening of the view.
     Keys(KeysGeneration, KeysView),
+    /// Answer of the keychain worker to the AI panel's own key request: a route apart from the
+    /// "AI keys" view, so neither answer can render into the other.
+    PanelKeys(KeysView),
     /// The keychain worker thread has ended.
     KeysStopped,
     /// The interface view's web process died (ADR-0012).
@@ -140,8 +143,10 @@ impl KeysGate {
 pub(crate) enum KeysStep {
     /// Queue the command, tagged with the opening, on the worker.
     Send(KeysGeneration, KeyCommand),
-    /// Draw the view, which answers the given opening.
+    /// Draw the view, which answers the given opening; the AI panel learns the snapshot too.
     Render(KeysGeneration, KeysView),
+    /// A snapshot only the AI panel takes: its own request, or a view answer that came late.
+    Panel(KeysView),
     /// Drop the worker; show the unavailable view if the view is open.
     WorkerStopped {
         open: bool,
@@ -170,7 +175,8 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
         ShellEvent::Keys(generation, view) if gate.open && generation == gate.generation => {
             KeysStep::Render(generation, view)
         }
-        ShellEvent::Keys(..) => KeysStep::Ignore,
+        // The keychain did change, whatever the view shows now: the panel still learns it.
+        ShellEvent::Keys(_, view) | ShellEvent::PanelKeys(view) => KeysStep::Panel(view),
         ShellEvent::KeysStopped => KeysStep::WorkerStopped {
             open: gate.open,
             generation: gate.generation,
@@ -216,6 +222,7 @@ pub(crate) fn apply(
         // handled by the loop itself; nothing for the browser.
         ShellEvent::Ai(_)
         | ShellEvent::Keys(..)
+        | ShellEvent::PanelKeys(_)
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
@@ -705,7 +712,7 @@ mod tests {
         let g0 = KeysGeneration::default();
         assert!(matches!(
             step(&mut gate, ShellEvent::Keys(g0, empty_view())),
-            KeysStep::Ignore
+            KeysStep::Panel(_)
         ));
         assert!(matches!(
             step(&mut gate, ShellEvent::Ui(Ok(UiCommand::Keys(KeyCommand::Open)))),
@@ -724,7 +731,7 @@ mod tests {
         ));
         assert!(matches!(
             step(&mut gate, ShellEvent::Keys(g0, empty_view())),
-            KeysStep::Ignore
+            KeysStep::Panel(_)
         ));
     }
 
@@ -750,7 +757,7 @@ mod tests {
         assert_ne!(first, second);
         assert!(matches!(
             step(&mut gate, ShellEvent::Keys(first, empty_view())),
-            KeysStep::Ignore
+            KeysStep::Panel(_)
         ));
         // The stamp the page compares with its own count: 1 for the first opening, 2 for the next.
         assert_eq!((gate.opening(first), gate.opening(second)), (1, 2));
@@ -771,7 +778,7 @@ mod tests {
         // The request in flight answers after the reload: not rendered.
         assert!(matches!(
             step(&mut gate, ShellEvent::Keys(before, empty_view())),
-            KeysStep::Ignore
+            KeysStep::Panel(_)
         ));
         // The page is blank and closed: the user opens the view again.
         let KeysStep::Send(after, _) = step(&mut gate, open()) else {

@@ -39,7 +39,7 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
-use crate::ai_dock::{Dock, close, dock_step, wanted};
+use crate::ai_dock::{Dock, close, dock_step, is_open, wanted};
 use crate::ai_step::{AiStep, ai_step};
 use crate::args::{Args, ArgsError, parse_args};
 use crate::deadline::spawn_after;
@@ -48,7 +48,9 @@ use crate::events::{
     apply, keys_step,
 };
 use crate::history::{compose_history, unavailable_line};
-use crate::keys::{KeysWorker, dispatch, spawn_keys_worker, unavailable, worker_or_unavailable};
+use crate::keys::{
+    KeysWorker, dispatch, dispatch_panel, spawn_keys_worker, unavailable, worker_or_unavailable,
+};
 use crate::ready::{ReadyMarker, emit};
 use crate::signals::{SignalsError, spawn_signal_watcher};
 
@@ -268,6 +270,7 @@ fn reload_wanted(
         ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
+        | ShellEvent::PanelKeys(_)
         | ShellEvent::KeysStopped
         | ShellEvent::Ai(_)
         | ShellEvent::Shutdown => Recovery::NotChrome,
@@ -289,20 +292,55 @@ fn start_deadline_timer<E>(
     }
 }
 
-/// Carries out a decided "AI keys" step; `render` draws a view for the given opening.
+/// Gives the AI panel a key snapshot and redraws it. A key command's `notice` is reported to
+/// the panel once, here: only an answer to a command carries one, so a refresh, a reopen or a
+/// replay never does.
+fn feed_panel(
+    panel: &mut AiPanel,
+    view: &KeysView,
+    render: impl FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
+) {
+    panel.set_keys(view.clone());
+    if let Some(notice) = view.notice {
+        panel.key_action(notice);
+    }
+    draw_ai(AiStep::Render, panel, render, |_| Ok(()));
+}
+
+/// When the panel `opens`, asks the keychain worker for its key states (its own route).
+fn read_panel_keys(
+    opens: bool,
+    panel: &mut AiPanel,
+    keys: &mut Option<KeysWorker>,
+    render: impl FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
+) {
+    if opens && let Some(view) = dispatch_panel(keys, report) {
+        feed_panel(panel, &view, render);
+    }
+}
+
+/// Carries out a decided "AI keys" step; `render` draws a view for the given opening, and
+/// `render_panel` the AI panel once it has the snapshot.
 fn run_keys_step(
     step: KeysStep,
     gate: &KeysGate,
     keys: &mut Option<KeysWorker>,
+    panel: &mut AiPanel,
     render: impl Fn(&KeysView, u64),
+    render_panel: impl FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
 ) {
     match step {
         KeysStep::Send(generation, command) => {
             if let Some(view) = dispatch(keys, generation, command, report) {
                 render(&view, gate.opening(generation));
+                feed_panel(panel, &view, render_panel);
             }
         }
-        KeysStep::Render(generation, view) => render(&view, gate.opening(generation)),
+        KeysStep::Render(generation, view) => {
+            render(&view, gate.opening(generation));
+            feed_panel(panel, &view, render_panel);
+        }
+        KeysStep::Panel(view) => feed_panel(panel, &view, render_panel),
         KeysStep::WorkerStopped { open, generation } => {
             // Already dropped by a failed send: that path rendered its own view.
             if keys.take().is_some() {
@@ -636,11 +674,8 @@ fn run_window(args: &Args) -> ExitCode {
     let new_ai_worker = ai_worker_factory(event_loop.create_proxy());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
-        let render_keys = |view: &_, opening| {
-            chrome
-                .render_keys(view, opening)
-                .unwrap_or_else(|e| report(&e));
-        };
+        let render_keys = |view: &_, n| chrome.render_keys(view, n).unwrap_or_else(|e| report(&e));
+        let render_ai = |v: &AiPanelView<'_>| chrome.render_ai(v);
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
             // Dropping the worker cancels a running send; do it before the loop exits.
             ai_worker = None;
@@ -666,11 +701,12 @@ fn run_window(args: &Args) -> ExitCode {
         } else if let Event::UserEvent(event) = event {
             let event = match keys_step(&mut keys_gate, event) {
                 Ok(step) => {
-                    run_keys_step(step, &keys_gate, &mut keys, render_keys);
+                    run_keys_step(step, &keys_gate, &mut keys, &mut ai, render_keys, render_ai);
                     return;
                 }
                 Err(event) => event,
             };
+            let opens = is_open(&event);
             let event = match dock_step(&mut ai, &mut default_read, &settings, event) {
                 Ok(dock) => {
                     on_dock(
@@ -678,13 +714,14 @@ fn run_window(args: &Args) -> ExitCode {
                         live_surface!(engine, browser, chrome, window, ep),
                         &mut ai,
                     );
+                    read_panel_keys(opens, &mut ai, &mut keys, render_ai);
                     return;
                 }
                 Err(event) => event,
             };
             let event = match ai_step(&mut ai, &mut ai_worker, &new_ai_worker, event) {
                 Ok(step) => {
-                    draw_ai(step, &ai, |v| chrome.render_ai(v), |t| chrome.append_ai(t));
+                    draw_ai(step, &ai, render_ai, |t| chrome.append_ai(t));
                     return;
                 }
                 Err(event) => event,
@@ -713,6 +750,7 @@ fn run_window(args: &Args) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use crate::events::KeysGeneration;
+    use vigie_app::ai::ProviderKind;
     use vigie_app::ports::{HistoryStep, PageArea, PageEngineError};
     use vigie_domain::{TabId, WebUrl};
 
@@ -909,10 +947,86 @@ mod tests {
         let gate = KeysGate::default();
         let drawn = std::cell::Cell::new(None);
         let step = KeysStep::Render(KeysGeneration::default(), view);
-        run_keys_step(step, &gate, &mut None, |_, opening| {
-            drawn.set(Some(opening));
-        });
+        run_keys_step(
+            step,
+            &gate,
+            &mut None,
+            &mut AiPanel::new(None),
+            |_, opening| drawn.set(Some(opening)),
+            |_| Ok(()),
+        );
         assert_eq!(drawn.get(), Some(1));
+    }
+
+    fn snapshot(notice: Option<vigie_app::keys_view::KeyNotice>) -> KeysView {
+        use vigie_app::keys_view::{KeyRow, KeyState, KeychainState};
+        KeysView {
+            keychain: KeychainState::Available,
+            rows: vec![KeyRow {
+                provider: ProviderKind::Anthropic,
+                state: KeyState::Configured,
+            }],
+            notice,
+        }
+    }
+
+    /// A panel whose last send was refused by the provider for its stored key.
+    fn panel_with_invalid_key() -> AiPanel {
+        use vigie_app::ai_panel::AnswerEnd;
+        use vigie_app::ports::LlmError;
+        let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
+        p.set_keys(snapshot(None));
+        p.send("q").unwrap();
+        p.end(AnswerEnd::Failed(
+            vigie_app::send_to_model::SendError::Provider(LlmError::InvalidKey),
+        ));
+        assert!(p.view().notice.is_some());
+        p
+    }
+
+    #[test]
+    fn a_key_command_answer_reaches_the_panel_once() {
+        use vigie_app::keys_view::KeyNotice;
+        let mut p = panel_with_invalid_key();
+        let drawn = std::cell::Cell::new(0);
+        let render = |_: &AiPanelView<'_>| {
+            drawn.set(drawn.get() + 1);
+            Ok(())
+        };
+        // A snapshot with no notice (open, refresh, replay) clears nothing.
+        feed_panel(&mut p, &snapshot(None), render);
+        assert!(p.view().notice.is_some());
+        // The saved key makes the stored notice stale.
+        feed_panel(
+            &mut p,
+            &snapshot(Some(KeyNotice::Saved(ProviderKind::Anthropic))),
+            render,
+        );
+        assert_eq!(p.view().notice, None);
+        assert_eq!(drawn.get(), 2);
+    }
+
+    #[test]
+    fn the_panel_key_request_answers_the_panel_not_the_keys_view() {
+        let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
+        let drawn = std::cell::Cell::new(0);
+        // No worker: the unavailable snapshot is still given to the panel, and drawn.
+        read_panel_keys(true, &mut p, &mut None, |_| {
+            drawn.set(drawn.get() + 1);
+            Ok(())
+        });
+        assert_eq!(drawn.get(), 1);
+    }
+
+    #[test]
+    fn a_late_view_answer_still_updates_the_panel() {
+        let gate = KeysGate::default();
+        let mut p = panel_with_invalid_key();
+        let step = KeysStep::Panel(snapshot(Some(vigie_app::keys_view::KeyNotice::Saved(
+            ProviderKind::Anthropic,
+        ))));
+        run_keys_step(step, &gate, &mut None, &mut p, |_, _| {}, |_| Ok(()));
+        assert_eq!(p.view().notice, None);
     }
 
     #[test]
@@ -1112,7 +1226,7 @@ mod tests {
     fn the_replay_draws_the_tabs_then_the_whole_panel() {
         let calls = std::cell::RefCell::new(Vec::new());
         let mut p = open_panel();
-        p.select(Some(vigie_app::ai::ProviderKind::Ollama));
+        p.select(Some(ProviderKind::Ollama));
         replay_interface(
             &p,
             || calls.borrow_mut().push("tabs".to_owned()),
