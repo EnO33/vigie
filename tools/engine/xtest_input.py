@@ -2,7 +2,7 @@
 
   xtest_input.py click X Y            déplace le pointeur à (X, Y) de la racine et clique (bouton 1)
   xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ./:] ; Maj n'est appuyée que pour « : »), une touche toutes les 20 ms
-  xtest_input.py chord MODS KEY       appuie sur KEY (une lettre a-z) avec MODS (ctrl, shift, séparés par des virgules ; « - » pour aucun) enfoncés
+  xtest_input.py chord MODS KEY       presses KEY (a letter a-z) with MODS held (ctrl, shift, comma-separated; "-" for none)
   xtest_input.py enter                appuie sur Entrée
   xtest_input.py type-for SECONDES    tape « a » toutes les 100 ms pendant SECONDES, sans jamais appuyer sur Entrée
 """
@@ -51,7 +51,7 @@ MODIFIERS = {"ctrl": 0xFFE3, "shift": 0xFFE1}  # Control_L, Shift_L
 def chord(mods, char):
     names = [] if mods == "-" else mods.split(",")
     if not all(n in MODIFIERS for n in names) or not (len(char) == 1 and char.isascii() and char.islower()):
-        sys.exit(f"accord non géré {mods!r} {char!r}")
+        sys.exit(f"unsupported chord {mods!r} {char!r}")
     codes = [x11.XKeysymToKeycode(display, MODIFIERS[n]) for n in names]
     for code in codes:
         xtst.XTestFakeKeyEvent(display, code, 1, 0)

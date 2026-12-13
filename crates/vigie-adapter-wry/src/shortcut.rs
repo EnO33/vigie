@@ -5,10 +5,11 @@ use gtk::gdk::{self, EventKey, ModifierType, keys::constants};
 use gtk::glib::Propagation;
 use gtk::prelude::{IsA, WidgetExt};
 
-/// Modifiers that change a chord. Caps Lock (`LOCK`) and Num Lock (`MOD2`) are not in it.
+/// Modifiers that change a chord. `AltGr` (`MOD5`) is; Caps Lock (`LOCK`) and Num Lock (`MOD2`) are not.
 const CHORD_MODIFIERS: ModifierType = ModifierType::CONTROL_MASK
     .union(ModifierType::SHIFT_MASK)
     .union(ModifierType::MOD1_MASK)
+    .union(ModifierType::MOD5_MASK)
     .union(ModifierType::SUPER_MASK)
     .union(ModifierType::HYPER_MASK)
     .union(ModifierType::META_MASK);
@@ -18,6 +19,11 @@ const CHORD_MODIFIERS: ModifierType = ModifierType::CONTROL_MASK
 pub fn is_panel_toggle(keyval: u32, modifiers: ModifierType) -> bool {
     modifiers & CHORD_MODIFIERS == ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK
         && (keyval == *constants::A || keyval == *constants::a)
+}
+
+/// Whether `keyval` is an ASCII letter (`A`-`Z`, `a`-`z`).
+fn is_latin_letter(keyval: u32) -> bool {
+    char::from_u32(keyval).is_some_and(|c| c.is_ascii_alphabetic())
 }
 
 /// The keyval of `event`'s hardware key in keyboard group 0 with no modifier, so a non-Latin
@@ -39,8 +45,12 @@ fn group0_keyval(event: &EventKey) -> Option<u32> {
 pub fn on_panel_toggle(window: &impl IsA<gtk::Widget>, toggle: impl Fn() + 'static) {
     window.connect_key_press_event(move |_, event| {
         let state = event.state();
-        let matched = is_panel_toggle(*event.keyval(), state)
-            || group0_keyval(event).is_some_and(|keyval| is_panel_toggle(keyval, state));
+        let keyval = *event.keyval();
+        // The keymap lookup only runs for the right modifiers and a non-Latin active key.
+        let matched = is_panel_toggle(keyval, state)
+            || (state & CHORD_MODIFIERS == ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK
+                && !is_latin_letter(keyval)
+                && group0_keyval(event).is_some_and(|k| is_panel_toggle(k, state)));
         if matched {
             toggle();
             Propagation::Stop
@@ -66,6 +76,20 @@ mod tests {
     fn lock_modifiers_are_ignored() {
         let locks = ModifierType::LOCK_MASK | ModifierType::MOD2_MASK;
         assert!(is_panel_toggle(*constants::A, CS | locks));
+    }
+
+    #[test]
+    fn altgr_is_not_ignored() {
+        assert!(!is_panel_toggle(
+            *constants::A,
+            CS | ModifierType::MOD5_MASK
+        ));
+    }
+
+    #[test]
+    fn only_ascii_letters_are_latin() {
+        assert!(is_latin_letter(*constants::q));
+        assert!(!is_latin_letter(*constants::Cyrillic_ef));
     }
 
     #[test]
