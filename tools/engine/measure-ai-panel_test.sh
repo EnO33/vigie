@@ -18,11 +18,14 @@ TRACE
 printf 'fake-ollama request\nfake-ollama request\n' >"$t/fake"
 [ "$(fake_hits "$t/fake")" = 2 ] || fail "fake_hits"
 cat >"$t/err" <<'ERR'
-vigie-shell : ai send 1 (OpenAi) ended: Failed(Provider(Unreachable))
-vigie-shell : ai send 2 (OpenAi) ended: Failed(Provider(Http(401)))
+vigie-shell : ai send 1 (OpenAi) ended: Provider(Unreachable)
+vigie-shell : ai send 2 (OpenAi) ended: Provider(InvalidKey)
 ERR
-[ "$(ended_line "$t/err")" = "vigie-shell : ai send 2 (OpenAi) ended: Failed(Provider(Http(401)))" ] || fail "ended_line is the last one"
-[ "$(b provider_answered "$(ended_line "$t/err")")" = 1 ] && [ "$(b provider_answered 'ai send 1 (OpenAi) ended: Failed(Provider(Unreachable))')" = 0 ] || fail "provider_answered"
+[ "$(ended_line "$t/err")" = "vigie-shell : ai send 2 (OpenAi) ended: Provider(InvalidKey)" ] || fail "ended_line is the last one"
+unreach='vigie-shell : ai send 1 (OpenAi) ended: Provider(Unreachable)'
+[ "$(b provider_answered "$(ended_line "$t/err")")" = 1 ] && [ "$(b provider_answered "$unreach")" = 0 ] || fail "provider_answered"
+[ "$(b has "$unreach" "$OPENAI_UNREACHABLE")" = 1 ] && [ "$(b has "$(ended_line "$t/err")" "$OPENAI_UNREACHABLE")" = 0 ] || fail "OPENAI_UNREACHABLE matches the real line"
+[ "$(b has 'vigie-shell : ai send 1 (Ollama) ended: Done' "$FINISHED")" = 1 ] || fail "FINISHED matches the real line"
 [ "$(b provider_answered '')" = 0 ] || fail "no end line is not an answer"
 SECONDS=0; wait_ended "$t/err" 2 || fail "wait_ended sees the line"
 wait_ended "$t/empty" 1 && fail "wait_ended must fail when no send ended"

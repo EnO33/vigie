@@ -456,36 +456,36 @@ the panel with the mouse and keyboard through `ui_drive.py` (`ai-open` clicks th
 `ai-send`; the end of a send is the shell's own stderr line `ai send <id> (<Provider>) ended: <category>`). Helpers are sourced from `measure-llm.sh`. Provenance: machine `706c9fb0dc09`, Debian 13, WebKitGTK 2.54.3,
 wry 0.58.2, tao 0.38.0, base commit `a4221a7`.
 
-Raw output of one run (`I` idle, `S` one send per provider, `W` witness key). **It comes from the first revision of the script
-(reach rules: a connect to the provider address, `driven` marker); the revision that waits on the `ended:` line has NOT been run
-end to end yet (no release binary in the review environment): re-run before trusting the verdicts below.**
+Raw output of one run of the current script (`I` idle, `S` one send per provider, `W` witness key), on `639f285` plus the review fixes of round 2:
 
 ```
-I ready=1 driven=1 local_page_connects=1 provider_ip_connects=0 ollama_connects=0 dns_lookups_naming_a_provider=0 verdict=PASS
-S[anthropic] driven=1 fake_ollama_requests=0 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
-S[openai] driven=1 fake_ollama_requests=0 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
-S[mistral] driven=1 fake_ollama_requests=0 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
-S[ollama] driven=1 fake_ollama_requests=1 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
-enetunreach_injected=10 provider_ip_connects=0
-files_scanned_under_data_config_home=124 outputs_scanned=14 stderr_bytes=2172
-panel_content=NOT-VERIFIED: the shell logs no IPC message and the page DOM cannot be read from outside
+provider_ips=160.79.104.10 162.159.140.245 172.66.0.243 162.159.142.207 172.66.2.203 
+I ready=1 panel_opened_and_provider_selected=1 local_page_connects=1 provider_ip_connects=0 ollama_connects=0 dns_lookups_naming_a_provider=0 connects_outside_{loopback, DNS}=0 verdict=PASS
+witness_length=33 (value not printed)
+S[anthropic] ended="vigie-shell : ai send 1 (Anthropic) ended: Provider(InvalidKey)" ollama_connects=0 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
+S[openai] ended="vigie-shell : ai send 1 (OpenAi) ended: Provider(InvalidKey)" ollama_connects=0 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
+S[mistral] ended="vigie-shell : ai send 1 (Mistral) ended: Provider(InvalidKey)" ollama_connects=0 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
+S[ollama] ended="vigie-shell : ai send 1 (Ollama) ended: Done" ollama_connects=1 fake_ollama_requests=1 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
+W(c) ended="vigie-shell : ai send 1 (OpenAi) ended: Provider(Unreachable)" provider_ip_connects=0
+files_scanned_under_data_config_home=124 outputs_scanned=14 stderr_bytes=2172 (RUST_LOG=trace; the shell reads none, no tracing dependency)
+panel_content=NOT-VERIFIED: the shell logs no IPC message and the page DOM cannot be read from outside; the panel is only ever pixels to this driver
 W files_or_outputs_containing_the_witness=0 verdict=PASS
 ```
 
 How each row proves it reached its point: `I` needs the ready marker, `ai-open` and `ai-select` both succeeding and a connect of the shell to the
 local page server; `S` for a remote provider needs the `ended:` line to be a provider outcome (the real host answers 401 to the witness key;
 not `Unreachable`, not `Interrupted`) and no connect to the loopback port 11434; for Ollama a request seen by the fake, a
-connect to port 11434 and `ended: Finished`; every `S` row also needs the ready marker. `W` needs all four sends reached and the
+connect to port 11434 and `(Ollama) ended: Done`; every `S` row also needs the ready marker. `W` needs all four sends reached and the
 OpenAI send under injection to end `Unreachable`. A row that did not reach prints NOT-VERIFIED.
 
 Limits, stated:
 - **Panel content**: not verified. The shell logs no IPC message and the page DOM cannot be read from outside, so the witness
   key is searched in stdout, stderr (`RUST_LOG=trace`, which the shell does not read: no tracing dependency) and in every file
   under data, config and `HOME`, not in the rendered panel.
-- **Flaky send row**: over four runs, the Anthropic send (the first one after the idle row) never reached the network in two of
-  them (`NOT-VERIFIED`, no connect at all); cause not investigated. Not a pass: the verdict rule refuses it.
+- **Flaky send row**: before round 2 the Anthropic send missed its type/send clicks (empty prompt in the end screenshot, no connect). Each send now waits for the
+  ready marker before driving; one full run reached all four rows. Root cause not verified, and one run does not prove the flake gone: a row that misses still prints NOT-VERIFIED.
 - The shell was still running 8 minutes after a `SIGTERM` in the network-failure run (DNS sends failing under `strace`), so the
-  script stops it with `SIGKILL`. Cause not investigated.
+  script stops it with `SIGKILL`. Cause not investigated (follow-up issue opened).
 - DNS names of providers other than the chosen one are counted together (`dns_hits`), not per provider.
 - The idle row browses one local page (`a.html`), not the scenario pages: the method is the same, the page set is smaller.
 - The injection `-e inject=sendto,sendmmsg` hits every traced socket, not only DNS (not narrowed); the shell is still stopped

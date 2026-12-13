@@ -30,6 +30,10 @@ b() { "$@" && echo 1 || echo 0; }
 # all_one <values…> : 1 when every value is 1 and there is at least one.
 all_one() { local v; [ $# -gt 0 ] || { echo 0; return; }; for v in "$@"; do [ "$v" = 1 ] || { echo 0; return; }; done; echo 1; }
 
+FINISHED="(Ollama) ended: Done" # the `Debug` of the outcome, as `end_line` of ai.rs prints it
+OPENAI_UNREACHABLE="(OpenAi) ended: Provider(Unreachable)"
+NAMES=(Anthropic OpenAi Mistral Ollama)
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -79,12 +83,18 @@ stop_shell() {
 send_once() {
   local label=$1 idx=$2; shift 2
   start_shell "$label" "$@"
+  wait_ready "$label" || echo "shell not ready within 30 s: $label" >&2
   drive ai-open && drive ai-select "$idx" && drive ai-type hello && drive ai-send || echo "driver failed: $label" >&2
   wait_ended "$T/$label.err" 30 || echo "no end of send within 30 s: $label" >&2
   drive shot "$T/$label.png" || true # the end state of the panel, kept with KEEP=<dir>
   stop_shell
 }
-ready_of() { grep -qxF VIGIE_SPIKE_READY "$T/$1.out" && echo 1 || echo 0; }
+ready_of() { b grep -qxF VIGIE_SPIKE_READY "$T/$1.out"; }
+wait_ready() {
+  local end=$((SECONDS + 30))
+  while [ "$SECONDS" -lt "$end" ]; do [ "$(ready_of "$1")" = 1 ] && return 0; sleep 0.2; done
+  return 1
+}
 
 provenance Cargo.lock "$0"
 ALL_IPS=$(for p in anthropic openai mistral; do host_ips "$(host_of "$p")"; done)
@@ -103,7 +113,8 @@ stop_shell
 pages=$(port_hits "$T/idle.strace" 18090) # the shell's own connects to the local page server
 echo "inet_connects:"; inet_connects "$T/idle.strace"
 h=$(provider_hits "$T/idle.strace" $ALL_IPS); d=$(dns_hits "$T/idle.strace"); o=$(port_hits "$T/idle.strace" 11434)
-echo "I ready=$(ready_of idle) panel_opened_and_provider_selected=$opened local_page_connects=$pages provider_ip_connects=$h ollama_connects=$o dns_lookups_naming_a_provider=$d verdict=$(verdict "$(b [ "$h$o$d" = 000 ])" "$(all_one "$(ready_of idle)" "$opened" "$(b [ "$pages" -gt 0 ])")")"
+f=$(foreign_connects "$T/idle.strace")
+echo "I ready=$(ready_of idle) panel_opened_and_provider_selected=$opened local_page_connects=$pages provider_ip_connects=$h ollama_connects=$o dns_lookups_naming_a_provider=$d connects_outside_{loopback, DNS}=$f verdict=$(verdict "$(b [ "$h$o$d$f" = 0000 ])" "$(all_one "$(ready_of idle)" "$opened" "$(b [ "$pages" -gt 0 ])")")"
 
 # S: one send per provider, the witness stored as the key (remote hosts answer 401).
 W="sk-vigie-witness-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
@@ -112,8 +123,6 @@ clear3
 for p in anthropic openai mistral; do printf '%s' "$W" | secret-tool store --label="vigie $p" service vigie username "$p"; done
 start_fake ollama ollama 11434
 REACHED=()
-FINISHED="ended: Finished"
-OPENAI_UNREACHABLE="(OpenAi) ended: Failed(Provider(Unreachable"
 for i in 0 1 2 3; do
   p=${PROVIDERS[$i]}
   echo "=== S[$p]: ${STRACE[*]} -o send-$p.strace $BIN; ai-open, ai-select $((i + 1)), ai-type hello, ai-send, then wait for the ai-send-ended line of the shell stderr"
@@ -128,7 +137,7 @@ for i in 0 1 2 3; do
     # shellcheck disable=SC2207
     allowed=($(host_ips "$(host_of "$p")"))
     # only a provider answer (the real 401) proves the key was sent: a connect alone may be cut mid-handshake
-    reached=$(b provider_answered "$end")
+    reached=$(all_one "$(b provider_answered "$end")" "$(b has "$end" "(${NAMES[$i]})")")
     clean=$(b [ "$ollama" = 0 ]); extra=""
   fi
   reached=$(all_one "$reached" "$(ready_of "send-$p")")
@@ -146,4 +155,4 @@ hits=$(grep -rlaF "$W" "$T"/*.out "$T"/*.err "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
 files=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l)
 echo "files_scanned_under_data_config_home=$files outputs_scanned=$(ls "$T"/*.out "$T"/*.err | wc -l) stderr_bytes=$(cat "$T"/*.err | wc -c) (RUST_LOG=trace; the shell reads none, no tracing dependency)"
 echo "panel_content=NOT-VERIFIED: the shell logs no IPC message and the page DOM cannot be read from outside; the panel is only ever pixels to this driver"
-echo "W files_or_outputs_containing_the_witness=$hits verdict=$(verdict "$([ "$hits" = 0 ] && echo 1 || echo 0)" "$(all_one "${REACHED[@]}" "$(b has "$nonet_end" "$OPENAI_UNREACHABLE")")")"
+echo "W files_or_outputs_containing_the_witness=$hits verdict=$(verdict "$(b [ "$hits" = 0 ])" "$(all_one "${REACHED[@]}" "$(b has "$nonet_end" "$OPENAI_UNREACHABLE")")")"
