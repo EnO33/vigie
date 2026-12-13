@@ -473,7 +473,7 @@ mod tests {
     }
 
     /// Les constructions de DOM interdites par ADR-0006 §3 et la story #94.
-    const FORBIDDEN: [&str; 8] = [
+    const FORBIDDEN: [&str; 10] = [
         "innerHTML",
         "outerHTML",
         "insertAdjacentHTML",
@@ -482,6 +482,8 @@ mod tests {
         "new Function",
         "<iframe",
         "setAttribute(\"on",
+        "createContextualFragment",
+        "setAttribute(\"href\"",
     ];
 
     #[test]
@@ -522,6 +524,52 @@ mod tests {
             CHROME_HTML.contains(&format!("script-src 'sha256-{digest}'")),
             "empreinte attendue : {digest}"
         );
+    }
+
+    #[test]
+    fn every_ai_notice_code_has_a_message() {
+        use vigie_app::ai_panel::{AiNotice as N, AiPanelView};
+        use vigie_app::keys_view::KeyState;
+        let p = ProviderKind::OpenAi;
+        let notices = [
+            N::ChooseProvider,
+            N::KeyMissing(p),
+            N::ConversationFull,
+            N::KeychainLocked,
+            N::KeychainUnavailable,
+            N::KeyUnreadable(p),
+            N::SettingsInvalid,
+            N::InvalidKey(p),
+            N::QuotaOrRateLimit(p),
+            N::Unreachable(p),
+            N::OllamaNotRunning,
+            N::ModelUnknown(p),
+            N::Rejected(p),
+            N::ProviderFailure(p),
+            N::StreamCut(p),
+            N::Interrupted,
+            N::MalformedAnswer(p),
+            N::AnswerTooLong,
+            N::Truncated,
+            N::Refused(p),
+        ];
+        for notice in notices {
+            let view = AiPanelView {
+                open: true,
+                selected: None,
+                providers: ProviderKind::ALL.map(|k| (k, KeyState::Configured)),
+                turns: vec![],
+                sending: false,
+                notice: Some(notice),
+            };
+            let script = crate::ui_protocol::encode_ai(&view).expect("encode");
+            let code = script
+                .split("\"code\":\"")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .expect("code");
+            assert!(CHROME_HTML.contains(&format!("  {code}: \"")), "{code}");
+        }
     }
 
     const OTHER: &str = "https://a.test/";

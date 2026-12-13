@@ -2,10 +2,11 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-/t8IyWRARv9gP66ruPS5GHgCb72SQWA/rGlpp/ltLbg='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-CPIlBLkgFH7tAAF+jgMc1+K6QpiHqnm1CyQTpg1sutQ='">
 <title>Vigie</title>
 <style>
-  body { margin: 0; font: 14px sans-serif; background: #f6f5f4; color: #222; }
+  body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
+  #main { flex: 0 0 300px; min-width: 0; }
   ul { list-style: none; margin: 0; padding: 4px; }
   li { display: flex; align-items: center; gap: 4px; padding: 2px; border-radius: 4px; }
   li.active { background: #fff; font-weight: bold; }
@@ -39,10 +40,24 @@
   #keys-rows .key-state { flex: 1; font-size: 13px; color: #4a4a4a; }
   #keys-rows input { box-sizing: border-box; flex: 1 1 100%; font: inherit; padding: 4px 8px; border: 1px solid #6b6b6b; border-radius: 4px; background: #fff; color: #222; }
   #keys-rows input:focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
+  #ai { flex: 1; min-width: 0; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; border-left: 1px solid #6b6b6b; }
+  #ai-head { display: flex; gap: 4px; padding: 4px 0; }
+  #ai-provider { flex: 1; min-width: 0; font: inherit; }
+  #ai-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 0; }
+  #ai-turns li { display: block; padding: 4px; margin-bottom: 4px; background: #fff; }
+  #ai-turns li.user { background: #e8eefc; }
+  #ai-turns .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #ai-turns .turn-notice { margin: 2px 0 0; font-size: 13px; color: #8a1c1c; }
+  #ai-status { margin: 0; padding: 2px 4px; min-height: 1.2em; font-size: 13px; color: #8a1c1c; }
+  #ai-prompt { box-sizing: border-box; width: 100%; min-height: 4em; font: inherit; padding: 6px 8px; border: 1px solid #6b6b6b; border-radius: 4px; background: #fff; color: #222; resize: vertical; }
+  #ai-prompt:focus-visible { outline: 2px solid #0b57d0; outline-offset: 1px; }
+  #ai-actions { display: flex; gap: 4px; padding: 4px 0; }
+  #ai-actions button { flex: 1; padding: 4px 8px; }
   button:disabled, #keys-rows input:disabled { cursor: not-allowed; opacity: 0.6; }
 </style>
 </head>
 <body>
+<div id="main">
 <form id="bar" autocomplete="off">
 <input id="address" type="text" maxlength="8194" autocomplete="off" spellcheck="false" aria-label="Adresse ou recherche">
 </form>
@@ -51,6 +66,7 @@
 <button id="new" type="button">Nouvel onglet</button>
 <button id="history-open" type="button">Historique</button>
 <button id="keys-open" type="button">Clés IA</button>
+<button id="ai-open" type="button">AI</button>
 <section id="history" aria-label="Historique" hidden>
 <div id="history-head">
 <input id="history-query" type="text" maxlength="512" autocomplete="off" spellcheck="false" aria-label="Rechercher dans l'historique">
@@ -67,6 +83,22 @@
 <p id="keys-banner" role="status"></p>
 <p id="keys-notice" role="status"></p>
 <ul id="keys-rows"></ul>
+</section>
+</div>
+<section id="ai" aria-label="AI" hidden>
+<div id="ai-head">
+<select id="ai-provider" aria-label="Provider"></select>
+<button id="ai-close" type="button">Close</button>
+</div>
+<ul id="ai-turns"></ul>
+<p id="ai-status" role="status"></p>
+<button id="ai-keys" type="button" hidden>Open AI keys</button>
+<textarea id="ai-prompt" maxlength="8192" aria-label="Message" spellcheck="false"></textarea>
+<div id="ai-actions">
+<button id="ai-send" type="button">Send</button>
+<button id="ai-stop" type="button" disabled>Stop</button>
+<button id="ai-new" type="button">New conversation</button>
+</div>
 </section>
 <script data-vigie>
 "use strict";
@@ -206,6 +238,7 @@ const statusText = (state) => {
 };
 const keysPanel = document.getElementById("keys");
 const keysOpenButton = document.getElementById("keys-open");
+const aiOpenButton = document.getElementById("ai-open");
 let keysShown = false;
 let keysOpening = 0;
 const layout = () => {
@@ -215,6 +248,7 @@ const layout = () => {
   newButton.hidden = covered;
   openButton.hidden = covered;
   keysOpenButton.hidden = covered;
+  aiOpenButton.hidden = covered;
 };
 const showPanel = (open) => {
   const wasOpen = !panel.hidden;
@@ -529,6 +563,112 @@ window.vigie.renderKeys = (state) => {
     }
     keysRows.appendChild(item);
   }
+};
+
+// AI panel. Every turn and every appended chunk goes in as text (`textContent` / `Text.appendData`)
+// into a `white-space: pre-wrap` element; the page never parses markup from a provider.
+const MAX_PROMPT_BYTES = 8192; // PROMPT_MAX_BYTES
+const AI_NOTICES = {
+  choose_provider: "Choose a provider to start.",
+  key_missing: "No API key is stored for {provider}. Add one in AI keys.",
+  conversation_full: "This conversation is too long. Start a new conversation.",
+  keychain_locked: "The keychain is locked. Unlock it, then send again.",
+  keychain_unavailable: "The keychain is not available. Check that it is running, then send again.",
+  key_unreadable: "The stored key for {provider} cannot be read. Replace it in AI keys.",
+  settings_invalid: "Vigie's settings file has an invalid AI value. Fix it, then restart Vigie.",
+  invalid_key: "{provider} refused the API key. Replace it in AI keys.",
+  quota_or_rate_limit: "{provider} quota or rate limit reached. Wait or check your plan.",
+  unreachable: "{provider} cannot be reached. Check the network.",
+  ollama_not_running: "The local model cannot be reached. Start Ollama, then send again.",
+  model_unknown: "{provider} does not know the configured model. Check the model in the settings file.",
+  rejected: "{provider} rejected the request.",
+  provider_failure: "{provider} failed. Try again later.",
+  stream_cut: "{provider} stopped sending before the end of the answer. Send again.",
+  interrupted: "Vigie stopped the send unexpectedly. Send again.",
+  malformed_answer: "{provider} sent an answer Vigie cannot read.",
+  answer_too_long: "The answer was too long and was stopped.",
+  truncated: "The answer is incomplete.",
+  refused: "{provider} declined to answer.",
+};
+const AI_PROMPT_TOO_LONG = "Message too long (8 192 bytes maximum).";
+const aiPanel = document.getElementById("ai");
+const aiSelect = document.getElementById("ai-provider");
+const aiTurns = document.getElementById("ai-turns");
+const aiStatus = document.getElementById("ai-status");
+const aiKeys = document.getElementById("ai-keys");
+const aiPrompt = document.getElementById("ai-prompt");
+const aiSendButton = document.getElementById("ai-send");
+const aiStopButton = document.getElementById("ai-stop");
+// Message for a notice object `{code, provider}`; an unknown code shows nothing.
+const aiNoticeText = (notice) => {
+  const text = known(AI_NOTICES, notice?.code);
+  if (text === undefined) return "";
+  return text.replace("{provider}", known(PROVIDERS, notice.provider) ?? "The provider");
+};
+// Text node of the last turn: where `aiAppend` writes.
+let aiTail = null;
+// Turn count of the last render: the prompt is cleared only once the shell accepted the send.
+let aiCount = 0;
+aiOpenButton.onclick = () => post({ cmd: "ai_open" });
+document.getElementById("ai-close").onclick = () => post({ cmd: "ai_close" });
+document.getElementById("ai-new").onclick = () => post({ cmd: "ai_new" });
+aiStopButton.onclick = () => post({ cmd: "ai_stop" });
+aiKeys.onclick = () => {
+  if (!panel.hidden) closeHistory(); // history and keys must not stack
+  keysOpenButton.onclick();
+};
+aiSelect.onchange = () => { if (aiSelect.value !== "") post({ cmd: "ai_select", provider: aiSelect.value }); };
+aiSendButton.onclick = () => {
+  const text = aiPrompt.value;
+  if (text.trim() === "") return;
+  if (encoder.encode(text).length > MAX_PROMPT_BYTES) {
+    aiStatus.textContent = AI_PROMPT_TOO_LONG;
+    return;
+  }
+  post({ cmd: "ai_send", text: text.toWellFormed() });
+};
+window.vigie.renderAi = (state) => {
+  aiPanel.hidden = state.open !== true;
+  const turns = state.turns ?? [];
+  if (turns.length > aiCount) aiPrompt.value = "";
+  aiCount = turns.length;
+  aiTurns.replaceChildren();
+  aiTail = null;
+  aiSelect.replaceChildren();
+  if (state.selected == null) aiSelect.appendChild(new Option("Choose a provider", ""));
+  for (const row of state.providers ?? []) {
+    const name = known(PROVIDERS, row.provider);
+    if (name === undefined) continue;
+    aiSelect.appendChild(new Option(row.state === "not_configured" ? name + " (no key)" : name, row.provider));
+  }
+  aiSelect.value = state.selected ?? "";
+  for (const turn of turns) {
+    const item = document.createElement("li");
+    item.className = turn.role === "user" ? "user" : "assistant";
+    const body = document.createElement("p");
+    body.className = "text";
+    aiTail = document.createTextNode(typeof turn.text === "string" ? turn.text : "");
+    body.appendChild(aiTail);
+    item.appendChild(body);
+    const note = aiNoticeText(turn.notice);
+    if (note !== "") {
+      const line = document.createElement("p");
+      line.className = "turn-notice";
+      line.textContent = note;
+      item.appendChild(line);
+    }
+    aiTurns.appendChild(item);
+  }
+  aiTurns.scrollTop = aiTurns.scrollHeight;
+  aiStatus.textContent = aiNoticeText(state.notice);
+  aiKeys.hidden = state.notice?.code !== "key_missing";
+  aiSendButton.disabled = state.sending === true;
+  aiStopButton.disabled = state.sending !== true;
+};
+window.vigie.aiAppend = (text) => {
+  if (aiTail === null || typeof text !== "string") return;
+  aiTail.appendData(text);
+  aiTurns.scrollTop = aiTurns.scrollHeight;
 };
 </script>
 </body>
