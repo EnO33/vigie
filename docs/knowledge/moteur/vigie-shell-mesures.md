@@ -449,6 +449,43 @@ Notes:
 - Not verified: Ollama `RemoteHost`/`RemoteModel` (a local model must answer 404 `ModelUnknown` and reach no remote host) and the behaviour of an Ollama older
   than `v0.18.0` with `<model>:local` (needs a real daemon). The minimum supported Ollama stays `v0.18.0`.
 
+## 12. AI panel: privacy (epic #704, story #718; disk and adversarial rows: #759)
+
+`tools/engine/measure-ai-panel.sh` runs the release binary under `strace` and Xvfb (1280x800x24, window 800x600) and drives
+the panel with the mouse and keyboard through `ui_drive.py` (`ai-open` clicks the "AI" button, `ai-select N`, `ai-type`,
+`ai-send`, `ai-wait`). Helpers are sourced from `measure-llm.sh`. Provenance: machine `706c9fb0dc09`, Debian 13, WebKitGTK 2.54.3,
+wry 0.58.2, tao 0.38.0, base commit `a4221a7`.
+
+Raw output of one run (`I` idle, `S` one send per provider, `W` witness key):
+
+```
+I ready=1 driven=1 local_page_connects=1 provider_ip_connects=0 ollama_connects=0 dns_lookups_naming_a_provider=0 verdict=PASS
+S[anthropic] driven=1 fake_ollama_requests=0 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
+S[openai] driven=1 fake_ollama_requests=0 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
+S[mistral] driven=1 fake_ollama_requests=0 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
+S[ollama] driven=1 fake_ollama_requests=1 connects_outside_{its host, loopback, DNS}=0 verdict=PASS
+enetunreach_injected=10 provider_ip_connects=0
+files_scanned_under_data_config_home=124 outputs_scanned=14 stderr_bytes=2172
+panel_content=NOT-VERIFIED: the shell logs no IPC message and the page DOM cannot be read from outside
+W files_or_outputs_containing_the_witness=0 verdict=PASS
+```
+
+How each row proves it reached its point: `I` needs the ready marker, a finished driver action and a connect of the shell to the
+local page server; `S` for a remote provider needs a connect to that provider's own address (the real host answers 401 to the
+witness key), for Ollama a request seen by the fake and a connect to the loopback port 11434; `W` needs all four sends reached and
+the injected `ENETUNREACH` to have hit. A row that did not reach prints NOT-VERIFIED.
+
+Limits, stated:
+- **Panel content**: not verified. The shell logs no IPC message and the page DOM cannot be read from outside, so the witness
+  key is searched in stdout, stderr (`RUST_LOG=trace`, which the shell does not read: no tracing dependency) and in every file
+  under data, config and `HOME`, not in the rendered panel.
+- **Flaky send row**: over four runs, the Anthropic send (the first one after the idle row) never reached the network in two of
+  them (`NOT-VERIFIED`, no connect at all); cause not investigated. Not a pass: the verdict rule refuses it.
+- The shell was still running 8 minutes after a `SIGTERM` in the network-failure run (DNS sends failing under `strace`), so the
+  script stops it with `SIGKILL`. Cause not investigated.
+- DNS names of providers other than the chosen one are counted together (`dns_hits`), not per provider.
+- Positions of the panel controls are measured on an 800x600 window.
+
 ## Note: `switch` sampling bias
 
 `ui_drive.py switch` polls the pixel with a 1 ms sleep between reads (`wait_pixel`), so each `page` / `vide` figure
