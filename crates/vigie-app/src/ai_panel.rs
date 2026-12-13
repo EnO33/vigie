@@ -275,6 +275,17 @@ impl AiPanel {
         self.open = open;
     }
 
+    /// Whether the panel is shown.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Records that the settings could not be read.
+    pub fn settings_invalid(&mut self) {
+        self.notice = Some(AiNotice::SettingsInvalid);
+    }
+
     /// What the interface renders. The notice is derived first: [`AiNotice::ChooseProvider`]
     /// without a selection, [`AiNotice::KeyMissing`] for a selected keyed provider known to
     /// have no key. Otherwise it is the stored one.
@@ -293,6 +304,8 @@ impl AiPanel {
             (provider, state)
         });
         let derived = match self.selected {
+            // An invalid settings file is the reason nothing is preselected: say that first.
+            None if self.notice == Some(AiNotice::SettingsInvalid) => None,
             None => Some(AiNotice::ChooseProvider),
             Some(p) => self.key_missing(p).then_some(AiNotice::KeyMissing(p)),
         };
@@ -1293,6 +1306,18 @@ mod tests {
         assert_eq!(p.view().notice, notice);
         p.select(Some(ProviderKind::Anthropic));
         assert_eq!(p.view().notice, notice);
+        p.select(Some(ProviderKind::Ollama));
+        assert_eq!(p.view().notice, None);
+    }
+
+    #[test]
+    fn invalid_settings_notice_shows_without_a_selection_until_one_is_made() {
+        let mut p = AiPanel::new(None);
+        assert!(!p.is_open());
+        p.set_open(true);
+        assert!(p.is_open());
+        p.settings_invalid();
+        assert_eq!(p.view().notice, Some(AiNotice::SettingsInvalid));
         p.select(Some(ProviderKind::Ollama));
         assert_eq!(p.view().notice, None);
     }
