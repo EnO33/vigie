@@ -343,16 +343,11 @@ fn mark_ready(
 fn ai_worker_factory(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() -> AiWorker {
     move || {
         let proxy = proxy.clone();
-        AiWorker::new(move |event| forward(|e| proxy.send_event(e), event.into(), report))
+        AiWorker::new(
+            move |event| forward(|e| proxy.send_event(e), event.into(), report),
+            |line| report(&line),
+        )
     }
-}
-
-/// The AI panel and its worker slot (dropping the worker cancels a running send); the worker starts nothing before the first send (no
-/// thread, no keychain, no connection).
-fn ai_state(
-    proxy: EventLoopProxy<ShellEvent>,
-) -> (AiPanel, Option<AiWorker>, impl Fn() -> AiWorker) {
-    (AiPanel::new(None), None, ai_worker_factory(proxy))
 }
 
 /// Draws a decided AI step; a failure is reported, not fatal.
@@ -635,7 +630,10 @@ fn run_window(args: &Args) -> ExitCode {
     let start_timer = timer_starter(event_loop.create_proxy());
     guard_first_load(&mut watch, &start_timer);
     let mut default_read = false;
-    let (mut ai, mut ai_worker, new_ai_worker) = ai_state(event_loop.create_proxy());
+    let mut ai = AiPanel::new(None);
+    // No worker until the first send: no thread, no keychain, no connection.
+    let mut ai_worker: Option<AiWorker> = None;
+    let new_ai_worker = ai_worker_factory(event_loop.create_proxy());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let render_keys = |view: &_, opening| {
@@ -644,6 +642,7 @@ fn run_window(args: &Args) -> ExitCode {
                 .unwrap_or_else(|e| report(&e));
         };
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
+            // Dropping the worker cancels a running send; do it before the loop exits.
             ai_worker = None;
             *flow = ControlFlow::Exit;
         } else if let Some(result) = recover_chrome(
@@ -703,6 +702,7 @@ fn run_window(args: &Args) -> ExitCode {
             if let WindowEvent::Resized(_) = event {
                 on_window_resized(live_surface!(engine, browser, chrome, window, ep), &mut ai);
             } else if matches!(event, WindowEvent::CloseRequested) {
+                // Dropping the worker cancels a running send; do it before the loop exits.
                 ai_worker = None;
                 *flow = ControlFlow::Exit;
             }
@@ -1349,57 +1349,28 @@ mod tests {
     }
 
     #[test]
-    fn a_render_step_draws_the_panel_and_nothing_else() {
-        let calls = std::cell::RefCell::new(Vec::new());
-        draw_ai(
-            AiStep::Render,
-            &AiPanel::new(None),
-            |_| {
-                calls.borrow_mut().push("render");
-                Ok(())
-            },
-            |_| {
-                calls.borrow_mut().push("append");
-                Ok(())
-            },
-        );
-        assert_eq!(*calls.borrow(), ["render"]);
-    }
-
-    #[test]
-    fn an_append_step_appends_its_text_and_nothing_else() {
-        let calls = std::cell::RefCell::new(Vec::new());
-        draw_ai(
-            AiStep::Append("abc".into()),
-            &AiPanel::new(None),
-            |_| {
-                calls.borrow_mut().push("render".to_owned());
-                Ok(())
-            },
-            |t| {
-                calls.borrow_mut().push(t.to_owned());
-                Ok(())
-            },
-        );
-        assert_eq!(*calls.borrow(), ["abc"]);
-    }
-
-    #[test]
-    fn a_nothing_step_draws_nothing() {
-        let calls = std::cell::Cell::new(0);
-        draw_ai(
-            AiStep::Nothing,
-            &AiPanel::new(None),
-            |_| {
-                calls.set(calls.get() + 1);
-                Ok(())
-            },
-            |_| {
-                calls.set(calls.get() + 1);
-                Ok(())
-            },
-        );
-        assert_eq!(calls.get(), 0);
+    fn each_step_draws_only_its_own_call() {
+        let cases = [
+            (AiStep::Render, vec!["render".to_owned()]),
+            (AiStep::Append("abc".into()), vec!["append abc".to_owned()]),
+            (AiStep::Nothing, vec![]),
+        ];
+        for (step, expected) in cases {
+            let calls = std::cell::RefCell::new(Vec::new());
+            draw_ai(
+                step,
+                &AiPanel::new(None),
+                |_| {
+                    calls.borrow_mut().push("render".to_owned());
+                    Ok(())
+                },
+                |t| {
+                    calls.borrow_mut().push(format!("append {t}"));
+                    Ok(())
+                },
+            );
+            assert_eq!(*calls.borrow(), expected);
+        }
     }
 
     #[test]

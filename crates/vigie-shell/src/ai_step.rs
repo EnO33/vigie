@@ -35,7 +35,7 @@ pub(crate) fn ai_step(
                     let started = worker
                         .get_or_insert_with(make_worker)
                         .send(provider, conversation);
-                    on_started(panel, &started);
+                    on_started(panel, &started, &crate::report);
                     AiStep::Render
                 }
                 // The refusal's notice is in the panel; no worker, no thread, no connection.
@@ -71,15 +71,17 @@ pub(crate) fn ai_step(
             None => AiStep::Nothing,
         },
         ShellEvent::Ai(AiEvent::End(id, end)) => {
-            if worker.as_ref().is_some_and(|w| w.is_active(id)) {
-                // The text still in the mailbox comes before the end.
-                if let Some(text) = take_active(panel, worker.as_ref(), id) {
-                    panel.append(&text);
+            match worker.as_mut().filter(|w| w.is_active(id)) {
+                Some(w) => {
+                    // The text still in the mailbox comes before the end.
+                    if let Some(text) = take_active(panel, Some(w), id) {
+                        panel.append(&text);
+                    }
+                    w.handled(id);
+                    panel.end(end);
+                    AiStep::Render
                 }
-                panel.end(end);
-                AiStep::Render
-            } else {
-                AiStep::Nothing
+                None => AiStep::Nothing,
             }
         }
         other @ (ShellEvent::Page(_)
@@ -92,9 +94,14 @@ pub(crate) fn ai_step(
     })
 }
 
-/// A send that could not start ends the turn as interrupted; the browser goes on.
-fn on_started(panel: &mut AiPanel, started: &Result<SendId, AiWorkerError>) {
-    if started.is_err() {
+/// A send that could not start ends the turn as interrupted and is reported; the browser goes on.
+fn on_started(
+    panel: &mut AiPanel,
+    started: &Result<SendId, AiWorkerError>,
+    report: &dyn Fn(&dyn std::fmt::Display),
+) {
+    if let Err(error) = started {
+        report(error);
         panel.end(AnswerEnd::Interrupted);
     }
 }
@@ -109,7 +116,6 @@ fn take_active(panel: &AiPanel, worker: Option<&AiWorker>, id: SendId) -> Option
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::sync::Mutex;
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
 
@@ -138,7 +144,7 @@ mod tests {
         worker: Option<AiWorker>,
         chunks: &'static [&'static str],
         finish: bool,
-        tx: Mutex<mpsc::Sender<AiEvent>>,
+        tx: mpsc::Sender<AiEvent>,
         built: Cell<u32>,
         events: Events,
     }
@@ -151,7 +157,7 @@ mod tests {
                 worker: None,
                 chunks,
                 finish,
-                tx: Mutex::new(tx),
+                tx,
                 built: Cell::new(0),
                 events,
             }
@@ -159,14 +165,13 @@ mod tests {
 
         fn step(&mut self, event: ShellEvent) -> AiStep {
             let (chunks, finish) = (self.chunks, self.finish);
-            let tx = self.tx.lock().unwrap().clone();
-            let tx = Mutex::new(tx);
+            let tx = self.tx.clone();
             let built = &self.built;
             let make = || {
                 built.set(built.get().saturating_add(1));
                 AiWorker::with_parts(
                     move |posted| {
-                        tx.lock().unwrap().send(posted).ok();
+                        tx.send(posted).ok();
                     },
                     |_| {},
                     move |_, _, cancel, on_chunk| {
@@ -323,15 +328,56 @@ mod tests {
     fn a_spawn_failure_ends_the_turn_interrupted() {
         let mut p = AiPanel::new(Some(ProviderKind::Ollama));
         p.send("hi").unwrap();
+        let reported = std::cell::RefCell::new(Vec::new());
         on_started(
             &mut p,
             &Err(AiWorkerError::Spawn(std::io::Error::other("no thread"))),
+            &|m| reported.borrow_mut().push(m.to_string()),
         );
+        assert_eq!(reported.borrow().len(), 1);
         assert_eq!(p.phase(), Phase::Idle);
         assert!(matches!(
             p.turns().last().map(|t| t.state),
             Some(TurnState::Failed(_))
         ));
+    }
+
+    #[test]
+    fn a_handled_end_leaves_no_active_send() {
+        let mut f = Fixture::new(&[], true);
+        f.step(send("hi"));
+        let AiEvent::End(id, _) = f.next() else {
+            panic!("end first, nothing was chunked")
+        };
+        let end = AiEvent::End(id, AnswerEnd::Finished(StreamEnd::Done));
+        assert_eq!(f.step(ShellEvent::Ai(end)), AiStep::Render);
+        assert!(!f.worker.as_ref().unwrap().is_active(id));
+    }
+
+    #[test]
+    fn a_stale_end_after_a_new_conversation_renders_nothing() {
+        let mut f = Fixture::new(&["a"], true);
+        f.step(send("hi"));
+        let _ready = f.next();
+        let end = f.next();
+        let AiEvent::End(id, _) = end else {
+            panic!("end")
+        };
+        let handled = AiEvent::End(id, AnswerEnd::Finished(StreamEnd::Done));
+        f.step(ShellEvent::Ai(end));
+        f.step(ui(AiCommand::NewConversation));
+        assert_eq!(f.step(ShellEvent::Ai(handled)), AiStep::Nothing);
+    }
+
+    #[test]
+    fn close_leaves_the_send_running() {
+        let mut f = Fixture::new(&["x"], false);
+        f.step(send("hi"));
+        let _ready = f.next();
+        assert_eq!(f.step(ui(AiCommand::Close)), AiStep::Nothing);
+        assert_eq!(f.panel.phase(), Phase::Sending(ProviderKind::Ollama));
+        assert!(f.worker.as_ref().is_some());
+        assert!(f.events.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
     /// A worker factory for steps that must not build one: the run is never reached.

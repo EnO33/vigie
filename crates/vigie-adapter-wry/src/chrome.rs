@@ -401,10 +401,10 @@ impl WryChrome {
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
     pub fn append_ai(&self, text: &str) -> Result<(), ChromeError> {
-        let script = encode_ai_append(text)?;
         if !self.is_loaded() {
             return Ok(());
         }
+        let script = encode_ai_append(text)?;
         self.view
             .evaluate_script(&script)
             .map_err(|e| script_error(&e))
