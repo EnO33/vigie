@@ -30,7 +30,7 @@ use vigie_adapter_sqlite::data_path;
 use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
 };
-use vigie_app::ai_panel::AiPanel;
+use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::keys_view::KeysView;
 use vigie_app::layout::{PanelState, layout};
@@ -294,13 +294,17 @@ fn timer_starter(proxy: EventLoopProxy<ShellEvent>) -> impl Fn(ReloadTicket) {
     }
 }
 
-/// Emits the ready marker on the page event that completes it.
-fn mark_ready(marker: &mut ReadyMarker, event: &ShellEvent) {
+/// Calls `write` on the page event that completes the ready marker.
+fn mark_ready(
+    marker: &mut ReadyMarker,
+    event: &ShellEvent,
+    write: impl FnOnce() -> io::Result<()>,
+) {
     if let ShellEvent::Page(page) = event
         && marker.on_event(&page.kind)
     {
         // Un échec d'écriture sur stdout n'a nulle part où être signalé.
-        emit(&mut io::stdout()).ok();
+        write().ok();
     }
 }
 
@@ -312,11 +316,24 @@ fn ai_worker_factory(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() -> AiWorker
     }
 }
 
+/// The AI panel and its worker slot (dropping the worker cancels a running send); the worker starts nothing before the first send (no
+/// thread, no keychain, no connection).
+fn ai_state(
+    proxy: EventLoopProxy<ShellEvent>,
+) -> (AiPanel, Option<AiWorker>, impl Fn() -> AiWorker) {
+    (AiPanel::new(None), None, ai_worker_factory(proxy))
+}
+
 /// Draws a decided AI step; a failure is reported, not fatal.
-fn draw_ai(chrome: &WryChrome, panel: &AiPanel, step: AiStep) {
+fn draw_ai(
+    step: AiStep,
+    panel: &AiPanel,
+    render: impl FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
+    append: impl FnOnce(&str) -> Result<(), ChromeError>,
+) {
     match step {
-        AiStep::Render => chrome.render_ai(&panel.view()),
-        AiStep::Append(text) => chrome.append_ai(&text),
+        AiStep::Render => render(&panel.view()),
+        AiStep::Append(text) => append(&text),
         AiStep::Nothing => Ok(()),
     }
     .unwrap_or_else(|e| report(&e));
@@ -466,9 +483,7 @@ fn run_window(args: &Args) -> ExitCode {
     // The first load is guarded like any reload: a hang is recovered by the same path.
     let start_timer = timer_starter(event_loop.create_proxy());
     guard_first_load(&mut watch, &start_timer);
-    // The worker starts nothing before the first send: no thread, no keychain, no connection.
-    let (mut ai_panel, mut ai_worker) = (AiPanel::new(None), None);
-    let new_ai_worker = ai_worker_factory(event_loop.create_proxy());
+    let (mut ai, mut ai_worker, new_ai_worker) = ai_state(event_loop.create_proxy());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let refresh_all = |state: &mut Shown, current: &Browser| {
@@ -518,14 +533,14 @@ fn run_window(args: &Args) -> ExitCode {
                 }
                 Err(event) => event,
             };
-            let event = match ai_step(&mut ai_panel, &mut ai_worker, &new_ai_worker, event) {
+            let event = match ai_step(&mut ai, &mut ai_worker, &new_ai_worker, event) {
                 Ok(step) => {
-                    draw_ai(&chrome, &ai_panel, step);
+                    draw_ai(step, &ai, |v| chrome.render_ai(v), |t| chrome.append_ai(t));
                     return;
                 }
                 Err(event) => event,
             };
-            mark_ready(&mut marker, &event);
+            mark_ready(&mut marker, &event, || emit(&mut io::stdout()));
             let recovering = matches!(&event, ShellEvent::Ui(Ok(UiCommand::HistoryRecover)));
             let applied = apply(&mut browser, &mut engine, event);
             // A recovery's own line is the one for this attempt: no second one from the status.
@@ -540,7 +555,6 @@ fn run_window(args: &Args) -> ExitCode {
             if let WindowEvent::Resized(size) = event {
                 on_resize(&mut engine, |a| chrome.set_area(a), size, &mut episode);
             } else if matches!(event, WindowEvent::CloseRequested) {
-                // Dropping the worker cancels a running send.
                 ai_worker = None;
                 *flow = ControlFlow::Exit;
             }
@@ -971,5 +985,99 @@ mod tests {
         );
         assert_eq!(engine.0.len(), 1);
         assert!(chrome.is_some());
+    }
+
+    #[test]
+    fn a_render_step_draws_the_panel_and_nothing_else() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        draw_ai(
+            AiStep::Render,
+            &AiPanel::new(None),
+            |_| {
+                calls.borrow_mut().push("render");
+                Ok(())
+            },
+            |_| {
+                calls.borrow_mut().push("append");
+                Ok(())
+            },
+        );
+        assert_eq!(*calls.borrow(), ["render"]);
+    }
+
+    #[test]
+    fn an_append_step_appends_its_text_and_nothing_else() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        draw_ai(
+            AiStep::Append("abc".into()),
+            &AiPanel::new(None),
+            |_| {
+                calls.borrow_mut().push("render".to_owned());
+                Ok(())
+            },
+            |t| {
+                calls.borrow_mut().push(t.to_owned());
+                Ok(())
+            },
+        );
+        assert_eq!(*calls.borrow(), ["abc"]);
+    }
+
+    #[test]
+    fn a_nothing_step_draws_nothing() {
+        let calls = std::cell::Cell::new(0);
+        draw_ai(
+            AiStep::Nothing,
+            &AiPanel::new(None),
+            |_| {
+                calls.set(calls.get() + 1);
+                Ok(())
+            },
+            |_| {
+                calls.set(calls.get() + 1);
+                Ok(())
+            },
+        );
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn a_draw_failure_is_not_fatal() {
+        draw_ai(
+            AiStep::Render,
+            &AiPanel::new(None),
+            |_| {
+                Err(ChromeError::Script {
+                    reason: "boom".into(),
+                })
+            },
+            |_| Ok(()),
+        );
+    }
+
+    #[test]
+    fn the_ready_marker_is_written_once_on_the_completing_page_event() {
+        let writes = std::cell::Cell::new(0);
+        let tab = TabId::from_raw(1);
+        let page = |kind| ShellEvent::Page(vigie_app::ports::PageEvent { tab, kind });
+        let mut marker = ReadyMarker::new(true);
+        let write = || {
+            writes.set(writes.get() + 1);
+            Ok(())
+        };
+        mark_ready(
+            &mut marker,
+            &page(vigie_app::ports::PageEventKind::LoadStarted),
+            write,
+        );
+        assert_eq!(writes.get(), 0);
+        mark_ready(
+            &mut marker,
+            &page(vigie_app::ports::PageEventKind::LoadFinished),
+            write,
+        );
+        assert_eq!(writes.get(), 1);
+        mark_ready(&mut marker, &ShellEvent::Shutdown, write);
+        assert_eq!(writes.get(), 1);
     }
 }

@@ -19,7 +19,8 @@ use vigie_adapter_wry::{
     ChromeError, EnvironmentError, OnLost, ViewHost, WryChrome, WryPageEngine, X11Environment,
 };
 use vigie_app::address_bar::AddressBar;
-use vigie_app::ai::ProviderKind;
+use vigie_app::ai::{ProviderKind, Role};
+use vigie_app::ai_panel::{AiPanelView, TurnState, TurnView};
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::{HistoryLabel, HistoryRow, HistoryView};
 use vigie_app::keys_view::{KeyNotice, KeyRow, KeyState, KeychainState, KeysView};
@@ -1961,7 +1962,9 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     set_area_resizes(&ui)?;
     set_area_skips_unchanged(&ui)?;
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
-    abandoned_draft(&ui)
+    abandoned_draft(&ui)?;
+    // Last: its turn adds a `li`, which the row counts above would see.
+    ai_rendering(&ui)
 }
 
 /// Run under openbox (`VIGIE_X11_WM=1`): the interface keeps focus when the window is deactivated.
@@ -3229,6 +3232,31 @@ fn history_rendering(ui: &Ui) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `render_ai` and `append_ai` reach the real `vigie.renderAi` / `vigie.aiAppend`.
+fn ai_rendering(ui: &Ui) -> Result<(), String> {
+    let view = AiPanelView {
+        open: true,
+        selected: None,
+        providers: ProviderKind::ALL.map(|p| (p, KeyState::NotConfigured)),
+        turns: vec![TurnView {
+            role: Role::Assistant,
+            text: "he",
+            state: TurnState::Streaming,
+        }],
+        sending: true,
+        notice: None,
+    };
+    ui.chrome.render_ai(&view).map_err(|e| e.to_string())?;
+    let turns = "document.getElementById('ai-turns').textContent";
+    wait_until("AI panel not rendered", || {
+        Ok(chrome_js(&ui.chrome, turns)? == "\"he\"")
+    })?;
+    ui.chrome.append_ai("llo").map_err(|e| e.to_string())?;
+    wait_until("AI text not appended", || {
+        Ok(chrome_js(&ui.chrome, turns)? == "\"hello\"")
+    })
 }
 
 const WITNESS: &str = "sk-vigie-witness-0123456789";
