@@ -49,11 +49,17 @@ pub(crate) fn dock_step(
         | ShellEvent::Ui(_)
         | ShellEvent::Ai(_)
         | ShellEvent::Keys(..)
+        | ShellEvent::PanelKeys(_)
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
         | ShellEvent::Shutdown) => Err(other),
     }
+}
+
+/// Whether `event` opens the panel: the shell then reads the key states, once per open.
+pub(crate) fn is_open(event: &ShellEvent) -> bool {
+    matches!(event, ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Open))))
 }
 
 /// Closes the panel and sends the focus back to the page view.
@@ -180,6 +186,13 @@ mod tests {
             }
         );
         assert!(!p.is_open());
+    }
+
+    #[test]
+    fn only_an_open_reads_the_keys() {
+        assert!(is_open(&cmd(AiCommand::Open)));
+        assert!(!is_open(&cmd(AiCommand::Close)));
+        assert!(!is_open(&ShellEvent::KeysStopped));
     }
 
     #[test]

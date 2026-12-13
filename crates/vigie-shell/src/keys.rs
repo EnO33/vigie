@@ -28,7 +28,7 @@ pub(crate) enum KeysWorkerError {
 
 /// Handle on the `vigie-keys` thread. Dropping it stops the thread once its command is done.
 pub(crate) struct KeysWorker {
-    commands: Sender<(KeysGeneration, KeyCommand)>,
+    commands: Sender<(Option<KeysGeneration>, KeyCommand)>,
     _handle: JoinHandle<()>,
 }
 
@@ -38,13 +38,23 @@ impl KeysWorker {
     /// # Errors
     ///
     /// [`KeysWorkerError::Stopped`] with the command itself if the thread has ended.
+    #[cfg(test)]
     pub(crate) fn send(
         &self,
         generation: KeysGeneration,
         command: KeyCommand,
     ) -> Result<(), KeysWorkerError> {
+        self.post(Some(generation), command)
+    }
+
+    /// `route` is the opening of the view the answer belongs to; `None` is the AI panel's.
+    fn post(
+        &self,
+        route: Option<KeysGeneration>,
+        command: KeyCommand,
+    ) -> Result<(), KeysWorkerError> {
         self.commands
-            .send((generation, command))
+            .send((route, command))
             .map_err(|mpsc::SendError((_, command))| KeysWorkerError::Stopped(command))
     }
 
@@ -119,12 +129,30 @@ pub(crate) fn dispatch(
     worker: &mut Option<KeysWorker>,
     generation: KeysGeneration,
     command: KeyCommand,
+    log: impl FnMut(&dyn std::fmt::Display),
+) -> Option<KeysView> {
+    route(worker, Some(generation), command, log)
+}
+
+/// [`dispatch`] for the AI panel's own key request: its answer comes back as
+/// [`ShellEvent::PanelKeys`], never into the "AI keys" view.
+pub(crate) fn dispatch_panel(
+    worker: &mut Option<KeysWorker>,
+    log: impl FnMut(&dyn std::fmt::Display),
+) -> Option<KeysView> {
+    route(worker, None, KeyCommand::Open, log)
+}
+
+fn route(
+    worker: &mut Option<KeysWorker>,
+    route: Option<KeysGeneration>,
+    command: KeyCommand,
     mut log: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<KeysView> {
     let Some(live) = worker.as_ref() else {
         return unavailable(command, &mut log);
     };
-    match live.send(generation, command) {
+    match live.post(route, command) {
         Ok(()) => None,
         Err(error) => {
             log(&error);
@@ -154,17 +182,21 @@ fn spawn_with<S: SecretStore + Send + 'static>(
     mut store: S,
     deliver: impl Fn(ShellEvent) -> bool + Send + 'static,
 ) -> Result<KeysWorker, KeysWorkerError> {
-    let (commands, inbox) = mpsc::channel::<(KeysGeneration, KeyCommand)>();
+    let (commands, inbox) = mpsc::channel::<(Option<KeysGeneration>, KeyCommand)>();
     let handle = Builder::new().name("vigie-keys".into()).spawn(move || {
         let _stop = StopNotice(&deliver);
-        for (generation, command) in inbox {
+        for (route, command) in inbox {
             let Some(view) = run_key_command(&mut store, command) else {
                 continue;
             };
             if let Some(notice) = &view.notice {
                 crate::report(&format!("keys: {}", notice_kind(notice)));
             }
-            if !deliver(ShellEvent::Keys(generation, view)) {
+            let event = match route {
+                Some(generation) => ShellEvent::Keys(generation, view),
+                None => ShellEvent::PanelKeys(view),
+            };
+            if !deliver(event) {
                 break;
             }
         }
@@ -241,6 +273,7 @@ mod tests {
             ShellEvent::Keys(_, view) => tx.send(view).is_ok(),
             ShellEvent::Page(_)
             | ShellEvent::Ui(_)
+            | ShellEvent::PanelKeys(_)
             | ShellEvent::KeysStopped
             | ShellEvent::ChromeLost
             | ShellEvent::ChromeReloadDue(_)
@@ -513,6 +546,25 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_request_answers_on_its_own_route() {
+        let (tx, rx) = channel();
+        let worker = spawn_with(Counting(Arc::default()), move |event| {
+            tx.send(event).is_ok()
+        })
+        .unwrap();
+        worker.post(None, KeyCommand::Open).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(WAIT).unwrap(),
+            ShellEvent::PanelKeys(_)
+        ));
+        worker.send(g(), KeyCommand::Open).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(WAIT).unwrap(),
+            ShellEvent::Keys(..)
+        ));
+    }
+
+    #[test]
     fn an_answer_carries_the_generation_of_its_command() {
         let later = g().next();
         let (tx, rx) = channel();
@@ -520,6 +572,7 @@ mod tests {
             ShellEvent::Keys(generation, _) => tx.send(generation).is_ok(),
             ShellEvent::Page(_)
             | ShellEvent::Ui(_)
+            | ShellEvent::PanelKeys(_)
             | ShellEvent::KeysStopped
             | ShellEvent::ChromeLost
             | ShellEvent::ChromeReloadDue(_)
