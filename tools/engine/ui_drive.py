@@ -21,6 +21,10 @@
   ui_drive.py keys-set ROW TEXT           types and saves (ROW: 0 Anthropic, 1 OpenAI, 2 Mistral); view open
   ui_drive.py keys-remove ROW          "Retirer" (two clicks); view open
   ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
+  ui_drive.py ai-open                  opens the AI panel with its "AI" button (not the Ctrl+Shift+A chord)
+  ui_drive.py ai-select N              picks the Nth provider of the panel list (1 Anthropic, 2 OpenAI, 3 Mistral, 4 Ollama): select, Down x N, Return
+  ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
+  ui_drive.py ai-send                  clicks "Send"
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
                                        (no capitals: refused before the first key)
@@ -210,6 +214,12 @@ def keys_remove(row):
     time.sleep(1.5)
 
 
+AI_OPEN = (176, 140)  # "AI" button, measured on an 800x600 screenshot
+AI_SELECT = (460, 22)
+AI_PROMPT = (490, 515)
+AI_SEND = (365, 570)
+
+
 def shot(path, width, height):
     """PNG screenshot of the shell window, clipped to the screen (diagnostics: find button positions)."""
     import struct
@@ -372,6 +382,29 @@ def main():
     elif cmd == "keys-close":
         click(*KEYS_CLOSE)
         time.sleep(0.5)
+    elif cmd == "ai-open":
+        time.sleep(1)
+        click(*AI_OPEN)
+        time.sleep(1)
+        mark_driven()
+    elif cmd == "ai-select":
+        click(*AI_SELECT)
+        time.sleep(0.5)
+        for _ in range(int(sys.argv[2])):
+            key(0xFF54)  # Down
+            time.sleep(0.1)
+        key(0xFF0D)
+        time.sleep(0.5)
+        mark_driven()
+    elif cmd == "ai-type":
+        click(*AI_PROMPT)
+        time.sleep(0.3)
+        type_text(sys.argv[2])
+        mark_driven()
+    elif cmd == "ai-send":
+        click(*AI_SEND)
+        time.sleep(0.3)
+        mark_driven()
     elif cmd == "idle":
         wait_row(height, None)
         mark_driven()

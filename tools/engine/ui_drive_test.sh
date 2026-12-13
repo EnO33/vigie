@@ -120,6 +120,28 @@ assert not u.wait_pixel(0, 0, 1, timeout=0.05)
 assert sleeps, "wait_pixel busy-waits"
 PY
 
+  # AI panel actions: each one clicks its own control (window-relative) and types only in the message field.
+  python3 -I -B - <<PY || fail "ai panel actions"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+log = []
+u.window_geometry = lambda: (0, 0, 800, 600)
+u.click = lambda x, y: log.append(("click", x, y))
+u.key = lambda keysym: log.append(("key", keysym))
+u.type_text = lambda text: log.append(("type", text))
+u.time.sleep = lambda s: None
+def run(*argv):
+    log.clear()
+    sys.argv = ["ui_drive.py", *argv]
+    u.main()
+    return list(log)
+assert run("ai-open") == [("click", *u.AI_OPEN)], log
+assert run("ai-send") == [("click", *u.AI_SEND)], log
+assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello")], log
+assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D)], log
+PY
+
   # Keymap: untouched by commands that never type; restore releases keys and waits for the shell before remapping.
   python3 -I -B - <<PY || fail "keymap laziness / restore order / clipping checks"
 import sys

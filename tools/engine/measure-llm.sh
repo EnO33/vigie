@@ -50,6 +50,22 @@ provider_answered() { grep -q 'Provider(' <<<"$1" && ! grep -q 'Unreachable\|Pro
 # category <stderr file> : last `ai-send:` line.
 category() { { grep -a 'ai-send:' "$1" | tail -1; } || true; }
 
+# write_config : the [ai.*] settings of the measurements (fake Ollama on the loopback), under $XDG_CONFIG_HOME.
+write_config() {
+  cat >"$XDG_CONFIG_HOME/vigie/config.toml" <<'TOML'
+[ai.anthropic]
+model = "claude-measure"
+[ai.openai]
+model = "gpt-measure"
+[ai.mistral]
+model = "mistral-measure"
+[ai.ollama]
+model = "llama-measure"
+endpoint = "http://127.0.0.1:11434"
+TOML
+}
+STRACE=(strace -f -qq -s 256 -e trace=connect,sendto,sendmsg,sendmmsg)
+
 # verdict <ok 0|1> <reached 0|1> : a measured violation is FAIL whatever `reached` says; PASS needs the send to have
 # reached what the row is about.
 verdict() { if [ "$1" != 1 ]; then echo FAIL; elif [ "$2" != 1 ]; then echo NOT-VERIFIED; else echo PASS; fi; }
@@ -75,6 +91,21 @@ cancel_report() {
   echo "M5 verdict=$(verdict "$M5_OK" "$M5_REACHED")"
 }
 
+# Shared with measure-ai-panel.sh. $FAKE and $T are set by the caller, before the call.
+host_of() { case $1 in mistral) echo api.mistral.ai ;; *) echo "api.$1.com" ;; esac; }
+host_ips() { { getent ahosts "$1" || true; } | awk '{ print $1 }' | sort -u | tr '\n' ' '; }
+store3() { local p; for p in anthropic openai mistral; do printf 'sk-vigie-seed-%s' "$p" | secret-tool store --label="vigie $p" service vigie username "$p"; done; }
+clear3() { local p; for p in anthropic openai mistral; do secret-tool clear service vigie username "$p" || true; done; }
+# start_fake <name> <args…> : starts the fake, fails unless it printed READY (a port already taken means a foreign listener).
+start_fake() {
+  local name=$1 i; shift
+  $FAKE "$@" >"$T/$name.out" 2>"$T/$name.err" &
+  FAKE_PID=$!
+  for i in $(seq 50); do grep -q READY "$T/$name.out" && return 0; sleep 0.1; done
+  echo "fake $name not ready (port taken?): $(cat "$T/$name.err")" >&2
+  return 1
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -83,8 +114,6 @@ SELF="$ROOT/tools/engine/measure-llm.sh"
 BIN="$ROOT/target/release/vigie-shell"
 FAKE="python3 -I $ROOT/tools/engine/fake_llm_server.py"
 PASSWORD=throwaway-password
-host_of() { case $1 in mistral) echo api.mistral.ai ;; *) echo "api.$1.com" ;; esac; }
-host_ips() { { getent ahosts "$1" || true; } | awk '{ print $1 }' | sort -u | tr '\n' ' '; }
 # M5: the adapter test prints one latency (`cancel-latency-ms=<n>`), the shell test one per cancellation (10); 10 runs on the release profile.
 # One stats line per test: pooled, the 100 shell samples would hide the 10 adapter ones.
 m_cancel() {
@@ -133,30 +162,8 @@ mkdir -p "$T"/{home,data,config,run}; chmod 700 "$T/run"
 export HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_RUNTIME_DIR="$T/run"
 
 keyring_start_unlocked "$PASSWORD" || exit 1
-store3() { local p; for p in anthropic openai mistral; do printf 'sk-vigie-seed-%s' "$p" | secret-tool store --label="vigie $p" service vigie username "$p"; done; }
-clear3() { local p; for p in anthropic openai mistral; do secret-tool clear service vigie username "$p" || true; done; }
 mkdir -p "$XDG_CONFIG_HOME/vigie"
-cat >"$XDG_CONFIG_HOME/vigie/config.toml" <<'TOML'
-[ai.anthropic]
-model = "claude-measure"
-[ai.openai]
-model = "gpt-measure"
-[ai.mistral]
-model = "mistral-measure"
-[ai.ollama]
-model = "llama-measure"
-endpoint = "http://127.0.0.1:11434"
-TOML
-# start_fake <name> <args…> : starts the fake, fails unless it printed READY (a port already taken means a foreign listener).
-start_fake() {
-  local name=$1 i; shift
-  $FAKE "$@" >"$T/$name.out" 2>"$T/$name.err" &
-  FAKE_PID=$!
-  for i in $(seq 50); do grep -q READY "$T/$name.out" && return 0; sleep 0.1; done
-  echo "fake $name not ready (port taken?): $(cat "$T/$name.err")" >&2
-  return 1
-}
-STRACE=(strace -f -qq -s 256 -e trace=connect,sendto,sendmsg,sendmmsg)
+write_config
 m_network() {
 provenance Cargo.lock "$0" network
 ALL_IPS=$(for p in anthropic openai mistral; do host_ips "$(host_of "$p")"; done)
