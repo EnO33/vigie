@@ -10,6 +10,7 @@ use vigie_adapter_config::TomlSettings;
 use vigie_adapter_keyring::KeyringStore;
 use vigie_adapter_llm::HttpLlm;
 use vigie_app::ai::{AnswerChunk, CancelToken, Conversation, ProviderKind};
+use vigie_app::ai_panel::AnswerEnd;
 use vigie_app::ports::StreamEnd;
 use vigie_app::send_to_model::{SendError, send_to_model};
 
@@ -30,16 +31,7 @@ pub(crate) enum AiEvent {
     /// Text is pending: at most one outstanding per send, until the next `take`.
     Ready(SendId),
     /// The last event of a send: exactly one per id.
-    End(SendId, SendOutcome),
-}
-
-/// How a send ended.
-#[derive(Debug, PartialEq)]
-pub(crate) enum SendOutcome {
-    Finished(StreamEnd),
-    Failed(SendError),
-    /// The sending thread stopped unexpectedly (a panic in `run`).
-    Interrupted,
+    End(SendId, AnswerEnd),
 }
 
 /// The worker could not start a send.
@@ -79,10 +71,11 @@ fn lock(mailbox: &Shared) -> std::sync::MutexGuard<'_, Mailbox> {
     mailbox.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Adds `text`; `true` if the caller must post a `Ready` (none outstanding, send still open).
+/// Adds `text`; `true` if the caller must post a `Ready` (none outstanding, send still open,
+/// text not empty).
 fn deposit(mailbox: &Shared, text: &str) -> bool {
     let mut mail = lock(mailbox);
-    if mail.closed {
+    if mail.closed || text.is_empty() {
         return false;
     }
     mail.pending.push_str(text);
@@ -208,9 +201,9 @@ impl AiWorker {
         drain(&active.mailbox)
     }
 
-    /// Cancels the active send, if any, discards its pending text and drops every later chunk
-    /// of that send. Posts `End(Finished(Cancelled))` unless the thread already decided the `End`: then the thread posts
-    /// its own, possibly after events of a later send (consumers filter by id).
+    /// Cancels the active send, if any: its text can no longer be taken, and every later chunk
+    /// is dropped. Posts `End(Finished(Cancelled))` unless the thread already decided the `End`:
+    /// then the thread posts its own, possibly after events of a later send (consumers filter by id).
     pub(crate) fn cancel(&mut self) {
         if let Some(active) = self.active.take() {
             active.cancel.cancel();
@@ -220,8 +213,7 @@ impl AiWorker {
                 &self.log,
                 active.id,
                 active.provider,
-                SendOutcome::Finished(StreamEnd::Cancelled),
-                true,
+                AnswerEnd::Finished(StreamEnd::Cancelled),
             );
         }
     }
@@ -241,9 +233,9 @@ struct EndGuard {
 impl Drop for EndGuard {
     fn drop(&mut self) {
         let outcome = match self.result.take() {
-            Some(Ok(end)) => SendOutcome::Finished(end),
-            Some(Err(error)) => SendOutcome::Failed(error),
-            None => SendOutcome::Interrupted,
+            Some(Ok(end)) => AnswerEnd::Finished(end),
+            Some(Err(error)) => AnswerEnd::Failed(error),
+            None => AnswerEnd::Interrupted,
         };
         finish(
             &self.mailbox,
@@ -252,7 +244,6 @@ impl Drop for EndGuard {
             self.id,
             self.provider,
             outcome,
-            false,
         );
     }
 }
@@ -264,16 +255,15 @@ impl Drop for AiWorker {
     }
 }
 
-/// Posts the `End` of a send unless one was already posted; `discard` drops the pending text
-/// (cancel). The lock is held only to flip the flag, so nothing waits behind `log` or `post`.
+/// Posts the `End` of a send unless one was already posted. The lock is held only to flip the
+/// flag, so nothing waits behind `log` or `post`.
 fn finish(
     mailbox: &Shared,
     post: &Post,
     log: &Log,
     id: SendId,
     provider: ProviderKind,
-    outcome: SendOutcome,
-    discard: bool,
+    outcome: AnswerEnd,
 ) {
     {
         let mut mail = lock(mailbox);
@@ -281,9 +271,6 @@ fn finish(
             return;
         }
         mail.closed = true;
-        if discard {
-            mail.pending.clear();
-        }
     }
     log(&end_line(provider, id, &outcome));
     post(AiEvent::End(id, outcome));
@@ -291,12 +278,12 @@ fn finish(
 
 /// The log line for the end of a send: provider, id and category only. Never text, key or
 /// raw error.
-fn end_line(provider: ProviderKind, id: SendId, outcome: &SendOutcome) -> String {
+fn end_line(provider: ProviderKind, id: SendId, outcome: &AnswerEnd) -> String {
     let category = match outcome {
-        SendOutcome::Finished(end) => format!("{end:?}"),
+        AnswerEnd::Finished(end) => format!("{end:?}"),
         // `SendError` is `Copy`, so it cannot hold a `String`: its `Debug` form has no text.
-        SendOutcome::Failed(error) => format!("{error:?}"),
-        SendOutcome::Interrupted => "Interrupted".to_owned(),
+        AnswerEnd::Failed(error) => format!("{error:?}"),
+        AnswerEnd::Interrupted => "Interrupted".to_owned(),
     };
     format!("ai send {id} ({provider:?}) ended: {category}")
 }
@@ -432,7 +419,7 @@ mod tests {
         let seen = until_end(&rx);
         assert!(
             matches!(seen.as_slice(),
-            [AiEvent::Ready(a), AiEvent::End(b, SendOutcome::Finished(StreamEnd::Done))]
+            [AiEvent::Ready(a), AiEvent::End(b, AnswerEnd::Finished(StreamEnd::Done))]
             if *a == id && *b == id),
             "{seen:?}"
         );
@@ -497,7 +484,7 @@ mod tests {
         w.cancel();
         assert!(matches!(
             rx.recv_timeout(WAIT).unwrap().1,
-            AiEvent::End(got, SendOutcome::Finished(StreamEnd::Cancelled)) if got == id
+            AiEvent::End(got, AnswerEnd::Finished(StreamEnd::Cancelled)) if got == id
         ));
         assert_eq!(w.take(id), None);
     }
@@ -537,22 +524,44 @@ mod tests {
         (w, release_tx)
     }
 
+    /// Runs `action` on its own thread and requires it to return while `post` is still blocked.
+    /// No timing: the release is sent only after the action reported completion; `WAIT` is a
+    /// safety net against a hang.
+    fn returns_while_blocked(
+        w: AiWorker,
+        release: &mpsc::Sender<()>,
+        action: impl FnOnce(AiWorker) + Send + 'static,
+    ) {
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            action(w);
+            done_tx.send(()).ok();
+        });
+        done_rx.recv_timeout(WAIT).unwrap();
+        release.send(()).unwrap();
+        handle.join().unwrap();
+    }
+
     #[test]
     fn cancel_does_not_wait_for_a_blocked_ready_post() {
-        let (mut w, release) = blocked_on_ready();
-        let started = Instant::now();
-        w.cancel();
-        assert!(started.elapsed() < Duration::from_millis(500));
-        release.send(()).unwrap();
+        let (w, release) = blocked_on_ready();
+        returns_while_blocked(w, &release, |mut w| w.cancel());
     }
 
     #[test]
     fn drop_does_not_wait_for_a_blocked_ready_post() {
         let (w, release) = blocked_on_ready();
-        let started = Instant::now();
-        drop(w);
-        assert!(started.elapsed() < Duration::from_millis(500));
-        release.send(()).unwrap();
+        returns_while_blocked(w, &release, drop);
+    }
+
+    #[test]
+    fn an_empty_chunk_posts_nothing() {
+        let mailbox = Shared::default();
+        assert!(!deposit(&mailbox, ""));
+        assert!(!lock(&mailbox).notified);
+        assert!(deposit(&mailbox, "a"));
+        assert!(!deposit(&mailbox, ""));
+        assert_eq!(drain(&mailbox).as_deref(), Some("a"));
     }
 
     #[test]
@@ -569,7 +578,7 @@ mod tests {
             let (_, event) = rx.recv_timeout(WAIT).unwrap();
             latencies.push(started.elapsed());
             assert!(
-                matches!(event, AiEvent::End(got, SendOutcome::Finished(StreamEnd::Cancelled)) if got == id)
+                matches!(event, AiEvent::End(got, AnswerEnd::Finished(StreamEnd::Cancelled)) if got == id)
             );
             // The thread notices the token and returns: its own End must be dropped.
             assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
@@ -636,7 +645,7 @@ mod tests {
         drop(w);
         let (_, event) = rx.recv_timeout(WAIT).unwrap();
         assert!(
-            matches!(event, AiEvent::End(got, SendOutcome::Finished(StreamEnd::Cancelled)) if got == id)
+            matches!(event, AiEvent::End(got, AnswerEnd::Finished(StreamEnd::Cancelled)) if got == id)
         );
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
@@ -646,7 +655,7 @@ mod tests {
         let (mut w, rx, _) = worker(|_, _, _, _| std::panic::panic_any("run lost"));
         let id = w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
         let (_, event) = rx.recv_timeout(WAIT).unwrap();
-        assert!(matches!(event, AiEvent::End(got, SendOutcome::Interrupted) if got == id));
+        assert!(matches!(event, AiEvent::End(got, AnswerEnd::Interrupted) if got == id));
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
@@ -667,10 +676,7 @@ mod tests {
         w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
         // The thread's `End` post is now blocked.
         entered_rx.recv_timeout(WAIT).unwrap();
-        let started = Instant::now();
-        w.cancel();
-        assert!(started.elapsed() < Duration::from_millis(500));
-        release_tx.send(()).unwrap();
+        returns_while_blocked(w, &release_tx, |mut w| w.cancel());
     }
 
     #[test]
@@ -695,11 +701,11 @@ mod tests {
         assert_ne!(first, second);
         let events: Vec<_> = (0..3).map(|_| rx.recv_timeout(WAIT).unwrap().1).collect();
         assert!(
-            matches!(&events[0], AiEvent::End(id, SendOutcome::Finished(StreamEnd::Cancelled)) if *id == first)
+            matches!(&events[0], AiEvent::End(id, AnswerEnd::Finished(StreamEnd::Cancelled)) if *id == first)
         );
         assert!(matches!(&events[1], AiEvent::Ready(id) if *id == second));
         assert!(
-            matches!(&events[2], AiEvent::End(id, SendOutcome::Finished(StreamEnd::Done)) if *id == second)
+            matches!(&events[2], AiEvent::End(id, AnswerEnd::Finished(StreamEnd::Done)) if *id == second)
         );
         assert_eq!(w.take(second).as_deref(), Some("x"));
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
@@ -707,13 +713,16 @@ mod tests {
 
     #[test]
     fn send_does_not_block_the_caller() {
-        let (mut w, _rx, _) = worker(|_, _, _, _| {
-            thread::sleep(Duration::from_secs(5));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let (w, _rx, _) = worker(move |_, _, _, _| {
+            release_rx.lock().unwrap().recv_timeout(WAIT).ok();
             Ok(StreamEnd::Done)
         });
-        let started = Instant::now();
-        w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
-        assert!(started.elapsed() < Duration::from_millis(500));
+        // `run` stays blocked until released, so `send` returning proves it does not wait.
+        returns_while_blocked(w, &release_tx, |mut w| {
+            w.send(ProviderKind::Ollama, conversation("hi")).unwrap();
+        });
     }
 
     struct WitnessStore;
@@ -778,7 +787,7 @@ mod tests {
             .unwrap();
         let (_, event) = rx.recv_timeout(WAIT).unwrap();
         let line = log_rx.recv_timeout(WAIT).unwrap();
-        assert!(matches!(&event, AiEvent::End(got, SendOutcome::Failed(_)) if *got == id));
+        assert!(matches!(&event, AiEvent::End(got, AnswerEnd::Failed(_)) if *got == id));
         assert!(line.contains("InvalidKey"), "{line}");
         for shown in [line, format!("{event:?}")] {
             assert!(!shown.contains("witness"), "{shown}");

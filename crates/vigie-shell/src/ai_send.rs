@@ -11,7 +11,9 @@ use vigie_app::ai::{Message, MessageText, MessageTextError, ProviderKind, Role};
 use vigie_app::ports::StreamEnd;
 use vigie_app::send_to_model::SendError;
 
-use crate::ai::{AiEvent, AiWorker, AiWorkerError, SendOutcome};
+use vigie_app::ai_panel::AnswerEnd;
+
+use crate::ai::{AiEvent, AiWorker, AiWorkerError};
 
 /// Why the mode did not end in `Done`. Only `Worker(Spawn)` carries OS text (an `io::Error`,
 /// never a secret); every other `Debug` form is the category written to stderr.
@@ -86,15 +88,15 @@ fn drive(
             AiEvent::Ready(_) => write_pending(&worker, id, out, strip_controls)?,
             AiEvent::End(_, outcome) => {
                 // Text still pending at `End` is written before the verdict.
-                write_pending(&worker, id, out, strip_controls)?;
-                // Match first: a closed stdout must not hide the real category.
+                let written = write_pending(&worker, id, out, strip_controls);
+                // A closed stdout must not hide the real category: only `Done` reports it.
                 return match outcome {
-                    SendOutcome::Finished(StreamEnd::Done) => {
-                        out.flush().map_err(|_| AiSendError::Output)
+                    AnswerEnd::Finished(StreamEnd::Done) => {
+                        written.and_then(|()| out.flush().map_err(|_| AiSendError::Output))
                     }
-                    SendOutcome::Finished(end) => Err(AiSendError::Ended(end)),
-                    SendOutcome::Failed(error) => Err(AiSendError::Send(error)),
-                    SendOutcome::Interrupted => Err(AiSendError::Interrupted),
+                    AnswerEnd::Finished(end) => Err(AiSendError::Ended(end)),
+                    AnswerEnd::Failed(error) => Err(AiSendError::Send(error)),
+                    AnswerEnd::Interrupted => Err(AiSendError::Interrupted),
                 };
             }
         }
@@ -267,6 +269,45 @@ mod tests {
             result,
             Err(AiSendError::Send(SendError::KeyMissing))
         ));
+    }
+
+    struct Unwritable;
+    impl Write for Unwritable {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Forwards only `End`, so the text is still pending when `drive` reads the verdict.
+    fn end_only(tx: Sender<AiEvent>, end: StreamEnd) -> AiWorker {
+        AiWorker::with_parts(
+            move |event| {
+                if matches!(event, AiEvent::End(..)) {
+                    tx.send(event).ok();
+                }
+            },
+            |_| {},
+            move |_, _, _, on_chunk| {
+                on_chunk(AnswerChunk::new("a"));
+                Ok(end)
+            },
+        )
+    }
+
+    #[test]
+    fn a_write_error_at_end_keeps_the_end_category_unless_done() {
+        let (truncated, _) = drive_bounded(b"hi", Unwritable, false, |tx| {
+            end_only(tx, StreamEnd::Truncated)
+        });
+        assert!(matches!(
+            truncated,
+            Err(AiSendError::Ended(StreamEnd::Truncated))
+        ));
+        let (done, _) = drive_bounded(b"hi", Unwritable, false, |tx| end_only(tx, StreamEnd::Done));
+        assert!(matches!(done, Err(AiSendError::Output)));
     }
 
     #[test]
