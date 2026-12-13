@@ -373,7 +373,7 @@ fn draw_ai(
 /// Applies a browser event and reports what it printed; the caller refreshes the interface.
 fn apply_event(
     browser: &mut Browser,
-    engine: &mut WryPageEngine,
+    engine: &mut dyn PageEngine,
     shown: &mut Shown,
     event: ShellEvent,
     history_path: Option<&std::path::Path>,
@@ -389,61 +389,101 @@ fn apply_event(
     }
 }
 
-/// Brings the interface up to date with the browser; failures are reported.
-fn refresh_interface(state: &mut Shown, browser: &Browser, chrome: &WryChrome, window: &Window) {
-    state.refresh_all(
-        browser,
-        (
-            |rows: &[_], bar: &_| chrome.render(rows, bar),
-            |title: &str| window.set_title(title),
-        ),
-        (
-            |view: Option<&_>| chrome.render_history(view),
-            |error| report(&unavailable_line(error)),
-        ),
-        report,
-    );
+/// What an open, a close or a resize needs from the window, as closures so it runs without one.
+struct Surface<'a, E, C, R, F> {
+    engine: &'a mut E,
+    size: PhysicalSize<u32>,
+    episode: &'a mut Option<Discriminant<PageAreaError>>,
+    set_chrome: C,
+    render: R,
+    /// Gives the keyboard focus back to the page view.
+    focus: F,
 }
 
 /// Fits the window to the panel's state; a layout that closed an open panel closes it for real,
 /// as a close from the panel does.
-fn on_window_resized(
-    engine: &mut WryPageEngine,
-    browser: &Browser,
-    chrome: &WryChrome,
-    panel: &mut AiPanel,
-    window: &Window,
-    episode: &mut Option<Discriminant<PageAreaError>>,
-) {
-    let size = window.inner_size();
-    let applied = on_resize(engine, |a| chrome.set_area(a), size, wanted(panel), episode);
+fn on_window_resized<E, C, R, F>(mut surface: Surface<'_, E, C, R, F>, panel: &mut AiPanel)
+where
+    E: PageEngine,
+    C: FnMut(PageArea),
+    R: FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
+    F: FnOnce(&mut E) -> Result<(), PageEngineError>,
+{
+    let applied = on_resize(
+        surface.engine,
+        &mut surface.set_chrome,
+        surface.size,
+        wanted(panel),
+        surface.episode,
+    );
     if forced_closed(panel, applied) {
-        let dock = close(panel);
-        on_dock(&dock, engine, browser, chrome, panel, window, episode);
+        on_dock(&close(panel), surface, panel);
     }
 }
 
 /// Applies an open or a close: the layout, the panel view, then the focus when it goes back to
 /// the page. A failure is reported, not fatal.
-fn on_dock(
+fn on_dock<E, C, R, F>(
     dock: &Dock,
-    engine: &mut WryPageEngine,
-    browser: &Browser,
-    chrome: &WryChrome,
+    Surface {
+        engine,
+        size,
+        episode,
+        set_chrome,
+        render,
+        focus,
+    }: Surface<'_, E, C, R, F>,
     panel: &mut AiPanel,
-    window: &Window,
-    episode: &mut Option<Discriminant<PageAreaError>>,
-) {
-    let size = window.inner_size();
-    let applied = on_resize(engine, |a| chrome.set_area(a), size, dock.state, episode);
+) where
+    E: PageEngine,
+    C: FnOnce(PageArea),
+    R: FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
+    F: FnOnce(&mut E) -> Result<(), PageEngineError>,
+{
+    let applied = on_resize(engine, set_chrome, size, dock.state, episode);
     follow_layout(panel, applied);
-    draw_ai(AiStep::Render, panel, |v| chrome.render_ai(v), |_| Ok(()));
+    draw_ai(AiStep::Render, panel, render, |_| Ok(()));
     if dock.focus_page
-        && let Some(tab) = browser.active_tab()
-        && let Err(error) = engine.focus_view(tab)
+        && let Err(error) = focus(engine)
     {
         report(&error);
     }
+}
+
+/// The window's side of [`Surface`]: the real engine, chrome and window. A macro, not a
+/// function: the closures keep their own types.
+macro_rules! live_surface {
+    ($engine:expr, $browser:expr, $chrome:expr, $window:expr, $episode:expr) => {
+        Surface {
+            engine: &mut $engine,
+            size: $window.inner_size(),
+            episode: &mut $episode,
+            set_chrome: |a| $chrome.set_area(a),
+            render: |v: &AiPanelView<'_>| $chrome.render_ai(v),
+            focus: |e: &mut WryPageEngine| {
+                $browser.active_id().map_or(Ok(()), |tab| e.focus_view(tab))
+            },
+        }
+    };
+}
+
+/// Brings the interface up to date with the browser; failures are reported. A macro, like
+/// [`live_surface!`]: the closures stay inline in the loop that owns the window.
+macro_rules! refresh_all {
+    ($shown:expr, $browser:expr, $chrome:expr, $window:expr) => {
+        $shown.refresh_all(
+            &$browser,
+            (
+                |rows: &[_], bar: &_| $chrome.render(rows, bar),
+                |title: &str| $window.set_title(title),
+            ),
+            (
+                |view: Option<&_>| $chrome.render_history(view),
+                |error| report(&unavailable_line(error)),
+            ),
+            report,
+        )
+    };
 }
 
 /// Tout ce que la boucle d'événements possède.
@@ -598,10 +638,6 @@ fn run_window(args: &Args) -> ExitCode {
     let (mut ai, mut ai_worker, new_ai_worker) = ai_state(event_loop.create_proxy());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
-        let refresh_all = |state: &mut Shown, current: &Browser| {
-            refresh_interface(state, current, &chrome, &window);
-        };
-        let render_ai = |view: &AiPanelView<'_>| chrome.render_ai(view);
         let render_keys = |view: &_, opening| {
             chrome
                 .render_keys(view, opening)
@@ -620,7 +656,8 @@ fn run_window(args: &Args) -> ExitCode {
             || {
                 keys_gate.reloaded();
                 shown.reset();
-                replay_interface(&ai, || refresh_all(&mut shown, &browser), render_ai);
+                let refresh_tabs = || refresh_all!(shown, browser, chrome, window);
+                replay_interface(&ai, refresh_tabs, |v| chrome.render_ai(v));
             },
         ) {
             if let Err(error) = result {
@@ -639,12 +676,8 @@ fn run_window(args: &Args) -> ExitCode {
                 Ok(dock) => {
                     on_dock(
                         &dock,
-                        &mut engine,
-                        &browser,
-                        &chrome,
+                        live_surface!(engine, browser, chrome, window, ep),
                         &mut ai,
-                        &window,
-                        &mut ep,
                     );
                     return;
                 }
@@ -657,13 +690,18 @@ fn run_window(args: &Args) -> ExitCode {
                 }
                 Err(event) => event,
             };
-            let path = history_path.as_deref();
             mark_ready(&mut marker, &event, || emit(&mut io::stdout()));
-            apply_event(&mut browser, &mut engine, &mut shown, event, path);
-            refresh_all(&mut shown, &browser);
+            apply_event(
+                &mut browser,
+                &mut engine,
+                &mut shown,
+                event,
+                history_path.as_deref(),
+            );
+            refresh_all!(shown, browser, chrome, window);
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(_) = event {
-                on_window_resized(&mut engine, &browser, &chrome, &mut ai, &window, &mut ep);
+                on_window_resized(live_surface!(engine, browser, chrome, window, ep), &mut ai);
             } else if matches!(event, WindowEvent::CloseRequested) {
                 ai_worker = None;
                 *flow = ControlFlow::Exit;
@@ -1084,6 +1122,137 @@ mod tests {
             },
         );
         assert_eq!(*calls.borrow(), ["tabs", "ai:true"]);
+    }
+
+    /// What a surface did: layout areas, drawn `open` flags, whether the page got the focus.
+    #[derive(Default)]
+    struct Seen {
+        chrome: Vec<PageArea>,
+        drawn: Vec<bool>,
+        focused: bool,
+    }
+
+    macro_rules! surface_of {
+        ($engine:expr, $width:expr, $episode:expr, $seen:expr) => {
+            Surface {
+                engine: &mut $engine,
+                size: PhysicalSize::new($width, 768),
+                episode: &mut $episode,
+                set_chrome: |a| $seen.borrow_mut().chrome.push(a),
+                render: |v: &AiPanelView<'_>| {
+                    $seen.borrow_mut().drawn.push(v.open);
+                    Ok(())
+                },
+                focus: |_: &mut Recorder| {
+                    $seen.borrow_mut().focused = true;
+                    Ok(())
+                },
+            }
+        };
+    }
+
+    #[test]
+    fn an_open_that_fits_lays_out_draws_and_keeps_the_focus() {
+        let (mut engine, mut ep, seen) = (
+            Recorder::default(),
+            None,
+            std::cell::RefCell::<Seen>::default(),
+        );
+        let mut p = AiPanel::new(None);
+        p.set_open(true);
+        let dock = Dock {
+            state: PanelState::Open,
+            focus_page: false,
+        };
+        on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
+        let l = layout(1024, 768, PanelState::Open).unwrap();
+        let seen = seen.into_inner();
+        assert_eq!(
+            (seen.chrome, seen.drawn, seen.focused),
+            (vec![l.chrome], vec![true], false)
+        );
+        assert_eq!(engine.0, [l.pages]);
+        assert!(p.is_open());
+    }
+
+    #[test]
+    fn an_open_the_window_cannot_hold_is_refused_without_a_focus_change() {
+        let (mut engine, mut ep, seen) = (
+            Recorder::default(),
+            None,
+            std::cell::RefCell::<Seen>::default(),
+        );
+        let mut p = AiPanel::new(None);
+        p.set_open(true);
+        let dock = Dock {
+            state: PanelState::Open,
+            focus_page: false,
+        };
+        on_dock(&dock, surface_of!(engine, 480, ep, seen), &mut p);
+        let seen = seen.into_inner();
+        assert_eq!((seen.drawn, seen.focused), (vec![false], false));
+        assert!(!p.is_open());
+    }
+
+    #[test]
+    fn a_close_gives_the_focus_back_to_the_page() {
+        let (mut engine, mut ep, seen) = (
+            Recorder::default(),
+            None,
+            std::cell::RefCell::<Seen>::default(),
+        );
+        let mut p = open_panel();
+        let dock = close(&mut p);
+        on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
+        let seen = seen.into_inner();
+        assert_eq!((seen.drawn, seen.focused), (vec![false], true));
+    }
+
+    #[test]
+    fn a_resize_below_the_minimum_closes_the_open_panel_and_focuses_the_page() {
+        let (mut engine, mut ep, seen) = (
+            Recorder::default(),
+            None,
+            std::cell::RefCell::<Seen>::default(),
+        );
+        let mut p = open_panel();
+        on_window_resized(surface_of!(engine, 480, ep, seen), &mut p);
+        let seen = seen.into_inner();
+        assert!(!p.is_open());
+        assert_eq!((seen.drawn, seen.focused), (vec![false], true));
+    }
+
+    #[test]
+    fn a_resize_that_fits_leaves_the_panel_and_the_focus_alone() {
+        let (mut engine, mut ep, seen) = (
+            Recorder::default(),
+            None,
+            std::cell::RefCell::<Seen>::default(),
+        );
+        let mut p = open_panel();
+        on_window_resized(surface_of!(engine, 1024, ep, seen), &mut p);
+        let seen = seen.into_inner();
+        assert!(p.is_open());
+        assert_eq!(
+            (seen.drawn.len(), seen.focused, seen.chrome.len()),
+            (0, false, 1)
+        );
+    }
+
+    #[test]
+    fn apply_event_applies_the_event_to_the_browser() {
+        let mut browser = Browser::new();
+        let before = browser.active_id();
+        let mut shown = Shown::recorded(&browser, String::new());
+        let event = ShellEvent::Ui(Ok(UiCommand::NewTab));
+        apply_event(
+            &mut browser,
+            &mut Recorder::default(),
+            &mut shown,
+            event,
+            None,
+        );
+        assert_ne!(browser.active_id(), before);
     }
 
     fn open_panel() -> AiPanel {

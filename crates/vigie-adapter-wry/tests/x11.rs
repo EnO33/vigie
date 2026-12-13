@@ -1316,8 +1316,18 @@ fn hosted_in_one_layout(fx: &mut Fx) -> Result<(), String> {
         }),
         &format!("new area: {:?} {:?}", allocation(&wa), allocation(&wb)),
     )?;
+    // The page takes the keyboard focus back on request (the AI panel closed).
+    ok(fx.engine.focus_view(b))?;
+    check(
+        pump(TIMEOUT, || focused_is(&fx.window, &wb)),
+        "focus_view did not focus the page view",
+    )?;
     window_can_shrink(fx, &wa)?;
     ok(fx.engine.close_view(a))?;
+    check(
+        fx.engine.focus_view(a) == Err(PageEngineError::UnknownView(a)),
+        "focus_view of a closed view must fail",
+    )?;
     ok(fx.engine.close_view(b))?;
     many_views(fx)
 }

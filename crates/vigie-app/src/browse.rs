@@ -770,11 +770,7 @@ impl Browser {
 
     /// The active tab, if any.
     #[must_use]
-    pub fn active_tab(&self) -> Option<TabId> {
-        self.active_id()
-    }
-
-    fn active_id(&self) -> Option<TabId> {
+    pub fn active_id(&self) -> Option<TabId> {
         self.tabs.active().map(vigie_domain::Tab::id)
     }
 
@@ -828,6 +824,13 @@ mod tests {
         let mut fake = FakePageEngine::default();
         let tab = browser.open_blank(&mut fake).unwrap();
         (browser, fake, tab)
+    }
+
+    #[test]
+    fn active_id_is_none_without_tab_then_the_opened_one() {
+        let (browser, _, tab) = blank();
+        assert_eq!(Browser::new().active_id(), None);
+        assert_eq!(browser.active_id(), Some(tab));
     }
 
     #[test]
