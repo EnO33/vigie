@@ -47,14 +47,7 @@ hits() { { grep -rach -- "$2" "$1" 2>/dev/null || true; } | awk '{ s += $1 } END
 # collection is unlocked. Without the wait, a first `secret-tool` call races the daemon and D-Bus activates a second
 # instance that has no password (seen: « Activating service name='org.freedesktop.secrets' » in the bus log).
 start_daemon() {
-  printf '%s' "$PASSWORD" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-  local i
-  for i in $(seq 50); do
-    secrets_unlocked && break
-    sleep 0.1
-  done
-  secrets_unlocked \
-    || { echo "setup failed: login collection still locked" >&2; return 1; }
+  keyring_start_unlocked "$PASSWORD" || return 1
   echo "setup: processes=[$(pgrep -a gnome-keyring | tr '\n' ';')] bus_owner_pid=$(busctl --user --timeout=2 list | awk -v n=$SECRETS '$1 == n { print $2 }'), login unlocked"
 }
 case_setup() { # <mode>
@@ -157,7 +150,7 @@ c_nopanic() {
 
 if [ "${1:-}" = --case ]; then
   MODE=$2 FUNC=$3
-  # The daemons outlive their bus: stop the ones this case starts. Snapshot before case_setup, which starts one.
+  # The daemons may outlive their bus (one run left none): stop the ones this case starts. Snapshot before case_setup, which starts one.
   PRE_PIDS=$(keyring_snapshot)
   trap 'keyring_kill_since "$PRE_PIDS"' EXIT
   case_setup "$MODE" "$FUNC"
