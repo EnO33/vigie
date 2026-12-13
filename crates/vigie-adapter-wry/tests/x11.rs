@@ -1979,7 +1979,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     ai_rendering(&ui)
 }
 
-/// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real XTest keys on the toplevel.
+/// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real `XTest` keys on the toplevel.
 fn panel_chord_reaches_the_handler(ui: &Ui) -> Result<(), String> {
     let count = Rc::new(std::cell::Cell::new(0_u32));
     let seen = Rc::clone(&count);
