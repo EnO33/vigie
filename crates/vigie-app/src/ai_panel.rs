@@ -40,6 +40,17 @@ pub enum TurnState {
     Failed(AiNotice),
 }
 
+/// What a notice is about, as far as keys go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyScope {
+    /// One provider's key.
+    Provider(ProviderKind),
+    /// The vault, whatever the provider.
+    Vault,
+    /// Not about keys.
+    Other,
+}
+
 /// One user-facing category per failure or refusal. Vigie writes the message for each
 /// (epic #704); nothing here comes from a provider or holds a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,15 +112,13 @@ impl AiNotice {
         }
     }
 
-    /// Whether a change of keys makes this notice stale.
-    #[must_use]
-    pub fn is_about_keys(self) -> bool {
+    /// What a notice is about, for deciding when a key change makes it stale.
+    fn key_scope(self) -> KeyScope {
         match self {
-            Self::KeyMissing(_)
-            | Self::KeyUnreadable(_)
-            | Self::InvalidKey(_)
-            | Self::KeychainLocked
-            | Self::KeychainUnavailable => true,
+            Self::KeyMissing(p) | Self::KeyUnreadable(p) | Self::InvalidKey(p) => {
+                KeyScope::Provider(p)
+            }
+            Self::KeychainLocked | Self::KeychainUnavailable => KeyScope::Vault,
             Self::ChooseProvider
             | Self::ConversationFull
             | Self::SettingsInvalid
@@ -124,8 +133,14 @@ impl AiNotice {
             | Self::MalformedAnswer(_)
             | Self::AnswerTooLong
             | Self::Truncated
-            | Self::Refused(_) => false,
+            | Self::Refused(_) => KeyScope::Other,
         }
+    }
+
+    /// Whether a change of keys makes this notice stale.
+    #[must_use]
+    pub fn is_about_keys(self) -> bool {
+        self.key_scope() != KeyScope::Other
     }
 
     /// The notice for a failed send to `provider`.
@@ -343,12 +358,10 @@ impl AiPanel {
         let (KeyNotice::Saved(p) | KeyNotice::Removed(p)) = outcome else {
             return;
         };
-        let stale = match self.notice {
-            Some(
-                AiNotice::KeyMissing(q) | AiNotice::KeyUnreadable(q) | AiNotice::InvalidKey(q),
-            ) => q == p,
-            Some(AiNotice::KeychainLocked | AiNotice::KeychainUnavailable) => true,
-            _ => false,
+        let stale = match self.notice.map(AiNotice::key_scope) {
+            Some(KeyScope::Provider(q)) => q == p,
+            Some(KeyScope::Vault) => true,
+            Some(KeyScope::Other) | None => false,
         };
         if stale {
             self.notice = None;
@@ -517,7 +530,7 @@ impl AiPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::{MAX_MESSAGE_BYTES, MAX_MESSAGES};
+    use crate::ai::{ApiKeyError, MAX_MESSAGE_BYTES, MAX_MESSAGES};
     use crate::keys_view::{KeyNotice, KeyRow};
     use crate::ports::SettingsError;
     use proptest::prelude::*;
@@ -910,12 +923,18 @@ mod tests {
 
     #[test]
     fn key_action_failures_clear_nothing() {
-        let stored = AiNotice::InvalidKey(A);
         for action in [
             KeyNotice::KeyNotRequired(A),
             KeyNotice::Store(SecretStoreError::Failed),
+            KeyNotice::Rejected(A, ApiKeyError::Empty),
         ] {
-            assert_eq!(notice_after(stored, action), Some(stored));
+            for stored in [
+                AiNotice::InvalidKey(A),
+                AiNotice::KeychainLocked,
+                AiNotice::KeychainUnavailable,
+            ] {
+                assert_eq!(notice_after(stored, action), Some(stored));
+            }
         }
     }
 
