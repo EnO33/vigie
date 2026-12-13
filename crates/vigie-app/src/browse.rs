@@ -768,6 +768,12 @@ impl Browser {
         self.active_hidden = view.is_some_and(|view| engine.show_view(view).is_err());
     }
 
+    /// The active tab, if any.
+    #[must_use]
+    pub fn active_tab(&self) -> Option<TabId> {
+        self.active_id()
+    }
+
     fn active_id(&self) -> Option<TabId> {
         self.tabs.active().map(vigie_domain::Tab::id)
     }

@@ -326,6 +326,15 @@ impl WryPageEngine {
         Ok(&v.webview)
     }
 
+    /// Gives the keyboard focus to the page view of `tab` (the AI panel closed).
+    ///
+    /// # Errors
+    ///
+    /// [`PageEngineError`] if the view does not exist or wry refuses the focus.
+    pub fn focus_view(&mut self, tab: TabId) -> Result<(), PageEngineError> {
+        self.view(tab)?.focus().map_err(|e| engine_error(&e))
+    }
+
     fn view(&mut self, tab: TabId) -> Result<&WebView, PageEngineError> {
         self.live_views()
             .get(&tab)
