@@ -87,14 +87,44 @@ pub enum AiNotice {
 }
 
 impl AiNotice {
-    /// The notice for a refused send. `None` when the view handles it (busy, invalid text).
+    /// The notice a refused send stores. Only `ConversationFull`: `ChooseProvider` and
+    /// `KeyMissing` are derived by `view()` and never stored, and busy or invalid text is
+    /// handled by the view. For `None`, the stored notice is kept.
     #[must_use]
     pub fn from_refusal(refusal: SendRefusal) -> Option<Self> {
         match refusal {
-            SendRefusal::NoProvider => Some(Self::ChooseProvider),
-            SendRefusal::KeyMissing(p) => Some(Self::KeyMissing(p)),
             SendRefusal::ConversationFull => Some(Self::ConversationFull),
-            SendRefusal::Busy | SendRefusal::InvalidMessage(_) => None,
+            SendRefusal::NoProvider
+            | SendRefusal::KeyMissing(_)
+            | SendRefusal::Busy
+            | SendRefusal::InvalidMessage(_) => None,
+        }
+    }
+
+    /// Whether a change of keys makes this notice stale.
+    #[must_use]
+    pub fn is_about_keys(self) -> bool {
+        match self {
+            Self::KeyMissing(_)
+            | Self::KeyUnreadable(_)
+            | Self::InvalidKey(_)
+            | Self::KeychainLocked
+            | Self::KeychainUnavailable => true,
+            Self::ChooseProvider
+            | Self::ConversationFull
+            | Self::SettingsInvalid
+            | Self::QuotaOrRateLimit(_)
+            | Self::Unreachable(_)
+            | Self::OllamaNotRunning
+            | Self::ModelUnknown(_)
+            | Self::Rejected(_)
+            | Self::ProviderFailure(_)
+            | Self::StreamCut(_)
+            | Self::Interrupted
+            | Self::MalformedAnswer(_)
+            | Self::AnswerTooLong
+            | Self::Truncated
+            | Self::Refused(_) => false,
         }
     }
 
@@ -151,7 +181,8 @@ pub struct Turn {
     pub state: TurnState,
 }
 
-/// Why a message was not sent. Nothing changed in the panel.
+/// Why a message was not sent. The turns are unchanged; the stored notice changes only for
+/// `ConversationFull` (see [`AiNotice::from_refusal`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SendRefusal {
     /// No provider is selected.
@@ -287,19 +318,12 @@ impl AiPanel {
 
     /// Replaces the known key snapshot. Before the first one, nothing is refused for a key.
     pub fn set_keys(&mut self, keys: KeysView) {
-        let changed = self.keys.as_ref() != Some(&keys);
-        if changed
-            && matches!(
-                self.notice,
-                Some(
-                    AiNotice::KeyMissing(_)
-                        | AiNotice::KeyUnreadable(_)
-                        | AiNotice::InvalidKey(_)
-                        | AiNotice::KeychainLocked
-                        | AiNotice::KeychainUnavailable
-                )
-            )
-        {
+        // The first snapshot and a `KeysView::notice`-only change are not key changes.
+        let changed = self
+            .keys
+            .as_ref()
+            .is_some_and(|old| old.keychain != keys.keychain || old.rows != keys.rows);
+        if changed && self.notice.is_some_and(AiNotice::is_about_keys) {
             self.notice = None;
         }
         self.keys = Some(keys);
@@ -468,7 +492,7 @@ impl AiPanel {
 mod tests {
     use super::*;
     use crate::ai::{MAX_MESSAGE_BYTES, MAX_MESSAGES};
-    use crate::keys_view::KeyRow;
+    use crate::keys_view::{KeyNotice, KeyRow};
     use crate::ports::SettingsError;
     use proptest::prelude::*;
     use vigie_domain::OllamaEndpoint;
@@ -591,7 +615,7 @@ mod tests {
         assert_eq!(kind, ProviderKind::Anthropic);
         assert_eq!(conv.messages().len(), 1);
         assert_eq!(conv.messages()[0].text.as_str(), "hello");
-        assert!(matches!(p.phase(), Phase::Sending(_)));
+        assert_eq!(p.phase(), Phase::Sending(ProviderKind::Anthropic));
         assert_eq!(p.turns().len(), 2);
         assert_eq!(p.turns()[0].state, TurnState::Complete);
         assert_eq!(p.turns()[1].state, TurnState::Streaming);
@@ -683,14 +707,8 @@ mod tests {
         let send = |p, e| AiNotice::from_end(p, AnswerEnd::Failed(e));
         let prov = |p, e| send(p, SendError::Provider(e));
         let kc = |e| send(A, SendError::Keychain(e));
-        assert_eq!(
-            AiNotice::from_refusal(SendRefusal::NoProvider),
-            Some(N::ChooseProvider)
-        );
-        assert_eq!(
-            AiNotice::from_refusal(SendRefusal::KeyMissing(A)),
-            Some(N::KeyMissing(A))
-        );
+        assert_eq!(AiNotice::from_refusal(SendRefusal::NoProvider), None);
+        assert_eq!(AiNotice::from_refusal(SendRefusal::KeyMissing(A)), None);
         assert_eq!(
             AiNotice::from_refusal(SendRefusal::ConversationFull),
             Some(N::ConversationFull)
@@ -787,6 +805,118 @@ mod tests {
         assert_eq!(p.view().notice, Some(AiNotice::Truncated));
         assert!(!p.new_conversation());
         assert_eq!(p.view().notice, None);
+    }
+
+    fn stored_quota_without_key() -> AiPanel {
+        let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::Anthropic, KeyState::Configured)],
+        ));
+        p.send("q").unwrap();
+        p.end(AnswerEnd::Failed(SendError::Provider(
+            LlmError::QuotaOrRateLimit,
+        )));
+        p
+    }
+
+    #[test]
+    fn refused_key_missing_keeps_stored_notice() {
+        let a = ProviderKind::Anthropic;
+        let mut p = stored_quota_without_key();
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(a, KeyState::NotConfigured)],
+        ));
+        p.send("again").unwrap_err();
+        assert_eq!(p.view().notice, Some(AiNotice::KeyMissing(a)));
+        p.set_keys(view(KeychainState::Available, &[(a, KeyState::Configured)]));
+        assert_eq!(p.view().notice, Some(AiNotice::QuotaOrRateLimit(a)));
+    }
+
+    fn stored_invalid_key() -> AiPanel {
+        let mut p = keyed(ProviderKind::Anthropic);
+        p.send("q").unwrap();
+        p.end(AnswerEnd::Failed(SendError::Provider(LlmError::InvalidKey)));
+        p
+    }
+
+    #[test]
+    fn set_keys_ignores_notice_only_change() {
+        let mut p = stored_invalid_key();
+        let mut k = view(
+            KeychainState::Available,
+            &[(ProviderKind::Anthropic, KeyState::Configured)],
+        );
+        k.notice = Some(KeyNotice::Saved(ProviderKind::Anthropic));
+        p.set_keys(k);
+        assert_eq!(
+            p.view().notice,
+            Some(AiNotice::InvalidKey(ProviderKind::Anthropic))
+        );
+    }
+
+    #[test]
+    fn set_keys_first_snapshot_is_not_a_change() {
+        let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
+        p.send("q").unwrap();
+        p.end(AnswerEnd::Failed(SendError::Provider(LlmError::InvalidKey)));
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::Anthropic, KeyState::Configured)],
+        ));
+        assert_eq!(
+            p.view().notice,
+            Some(AiNotice::InvalidKey(ProviderKind::Anthropic))
+        );
+    }
+
+    #[test]
+    fn set_keys_row_change_clears_key_notice() {
+        let mut p = stored_invalid_key();
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::Anthropic, KeyState::NotConfigured)],
+        ));
+        assert_eq!(
+            p.view().notice,
+            Some(AiNotice::KeyMissing(ProviderKind::Anthropic))
+        );
+        p.set_keys(view(
+            KeychainState::Available,
+            &[(ProviderKind::Anthropic, KeyState::Configured)],
+        ));
+        assert_eq!(p.view().notice, None);
+    }
+
+    #[test]
+    fn is_about_keys_classifies_every_variant() {
+        use AiNotice as N;
+        let a = ProviderKind::Anthropic;
+        for (n, about) in [
+            (N::ChooseProvider, false),
+            (N::KeyMissing(a), true),
+            (N::ConversationFull, false),
+            (N::KeychainLocked, true),
+            (N::KeychainUnavailable, true),
+            (N::KeyUnreadable(a), true),
+            (N::SettingsInvalid, false),
+            (N::InvalidKey(a), true),
+            (N::QuotaOrRateLimit(a), false),
+            (N::Unreachable(a), false),
+            (N::OllamaNotRunning, false),
+            (N::ModelUnknown(a), false),
+            (N::Rejected(a), false),
+            (N::ProviderFailure(a), false),
+            (N::StreamCut(a), false),
+            (N::Interrupted, false),
+            (N::MalformedAnswer(a), false),
+            (N::AnswerTooLong, false),
+            (N::Truncated, false),
+            (N::Refused(a), false),
+        ] {
+            assert_eq!(n.is_about_keys(), about, "{n:?}");
+        }
     }
 
     fn no_openai_key() -> KeysView {
@@ -1028,7 +1158,7 @@ mod tests {
         fn invariants_hold(ops in proptest::collection::vec(op(), 0..40)) {
             let mut p = keyed(ProviderKind::Mistral);
             for o in ops {
-                let sending = matches!(p.phase(), Phase::Sending(_));
+                let sending = p.phase() == Phase::Sending(ProviderKind::Mistral);
                 match o {
                     Op::Send(t) => {
                         if let Ok((_, c)) = p.send(&t) {
@@ -1055,7 +1185,7 @@ mod tests {
                 }
                 let streaming = p.turns().iter().filter(|t| t.state == TurnState::Streaming).count();
                 prop_assert!(streaming <= 1);
-                prop_assert_eq!(streaming == 1, matches!(p.phase(), Phase::Sending(_)));
+                prop_assert_eq!(streaming == 1, p.phase() == Phase::Sending(ProviderKind::Mistral));
             }
         }
     }
