@@ -1971,10 +1971,24 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     notice_not_rewritten(&ui)?;
     set_area_resizes(&ui)?;
     set_area_skips_unchanged(&ui)?;
+    chrome_focus_takes_the_keyboard(&ui, &chrome_view)?;
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
     abandoned_draft(&ui)?;
     // Last: its turn adds a `li`, which the row counts above would see.
     ai_rendering(&ui)
+}
+
+/// `WryChrome::focus` makes the interface view the window's focus widget.
+fn chrome_focus_takes_the_keyboard(ui: &Ui, view: &webkit2gtk::WebView) -> Result<(), String> {
+    gtk::prelude::GtkWindowExt::set_focus(ui.window.gtk_window(), None::<&gtk::Widget>);
+    check(
+        !gtk::prelude::WidgetExt::is_focus(view),
+        "focus not cleared before the call",
+    )?;
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    wait_until("interface view not focused", || {
+        Ok(gtk::prelude::WidgetExt::is_focus(view))
+    })
 }
 
 /// Run under openbox (`VIGIE_X11_WM=1`): the interface keeps focus when the window is deactivated.
