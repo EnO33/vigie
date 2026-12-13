@@ -205,6 +205,11 @@ impl AiWorker {
         }
     }
 
+    /// Forgets the active send whatever its state: its end, if still queued, is then stale.
+    pub(crate) fn forget(&mut self) {
+        self.active = None;
+    }
+
     /// Drains the text pending for `id`. `None` if `id` is not the active send, was cancelled,
     /// or has nothing pending. A later chunk posts a new `Ready`.
     pub(crate) fn take(&self, id: SendId) -> Option<String> {

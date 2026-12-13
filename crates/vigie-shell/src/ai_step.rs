@@ -53,6 +53,8 @@ pub(crate) fn ai_step(
                 // Cancel first: the turns go only once the send cannot reach them.
                 if let Some(worker) = worker {
                     let _posted: bool = worker.cancel();
+                    // The cleared conversation has no reader for a queued end or its text.
+                    worker.forget();
                 }
                 let _was_sending: bool = panel.new_conversation();
                 AiStep::Render
@@ -335,6 +337,11 @@ mod tests {
             &|m| reported.borrow_mut().push(m.to_string()),
         );
         assert_eq!(reported.borrow().len(), 1);
+        assert!(
+            reported.borrow()[0].contains("could not start"),
+            "{:?}",
+            reported.borrow()
+        );
         assert_eq!(p.phase(), Phase::Idle);
         assert!(matches!(
             p.turns().last().map(|t| t.state),
@@ -355,18 +362,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_end_after_a_new_conversation_renders_nothing() {
+    fn an_end_queued_before_a_new_conversation_renders_nothing() {
         let mut f = Fixture::new(&["a"], true);
         f.step(send("hi"));
         let _ready = f.next();
-        let end = f.next();
-        let AiEvent::End(id, _) = end else {
-            panic!("end")
-        };
-        let handled = AiEvent::End(id, AnswerEnd::Finished(StreamEnd::Done));
-        f.step(ShellEvent::Ai(end));
+        let end = f.next(); // decided and queued, not yet handled
         f.step(ui(AiCommand::NewConversation));
-        assert_eq!(f.step(ShellEvent::Ai(handled)), AiStep::Nothing);
+        assert_eq!(f.step(ShellEvent::Ai(end)), AiStep::Nothing);
     }
 
     #[test]
