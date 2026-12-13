@@ -1971,10 +1971,73 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     notice_not_rewritten(&ui)?;
     set_area_resizes(&ui)?;
     set_area_skips_unchanged(&ui)?;
+    chrome_focus_takes_the_keyboard(&ui, &chrome_view)?;
+    panel_chord_reaches_the_handler(&ui)?;
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
     abandoned_draft(&ui)?;
     // Last: its turn adds a `li`, which the row counts above would see.
     ai_rendering(&ui)
+}
+
+/// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real `XTest` keys on the toplevel.
+fn panel_chord_reaches_the_handler(ui: &Ui) -> Result<(), String> {
+    let a = *gtk::gdk::keys::constants::a;
+    let keymap = gtk::gdk::Keymap::for_display(&gtk::gdk::Display::default().ok_or("no display")?)
+        .ok_or("no keymap")?;
+    let entry = keymap
+        .entries_for_keyval(a)
+        .into_iter()
+        .next()
+        .ok_or("no key for a")?;
+    let keycode = u16::try_from(entry.keycode()).map_err(|e| e.to_string())?;
+    check(
+        vigie_adapter_wry::group0_keyval(keycode) == Some(a),
+        "group 0 keyval of the A key",
+    )?;
+    let count = Rc::new(std::cell::Cell::new(0_u32));
+    let seen = Rc::clone(&count);
+    vigie_adapter_wry::on_panel_toggle(ui.window.gtk_window(), move || {
+        seen.set(seen.get().saturating_add(1));
+    });
+    // No window manager under Xvfb: take the X input focus by hand, or the keys go nowhere.
+    gtk::prelude::WidgetExt::window(ui.window.gtk_window())
+        .ok_or("window not realized")?
+        .focus(0);
+    pump(Duration::from_millis(300), || false);
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/engine/xtest_input.py");
+    for (mods, key, expected) in [
+        ("ctrl,shift", "a", 1),
+        ("ctrl", "a", 1),
+        ("ctrl,shift", "b", 1),
+    ] {
+        let status = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&script)
+            .args(["chord", mods, key])
+            .status()
+            .map_err(|e| e.to_string())?;
+        check(status.success(), "xtest_input.py")?;
+        pump(Duration::from_millis(300), || false);
+        check(
+            count.get() == expected,
+            &format!("chord {mods}+{key}: count {}", count.get()),
+        )?;
+    }
+    Ok(())
+}
+
+/// `WryChrome::focus` makes the interface view the window's focus widget.
+fn chrome_focus_takes_the_keyboard(ui: &Ui, view: &webkit2gtk::WebView) -> Result<(), String> {
+    gtk::prelude::GtkWindowExt::set_focus(ui.window.gtk_window(), None::<&gtk::Widget>);
+    check(
+        !gtk::prelude::WidgetExt::is_focus(view),
+        "focus not cleared before the call",
+    )?;
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    wait_until("interface view not focused", || {
+        Ok(gtk::prelude::WidgetExt::is_focus(view))
+    })
 }
 
 /// Run under openbox (`VIGIE_X11_WM=1`): the interface keeps focus when the window is deactivated.

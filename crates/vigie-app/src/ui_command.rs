@@ -42,6 +42,8 @@ pub enum AiCommand {
     Open,
     /// Hide the panel.
     Close,
+    /// Open the panel if it is closed, close it if it is open (the keyboard chord).
+    Toggle,
     /// Choose the provider.
     Select(ProviderKind),
     /// Send a prompt.

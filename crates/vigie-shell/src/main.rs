@@ -30,13 +30,14 @@ use vigie_adapter_keyring::KeyringStore;
 use vigie_adapter_sqlite::data_path;
 use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
+    on_panel_toggle,
 };
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::keys_view::KeysView;
 use vigie_app::layout::{PanelState, layout};
 use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
-use vigie_app::ui_command::{KeyCommand, UiCommand};
+use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
 use crate::ai_dock::{Dock, close, dock_step, is_open, wanted};
@@ -423,7 +424,7 @@ fn apply_event(
 }
 
 /// What an open, a close or a resize needs from the window, as closures so it runs without one.
-struct Surface<'a, E, C, R, F> {
+struct Surface<'a, E, C, R, F, G> {
     engine: &'a mut E,
     size: PhysicalSize<u32>,
     episode: &'a mut Option<Discriminant<PageAreaError>>,
@@ -431,16 +432,19 @@ struct Surface<'a, E, C, R, F> {
     render: R,
     /// Gives the keyboard focus back to the page view.
     focus: F,
+    /// Hands the keyboard to the interface view.
+    focus_interface: G,
 }
 
 /// Fits the window to the panel's state; a layout that closed an open panel closes it for real,
 /// as a close from the panel does.
-fn on_window_resized<E, C, R, F>(mut surface: Surface<'_, E, C, R, F>, panel: &mut AiPanel)
+fn on_window_resized<E, C, R, F, G>(mut surface: Surface<'_, E, C, R, F, G>, panel: &mut AiPanel)
 where
     E: PageEngine,
     C: FnMut(PageArea),
     R: FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
     F: FnOnce(&mut E) -> Result<(), PageEngineError>,
+    G: FnOnce() -> Result<(), ChromeError>,
 {
     let applied = on_resize(
         surface.engine,
@@ -456,7 +460,7 @@ where
 
 /// Applies an open or a close: the layout, the panel view, then the focus when it goes back to
 /// the page. A failure is reported, not fatal.
-fn on_dock<E, C, R, F>(
+fn on_dock<E, C, R, F, G>(
     dock: &Dock,
     Surface {
         engine,
@@ -465,19 +469,28 @@ fn on_dock<E, C, R, F>(
         set_chrome,
         render,
         focus,
-    }: Surface<'_, E, C, R, F>,
+        focus_interface,
+    }: Surface<'_, E, C, R, F, G>,
     panel: &mut AiPanel,
 ) where
     E: PageEngine,
     C: FnOnce(PageArea),
     R: FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
     F: FnOnce(&mut E) -> Result<(), PageEngineError>,
+    G: FnOnce() -> Result<(), ChromeError>,
 {
     let applied = on_resize(engine, set_chrome, size, dock.state, episode);
     follow_layout(panel, applied);
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
     if dock.focus_page
         && let Err(error) = focus(engine)
+    {
+        report(&error);
+    }
+    // After the layout: a refused open leaves no panel, so the page keeps the keyboard.
+    if dock.focus_interface
+        && panel.is_open()
+        && let Err(error) = focus_interface()
     {
         report(&error);
     }
@@ -496,6 +509,7 @@ macro_rules! live_surface {
             focus: |e: &mut WryPageEngine| {
                 $browser.active_id().map_or(Ok(()), |tab| e.focus_view(tab))
             },
+            focus_interface: || $chrome.focus(),
         }
     };
 }
@@ -641,6 +655,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// What the chord does: posts the AI panel toggle to the loop.
+fn toggle_poster(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() + 'static {
+    move || {
+        forward(
+            |e| proxy.send_event(e),
+            ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle))),
+            report,
+        );
+    }
+}
+
 fn run_window(args: &Args) -> ExitCode {
     let Shell {
         event_loop,
@@ -667,6 +692,8 @@ fn run_window(args: &Args) -> ExitCode {
     // The first load is guarded like any reload: a hang is recovered by the same path.
     let start_timer = timer_starter(event_loop.create_proxy());
     guard_first_load(&mut watch, &start_timer);
+    let post = toggle_poster(event_loop.create_proxy());
+    on_panel_toggle(window.gtk_window(), post);
     let mut default_read = false;
     let mut ai = AiPanel::new(None);
     // No worker until the first send: no thread, no keychain, no connection.
@@ -706,7 +733,7 @@ fn run_window(args: &Args) -> ExitCode {
                 }
                 Err(event) => event,
             };
-            let opens = is_open(&event);
+            let opens = is_open(&event, &ai);
             let event = match dock_step(&mut ai, &mut default_read, &settings, event) {
                 Ok(dock) => {
                     on_dock(
@@ -1244,6 +1271,7 @@ mod tests {
         chrome: Vec<PageArea>,
         drawn: Vec<bool>,
         focused: bool,
+        interface_focused: bool,
     }
 
     macro_rules! surface_of {
@@ -1259,6 +1287,10 @@ mod tests {
                 },
                 focus: |_: &mut Recorder| {
                     $seen.borrow_mut().focused = true;
+                    Ok(())
+                },
+                focus_interface: || {
+                    $seen.borrow_mut().interface_focused = true;
                     Ok(())
                 },
             }
@@ -1277,6 +1309,7 @@ mod tests {
         let dock = Dock {
             state: PanelState::Open,
             focus_page: false,
+            focus_interface: false,
         };
         on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
         let l = layout(1024, 768, PanelState::Open).unwrap();
@@ -1287,6 +1320,24 @@ mod tests {
         );
         assert_eq!(engine.0, [l.pages]);
         assert!(p.is_open());
+    }
+
+    #[test]
+    fn an_open_that_fits_hands_the_keyboard_to_the_interface() {
+        let (mut engine, mut ep, seen) = (
+            Recorder::default(),
+            None,
+            std::cell::RefCell::<Seen>::default(),
+        );
+        let mut p = AiPanel::new(None);
+        p.set_open(true);
+        let dock = Dock {
+            state: PanelState::Open,
+            focus_page: false,
+            focus_interface: true,
+        };
+        on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
+        assert!(seen.into_inner().interface_focused);
     }
 
     #[test]
@@ -1301,10 +1352,14 @@ mod tests {
         let dock = Dock {
             state: PanelState::Open,
             focus_page: false,
+            focus_interface: true,
         };
         on_dock(&dock, surface_of!(engine, 480, ep, seen), &mut p);
         let seen = seen.into_inner();
-        assert_eq!((seen.drawn, seen.focused), (vec![false], false));
+        assert_eq!(
+            (seen.drawn, seen.focused, seen.interface_focused),
+            (vec![false], false, false)
+        );
         assert!(!p.is_open());
     }
 
