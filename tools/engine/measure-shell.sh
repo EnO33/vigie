@@ -20,13 +20,32 @@ secrets_unlocked() {
 }
 
 # keyring_snapshot: the user's keyring PIDs now, as " p1 p2 " (empty list when none runs, never fails under set -e).
-keyring_snapshot() { echo " $({ pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' || true; } | tr '\n' ' ') "; }
-# keyring_kill_since <snapshot>: kill the keyring daemons started after the snapshot; the user's own ones survive.
+keyring_snapshot() {
+  local pids  # separate assignment: inside echo's argument a failing pipeline would be masked
+  pids=$({ pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' || true; } | tr '\n' ' ')
+  echo " $pids "
+}
+# keyring_kill_since <snapshot>: kill the user's keyring processes that are not in the snapshot, then wait (at most
+# 5 s each) until they are gone. Matches by uid only: a keyring process the desktop starts during the run dies too.
+# An empty snapshot is refused (status 2): a real one always holds at least "  ", and "" would kill everything.
 keyring_kill_since() {
-  local p
-  for p in $({ pgrep -u "$(id -u)" -x 'gnome-keyring-d|gcr-prompter' || true; }); do
-    case "$1" in *" $p "*) ;; *) kill "$p" 2>/dev/null || true ;; esac
+  [ -n "${1:-}" ] || { echo "keyring_kill_since: empty snapshot refused" >&2; return 2; }
+  local p i
+  for p in $(keyring_snapshot); do
+    case "$1" in *" $p "*) continue ;; esac
+    kill "$p" 2>/dev/null || true
+    for i in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
   done
+}
+
+# keyring_start_unlocked <password> [tries]: start the secrets daemon unlocked, then poll (0.1 s apart, 50 tries by
+# default) until it owns the bus name with its login collection unlocked. See secrets_unlocked for the race.
+keyring_start_unlocked() {
+  local i
+  printf '%s' "$1" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+  for i in $(seq "${2:-50}"); do secrets_unlocked && return 0; sleep 0.1; done
+  echo "setup failed: login collection still locked" >&2
+  return 1
 }
 
 # provenance <lock> <commande…> : lignes clé=valeur de contexte.
