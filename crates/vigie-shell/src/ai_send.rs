@@ -53,9 +53,13 @@ pub(crate) fn run(provider: ProviderKind) -> ExitCode {
         &mut stdout.lock(),
         on_terminal,
         |tx| {
-            AiWorker::new(move |event| {
-                tx.send(event).ok();
-            })
+            AiWorker::new(
+                move |event| {
+                    tx.send(event).ok();
+                },
+                // No end log here: the mode reports failures on the exit path, `Done` stays silent.
+                |_| {},
+            )
         },
     );
     match result {

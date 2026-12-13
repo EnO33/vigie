@@ -107,15 +107,14 @@ pub(crate) struct AiWorker {
 
 impl AiWorker {
     /// Production wiring: real keychain, settings and HTTP adapters, built per send on the
-    /// worker thread. `post` may run on the worker thread and on the owner's thread, and must
-    /// not panic on either: see [`AiWorker::with_parts`].
-    pub(crate) fn new(post: impl Fn(AiEvent) + Send + Sync + 'static) -> Self {
-        Self::with_parts(
-            post,
-            // No log line: the caller reports the end category itself.
-            |_| {},
-            run_real,
-        )
+    /// worker thread. `post` and `log` may run on the worker thread and on the owner's thread,
+    /// and must not panic on either: see [`AiWorker::with_parts`]. `log` gets the end category
+    /// line of each send, never conversation text.
+    pub(crate) fn new(
+        post: impl Fn(AiEvent) + Send + Sync + 'static,
+        log: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_parts(post, log, run_real)
     }
 
     /// Wires a worker from its parts; nothing runs until [`AiWorker::send`].
@@ -194,9 +193,21 @@ impl AiWorker {
         Ok(id)
     }
 
-    /// Whether `id` is the active send: its `End` is still to be handled.
+    /// Whether `id` is the active send: its `End` is not yet handled (see [`AiWorker::handled`]).
     pub(crate) fn is_active(&self, id: SendId) -> bool {
         self.active.as_ref().is_some_and(|a| a.id == id)
+    }
+
+    /// Marks the `End` of `id` as handled: the send is no longer active. Other ids are ignored.
+    pub(crate) fn handled(&mut self, id: SendId) {
+        if self.is_active(id) {
+            self.active = None;
+        }
+    }
+
+    /// Forgets the active send whatever its state: its end, if still queued, is then stale.
+    pub(crate) fn forget(&mut self) {
+        self.active = None;
     }
 
     /// Drains the text pending for `id`. `None` if `id` is not the active send, was cancelled,
@@ -206,15 +217,15 @@ impl AiWorker {
         drain(&active.mailbox)
     }
 
-    /// Cancels the active send, if any: its text can no longer be taken, and every later chunk
-    /// is dropped. Posts `End(Finished(Cancelled))` unless the thread already decided the `End`:
-    /// then the thread posts its own, possibly after events of a later send (consumers filter by id).
+    /// Cancels the active send, if any: every later chunk is dropped. Posts
+    /// `End(Finished(Cancelled))` unless the thread already decided the `End`: then the thread
+    /// posts its own, possibly after events of a later send (consumers filter by id).
     ///
-    /// Returns `true` if it posted the end. `false`: nothing was active, or the thread had already
-    /// decided its end, which is queued with its real outcome; that send stays active, so
-    /// its remaining text can still be taken.
+    /// Returns `true` if it posted the end; the send is then no longer active. `false`: nothing
+    /// was active, or the thread had already decided its end, which is queued with its real
+    /// outcome; that send stays active, so its remaining text can still be taken.
     pub(crate) fn cancel(&mut self) -> bool {
-        let Some(active) = self.active.take() else {
+        let Some(active) = self.active.as_ref() else {
             return false;
         };
         active.cancel.cancel();
@@ -226,8 +237,8 @@ impl AiWorker {
             active.provider,
             AnswerEnd::Finished(StreamEnd::Cancelled),
         );
-        if !posted {
-            self.active = Some(active);
+        if posted {
+            self.active = None;
         }
         posted
     }
@@ -671,9 +682,12 @@ mod tests {
         // The real wiring posts nothing either.
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let mut real = AiWorker::new(move |event| {
-            tx.lock().unwrap().send(event).ok();
-        });
+        let mut real = AiWorker::new(
+            move |event| {
+                tx.lock().unwrap().send(event).ok();
+            },
+            |_| {},
+        );
         real.cancel();
         drop(real);
         thread::sleep(Duration::from_millis(100));
