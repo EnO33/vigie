@@ -2,7 +2,7 @@
 
   xtest_input.py click X Y            déplace le pointeur à (X, Y) de la racine et clique (bouton 1)
   xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ./:] ; Maj n'est appuyée que pour « : »), une touche toutes les 20 ms
-  xtest_input.py chord MODS KEY       presses KEY (a letter a-z) with MODS held (ctrl, shift, comma-separated; "-" for none)
+  xtest_input.py chord MODS KEY       presses KEY (a letter a-z) with MODS held (ctrl, shift, super, comma-separated; "-" for none)
   xtest_input.py enter                appuie sur Entrée
   xtest_input.py type-for SECONDES    tape « a » toutes les 100 ms pendant SECONDES, sans jamais appuyer sur Entrée
 """
@@ -45,7 +45,7 @@ def press(char):
     press_keysym(ord(char), char)  # ASCII latin-1 keysym = the character's code
 
 
-MODIFIERS = {"ctrl": 0xFFE3, "shift": 0xFFE1}  # Control_L, Shift_L
+MODIFIERS = {"ctrl": 0xFFE3, "shift": 0xFFE1, "super": 0xFFEB}  # Control_L, Shift_L, Super_L
 
 
 def chord(mods, char):
