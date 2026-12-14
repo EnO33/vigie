@@ -608,7 +608,7 @@ mod tests {
             "const aiAtBottom",
             "if (stick) aiTurns.scrollTop",
             "if (stick || grew)",
-            "const status = ended ? endText : noticeText;",
+            "const status = ended ? endText : answer;",
             "if (ended && !open) aiPending = status;",
             "clearTimeout(aiAnnounce);",
             "const AI_ENDED",
@@ -622,8 +622,9 @@ mod tests {
     fn ai_panel_keyboard_guards() {
         // Source-string checks: the focus and announcement paths need a real WebKit, see the PR.
         for needle in [
-            "let aiWasOpen = null;",
-            "const opening = aiWasOpen === false && open;",
+            "let aiWasOpen = false;",
+            "const opening = !aiWasOpen && open;",
+            "aiAnnounceText = null; aiPending = null; }, 100);",
             "const held = document.activeElement;",
             "aiPanel.contains(held) && (held.disabled",
             "if (grew || sending !== aiSending || answer !== aiLastNotice) {",

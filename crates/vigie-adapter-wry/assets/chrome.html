@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-7V3VIMc1JCpF1BoYqLwOP24a9dBo6p0q5sNlJxL3xao='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-KCIW4qIDcPtaAOjASAbCiNUdZX8IihpWhNL+KBsaz5M='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -612,7 +612,7 @@ let aiTail = null;
 // Turn count of the last render: the prompt is cleared only once the shell accepted the send.
 let aiCount = 0;
 let aiSending = false;
-let aiWasOpen = null; // null until the first render: a rebuilt page must not steal focus or announce
+let aiWasOpen = false; // a first render with the panel open (first open, or a rebuilt page) counts as opening
 // Status of a send that ended while the panel was hidden: announced when it opens again.
 let aiPending = null;
 let aiAnnounce = 0; // timer of the reopen announcement
@@ -661,7 +661,7 @@ window.vigie.renderAi = (state) => {
   const stick = aiAtBottom();
   const open = state.open === true;
   const sending = state.sending === true;
-  const opening = aiWasOpen === false && open;
+  const opening = !aiWasOpen && open;
   const held = document.activeElement; // read before the buttons below are disabled
   aiPanel.hidden = !open;
   const turns = state.turns ?? [];
@@ -704,17 +704,11 @@ window.vigie.renderAi = (state) => {
     aiTurns.appendChild(item);
   }
   // One announcement per send; otherwise the line follows the notice (and clears with it).
-  const noticeText = answer;
   const ended = aiSending && !sending;
-  const endText = known(AI_ENDED, turns[turns.length - 1]?.state) ?? (turns.length === 0 ? AI_ENDED.stopped : noticeText);
-  const status = ended ? endText : noticeText;
+  const endText = known(AI_ENDED, turns[turns.length - 1]?.state) ?? (turns.length === 0 ? AI_ENDED.stopped : answer);
+  const status = ended ? endText : answer;
   if (ended && !open) aiPending = status;
   const text = sending ? status : aiPending ?? status;
-  // First render and plain reopen: the text is set without an announcement delay.
-  const fillQuietly = () => {
-    aiPending = null;
-    aiStatus.textContent = text;
-  };
   if (!open) {
     clearTimeout(aiAnnounce);
     aiAnnounceText = null;
@@ -724,10 +718,12 @@ window.vigie.renderAi = (state) => {
     // Only a send that ended while hidden is announced on reopen, once the region is shown.
     aiStatus.textContent = "";
     aiAnnounceText = text;
+    // Cleared when the timer fires: a close before that cancels it and the status stays pending.
+    aiAnnounce = setTimeout(() => { aiStatus.textContent = aiAnnounceText; aiAnnounceText = null; aiPending = null; }, 100);
+  } else if (opening) {
+    // Plain reopen or first render: the text is set without an announcement delay.
     aiPending = null;
-    aiAnnounce = setTimeout(() => { aiStatus.textContent = aiAnnounceText; aiAnnounceText = null; }, 100);
-  } else if (opening || aiWasOpen === null) {
-    fillQuietly();
+    aiStatus.textContent = text;
   } else {
     // A pending end text survives renders until shown, unless a new send started.
     aiPending = null;
