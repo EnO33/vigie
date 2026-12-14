@@ -59,17 +59,31 @@ pub(crate) fn ai_command_line(command: &AiCommand) -> String {
 }
 
 /// Writes the `--ready-marker` line of an AI command event to `out` when `enabled`; nothing otherwise.
+///
+/// `ai panel shown` means the panel is open and laid out in the interface view, one frame later.
+/// It does not prove that the pixels reached the X server: that happens asynchronously.
 pub(crate) fn log_ai_event(
     enabled: bool,
     event: &ShellEvent,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let ShellEvent::Ui(Ok(UiCommand::Ai(command))) = event else {
+    if !enabled {
         return Ok(());
-    };
-    if enabled {
-        writeln!(out, "vigie-shell : {}", ai_command_line(command))?;
     }
+    let line = match event {
+        ShellEvent::Ui(Ok(UiCommand::Ai(command))) => ai_command_line(command),
+        ShellEvent::Ui(Ok(UiCommand::AiPanelShown)) => "ai panel shown".to_owned(),
+        ShellEvent::Page(_)
+        | ShellEvent::Ui(_)
+        | ShellEvent::Keys(..)
+        | ShellEvent::PanelKeys(_)
+        | ShellEvent::KeysStopped
+        | ShellEvent::ChromeLost
+        | ShellEvent::ChromeReloadDue(_)
+        | ShellEvent::Ai(_)
+        | ShellEvent::Shutdown => return Ok(()),
+    };
+    writeln!(out, "vigie-shell : {line}")?;
     Ok(())
 }
 
@@ -108,6 +122,13 @@ mod tests {
         let mut out = Vec::new();
         assert!(log_ai_event(enabled, event, &mut out).is_ok());
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn the_panel_shown_line_follows_the_flag() {
+        let event = ShellEvent::Ui(Ok(UiCommand::AiPanelShown));
+        assert_eq!(logged(true, &event), "vigie-shell : ai panel shown\n");
+        assert_eq!(logged(false, &event), "");
     }
 
     #[test]

@@ -431,6 +431,18 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_shown_notification_passes_the_keys_step_untouched() {
+        let mut gate = KeysGate::default();
+        let event = ShellEvent::Ui(Ok(UiCommand::AiPanelShown));
+        assert!(matches!(
+            keys_step(&mut gate, event),
+            Err(ShellEvent::Ui(Ok(UiCommand::AiPanelShown)))
+        ));
+        assert!(!gate.open);
+        assert_eq!(gate.generation, KeysGate::default().generation);
+    }
+
+    #[test]
     fn reload_due_goes_back_to_the_loop() {
         let mut watch = ReloadWatch::default();
         let event = ShellEvent::ChromeReloadDue(watch.arm());

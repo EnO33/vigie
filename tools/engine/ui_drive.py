@@ -298,11 +298,11 @@ def log_size():
         return 0
 
 
-def expect_line(token, timeout=5.0, since=0):
-    """Waits for the shell's 'ai command received: <token>' stderr line written at or after byte offset `since`
+def expect_line(token, timeout=5.0, since=0, prefix="ai command received: "):
+    """Waits for the shell's '<prefix><token>' stderr line written at or after byte offset `since`
     (log_size() before the click: an older line must not confirm this click). Needs --ready-marker."""
     path = shell_err_path()
-    wanted = f"vigie-shell : ai command received: {token}"
+    wanted = f"vigie-shell : {prefix}{token}"
     end = time.monotonic() + timeout
     while True:
         try:
@@ -496,7 +496,8 @@ def main():
         since = log_size()
         click(*AI_OPEN)
         expect_line("open", since=since)
-        expect_state(PANEL_DRAWN)  # the log line comes before the layout and the paint
+        expect_line("shown", since=since, prefix="ai panel ")  # the line proves the layout (clicks hit-test the DOM); the paint reaches X asynchronously
+        expect_state(PANEL_DRAWN)  # bounded poll: a single check missed 2/20 (16/20) and 1/20 under strace
         mark_driven()
     elif cmd == "ai-select":
         index = provider_index(sys.argv[2])  # refused before the first click

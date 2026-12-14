@@ -138,6 +138,20 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_shown_notification_passes_the_dock_step_untouched() {
+        let (mut p, mut read) = (AiPanel::new(None), false);
+        let s = Counting(Cell::new(0), Ok(None));
+        let event = ShellEvent::Ui(Ok(UiCommand::AiPanelShown));
+        assert!(matches!(
+            dock_step(&mut p, &mut read, &s, event),
+            Err(ShellEvent::Ui(Ok(UiCommand::AiPanelShown)))
+        ));
+        assert!(!p.is_open());
+        assert!(!read);
+        assert_eq!(s.0.get(), 0);
+    }
+
+    #[test]
     fn open_shows_the_panel_and_close_hides_it_and_keeps_the_focus_in_the_interface() {
         let (mut p, mut read) = (AiPanel::new(None), false);
         let s = Counting(Cell::new(0), Ok(None));
