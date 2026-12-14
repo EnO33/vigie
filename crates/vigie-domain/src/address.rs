@@ -155,10 +155,12 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         // fragment (`192.168.1:8080/admin`), and any with three or more labels, empty ones
         // included (`192.168.1:8080`, `1.2.:80`, ADR-0007 #564, #573). Everything else is a search.
         // #640: `u@2130706433:80` leaks as `u@2130706433` does.
+        // #791: a raw password before a short `host:port` (`u:p@10:00`) is never searched (rule 6).
         return if names_a_host(host)
             || !tail.is_empty()
             || is_numeric_address(host)
             || (has_user && reads_as_user_ipv4(host))
+            || has_raw_credentials(text)
         {
             Err(AddressError::Malformed)
         } else {
@@ -896,6 +898,33 @@ mod tests {
         ]);
     }
 
+    /// #791: a password before a short numeric `host:port` is never searched; no password stays a search.
+    #[test]
+    fn password_before_short_host_port_table() {
+        let m = AddressError::Malformed;
+        check(vec![
+            ("u:p@10:00", Want::Err(m)),
+            ("lunch:x@10:30", Want::Err(m)),
+            ("a:b@3.14:80", Want::Err(m)),
+            ("u:p@9:1", Want::Err(m)),
+            ("//u:p@10:00", Want::Err(m)),
+            ("x:@1:1", Want::Err(m)),
+            ("u:@0:0", Want::Err(m)),
+            ("u:p@10:00\u{200B}", Want::Err(m)),
+            // Fullwidth digits skip rule 3: rule 4 already refuses them (unchanged).
+            (
+                "u:p@\u{FF11}\u{FF10}:\u{FF10}\u{FF10}",
+                Want::Err(AddressError::ForbiddenScheme),
+            ),
+            ("lunch@10:00", Search),
+            ("rdv@10:30", Search),
+            ("@10:00", Search),
+            ("10:00", Search),
+            ("u@9", Search),
+            ("python@3.12", Search),
+        ]);
+    }
+
     /// #640 decision 1: a user name before a host a browser reads as IPv4 is never searched, except one or
     /// two plain decimal labels below 16777216 (`python@3.12` shape). Accepted cost: `u@127.1`, `u@10.1` leak.
     /// Decision 2: a UNC-like run (two or more `/` or `\\`, one `\\` at least) then a host is an address
@@ -1094,6 +1123,14 @@ mod tests {
         let end = bare.find(['/', '\\', '?', '#']).unwrap_or(bare.len());
         // Own `u@` strip: the host starts after the last `@` of the authority.
         let (authority, rest) = bare.split_at(end);
+        // #791: a raw `:` before the last `@` of the authority is a password, never a search (own split).
+        if !core.contains(char::is_whitespace)
+            && authority
+                .rsplit_once('@')
+                .is_some_and(|(user, _)| user.contains(':'))
+        {
+            return false;
+        }
         let judged = format!("{}{rest}", authority.rsplit('@').next().unwrap_or_default());
         let (host, after) = split_host(&judged);
         let n = host.split(dots).count();
@@ -1577,6 +1614,14 @@ mod tests {
         #[test]
         fn raw_password_is_never_searched(
             text in "[\\u{FEFF}\\u{200B}\\u{1}]?([a-z]{1,5}:)?[/\\\\]{0,3}[a-z]{1,3}:[a-z]{1,3}@[a-z]{1,3}[ \\t][a-z]{1,3}"
+        ) {
+            let input = AddressInput::new(&text).unwrap();
+            prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{}", text.len());
+        }
+
+        #[test]
+        fn raw_password_before_host_port_is_never_searched(
+            text in "([a-z]{1,5}:)?/{0,2}[a-z]{0,3}:[a-z]{0,3}@[0-9]{1,4}(\\.[0-9]{1,3})?:[0-9]{1,5}"
         ) {
             let input = AddressInput::new(&text).unwrap();
             prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{}", text.len());
