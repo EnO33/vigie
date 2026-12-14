@@ -131,9 +131,10 @@ u.click = lambda x, y: log.append(("click", x, y))
 u.key = lambda keysym: log.append(("key", keysym))
 u.type_text = lambda text: log.append(("type", text))
 u.time.sleep = lambda s: None
-u.wait_row = lambda h, p, timeout=5.0: (0, 0)
+u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
 u.expect_state = lambda name, timeout=5.0: log.append(("state", name))
-u.expect_line = lambda token, timeout=5.0: log.append(("line", token))
+u.expect_line = lambda token, timeout=5.0, since=0: log.append(("line", token))
+u.log_size = lambda: 0
 def run(*argv):
     log.clear()
     sys.argv = ["ui_drive.py", *argv]
@@ -164,6 +165,25 @@ err = tempfile.mkdtemp() + "/shell.err"
 open(err, "w").write("vigie-shell : ai command received: open\n")
 os.environ["VIGIE_SHELL_ERR"] = err
 u.expect_line("open", timeout=0.01)
+# a line written before the click does not confirm it: only the bytes after the offset count
+assert u.log_size() == len("vigie-shell : ai command received: open\n")
+try:
+    u.expect_line("open", timeout=0.01, since=u.log_size())
+except SystemExit:
+    pass
+else:
+    raise AssertionError("a stale line confirmed a new click")
+with open(err, "a") as f:
+    f.write("vigie-shell : ai command received: open\n")
+u.expect_line("open", timeout=0.01, since=len("vigie-shell : ai command received: open\n"))
+# wait_row names its own failure
+u.active_row = lambda h: (None, None)
+try:
+    u.wait_row(10, None, timeout=0.01, failure="custom message")
+except SystemExit as e:
+    assert e.code == "custom message", e.code
+else:
+    raise AssertionError("wait_row did not exit")
 try:
     u.expect_line("send", timeout=0.01)
 except SystemExit as e:

@@ -74,7 +74,70 @@ kill "$slow"; wait "$slow" 2>/dev/null
 gcc -shared -fPIC -o "$t/fail_dns.so" fail_dns.c -ldl || fail "gcc fail_dns.c"
 VIGIE_FAKE_DNS=fail LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null && fail "shim fail mode must fail the lookup"
 LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null || fail "shim without mode must pass through"
-VIGIE_FAKE_DNS=hang LD_PRELOAD="$t/fail_dns.so" timeout 1 getent ahosts localhost >/dev/null; [ $? = 124 ] || fail "shim hang mode must never answer"
+VIGIE_FAKE_DNS=hang LD_PRELOAD="$t/fail_dns.so" timeout 1 getent ahosts localhost >/dev/null 2>"$t/dns.err"; [ $? = 124 ] || fail "shim hang mode must never answer"
+grep -qxF "fail_dns: lookup held: localhost" "$t/dns.err" || fail "shim hang mode must name the host: $(cat "$t/dns.err")"
+# wrong-provider first attempt (#768): its connects to the provider its end line names are allowed in the try1 trace only
+host_of() { echo "$1.test"; }
+host_ips() { case $1 in mistral.test) echo "5.5.5.5 " ;; openai.test) echo "4.4.4.4 " ;; esac; }
+mkdir "$t/w"
+c() { echo "1 connect(7, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr(\"$1\")}, 16) = 0"; }
+echo 'vigie-shell : ai send 1 (Mistral) ended: Provider(InvalidKey)' >"$t/w/s-try1.err"
+c 5.5.5.5 >"$t/w/s-try1.strace"; c 4.4.4.4 >"$t/w/s.strace"
+[ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 0 ] || fail "try1 sent to Mistral, retry to OpenAI: not a leak"
+c 9.9.9.9 >>"$t/w/s-try1.strace"
+[ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 1 ] || fail "a third host in try1 is still foreign"
+c 5.5.5.5 >>"$t/w/s.strace"
+[ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 2 ] || fail "the allowance holds for the try1 trace only"
+rm "$t/w/s-try1.strace" "$t/w/s-try1.err"
+[ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 1 ] || fail "no try1: the retry trace alone"
+[ "$(attempts_foreign "$t/w" none)" = 0 ] || fail "no trace at all"
+# Ollama connects (#768): allowed in a try1 trace whose end line names Ollama, never in the retry trace
+o() { echo "1 connect(8, {sa_family=AF_INET, sin_port=htons(11434), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = 0"; }
+echo 'vigie-shell : ai send 1 (Ollama) ended: Done' >"$t/w/s-try1.err"
+o >"$t/w/s-try1.strace"; c 4.4.4.4 >"$t/w/s.strace"
+[ "$(attempts_ollama "$t/w" s)" = 0 ] || fail "try1 left on Ollama: its 11434 connect is not a leak"
+o >>"$t/w/s.strace"
+[ "$(attempts_ollama "$t/w" s)" = 1 ] || fail "11434 connect in the retry trace is a leak"
+echo 'vigie-shell : ai send 1 (Mistral) ended: Done' >"$t/w/s-try1.err"
+[ "$(attempts_ollama "$t/w" s)" = 2 ] || fail "try1 not on Ollama: its 11434 connect counts"
+rm "$t/w/s-try1.strace" "$t/w/s-try1.err"
+[ "$(attempts_ollama "$t/w" s)" = 1 ] || fail "no try1: the retry trace alone"
+# exit status of a plain shell (#768): recorded, never lost; no child pid means no shell
+# no shell pid: the fixture has already exited when stop_plain runs, so its own status 3 is what wait reports (no race with TERM)
+bash -c 'exit 3' & SPID=$!; SHELL_PID=; sleep 0.5; stop_plain
+[ "$PLAIN_RC" = 3 ] || fail "stop_plain must record the exit status (got $PLAIN_RC)"
+# with a shell pid: KILL goes to that pid, never to the parent, and the parent's status is recorded
+bash -c 'sleep 30; exit $?' & SPID=$!; SHELL_PID=; poll 5 shell_child "$SPID" >/dev/null && SHELL_PID=$(shell_child "$SPID"); [ -n "$SHELL_PID" ] || fail "fixture child"
+stop_plain
+[ "$PLAIN_RC" = 137 ] || fail "stop_plain with a shell pid must KILL it (got $PLAIN_RC)"
+# a shell that ignores TERM must still die (#762): the plain shell runs under timeout -k
+grep -q 'timeout -k [0-9]* 150 env' measure-ai-panel.sh || fail "plain_shell must run timeout with -k"
+# plain_shell without a child pid: SHELL_PID stays empty (no fallback to timeout), the row is NOT-VERIFIED
+printf '#!/usr/bin/env bash\necho VIGIE_SPIKE_READY\n' >"$t/gone"; chmod +x "$t/gone"
+T=$t BIN=$t/gone plain_shell gone A=1 2>/dev/null; wait "$SPID" 2>/dev/null
+[ -z "$SHELL_PID" ] || fail "plain_shell must leave SHELL_PID empty when the shell has no pid (got $SHELL_PID)"
+[ "$(verdict 1 "$(all_one 1 "$(b [ -n "$SHELL_PID" ])")")" = NOT-VERIFIED ] || fail "no shell pid: NOT-VERIFIED"
+# E/T verdict: a non-zero exit status is a FAIL even with no panic and a timely exit
+SHELL_PID=1; [ "$(exit_checks 1 3 0)" = 0 ] && [ "$(exit_checks 1 0 0)" = 1 ] && [ "$(exit_checks 0 0 0)" = 0 ] && [ "$(exit_checks 1 0 2)" = 0 ] || fail "exit_checks"
+[ "$(verdict "$(exit_checks 1 3 0)" 1)" = FAIL ] || fail "status 3 must FAIL the row"
+# no shell pid: the real E/T composition is NOT-VERIFIED, not FAIL (measure_exit leaves exit_ok 0)
+SHELL_PID=; measure_exit 100
+[ "$(verdict "$(exit_checks "$exit_ok" 3 0)" "$(all_one 1 "$(b [ -n "$SHELL_PID" ])")")" = NOT-VERIFIED ] || fail "E/T without a shell pid must be NOT-VERIFIED"
+SHELL_PID=; ms=stale; measure_exit 100; [ -z "$ms" ] && [ "$exit_ok" = 0 ] || fail "measure_exit without a shell pid resets ms"
+sleep 5 & lone=$!
+shell_child "$lone" && fail "shell_child found a child of a process with none"
+bash -c 'sleep 5; :' & par=$!; sleep 0.3
+[ -n "$(shell_child "$par")" ] || fail "shell_child must find the child"
+pkill -P "$par"; kill "$lone"; wait 2>/dev/null
+# a row about the provider's answer is gated out on no answer
+gated_out "$unreach" answer || fail "unreachable host: gated out"
+gated_out "$(ended_line "$t/err")" answer && fail "an answered send is not gated out"
+gated_out "$unreach" "" && fail "no gate, never gated out"
+# try_twice names the step that failed
+restart_bad() { return 1; }
+calls=0; try_twice lbl restart_bad flaky 1 2>"$t/e" && fail "failed restart must fail"
+[ "$calls" = 1 ] && grep -q 'restart failed' "$t/e" || fail "try_twice must say the restart failed"
+calls=0; try_twice lbl restart flaky 2 2>"$t/e"; grep -q 'second drive failed' "$t/e" || fail "try_twice must say the second drive failed"
 # disk and adversarial helpers (story #759)
 mkdir "$t/disk"; printf 'a vigiemark1 b vigiemark1\nvigiemark1\n' >"$t/disk/f"; echo none >"$t/disk/g"
 [ "$(marker_hits vigiemark1 "$t/disk" "$t/missing")" = 3 ] && [ "$(marker_hits vigiemark2 "$t/disk")" = 0 ] || fail "marker_hits counts occurrences, not lines"
