@@ -51,7 +51,11 @@ pub(crate) fn dock_step(
                 focus_interface: command == AiCommand::Toggle,
             })
         }
-        ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Close))) => Ok(close(panel)),
+        ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Close))) => Ok(Dock {
+            // The Close button already put the focus back on the AI open button.
+            focus_page: false,
+            ..close(panel)
+        }),
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Ai(_)
@@ -139,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn open_shows_the_panel_and_close_hides_it_with_the_focus_on_the_page() {
+    fn open_shows_the_panel_and_close_hides_it_and_keeps_the_focus_in_the_interface() {
         let (mut p, mut read) = (AiPanel::new(None), false);
         let s = Counting(Cell::new(0), Ok(None));
         let opened = dock_step(&mut p, &mut read, &s, cmd(AiCommand::Open)).unwrap();
@@ -158,7 +162,7 @@ mod tests {
             closed,
             Dock {
                 state: PanelState::Closed,
-                focus_page: true,
+                focus_page: false,
                 focus_interface: false
             }
         );

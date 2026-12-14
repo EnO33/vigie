@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-4vrF55wRnwmG2Tn9wbeR4oh8Jl90alo1WVy5I0QkmFE='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-7V3VIMc1JCpF1BoYqLwOP24a9dBo6p0q5sNlJxL3xao='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -619,6 +619,7 @@ let aiAnnounce = 0; // timer of the reopen announcement
 let aiAnnounceText = null; // text the running timer will write; null when no timer runs
 let aiSent = false; // one `ai_send` per gesture, like `entrySent`
 let aiSentTimer = 0;
+let aiLastNotice = ""; // notice of the last render: a new one answers a send
 const AI_ENDED = { complete: "Answer complete", stopped: "Answer stopped" };
 // True when the user has not scrolled up (or the panel is hidden, so nothing was read yet).
 const aiAtBottom = () => aiPanel.hidden || aiTurns.scrollHeight - aiTurns.scrollTop - aiTurns.clientHeight <= 4;
@@ -662,12 +663,18 @@ window.vigie.renderAi = (state) => {
   const sending = state.sending === true;
   const opening = aiWasOpen === false && open;
   const held = document.activeElement; // read before the buttons below are disabled
-  aiSent = false;
   aiPanel.hidden = !open;
   const turns = state.turns ?? [];
   const grew = turns.length > aiCount;
   if (grew) aiPrompt.value = "";
   aiCount = turns.length;
+  const answer = aiNoticeText(state.notice);
+  // The latch opens only on the render that answers the send, so an unrelated render between two Enters keeps it.
+  if (grew || sending !== aiSending || answer !== aiLastNotice) {
+    aiSent = false;
+    clearTimeout(aiSentTimer);
+  }
+  aiLastNotice = answer;
   aiTurns.replaceChildren();
   aiTail = null;
   aiSelect.replaceChildren();
@@ -697,18 +704,16 @@ window.vigie.renderAi = (state) => {
     aiTurns.appendChild(item);
   }
   // One announcement per send; otherwise the line follows the notice (and clears with it).
-  const noticeText = aiNoticeText(state.notice);
+  const noticeText = answer;
   const ended = aiSending && !sending;
   const endText = known(AI_ENDED, turns[turns.length - 1]?.state) ?? (turns.length === 0 ? AI_ENDED.stopped : noticeText);
   const status = ended ? endText : noticeText;
   if (ended && !open) aiPending = status;
   const text = sending ? status : aiPending ?? status;
-  // Written while the panel is hidden: the region is filled before it is shown, so it is not announced.
+  // First render and plain reopen: the text is set without an announcement delay.
   const fillQuietly = () => {
     aiPending = null;
-    aiPanel.hidden = true;
     aiStatus.textContent = text;
-    aiPanel.hidden = false;
   };
   if (!open) {
     clearTimeout(aiAnnounce);
@@ -734,8 +739,8 @@ window.vigie.renderAi = (state) => {
   aiKeys.hidden = state.notice?.code !== "key_missing";
   aiSendButton.disabled = sending;
   aiStopButton.disabled = !sending;
-  // A disabled button loses the focus: keep it in the panel so Escape still reaches `#ai`.
-  if (open && ((held === aiSendButton && sending) || (held === aiStopButton && !sending))) aiPrompt.focus();
+  // A disabled or hidden control loses the focus: keep it in the panel so Escape still reaches `#ai`.
+  if (open && aiPanel.contains(held) && (held.disabled || held.closest("[hidden]") !== null)) aiPrompt.focus();
   // After the status line and keys button: they can shrink `#ai-turns`.
   if (stick || grew) aiTurns.scrollTop = aiTurns.scrollHeight;
 };
