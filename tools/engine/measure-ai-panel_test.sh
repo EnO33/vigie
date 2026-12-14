@@ -55,6 +55,8 @@ echo 'vigie-shell : ai send 1 (Mistral) ended: Provider(InvalidKey)' >"$t/m"
 ended_for "$t/m" Mistral || fail "ended_for the right provider"
 ended_for "$t/m" Anthropic && fail "ended_for must refuse another provider"
 ended_for "$t/empty" Mistral && fail "ended_for must refuse no end line"
+# changed <a> <b> : both hashes read and different (an unread or equal pair proves nothing)
+[ "$(b changed a b)" = 1 ] && [ "$(b changed a a)" = 0 ] && [ "$(b changed '' b)" = 0 ] && [ "$(b changed a '')" = 0 ] || fail "changed"
 # robustness helpers (story #719)
 printf 'thread main panicked at x.rs:1\nnormal\nthread t panicked at y.rs:2\n' >"$t/p"
 [ "$(panic_count "$t/p")" = 2 ] && [ "$(panic_count "$t/empty")" = 0 ] || fail "panic_count"
@@ -73,4 +75,11 @@ gcc -shared -fPIC -o "$t/fail_dns.so" fail_dns.c -ldl || fail "gcc fail_dns.c"
 VIGIE_FAKE_DNS=fail LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null && fail "shim fail mode must fail the lookup"
 LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null || fail "shim without mode must pass through"
 VIGIE_FAKE_DNS=hang LD_PRELOAD="$t/fail_dns.so" timeout 1 getent ahosts localhost >/dev/null; [ $? = 124 ] || fail "shim hang mode must never answer"
+# disk and adversarial helpers (story #759)
+mkdir "$t/disk"; printf 'a vigiemark1 b vigiemark1\nvigiemark1\n' >"$t/disk/f"; echo none >"$t/disk/g"
+[ "$(marker_hits vigiemark1 "$t/disk" "$t/missing")" = 3 ] && [ "$(marker_hits vigiemark2 "$t/disk")" = 0 ] || fail "marker_hits counts occurrences, not lines"
+[ "$(connect_count "$t/trace")" = 3 ] && [ "$(connect_count "$t/empty")" = 0 ] || fail "connect_count"
+printf '%s\n' '1 connect(5, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("10.0.0.1")}, 16) = 0' '1 sendto(5, "\1\0\1\0\7example\7invalid\0", 29, 0, NULL, 0) = 29' >"$t/inv"
+printf '%s\n' '1 sendmsg(27, {msg_iov=[{iov_base="vigie.aiAppend(\"https://example.invalid\")", iov_len=9}]}, 0) = 9' >>"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 1 ] && [ "$(invalid_hits "$t/trace")" = 0 ] || fail "invalid_hits sees the name in a DNS query, not in the page IPC"
 echo OK

@@ -139,7 +139,7 @@ def run(*argv):
     sys.argv = ["ui_drive.py", *argv]
     u.main()
     return list(log)
-assert run("ai-open") == [("click", *u.AI_OPEN), ("line", "open")], log
+assert run("ai-open") == [("click", *u.AI_OPEN), ("line", "open"), ("state", u.PANEL_DRAWN)], log
 assert run("ai-send") == [("state", u.FIELD_FILLED), ("click", *u.AI_SEND), ("line", "send")], log
 assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello"), ("state", u.FIELD_FILLED)], log
 assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D), ("line", "select OpenAi")], log

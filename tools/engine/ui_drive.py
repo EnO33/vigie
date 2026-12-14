@@ -36,6 +36,7 @@ Les positions se déduisent des pixels de la colonne d'interface (x < 300) : lig
 """
 
 import ctypes
+import hashlib
 import os
 import sys
 import time
@@ -219,6 +220,9 @@ AI_OPEN = (176, 140)  # "AI" button, measured on an 800x600 screenshot
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
+AI_MESSAGES = (305, 40, 372, 400)  # message list, above the field
+ADDRESS_BAR = (24, 15, 250, 16)  # inside the address field (past the caret, inside the focus ring), blank in the AI measurements (story #759)
+AI_CLOSE = (621, 9, 56, 26)  # "Close" button of the panel: dark text pixels only once the panel is painted (the page behind it is blank)
 AI_FIELD = (320, 494, 340, 44)  # message field, past the caret column: dark text pixels once something is typed
 
 
@@ -243,6 +247,8 @@ FIELD_FILLED = "message field not empty (dark text pixels)"
 AI_STATES = {  # the failure message of an action quotes the name
     FIELD_FILLED: lambda: region_has(AI_FIELD, dark),
 }
+PANEL_DRAWN = "panel painted (dark text pixels of the Close button)"
+AI_STATES[PANEL_DRAWN] = lambda: region_has(AI_CLOSE, dark)
 PROVIDERS = ("Anthropic", "OpenAi", "Mistral", "Ollama")  # panel list order = ProviderKind Debug names
 
 
@@ -446,6 +452,7 @@ def main():
         wait_row(height, None, timeout=20.0)  # interface drawn: the first paint after the ready marker can be slow
         click(*AI_OPEN)
         expect_line("open")
+        expect_state(PANEL_DRAWN)  # the log line comes before the layout and the paint
         mark_driven()
     elif cmd == "ai-select":
         index = provider_index(sys.argv[2])  # refused before the first click
@@ -468,6 +475,34 @@ def main():
         click(*AI_SEND)
         expect_line("send")
         mark_driven()
+    elif cmd == "ai-area":
+        # Hash of the pixels of a region (story #759): `ai-area` = the message list, `ai-area address` = the address field. Equal hashes = same content.
+        # shortcut: the cursor and the animations of the panel are not masked; a flaky hash reads as FAIL, never PASS, then fix the region.
+        x, y, w, h = ADDRESS_BAR if sys.argv[2:] == ["address"] else AI_MESSAGES
+        def area_hash():
+            image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
+            if not image:
+                sys.exit("ai-area: cannot read the window pixels")
+            try:
+                img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
+                raw = bytearray(ctypes.string_at(img.data, img.bytes_per_line * img.height))
+                raw[3::4] = bytes(len(raw[3::4]))  # the 4th byte of a 32-bit pixel is undefined: keep it out of the hash
+                return hashlib.sha256(raw).hexdigest()[:16]
+            finally:
+                x11.XDestroyImage(image)
+
+        # two reads 200 ms apart must agree: a region still being painted is not measured
+        end = time.monotonic() + 5.0
+        digest = area_hash()
+        while True:
+            time.sleep(0.2)
+            again = area_hash()
+            if again == digest:
+                break
+            digest = again
+            if time.monotonic() > end:
+                sys.exit("ai-area: the region keeps changing")
+        print(digest)
     elif cmd == "alive":
         # The window answers a tab switch: "New tab" adds a row and moves the active one; prints the ms it took
         # (the caller holds the limit; argv[2] = give-up seconds, default 5).

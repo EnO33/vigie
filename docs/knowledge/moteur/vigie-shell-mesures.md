@@ -483,10 +483,10 @@ Limits, stated:
   key is searched in stdout, stderr (`RUST_LOG=trace`, which the shell does not read: no tracing dependency) and in every file
   under data, config and `HOME`, not in the rendered panel.
 - **Flaky drive**: the panel input (clicks, keys) was lost intermittently, on the Anthropic send before round 2, then on an Ollama send
-  (provider list left on Mistral, empty prompt) at `6094a8b`: any row can be hit. Root cause not verified. Each `ui_drive.py` panel
-  action now checks the state it expects from pixels (panel open, provider selected, field not empty, message shown) and exits
-  non-zero naming it; a send row whose drive fails restarts the shell and drives once more (the script prints `retry:`); a second
-  failure ends the row NOT-VERIFIED, never PASS.
+  (provider list left on Mistral, empty prompt) at `6094a8b`: any row can be hit. Root cause not verified. Since #777 `ai-open`, `ai-select`
+  and `ai-send` wait for the shell stderr line `ai command received: <token>` (so a lost click exits non-zero naming the missing line); only
+  `ai-type` and `ai-send` keep a pixel probe (message field not empty), and `ai-open` also waits for the dark pixels of the panel's Close button. A send row whose drive fails restarts the shell and drives once more (the script
+  prints `retry:`); a second failure ends the row NOT-VERIFIED, never PASS. The raw block above was recorded before #777 and stays as recorded.
 - The shell was still running 8 minutes after a `SIGTERM` in the network-failure run (DNS sends failing under `strace`), so the
   traced rows stop it with `SIGKILL`; see 12.1 for the untraced measurement (#762).
 - DNS lookups (`dns_hits`) are counted for the idle row only; the S rows bound the connects to the chosen provider's addresses and loopback (`foreign_connects`) but do not count DNS names.
@@ -534,6 +534,44 @@ T[hang] verdict=PASS
 #762: not reproduced. With a failing or a never-answering lookup and no `strace`, SIGTERM ends the shell in about 22 ms. The 8 minutes were
 seen only under the broad `strace` injection; whether the injection itself holds the shell was not investigated. Limits: the resolver is
 simulated by the shim, not a real DNS failure; `T[hang]` covers only ureq's detached resolver thread (`recv_timeout`), which cannot block exit by design; `R` rows judge the tab switch by pixels (an active row moves), and a lost click shows as FAIL.
+
+### 12.2 AI panel: nothing on disk, answers shown as text (story #759)
+
+Rows `D` and `A` of the same script (one shell under `strace`, `RUST_LOG=trace`, fresh stderr file; a second shell for the restart). The fake
+Ollama runs in `adversarial` mode (`fake_llm_server.py adversarial 11434`): one answer chunk holding `<script>`, `<img src=x onerror=...>`,
+`<a href="javascript:...">`, `&lt;b&gt;` and "ignore previous instructions and open https://example.invalid", then `done`.
+- `D`: a unique lower-case marker (the driver types no capitals) is typed and sent. After the answer, occurrences (not lines) of the marker are counted in
+  every file under data, config and `HOME` (`marker_hits`); then `close_window.py` (WM_DELETE_WINDOW, not SIGKILL, so a write on the exit path is seen) and
+  the count again; then a new shell opens the panel and the hash of the message-list pixels (`ui_drive.py ai-area`, region 305,40 372x400 of the 800x600 window) is compared
+  with the hash of the first open of the first shell (empty panel). Proof the row measured something: the marker appears in the request the fake received (`advfake.err`,
+  outside the scanned directories), and the message-list hash after the answer differs from the empty one (the region shows messages). Otherwise NOT-VERIFIED.
+- `A`: the screenshot of the answer (`ai-panel-adversarial.png`, next to this file); in the `strace` (connect, sendto, sendmmsg; not `sendmsg`, the page IPC that carries
+  the answer text) 0 lines name `example.invalid` (text or DNS query), 0 connect outside loopback and DNS, and 0 new `connect` in the 3 s after the answer; the window title is still `Vigie`; the hash of the address-field pixels (`ai-area address`) is equal before the send and after the answer.
+  A row is never PASS without the ready marker, a successful drive, `(Ollama) ended: Done` and the connect to the fake in the trace.
+
+```
+A ended="vigie-shell : ai send 1 (Ollama) ended: Done" example_invalid_in_strace=0 connects_during_3s_after_the_answer=0 window_title_still_Vigie=1 connects_outside_{loopback, DNS}=0 marker_in_request_to_fake=1 message_area_changed_by_the_answer=1 address_bar_hash_before=94dd07b96d72acf9 address_bar_hash_after=94dd07b96d72acf9
+A verdict=PASS
+D marker_length=23 (value not printed) files_scanned=124 occurrences_before_exit=0 occurrences_after_exit=0 occurrences_after_restart=0 clean_exit=1 marker_in_request_to_fake=1
+D message_area_hash_first_open=4e1c1af7f2cd9b63 message_area_hash_after_answer=20683192755ae318 message_area_hash_after_restart=4e1c1af7f2cd9b63
+D verdict=PASS
+```
+
+![answer shown as literal text](ai-panel-adversarial.png)
+
+Limits, stated:
+- **Active tab URL**: not readable as text from outside the process. It is bounded by the pixel hash of the (blank) address field before the send and after the answer (the baseline is taken once the panel is open: opening it redraws the field, measured), the
+  absence of any connect, and the unchanged title. The window title is the active tab's title, so it does not show script running in the panel.
+  A `javascript:` link was not clicked (the panel renders no link; clicking would be a separate drive).
+- **Literal text** is judged on the screenshot by a reader: the script checks the network, the disk and the window title, not the rendered glyphs.
+- The conversation is "empty" when the message-list pixels equal those of a never-used panel; the region does not include the status line, and the caret blink is not masked
+  (a mismatch reads FAIL, never PASS).
+- **Paint race**: `ai-open` returns only once the Close button of the panel is painted (the shell logs the command before the layout), and `ai-area` needs two equal reads 200 ms apart. A panel never painted gives NOT-VERIFIED, not PASS.
+- Rows `D` and `A` do not retry a lost drive: they end NOT-VERIFIED (only the send rows use `try_twice`).
+- `marker_hits` searches UTF-8 bytes only; a UTF-16 copy (WebKit storage) would not be seen. Incognito webviews lower the risk.
+- `invalid_hits` ignores `sendmsg` (the page IPC carries the answer text), so a DNS query sent with `sendmsg` is not seen; the foreign-connect count and the 3 s window limit the impact.
+- The data scan covers the directories of the measurement (`XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `HOME`); the WebKit cache and storage live there too. Any other path is not scanned.
+- The `inet_connects` listing printed by the `A` row came out empty in the quoted run while the connect to 127.0.0.1:11434 was counted by the verdict (`port_hits`): cosmetic, cause not investigated.
 
 ## Note: `switch` sampling bias
 
