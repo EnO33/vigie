@@ -100,7 +100,7 @@ PROVIDERS=(anthropic openai mistral ollama) # the order of the panel's list: `ai
 drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
 # start_shell <label> [strace options…] : the shell under strace and `timeout` (the safety net), RUST_LOG=trace.
 start_shell() {
-  local label=$1; shift
+  local label=$1; shift; LABEL=$label # drive() reads the stderr file of $LABEL
   local tracer=("${STRACE[@]}" "$@" -o "$T/$label.strace")
   [ -z "${NO_STRACE:-}" ] || tracer=(env) # R rows: strace slows the shell down, and they read no trace
   RUST_LOG=trace RUST_BACKTRACE=1 "${tracer[@]}" timeout 150 "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
@@ -148,7 +148,7 @@ echo "=== I: ${STRACE[*]} -o idle.strace $BIN --ready-marker; ai-open, ai-select
 start_shell idle
 wait_ready idle || echo "shell not ready within 30 s: idle" >&2
 LABEL=idle STRACE_ARGS=()
-opened=0; try_twice idle restart_shell drive_idle && opened=1 || echo "driver failed twice: idle" >&2 # exit 0 = the state checks of ui_drive.py passed
+opened=0; try_twice idle restart_shell drive_idle && opened=1 || echo "driver failed twice: idle" >&2 # exit 0 = the shell logged the open and select commands
 end=$((SECONDS + 60))
 while [ "$SECONDS" -lt "$end" ]; do drive search 127.0.0.1:18090/a.html || true; sleep 5; done
 stop_shell
@@ -268,7 +268,7 @@ for mode in fail hang; do
   driven=$(b drive_send 2)
   if [ "$mode" = fail ]; then wait_ended "$T/r-term-$mode.err" 30 || true; else sleep 3; fi
   end=$(ended_line "$T/r-term-$mode.err")
-  [ "$mode" = fail ] && reached_send=$(b has "$end" "$OPENAI_UNREACHABLE") || reached_send=$(b [ -z "$end" ]) # hang: the send is still waiting
+  [ "$mode" = fail ] && reached_send=$(b has "$end" "$OPENAI_UNREACHABLE") || reached_send=$(all_one "$(b [ -z "$end" ])" "$(b grep -aqF 'fail_dns: lookup held' "$T/r-term-$mode.err")") # hang: the send started (the shim held a lookup) and still waits
   kill -TERM "$SHELL_PID" 2>/dev/null || true
   exit_ok=0; ms=$(exit_ms "$SHELL_PID" 2000) && exit_ok=1
   [ "$exit_ok" = 1 ] || { echo "stack of the shell still running (quote on #762):"; { gdb -batch -ex 'thread apply all bt' -p "$SHELL_PID" 2>&1 | tail -40; } || true; }
@@ -292,5 +292,7 @@ echo "W(c) ended=\"$nonet_end\" openai_ip_connects=$nonet_ip connects_outside_{o
 hits=$(grep -rlaF "$W" "$T"/*.out "$T"/*.err "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" 2>/dev/null | grep -vc '^$' || true)
 files=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l)
 echo "files_scanned_under_data_config_home=$files outputs_scanned=$(ls "$T"/*.out "$T"/*.err | wc -l) stderr_bytes=$(cat "$T"/*.err | wc -c) (RUST_LOG=trace; the shell reads none, no tracing dependency)"
-echo "panel_content=NOT-VERIFIED: the shell logs no IPC message and the page DOM cannot be read from outside; the panel is only ever pixels to this driver"
-echo "W files_or_outputs_containing_the_witness=$hits verdict=$(verdict "$(all_one "$(b [ "$hits" = 0 ])" "$(b [ "$nonet_foreign" = 0 ])")" "$(all_one "${REACHED[@]}" "$(b has "$nonet_end" "$OPENAI_UNREACHABLE")" "$(b [ "$nonet_ip" = 0 ])" "$(ready_of nonet)" "$DRIVEN")")"
+# the prompt text must never reach the "ai command received" lines (the shell logs the command kind, never its text)
+prompt_lines=$(cat "$T"/*.err | { grep -ac 'ai command received:.*hello' || true; })
+echo "panel_content=NOT-VERIFIED: the page DOM cannot be read from outside; the shell logs only the kind of each AI command; ai_command_lines_holding_the_prompt=$prompt_lines"
+echo "W files_or_outputs_containing_the_witness=$hits ai_command_lines_holding_the_prompt=$prompt_lines verdict=$(verdict "$(all_one "$(b [ "$hits" = 0 ])" "$(b [ "$prompt_lines" = 0 ])" "$(b [ "$nonet_foreign" = 0 ])")" "$(all_one "${REACHED[@]}" "$(b has "$nonet_end" "$OPENAI_UNREACHABLE")" "$(b [ "$nonet_ip" = 0 ])" "$(ready_of nonet)" "$DRIVEN")")"

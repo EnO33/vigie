@@ -3,7 +3,9 @@
 use std::io::{self, Write};
 
 use vigie_app::ports::PageEventKind;
-use vigie_app::ui_command::AiCommand;
+use vigie_app::ui_command::{AiCommand, UiCommand};
+
+use crate::events::ShellEvent;
 
 /// Décide quand émettre le marqueur : au plus une fois.
 #[derive(Debug)]
@@ -56,11 +58,19 @@ pub(crate) fn ai_command_line(command: &AiCommand) -> String {
     format!("ai command received: {token}")
 }
 
-/// Writes the line of `command` to `out` when `enabled` (`--ready-marker`); nothing otherwise.
-pub(crate) fn log_ai_command(enabled: bool, command: &AiCommand, report: impl FnOnce(&str)) {
+/// Writes the `--ready-marker` line of an AI command event to `out` when `enabled`; nothing otherwise.
+pub(crate) fn log_ai_event(
+    enabled: bool,
+    event: &ShellEvent,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let ShellEvent::Ui(Ok(UiCommand::Ai(command))) = event else {
+        return Ok(());
+    };
     if enabled {
-        report(&ai_command_line(command));
+        writeln!(out, "vigie-shell : {}", ai_command_line(command))?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -94,13 +104,30 @@ mod tests {
         }
     }
 
+    fn logged(enabled: bool, event: &ShellEvent) -> String {
+        let mut out = Vec::new();
+        assert!(log_ai_event(enabled, event, &mut out).is_ok());
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
     #[test]
-    fn disabled_writes_nothing() {
-        let mut lines: Vec<String> = Vec::new();
-        log_ai_command(false, &AiCommand::Open, |l| lines.push(l.to_owned()));
-        assert_eq!(lines.len(), 0);
-        log_ai_command(true, &AiCommand::Open, |l| lines.push(l.to_owned()));
-        assert_eq!(lines, ["ai command received: open"]);
+    fn an_ai_event_is_written_when_enabled() {
+        let event = ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Open)));
+        assert_eq!(
+            logged(true, &event),
+            "vigie-shell : ai command received: open\n"
+        );
+    }
+
+    #[test]
+    fn an_ai_event_is_not_written_when_disabled() {
+        let event = ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Open)));
+        assert_eq!(logged(false, &event), "");
+    }
+
+    #[test]
+    fn another_event_is_never_written() {
+        assert_eq!(logged(true, &ShellEvent::Shutdown), "");
     }
 
     #[test]

@@ -143,6 +143,14 @@ assert run("ai-open") == [("click", *u.AI_OPEN), ("line", "open")], log
 assert run("ai-send") == [("state", u.FIELD_FILLED), ("click", *u.AI_SEND), ("line", "send")], log
 assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello"), ("state", u.FIELD_FILLED)], log
 assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D), ("line", "select OpenAi")], log
+for bad in ("0", "5", "x"):
+    try:
+        run("ai-select", bad)
+    except SystemExit as e:
+        assert "N must be 1..4" in str(e.code), e.code
+        assert not log, log  # refused before the first click
+    else:
+        raise AssertionError("ai-select " + bad + " accepted")
 PY
 
   # AI panel state checks: a state never reached exits non-zero naming it; a reached one returns.

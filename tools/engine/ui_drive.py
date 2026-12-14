@@ -246,6 +246,13 @@ AI_STATES = {  # the failure message of an action quotes the name
 PROVIDERS = ("Anthropic", "OpenAi", "Mistral", "Ollama")  # panel list order = ProviderKind Debug names
 
 
+def provider_index(arg):
+    """0-based index of the 1-based N of `ai-select N`; exits naming the range otherwise (N = 0 would wrap to the last)."""
+    if not arg.isdigit() or not 1 <= int(arg) <= len(PROVIDERS):
+        sys.exit(f"ai-select: N must be 1..{len(PROVIDERS)}, got {arg!r}")
+    return int(arg) - 1
+
+
 def expect_line(token, timeout=5.0):
     """Waits for the shell's 'ai command received: <token>' stderr line (VIGIE_SHELL_ERR = its file, needs --ready-marker)."""
     path = os.environ.get("VIGIE_SHELL_ERR")
@@ -441,13 +448,14 @@ def main():
         expect_line("open")
         mark_driven()
     elif cmd == "ai-select":
+        index = provider_index(sys.argv[2])  # refused before the first click
         click(*AI_SELECT)
         time.sleep(0.5)  # the list pops up: nothing observable before the keys
-        for _ in range(int(sys.argv[2])):
+        for _ in range(index + 1):
             key(0xFF54)  # Down
             time.sleep(0.1)
         key(0xFF0D)
-        expect_line(f"select {PROVIDERS[int(sys.argv[2]) - 1]}")
+        expect_line(f"select {PROVIDERS[index]}")
         mark_driven()
     elif cmd == "ai-type":
         click(*AI_PROMPT)
