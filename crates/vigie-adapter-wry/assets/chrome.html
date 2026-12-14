@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-UrQA5ExH2TUs9d2jb0+bx+yl11g0mGNAqxWfOzldj04='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-Zn+jzbnF2SourQDvd1HpREDyTnl5ibL6KnbTQEIjXWk='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -619,6 +619,8 @@ let aiAnnounce = 0; // timer of the reopen announcement
 let aiAnnounceText = null; // text the running timer will write; null when no timer runs
 let aiSent = false; // one `ai_send` per gesture, like `entrySent`
 let aiSentTimer = 0;
+let aiLastNotice = ""; // notice text of the last render
+let aiSentNotice = ""; // notice text when the send was posted
 const AI_ENDED = { complete: "Answer complete", stopped: "Answer stopped" };
 // True when the user has not scrolled up (or the panel is hidden, so nothing was read yet).
 const aiAtBottom = () => aiPanel.hidden || aiTurns.scrollHeight - aiTurns.scrollTop - aiTurns.clientHeight <= 4;
@@ -652,6 +654,7 @@ aiSendButton.onclick = () => {
     return;
   }
   aiSent = true;
+  aiSentNotice = aiLastNotice;
   clearTimeout(aiSentTimer);
   aiSentTimer = setTimeout(() => { aiSent = false; }, SENT_MS);
   post({ cmd: "ai_send", text: text.toWellFormed() });
@@ -668,11 +671,13 @@ window.vigie.renderAi = (state) => {
   if (grew) aiPrompt.value = "";
   aiCount = turns.length;
   const answer = aiNoticeText(state.notice);
-  // The latch opens only on the render that answers the send, so an unrelated render between two Enters keeps it.
-  if (grew || sending !== aiSending) {
+  // The latch opens on the render that answers the send: a new turn, a change of `sending`, or, with
+  // no send in flight, a refusal that only changes the notice. A notice change during a send is no answer.
+  if (grew || sending !== aiSending || (!sending && answer !== aiSentNotice)) {
     aiSent = false;
     clearTimeout(aiSentTimer);
   }
+  aiLastNotice = answer;
   aiTurns.replaceChildren();
   aiTail = null;
   aiSelect.replaceChildren();
@@ -718,12 +723,9 @@ window.vigie.renderAi = (state) => {
     aiAnnounceText = text;
     // Cleared when the timer fires: a close before that cancels it and the status stays pending.
     aiAnnounce = setTimeout(() => { aiStatus.textContent = aiAnnounceText; aiAnnounceText = null; aiPending = null; }, 100);
-  } else if (opening) {
-    // Plain reopen or first render: the text is set without an announcement delay.
-    aiPending = null;
-    if (aiStatus.textContent !== text) aiStatus.textContent = text;
   } else {
-    // A pending end text survives renders until shown, unless a new send started.
+    // A plain reopen or first render sets the text without a delay. A pending end text survives
+    // renders until shown, unless a new send started. Never rewrite an equal text: a screen reader would read it again.
     aiPending = null;
     if (aiStatus.textContent !== text) aiStatus.textContent = text;
   }
