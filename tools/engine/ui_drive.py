@@ -221,6 +221,7 @@ AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
 AI_MESSAGES = (305, 40, 372, 400)  # message list, above the field
+ADDRESS_BAR = (24, 15, 250, 16)  # inside the address field (past the caret, inside the focus ring), blank in the AI measurements (story #759)
 AI_FIELD = (320, 494, 340, 44)  # message field, past the caret column: dark text pixels once something is typed
 
 
@@ -471,15 +472,17 @@ def main():
         expect_line("send")
         mark_driven()
     elif cmd == "ai-area":
-        # Hash of the pixels of the message list (story #759): equal hashes = same content, so an empty conversation after a restart.
+        # Hash of the pixels of a region (story #759): `ai-area` = the message list, `ai-area address` = the address field. Equal hashes = same content.
         # shortcut: the cursor and the animations of the panel are not masked; a flaky hash reads as FAIL, never PASS, then fix the region.
-        x, y, w, h = AI_MESSAGES
+        x, y, w, h = ADDRESS_BAR if sys.argv[2:] == ["address"] else AI_MESSAGES
         image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
         if not image:
             sys.exit("ai-area: cannot read the window pixels")
         try:
             img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
-            print(hashlib.sha256(bytes(c for j in range(img.height) for i in range(img.width) for c in color_at(img, i, j).to_bytes(3, "big"))).hexdigest()[:16])
+            raw = bytearray(ctypes.string_at(img.data, img.bytes_per_line * img.height))
+            raw[3::4] = bytes(len(raw[3::4]))  # the 4th byte of a 32-bit pixel is undefined: keep it out of the hash
+            print(hashlib.sha256(raw).hexdigest()[:16])
         finally:
             x11.XDestroyImage(image)
     elif cmd == "alive":

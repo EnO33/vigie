@@ -55,6 +55,8 @@ echo 'vigie-shell : ai send 1 (Mistral) ended: Provider(InvalidKey)' >"$t/m"
 ended_for "$t/m" Mistral || fail "ended_for the right provider"
 ended_for "$t/m" Anthropic && fail "ended_for must refuse another provider"
 ended_for "$t/empty" Mistral && fail "ended_for must refuse no end line"
+# changed <a> <b> : both hashes read and different (an unread or equal pair proves nothing)
+[ "$(b changed a b)" = 1 ] && [ "$(b changed a a)" = 0 ] && [ "$(b changed '' b)" = 0 ] && [ "$(b changed a '')" = 0 ] || fail "changed"
 # robustness helpers (story #719)
 printf 'thread main panicked at x.rs:1\nnormal\nthread t panicked at y.rs:2\n' >"$t/p"
 [ "$(panic_count "$t/p")" = 2 ] && [ "$(panic_count "$t/empty")" = 0 ] || fail "panic_count"

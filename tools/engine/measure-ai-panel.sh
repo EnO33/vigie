@@ -38,6 +38,8 @@ keep_try1() { local e; for e in strace out err; do [ ! -e "$1/$2.$e" ] || mv "$1
 merged() { cat "$1/$2-try1.strace" "$1/$2.strace" 2>/dev/null >"$1/$2.merged" || true; echo "$1/$2.merged"; }
 # ended_for <shell stderr> <provider name> : the last end-of-send line names that provider (a list left on another one fails).
 ended_for() { has "$(ended_line "$1")" "($2)"; }
+# changed <a> <b> : both hashes were read and they differ (an unread or equal pair proves nothing).
+changed() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]; }
 # has <text> <needle> : the text contains the needle (literal).
 has() { [[ $1 == *"$2"* ]]; }
 # b <command…> : 1 when the command succeeds, else 0.
@@ -289,48 +291,48 @@ done
 # D and A: nothing on disk, and adversarial answers shown as text (story #759). One fresh shell, so one fresh stderr file, per send.
 # Each send is followed by a clean exit (close_window.py): a SIGKILL would hide a write on the normal exit path.
 MARK="vigiemarker$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" # lower case only: the driver types no capitals
-open_panel_hash() { drive ai-open && drive ai-area; }
 # close_clean : closes the window of the current $SPID shell as a user does and waits for the exit (up to 5 s).
 close_clean() {
   python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2
-  poll 5 eval '! kill -0 "$SHELL_PID" 2>/dev/null'
+  poll 5 gone "$SHELL_PID"
 }
+gone() { ! kill -0 "$1" 2>/dev/null; }
 echo "=== D/A: fake Ollama in adversarial mode; ai-open, ai-select 4, ai-type $MARK, ai-send, answer shown; scan; close_window.py; scan; new shell, ai-open"
 start_fake advfake adversarial 11434
-plain_shell_traced() { # <label> : the shell under strace (connects only), SHELL_PID = the shell itself
-  local label=$1; LABEL=$label
-  RUST_LOG=trace "${STRACE[@]}" -o "$T/$label.strace" timeout 150 "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
-  SPID=$!
-  poll 5 eval 'pgrep -P "$SPID" -x timeout >/dev/null' && SHELL_PID=$(pgrep -P "$(pgrep -P "$SPID" -x timeout)" | head -1) || SHELL_PID=$SPID
-  poll 30 is_ready "$label" || echo "shell not ready within 30 s: $label" >&2
-}
-plain_shell_traced adv
+start_shell adv; wait_ready adv || echo "shell not ready within 30 s: adv" >&2
+SHELL_PID=$(pgrep -P "$(pgrep -P "$SPID" -x timeout || echo "$SPID")" | head -1) || SHELL_PID=$SPID # the shell: child of timeout, itself child of strace
 base_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || base_hash=
+addr_before=$(drive ai-area address 2>/dev/null) || addr_before=
 adv_driven=$(b eval 'drive ai-select 4 && drive ai-type "$MARK" && drive ai-send')
-wait_ended "$T/adv.err" 30 || true; sleep 2 # the answer is drawn
+wait_ended "$T/adv.err" 30 || true
+before_connects=$(connect_count "$T/adv.strace"); sleep 2 # the answer is drawn
 adv_end=$(ended_line "$T/adv.err")
 drive shot "$T/adv.png" || true
-before_connects=$(connect_count "$T/adv.strace"); sleep 3
-after_connects=$(connect_count "$T/adv.strace")
+sleep 1; after_connects=$(connect_count "$T/adv.strace")
+adv_hash=$(drive ai-area 2>/dev/null) || adv_hash=
+addr_after=$(drive ai-area address 2>/dev/null) || addr_after=
 title_ok=$(b python3 -I "$ROOT/tools/engine/find_window_title.py" Vigie)
 disk_before=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
-exit_ok=$(b close_clean); wait "$SPID" 2>/dev/null || true
+exit_ok=$(b close_clean)
+[ "$exit_ok" = 1 ] || kill -KILL "$SHELL_PID" 2>/dev/null || true # a shell that ignored the close (#762) must not hold the wait below
+wait "$SPID" 2>/dev/null || true
 disk_after=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
 kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
 adv_trace="$T/adv.strace"
 echo "A inet_connects:"; inet_connects "$adv_trace"
 inv=$(invalid_hits "$adv_trace"); foreign=$(foreign_connects "$adv_trace"); fake=$(fake_hits "$T/advfake.err")
-echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign screenshot=$T/adv.png (KEEP=<dir> to keep it)"
-echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok")" "$(all_one "$(ready_of adv)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])")")"
+typed_reached=$(marker_hits "$MARK" "$T/advfake.err") # the marker reached the send: the conversation held it
+echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign marker_in_request_to_fake=$typed_reached message_area_changed_by_the_answer=$(b changed "$base_hash" "$adv_hash") address_bar_hash_before=$addr_before address_bar_hash_after=$addr_after screenshot=$T/adv.png (KEEP=<dir> to keep it)"
+echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok" "$(b [ "$addr_after" = "$addr_before" ])")" "$(all_one "$(ready_of adv)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
 # a fresh shell: the conversation is empty (same message-area pixels as a shell never used)
 plain_shell fresh A=1
 fresh_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || fresh_hash=
 drive shot "$T/fresh.png" || true
 stop_plain
 disk_final=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
-echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final clean_exit=$exit_ok"
-echo "D message_area_hash_first_open=$base_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
-echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$fake" -gt 0 ])" "$(b [ -n "$base_hash" ])")")"
+echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
+echo "D message_area_hash_first_open=$base_hash message_area_hash_after_answer=$adv_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
+echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$fake" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
 
 # W: (a) success = the Ollama send above, (b) invalid key = the three remote sends above, (c) network failure.
 echo "=== W(c): network failure, strace fails every DNS send (sendto/sendmmsg) with ENETUNREACH (unshare -rn is refused in the container)"

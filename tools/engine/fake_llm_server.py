@@ -40,7 +40,8 @@ ADVERSARIAL = (
 
 class Adversarial(Chat):
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("content-length", 0)))
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        print("fake-ollama body", body.decode(errors="replace"), file=sys.stderr, flush=True)  # the measurement proves what was typed reached the send
         self.send_response(200)
         self.send_header("content-type", "application/x-ndjson")
         self.end_headers()
