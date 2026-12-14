@@ -45,8 +45,8 @@ b() { "$@" && echo 1 || echo 0; }
 # all_one <values…> : 1 when every value is 1 and there is at least one.
 all_one() { local v; [ $# -gt 0 ] || { echo 0; return; }; for v in "$@"; do [ "$v" = 1 ] || { echo 0; return; }; done; echo 1; }
 
-# panic_count <stderr> : lines announcing a panic.
-panic_count() { { grep -ac 'panicked' "$1"; } || true; }
+# panic_count <stderr>... : lines announcing a panic over all the files (a missing file counts 0).
+panic_count() { local f n=0 c; for f in "$@"; do [ ! -e "$f" ] || { c=$(grep -ac 'panicked' "$f" || true); n=$((n + c)); }; done; echo "$n"; }
 # end_category <end line> : the category after `ended: ` (empty without one).
 end_category() { [[ $1 == *"ended: "* ]] && echo "${1##*ended: }" || true; }
 # category_is <end line> <category> : the line ended on that category (a prefix: `Settings(` matches any settings error) (an empty one never matches).
@@ -198,7 +198,7 @@ CHECK_ALIVE=1 NO_STRACE=1
 # robust_row <name> <provider index> <expected category prefix> : the verdict of the send_once that just ran.
 robust_row() {
   local name=$1 want=$3 end panics ok reached
-  end=$(ended_line "$T/$LABEL.err"); panics=$(panic_count "$T/$LABEL.err")
+  end=$(ended_line "$T/$LABEL.err"); panics=$(panic_count "$T/$LABEL.err" "$T/$LABEL-try1.err")
   # a send ending on another category is a wrong message (FAIL); no end line at all is not reached
   ok=$(all_one "$(b [ "$panics" = 0 ])" "$(b eval '[ -z "$end" ] || category_is "$end" "$want"')" "$(b eval '[ "${ALIVE_MS:-none}" != none ] && [ "${ALIVE_MS:-0}" -le 1000 ]')")
   reached=$(all_one "$(ready_of "$LABEL")" "$DRIVEN" "$(b [ -n "$end" ])" "$(b [ -n "$ALIVE_MS" ])")

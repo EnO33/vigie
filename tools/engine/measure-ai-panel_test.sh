@@ -27,6 +27,8 @@ unreach='vigie-shell : ai send 1 (OpenAi) ended: Provider(Unreachable)'
 [ "$(b has "$unreach" "$OPENAI_UNREACHABLE")" = 1 ] && [ "$(b has "$(ended_line "$t/err")" "$OPENAI_UNREACHABLE")" = 0 ] || fail "OPENAI_UNREACHABLE matches the real line"
 [ "$(b has 'vigie-shell : ai send 1 (Ollama) ended: Done' "$FINISHED")" = 1 ] || fail "FINISHED matches the real line"
 [ "$(b provider_answered '')" = 0 ] || fail "no end line is not an answer"
+printf 'thread panicked at x\n' >"$t/try1.err"
+[ "$(panic_count "$t/empty")" = 0 ] && [ "$(panic_count "$t/err" "$t/missing")" = 0 ] && [ "$(panic_count "$t/err" "$t/try1.err")" -ge 1 ] || fail "panic_count sees a panic in the try1 file"
 SECONDS=0; wait_ended "$t/err" 2 || fail "wait_ended sees the line"
 wait_ended "$t/empty" 1 && fail "wait_ended must fail when no send ended"
 [ "$(all_one 1 1 1)" = 1 ] && [ "$(all_one 1 0 1)" = 0 ] && [ "$(all_one)" = 0 ] || fail "all_one: nothing measured must not pass"
