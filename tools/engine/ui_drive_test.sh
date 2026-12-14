@@ -131,18 +131,60 @@ u.click = lambda x, y: log.append(("click", x, y))
 u.key = lambda keysym: log.append(("key", keysym))
 u.type_text = lambda text: log.append(("type", text))
 u.time.sleep = lambda s: None
+u.wait_row = lambda h, p, timeout=5.0: (0, 0)
+u.expect_state = lambda name, timeout=5.0: log.append(("state", name))
+u.expect_line = lambda token, timeout=5.0: log.append(("line", token))
 def run(*argv):
     log.clear()
     sys.argv = ["ui_drive.py", *argv]
     u.main()
     return list(log)
-assert run("ai-open") == [("click", *u.AI_OPEN)], log
-assert run("ai-send") == [("click", *u.AI_SEND)], log
-assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello")], log
+assert run("ai-open") == [("click", *u.AI_OPEN), ("line", "open"), ("state", u.PANEL_DRAWN)], log
+assert run("ai-send") == [("state", u.FIELD_FILLED), ("click", *u.AI_SEND), ("line", "send")], log
+assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello"), ("state", u.FIELD_FILLED)], log
 assert run("ai-key", "enter") == [("key", 0xFF0D)], log  # keyboard path: no click, focus stays where the panel put it
 assert run("ai-key", "escape") == [("key", 0xFF1B)], log
 assert run("ai-key", "tab") == [("key", 0xFF09)], log
-assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D)], log
+assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D), ("line", "select OpenAi")], log
+for bad in ("0", "5", "x"):
+    try:
+        run("ai-select", bad)
+    except SystemExit as e:
+        assert "N must be 1..4" in str(e.code), e.code
+        assert not log, log  # refused before the first click
+    else:
+        raise AssertionError("ai-select " + bad + " accepted")
+PY
+
+  # AI panel state checks: a state never reached exits non-zero naming it; a reached one returns.
+  python3 -I -B - <<PY || fail "ai panel state checks"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.time.sleep = lambda s: None
+import os, tempfile
+err = tempfile.mkdtemp() + "/shell.err"
+open(err, "w").write("vigie-shell : ai command received: open\n")
+os.environ["VIGIE_SHELL_ERR"] = err
+u.expect_line("open", timeout=0.01)
+try:
+    u.expect_line("send", timeout=0.01)
+except SystemExit as e:
+    assert "ai command received: send" in str(e.code), e.code
+else:
+    raise AssertionError("no exit for a missing line")
+for name in u.AI_STATES:
+    u.AI_STATES[name] = lambda: False
+    try:
+        u.expect_state(name, timeout=0.01)
+    except SystemExit as e:
+        assert name in str(e.code), e.code
+    else:
+        raise AssertionError("no exit for " + name)
+    u.AI_STATES[name] = lambda: True
+    u.expect_state(name, timeout=0.01)
+# the colour test: dark text, light grey is not
+assert u.dark(0x202020) and not u.dark(0xF6F5F4) and not u.dark(0xFFFFFF)
 PY
 
   # Keymap: untouched by commands that never type; restore releases keys and waits for the shell before remapping.

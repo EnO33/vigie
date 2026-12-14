@@ -27,7 +27,59 @@ unreach='vigie-shell : ai send 1 (OpenAi) ended: Provider(Unreachable)'
 [ "$(b has "$unreach" "$OPENAI_UNREACHABLE")" = 1 ] && [ "$(b has "$(ended_line "$t/err")" "$OPENAI_UNREACHABLE")" = 0 ] || fail "OPENAI_UNREACHABLE matches the real line"
 [ "$(b has 'vigie-shell : ai send 1 (Ollama) ended: Done' "$FINISHED")" = 1 ] || fail "FINISHED matches the real line"
 [ "$(b provider_answered '')" = 0 ] || fail "no end line is not an answer"
+printf 'thread panicked at x\n' >"$t/try1.err"
+[ "$(panic_count "$t/empty")" = 0 ] && [ "$(panic_count "$t/err" "$t/missing")" = 0 ] && [ "$(panic_count "$t/err" "$t/try1.err")" -ge 1 ] || fail "panic_count sees a panic in the try1 file"
 SECONDS=0; wait_ended "$t/err" 2 || fail "wait_ended sees the line"
 wait_ended "$t/empty" 1 && fail "wait_ended must fail when no send ended"
 [ "$(all_one 1 1 1)" = 1 ] && [ "$(all_one 1 0 1)" = 0 ] && [ "$(all_one)" = 0 ] || fail "all_one: nothing measured must not pass"
+# try_twice: a drive that fails once is retried (and says so); failing twice fails; passing first time never restarts.
+calls=0; restarts=0
+restart() { restarts=$((restarts + 1)); }
+flaky() { calls=$((calls + 1)); [ "$calls" -gt "$1" ]; }
+try_twice lbl restart flaky 0 2>"$t/e" || fail "first-time success"
+[ "$restarts" = 0 ] && [ ! -s "$t/e" ] || fail "no retry message nor restart on first-time success"
+calls=0; try_twice lbl restart flaky 1 2>"$t/e" || fail "one failure then success must pass"
+[ "$restarts" = 1 ] && [ "$calls" = 2 ] && grep -q '^retry:' "$t/e" || fail "retry must restart once and say so"
+calls=0; restarts=0; try_twice lbl restart flaky 2 2>"$t/e" && fail "two failures must fail"
+[ "$restarts" = 1 ] && [ "$calls" = 2 ] || fail "never more than one retry"
+# a retry keeps the first attempt's files, and the counts see both attempts
+mkdir "$t/d"; echo 'first out' >"$t/d/x.out"; echo 'first err' >"$t/d/x.err"
+printf '%s\n' '1 connect(7, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("9.9.9.9")}, 16) = 0' >"$t/d/x.strace"
+keep_try1 "$t/d" x
+[ ! -e "$t/d/x.out" ] && grep -q 'first out' "$t/d/x-try1.out" && grep -q 'first err' "$t/d/x-try1.err" || fail "keep_try1 moves the files"
+echo '1 connect(7, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("1.2.3.4")}, 16) = 0' >"$t/d/x.strace"
+[ "$(foreign_connects "$(merged "$t/d" x)" 1.2.3.4)" = 1 ] || fail "merged keeps the connect of the first attempt"
+keep_try1 "$t/d" none || fail "keep_try1 without files"
+# a send that ended on another provider is a failed drive
+echo 'vigie-shell : ai send 1 (Mistral) ended: Provider(InvalidKey)' >"$t/m"
+ended_for "$t/m" Mistral || fail "ended_for the right provider"
+ended_for "$t/m" Anthropic && fail "ended_for must refuse another provider"
+ended_for "$t/empty" Mistral && fail "ended_for must refuse no end line"
+# changed <a> <b> : both hashes read and different (an unread or equal pair proves nothing)
+[ "$(b changed a b)" = 1 ] && [ "$(b changed a a)" = 0 ] && [ "$(b changed '' b)" = 0 ] && [ "$(b changed a '')" = 0 ] || fail "changed"
+# robustness helpers (story #719)
+printf 'thread main panicked at x.rs:1\nnormal\nthread t panicked at y.rs:2\n' >"$t/p"
+[ "$(panic_count "$t/p")" = 2 ] && [ "$(panic_count "$t/empty")" = 0 ] || fail "panic_count"
+[ "$(end_category "$(ended_line "$t/err")")" = "Provider(InvalidKey)" ] && [ -z "$(end_category "")" ] || fail "end_category"
+l=$(ended_line "$t/err")
+[ "$(b category_is "$l" "Provider(InvalidKey)")" = 1 ] && [ "$(b category_is "$l" "Provider(Rejected)")" = 0 ] && [ "$(b category_is "" "")" = 0 ] || fail "category_is: an empty category never matches"
+sleep 0.3 & gone=$!
+ms=$(exit_ms "$gone" 3000) || fail "exit_ms must succeed for a process ending in 0.3 s"
+[ "$ms" -ge 200 ] && [ "$ms" -lt 3000 ] || fail "exit_ms measures ($ms)"
+sleep 5 & slow=$!
+ms=$(exit_ms "$slow" 300) && fail "exit_ms must fail past the limit"
+[ "$ms" -ge 300 ] || fail "exit_ms reports the elapsed time ($ms)"
+kill "$slow"; wait "$slow" 2>/dev/null
+# the DNS shim: fails at once, hangs on demand, is transparent otherwise
+gcc -shared -fPIC -o "$t/fail_dns.so" fail_dns.c -ldl || fail "gcc fail_dns.c"
+VIGIE_FAKE_DNS=fail LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null && fail "shim fail mode must fail the lookup"
+LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null || fail "shim without mode must pass through"
+VIGIE_FAKE_DNS=hang LD_PRELOAD="$t/fail_dns.so" timeout 1 getent ahosts localhost >/dev/null; [ $? = 124 ] || fail "shim hang mode must never answer"
+# disk and adversarial helpers (story #759)
+mkdir "$t/disk"; printf 'a vigiemark1 b vigiemark1\nvigiemark1\n' >"$t/disk/f"; echo none >"$t/disk/g"
+[ "$(marker_hits vigiemark1 "$t/disk" "$t/missing")" = 3 ] && [ "$(marker_hits vigiemark2 "$t/disk")" = 0 ] || fail "marker_hits counts occurrences, not lines"
+[ "$(connect_count "$t/trace")" = 3 ] && [ "$(connect_count "$t/empty")" = 0 ] || fail "connect_count"
+printf '%s\n' '1 connect(5, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("10.0.0.1")}, 16) = 0' '1 sendto(5, "\1\0\1\0\7example\7invalid\0", 29, 0, NULL, 0) = 29' >"$t/inv"
+printf '%s\n' '1 sendmsg(27, {msg_iov=[{iov_base="vigie.aiAppend(\"https://example.invalid\")", iov_len=9}]}, 0) = 9' >>"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 1 ] && [ "$(invalid_hits "$t/trace")" = 0 ] || fail "invalid_hits sees the name in a DNS query, not in the page IPC"
 echo OK

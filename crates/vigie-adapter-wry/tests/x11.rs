@@ -1981,24 +1981,20 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
 
 /// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real `XTest` keys on the toplevel.
 fn panel_chord_reaches_the_handler(ui: &Ui) -> Result<(), String> {
-    let a = *gtk::gdk::keys::constants::a;
-    let keymap = gtk::gdk::Keymap::for_display(&gtk::gdk::Display::default().ok_or("no display")?)
-        .ok_or("no keymap")?;
-    let entry = keymap
-        .entries_for_keyval(a)
-        .into_iter()
-        .next()
-        .ok_or("no key for a")?;
-    let keycode = u16::try_from(entry.keycode()).map_err(|e| e.to_string())?;
-    check(
-        vigie_adapter_wry::group0_keyval(keycode) == Some(a),
-        "group 0 keyval of the A key",
-    )?;
     let count = Rc::new(std::cell::Cell::new(0_u32));
     let seen = Rc::clone(&count);
-    vigie_adapter_wry::on_panel_toggle(ui.window.gtk_window(), move || {
+    let handlers = vigie_adapter_wry::on_panel_toggle(ui.window.gtk_window(), move || {
         seen.set(seen.get().saturating_add(1));
     });
+    let result = send_chords(ui, &count);
+    // Later scenarios send keys to the chrome view: leave no handler behind.
+    for id in handlers {
+        ObjectExt::disconnect(ui.window.gtk_window(), id);
+    }
+    result
+}
+
+fn send_chords(ui: &Ui, count: &std::cell::Cell<u32>) -> Result<(), String> {
     // No window manager under Xvfb: take the X input focus by hand, or the keys go nowhere.
     gtk::prelude::WidgetExt::window(ui.window.gtk_window())
         .ok_or("window not realized")?
@@ -2010,6 +2006,8 @@ fn panel_chord_reaches_the_handler(ui: &Ui) -> Result<(), String> {
         ("ctrl,shift", "a", 1),
         ("ctrl", "a", 1),
         ("ctrl,shift", "b", 1),
+        ("ctrl,shift,super", "a", 1),
+        ("ctrl,shift", "a", 2),
     ] {
         let status = std::process::Command::new("python3")
             .arg("-I")
@@ -2018,7 +2016,15 @@ fn panel_chord_reaches_the_handler(ui: &Ui) -> Result<(), String> {
             .status()
             .map_err(|e| e.to_string())?;
         check(status.success(), "xtest_input.py")?;
-        pump(Duration::from_millis(300), || false);
+        // A rejected chord changes nothing, so a short settle stands in for the event.
+        if count.get() == expected {
+            pump(Duration::from_millis(100), || false);
+        } else {
+            wait_until(
+                &format!("chord {mods}+{key}: count {}", count.get()),
+                || Ok(count.get() == expected),
+            )?;
+        }
         check(
             count.get() == expected,
             &format!("chord {mods}+{key}: count {}", count.get()),

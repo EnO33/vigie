@@ -59,6 +59,12 @@ pub enum ChromeError {
         /// Message de wry.
         reason: String,
     },
+    /// The keyboard focus could not be given to the view.
+    #[error("interface view focus: {reason}")]
+    Focus {
+        /// wry message.
+        reason: String,
+    },
     /// Le rendu n'a pas pu être encodé.
     #[error(transparent)]
     Encode(#[from] UiMessageError),
@@ -446,9 +452,9 @@ impl WryChrome {
     ///
     /// # Errors
     ///
-    /// [`ChromeError::Script`] if wry refuses the focus.
+    /// [`ChromeError::Focus`] if wry refuses the focus.
     pub fn focus(&self) -> Result<(), ChromeError> {
-        self.view.focus().map_err(|e| script_error(&e))
+        self.view.focus().map_err(|e| focus_error(&e))
     }
 
     /// Places the interface view.
@@ -467,6 +473,12 @@ fn script_error(e: &wry::Error) -> ChromeError {
     }
 }
 
+fn focus_error(e: &wry::Error) -> ChromeError {
+    ChromeError::Focus {
+        reason: e.to_string(),
+    }
+}
+
 fn build_error(e: &wry::Error) -> ChromeError {
     ChromeError::Build {
         reason: e.to_string(),
@@ -476,6 +488,15 @@ fn build_error(e: &wry::Error) -> ChromeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_focus_is_a_focus_error_not_a_script_error() {
+        let reason = wry::Error::MessageSender.to_string();
+        assert_eq!(
+            focus_error(&wry::Error::MessageSender),
+            ChromeError::Focus { reason }
+        );
+    }
     use vigie_app::ai::ProviderKind;
 
     #[test]

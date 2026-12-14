@@ -132,6 +132,24 @@ sweep_worktrees >/dev/null 2>&1
 expect_eq "sweep: closed 40 and rev42, idle scratch removed; open 41, unknown 43, fresh kept" \
   "41 43 fresh" "$(ls "$WT_DIR" | sort | paste -sd' ' -)"
 
+# Temporary directory sweep: a directory untouched for TMP_IDLE_HOURS goes, with the worktree it held;
+# a recent one, Claude Code's own and plain files stay.
+export TMP_SWEEP_DIR="$TMP/scratch-tmp" TMP_IDLE_HOURS=6
+sweep_repo="$TMP/sweep-repo"
+git init -q "$sweep_repo" && git -C "$sweep_repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+OLD_WORKDIR="$WORKDIR"; WORKDIR="$sweep_repo"
+mkdir -p "$TMP_SWEEP_DIR"/{pr40-target/debug,recent,claude-1000}
+git -C "$sweep_repo" worktree add -q --detach "$TMP_SWEEP_DIR/pr40"
+touch "$TMP_SWEEP_DIR/old.md"
+touch -d '7 hours ago' "$TMP_SWEEP_DIR"/{pr40,pr40-target,claude-1000,old.md}
+touch -d '5 hours ago' "$TMP_SWEEP_DIR/recent"
+sweep_tmp >/dev/null 2>&1
+expect_eq "tmp sweep: idle pr40 and pr40-target removed; recent, claude-1000 and files kept" \
+  "claude-1000 old.md recent" "$(ls "$TMP_SWEEP_DIR" | sort | paste -sd' ' -)"
+expect_eq "tmp sweep: the removed worktree is no longer registered" \
+  "1" "$(git -C "$sweep_repo" worktree list | wc -l | tr -d ' ')"
+WORKDIR="$OLD_WORKDIR"
+
 # Disk guard: pause above MAX_DISK_USED_GB, one notification per transition, resume below.
 notified="$TMP/notified"; : >"$notified"
 notify() { echo "$1" >>"$notified"; }

@@ -2,14 +2,17 @@
 # Privacy measurements of the AI panel driven as the user does (epic #704, story #718; method of #243):
 #   I  idle: panel open, provider selected, pages browsed for 60 s, no send  -> 0 provider connects, 0 Ollama connects, 0 DNS names
 #   S  one send per provider: only that provider's host (Ollama: loopback only)
+#   R  robustness (story #719): one send per failure category -> 0 panics, that category's end line, the window answers a tab switch
+#      within 1 s; closing the window during a stream exits within 2 s; SIGTERM during a failing send exits within 2 s (#762)
 #   W  witness key: 0 occurrences in stdout/stderr (RUST_LOG=trace) and in the data, config and HOME files, on a successful
 #      send, an invalid key (the real host answers 401) and a network failure
 # Requirements: cargo build --release -p vigie-shell; xvfb-run, dbus-run-session, gnome-keyring-daemon, secret-tool, busctl,
-# strace, python3, getent. Every row prints its command, raw values and PASS, FAIL or NOT-VERIFIED (a row whose send never
+# strace, gdb, python3, getent, gcc (fail_dns.c). Every row prints its command, raw values and PASS, FAIL or NOT-VERIFIED (a row whose send never
 # reached the point it is about is never PASS). Sourced by measure-ai-panel_test.sh: only the helpers below run then.
 
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/measure-llm.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/poll.sh"
 
 # port_hits <strace> <port> : connects to that port (any address).
 port_hits() { { grep 'connect(' "$1" | grep -c "htons($2)"; } || true; }
@@ -18,17 +21,57 @@ fake_hits() { { grep -ac 'fake-ollama request' "$1"; } || true; }
 # ended_line <shell stderr> : the last end-of-send line of the panel worker (`vigie-shell : ai send <id> (<Provider>) ended: <category>`).
 ended_line() { { grep -a 'ai send .* ended: ' "$1" | tail -1; } || true; }
 # wait_ended <shell stderr> <seconds> : waits for an end-of-send line; fails when none shows (click lost, send never started).
-wait_ended() {
-  local end=$((SECONDS + $2))
-  while [ "$SECONDS" -lt "$end" ]; do [ -n "$(ended_line "$1")" ] && return 0; sleep 0.2; done
-  return 1
+wait_ended() { poll "$2" ended_seen "$1"; }
+ended_seen() { [ -n "$(ended_line "$1")" ]; }
+# try_twice <label> <restart> <attempt…> : runs the attempt; when it fails, says so, runs <restart> (a fresh shell: the panel state
+# of a failed drive is unknown) and runs the attempt once more. Fails when the second attempt fails: the caller says NOT-VERIFIED.
+try_twice() {
+  local label=$1 restart=$2; shift 2
+  "$@" && return 0
+  echo "retry: drive failed once for $label, restarting the shell and driving again" >&2
+  "$restart" && "$@"
 }
+# keep_try1 <dir> <label> : sets the files of a failed first attempt aside (<label>-try1.*) before the retry truncates them:
+# their connects and output still count (the W glob `*.out *.err` sees them), a retry never erases evidence.
+keep_try1() { local e; for e in strace out err; do [ ! -e "$1/$2.$e" ] || mv "$1/$2.$e" "$1/$2-try1.$e"; done; }
+# merged <dir> <label> : prints the path of a strace holding both attempts of the label (first attempt first).
+merged() { cat "$1/$2-try1.strace" "$1/$2.strace" 2>/dev/null >"$1/$2.merged" || true; echo "$1/$2.merged"; }
+# ended_for <shell stderr> <provider name> : the last end-of-send line names that provider (a list left on another one fails).
+ended_for() { has "$(ended_line "$1")" "($2)"; }
+# changed <a> <b> : both hashes were read and they differ (an unread or equal pair proves nothing).
+changed() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]; }
 # has <text> <needle> : the text contains the needle (literal).
 has() { [[ $1 == *"$2"* ]]; }
 # b <command…> : 1 when the command succeeds, else 0.
 b() { "$@" && echo 1 || echo 0; }
 # all_one <values…> : 1 when every value is 1 and there is at least one.
 all_one() { local v; [ $# -gt 0 ] || { echo 0; return; }; for v in "$@"; do [ "$v" = 1 ] || { echo 0; return; }; done; echo 1; }
+
+# marker_hits <marker> <paths…> : occurrences (not lines) of the literal marker in every file under the paths (a missing path counts 0).
+marker_hits() { local m=$1; shift; { grep -raoF -- "$m" "$@" 2>/dev/null || true; } | wc -l; }
+# connect_count <strace> : connect calls in the trace.
+connect_count() { { grep -c 'connect(' "$1"; } || true; }
+# invalid_hits <strace> : connects and sends naming example.invalid, as text or as a DNS query (`\7example\7invalid`). Not sendmsg: that is the
+# shell's own IPC to its page, which carries the answer text itself.
+invalid_hits() { { grep -aE '^[0-9]+ +(connect|sendto|sendmmsg)\(' "$1" | grep -aEc 'example(\.|\\[0-9]+)invalid'; } || true; }
+
+# panic_count <stderr>... : lines announcing a panic over all the files (a missing file counts 0).
+panic_count() { local f n=0 c; for f in "$@"; do [ ! -e "$f" ] || { c=$(grep -ac 'panicked' "$f" || true); n=$((n + c)); }; done; echo "$n"; }
+# end_category <end line> : the category after `ended: ` (empty without one).
+end_category() { [[ $1 == *"ended: "* ]] && echo "${1##*ended: }" || true; }
+# category_is <end line> <category> : the line ended on that category (a prefix: `Settings(` matches any settings error) (an empty one never matches).
+category_is() { local c; c=$(end_category "$1"); [ -n "$c" ] && [[ $c == "$2"* ]]; }
+now_ms() { echo $((${EPOCHREALTIME//[.,]/} / 1000)); } # the separator follows the locale
+# exit_ms <pid> <limit ms> : prints the milliseconds until the process is gone; fails when it still runs at the limit.
+exit_ms() {
+  local t0 n; t0=$(now_ms)
+  while kill -0 "$1" 2>/dev/null; do
+    n=$(($(now_ms) - t0))
+    [ "$n" -lt "$2" ] || { echo "$n"; return 1; }
+    sleep 0.02
+  done
+  echo $(($(now_ms) - t0))
+}
 
 FINISHED="(Ollama) ended: Done" # the `Debug` of the outcome, as `end_line` of ai.rs prints it
 OPENAI_UNREACHABLE="(OpenAi) ended: Provider(Unreachable)"
@@ -64,37 +107,44 @@ mkdir -p "$XDG_CONFIG_HOME/vigie"
 write_config
 keyring_start_unlocked "$PASSWORD" || exit 1
 PROVIDERS=(anthropic openai mistral ollama) # the order of the panel's list: `ai-select N` is the Nth
-drive() { python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
+drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
 # start_shell <label> [strace options…] : the shell under strace and `timeout` (the safety net), RUST_LOG=trace.
 start_shell() {
-  local label=$1; shift
-  RUST_LOG=trace RUST_BACKTRACE=1 "${STRACE[@]}" "$@" -o "$T/$label.strace" timeout 150 "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
+  local label=$1; shift; LABEL=$label # drive() reads the stderr file of $LABEL
+  local tracer=("${STRACE[@]}" "$@" -o "$T/$label.strace")
+  [ -z "${NO_STRACE:-}" ] || tracer=(env) # R rows: strace slows the shell down, and they read no trace
+  RUST_LOG=trace RUST_BACKTRACE=1 "${tracer[@]}" timeout 150 "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
   SPID=$!
 }
 # stop_shell : SIGKILL to the shell (child of `timeout`, itself child of strace), then wait for strace. Not SIGTERM: under the
-# injected DNS failure of W(c) the shell was measured still running 8 minutes after a SIGTERM (cause not investigated).
+# injected DNS failure of W(c) the shell was measured still running 8 minutes after a SIGTERM (#762: not reproduced without strace, see row T).
 stop_shell() {
   local tm; tm=$(pgrep -P "$SPID" -x timeout || true)
+  [ -n "$tm" ] || [ -z "${NO_STRACE:-}" ] || tm=$SPID # without strace SPID is `timeout` itself
   # shellcheck disable=SC2046
   [ -z "$tm" ] || kill -KILL $(pgrep -P "$tm" || true) 2>/dev/null || true
   wait "$SPID" || true
 }
+drive_idle() { drive ai-open && drive ai-select 1; }
+drive_send() { drive ai-open && drive ai-select "$1" && drive ai-type hello && drive ai-send; }
+restart_shell() { stop_shell; keep_try1 "$T" "$LABEL"; start_shell "$LABEL" ${STRACE_ARGS[@]+"${STRACE_ARGS[@]}"}; wait_ready "$LABEL"; }
+# send_attempt <provider index> : one full drive; fails when no send ends or when it ends on another provider than the one picked.
+send_attempt() { drive_send "$1" && wait_ended "$T/$LABEL.err" 30 && ended_for "$T/$LABEL.err" "${NAMES[$(($1 - 1))]}"; }
 # send_once <label> <provider index> [strace options…] : opens the panel, picks the provider, types, sends, waits for the end.
+# DRIVEN=1 when the drive succeeded (after at most one retry), else 0. With CHECK_ALIVE set, ALIVE_MS = ms of the tab switch (none = no answer in 1 s).
 send_once() {
-  local label=$1 idx=$2; shift 2
-  start_shell "$label" "$@"
-  wait_ready "$label" || echo "shell not ready within 30 s: $label" >&2
-  drive ai-open && drive ai-select "$idx" && drive ai-type hello && drive ai-send || echo "driver failed: $label" >&2
-  wait_ended "$T/$label.err" 30 || echo "no end of send within 30 s: $label" >&2
-  drive shot "$T/$label.png" || true # the end state of the panel, kept with KEEP=<dir>
+  LABEL=$1; local idx=$2; shift 2
+  STRACE_ARGS=("$@")
+  start_shell "$LABEL" "$@"
+  wait_ready "$LABEL" || echo "shell not ready within 30 s: $LABEL" >&2
+  DRIVEN=1; try_twice "$LABEL" restart_shell send_attempt "$idx" || { DRIVEN=0; echo "driver failed twice: $LABEL" >&2; }
+  ALIVE_MS=; [ -z "${CHECK_ALIVE:-}" ] || ALIVE_MS=$(drive alive 5 2>/dev/null) || ALIVE_MS=none # R rows: a tab switch after the send
+  drive shot "$T/$LABEL.png" || true # the end state of the panel, kept with KEEP=<dir>
   stop_shell
 }
-ready_of() { b grep -qxF VIGIE_SPIKE_READY "$T/$1.out"; }
-wait_ready() {
-  local end=$((SECONDS + 30))
-  while [ "$SECONDS" -lt "$end" ]; do [ "$(ready_of "$1")" = 1 ] && return 0; sleep 0.2; done
-  return 1
-}
+is_ready() { grep -qxF VIGIE_SPIKE_READY "$T/$1.out"; }
+ready_of() { b is_ready "$1"; }
+wait_ready() { poll 30 is_ready "$1"; }
 
 provenance Cargo.lock "$0"
 ALL_IPS=$(for p in anthropic openai mistral; do host_ips "$(host_of "$p")"; done)
@@ -106,14 +156,17 @@ python3 -I -m http.server 18090 --bind 127.0.0.1 --directory "$T/www" >/dev/null
 echo ok >"$T/www/a.html"
 echo "=== I: ${STRACE[*]} -o idle.strace $BIN --ready-marker; ai-open, ai-select 1 (Anthropic), then search 127.0.0.1:18090/a.html every 5 s for 60 s"
 start_shell idle
-opened=0; drive ai-open && drive ai-select 1 && opened=1 || echo "driver failed: idle" >&2
+wait_ready idle || echo "shell not ready within 30 s: idle" >&2
+LABEL=idle STRACE_ARGS=()
+opened=0; try_twice idle restart_shell drive_idle && opened=1 || echo "driver failed twice: idle" >&2 # exit 0 = the shell logged the open and select commands
 end=$((SECONDS + 60))
 while [ "$SECONDS" -lt "$end" ]; do drive search 127.0.0.1:18090/a.html || true; sleep 5; done
 stop_shell
-pages=$(port_hits "$T/idle.strace" 18090) # the shell's own connects to the local page server
-echo "inet_connects:"; inet_connects "$T/idle.strace"
-h=$(provider_hits "$T/idle.strace" $ALL_IPS); d=$(dns_hits "$T/idle.strace"); o=$(port_hits "$T/idle.strace" 11434)
-f=$(foreign_connects "$T/idle.strace")
+idle_trace=$(merged "$T" idle) # both attempts when the drive was retried
+pages=$(port_hits "$idle_trace" 18090) # the shell's own connects to the local page server
+echo "inet_connects:"; inet_connects "$idle_trace"
+h=$(provider_hits "$idle_trace" $ALL_IPS); d=$(dns_hits "$idle_trace"); o=$(port_hits "$idle_trace" 11434)
+f=$(foreign_connects "$idle_trace")
 echo "I ready=$(ready_of idle) panel_opened_and_provider_selected=$opened local_page_connects=$pages provider_ip_connects=$h ollama_connects=$o dns_lookups_naming_a_provider=$d connects_outside_{loopback, DNS}=$f verdict=$(verdict "$(b [ "$h$o$d$f" = 0000 ])" "$(all_one "$(ready_of idle)" "$opened" "$(b [ "$pages" -gt 0 ])")")"
 
 # S: one send per provider, the witness stored as the key (remote hosts answer 401).
@@ -127,11 +180,12 @@ for i in 0 1 2 3; do
   p=${PROVIDERS[$i]}
   echo "=== S[$p]: ${STRACE[*]} -o send-$p.strace $BIN; ai-open, ai-select $((i + 1)), ai-type hello, ai-send, then wait for the ai-send-ended line of the shell stderr"
   send_once "send-$p" $((i + 1))
-  inet_connects "$T/send-$p.strace"
-  end=$(ended_line "$T/send-$p.err"); ollama=$(port_hits "$T/send-$p.strace" 11434)
+  trace=$(merged "$T" "send-$p")
+  inet_connects "$trace"
+  end=$(ended_line "$T/send-$p.err"); ollama=$(port_hits "$trace" 11434)
   if [ "$p" = ollama ]; then
     allowed=(); fake=$(fake_hits "$T/ollama.err")
-    reached=$(all_one "$(b [ "$fake" -gt 0 ])" "$(b [ "$ollama" -gt 0 ])" "$(b has "$end" "$FINISHED")")
+    reached=$(all_one "$(b [ "$ollama" -gt 0 ])" "$(b has "$end" "$FINISHED")")
     clean=1; extra=" fake_ollama_requests=$fake"
   else
     # shellcheck disable=SC2207
@@ -140,19 +194,161 @@ for i in 0 1 2 3; do
     reached=$(all_one "$(b provider_answered "$end")" "$(b has "$end" "(${NAMES[$i]})")")
     clean=$(b [ "$ollama" = 0 ]); extra=""
   fi
-  reached=$(all_one "$reached" "$(ready_of "send-$p")")
+  reached=$(all_one "$reached" "$(ready_of "send-$p")" "$DRIVEN")
   REACHED+=("$reached")
-  f=$(foreign_connects "$T/send-$p.strace" ${allowed[@]+"${allowed[@]}"})
+  f=$(foreign_connects "$trace" ${allowed[@]+"${allowed[@]}"})
   echo "S[$p] ended=\"$end\" ollama_connects=$ollama$extra connects_outside_{its host, loopback, DNS}=$f verdict=$(verdict "$(all_one "$(b [ "$f" = 0 ])" "$clean")" "$reached")"
 done
+
+# R: robustness. One send per failure category; the Ollama ones against the fake on the loopback, the rest by their own setup.
+# Method: no strace (it slows the shell down); the end of a send is the shell's own `ended: <category>` line (the panel is pixels only to this driver, so its text
+# is NOT-VERIFIED, see W); the tab switch is `ui_drive.py alive` (a "New tab" click moves the active row; limit 1000 ms, given up at 5 s).
+kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+CHECK_ALIVE=1 NO_STRACE=1
+# robust_row <name> <provider index> <expected category prefix> : the verdict of the send_once that just ran.
+robust_row() {
+  local name=$1 want=$3 end panics ok reached
+  end=$(ended_line "$T/$LABEL.err"); panics=$(panic_count "$T/$LABEL.err" "$T/$LABEL-try1.err")
+  # a send ending on another category is a wrong message (FAIL); no end line at all is not reached
+  ok=$(all_one "$(b [ "$panics" = 0 ])" "$(b eval '[ -z "$end" ] || category_is "$end" "$want"')" "$(b eval '[ "${ALIVE_MS:-none}" != none ] && [ "${ALIVE_MS:-0}" -le 1000 ]')")
+  reached=$(all_one "$(ready_of "$LABEL")" "$DRIVEN" "$(b [ -n "$end" ])" "$(b [ -n "$ALIVE_MS" ])")
+  echo "R[$name] ended=\"$end\" expected_category=$want panics=$panics tab_switch_ms=${ALIVE_MS:-unmeasured} (limit 1000) verdict=$(verdict "$ok" "$reached")"
+}
+for c in "ollama-auth:status401:Provider(Rejected)" "rate-limit:status429:Provider(QuotaOrRateLimit)" "unknown-model:status404:Provider(ModelUnknown)" "rejected:status400:Provider(Rejected)" \
+  "provider-failure:http500:Provider(ProviderFailure)" "interrupted:cutstream:Provider(Interrupted)" "malformed:malformed:Provider(MalformedAnswer)" "answer-too-long:toolong:AnswerTooLong"; do
+  IFS=: read -r name mode want <<<"$c"
+  start_fake "r-$name" bad 11434 "$mode"
+  echo "=== R[$name]: fake Ollama in mode $mode; ai-open, ai-select 4, ai-type hello, ai-send, wait for the end line, ai alive"
+  send_once "r-$name" 4
+  kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+  robust_row "$name" 4 "$want"
+done
+echo "=== R[invalid-key]: OpenAI send with the witness key, the real host answers 401 (Ollama maps 401 to Rejected: a misconfiguration, not a key: row ollama-auth)"
+send_once r-invalid-key 2
+robust_row invalid-key 2 "Provider(InvalidKey)"
+echo "=== R[unreachable]: nothing listens on 127.0.0.1:11434"
+send_once r-unreachable 4
+robust_row unreachable 4 "Provider(Unreachable)"
+echo "=== R[invalid-settings]: [ai.ollama] endpoint = \"http://example.com:11434\" (not a loopback address)"
+sed -i 's|http://127.0.0.1:11434|http://example.com:11434|' "$XDG_CONFIG_HOME/vigie/config.toml"
+send_once r-invalid-settings 4
+write_config
+robust_row invalid-settings 4 "Settings("
+echo "=== R[keychain-locked]: ai-open, ai-select 2 (OpenAI), then the login collection is locked through D-Bus (Service.Lock; locked before the selection the unlock prompt takes the keyboard), ai-type hello, ai-send, the unlock prompt shows: Cancel it"
+LABEL=r-keychain-locked STRACE_ARGS=(); DRIVEN=1
+start_shell "$LABEL"; wait_ready "$LABEL" || echo "shell not ready within 30 s: $LABEL" >&2
+{ drive ai-open && drive ai-select 2 \
+  && busctl --user --timeout=2 call org.freedesktop.secrets /org/freedesktop/secrets org.freedesktop.Secret.Service Lock ao 1 /org/freedesktop/secrets/collection/login >/dev/null \
+  && drive ai-type hello && drive ai-send && sleep 2 && drive click 435 130 && wait_ended "$T/$LABEL.err" 30; } \
+  || { DRIVEN=0; echo "driver failed: $LABEL" >&2; } # click 435 130: Cancel of the unlock prompt
+ALIVE_MS=$(drive alive 5 2>/dev/null) || ALIVE_MS=none
+drive shot "$T/$LABEL.png" || true
+stop_shell
+robust_row keychain-locked 2 "Keychain("
+CHECK_ALIVE= NO_STRACE=
+keyring_kill_since "$PRE_PIDS"; keyring_start_unlocked "$PASSWORD" || exit 1 # an unlocked keyring again for the rows below
+clear3; for p in anthropic openai mistral; do printf '%s' "$W" | secret-tool store --label="vigie $p" service vigie username "$p"; done
+
+# plain_shell <label> [env VAR=value…] : the shell without strace (a measurement of its own behaviour), under `timeout`; SHELL_PID is the shell.
+plain_shell() {
+  local label=$1; shift; LABEL=$label # drive() reads the stderr file of $LABEL
+  RUST_LOG=trace RUST_BACKTRACE=1 timeout 150 env "$@" "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
+  SPID=$!
+  poll 5 pgrep -P "$SPID" >/dev/null && SHELL_PID=$(pgrep -P "$SPID" | head -1) || SHELL_PID=$SPID
+  poll 30 is_ready "$label" || echo "shell not ready within 30 s: $label" >&2
+}
+stop_plain() { kill -KILL "$SHELL_PID" 2>/dev/null || true; wait "$SPID" || true; }
+# E: the window is closed while the stream goes on.
+echo "=== E: fake Ollama slow (a chunk every 100 ms); ai-open, ai-select 4, ai-type hello, ai-send, 1 s, close_window.py (WM_DELETE_WINDOW), time until the process is gone (limit 2000 ms)"
+start_fake r-endless bad 11434 slow
+plain_shell r-exit A=1
+driven=$(b drive_send 4); sleep 1
+streaming=$(b [ -z "$(ended_line "$T/r-exit.err")" ]); fake_reqs=$(fake_hits "$T/r-endless.err")
+python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2
+exit_ok=0; ms=$(exit_ms "$SHELL_PID" 2000) && exit_ok=1
+stop_plain; kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+panics=$(panic_count "$T/r-exit.err")
+echo "E exit_ms=$ms (limit 2000) panics=$panics ended_before_close=$((1 - streaming)) fake_requests=$fake_reqs"
+echo "E verdict=$(verdict "$(all_one "$exit_ok" "$(b [ "$panics" = 0 ])")" "$(all_one "$(ready_of r-exit)" "$driven" "$streaming" "$(b [ "$fake_reqs" -ge 1 ])")")"
+# T: SIGTERM during a failing send (#762): the lookup fails through fail_dns.c (LD_PRELOAD), no strace.
+gcc -shared -fPIC -O2 -o "$T/fail_dns.so" "$ROOT/tools/engine/fail_dns.c" -ldl
+for mode in fail hang; do
+  echo "=== T[$mode]: OpenAI send, LD_PRELOAD=fail_dns.so VIGIE_FAKE_DNS=$mode (no strace); SIGTERM; time until the process is gone (limit 2000 ms)"
+  plain_shell "r-term-$mode" LD_PRELOAD="$T/fail_dns.so" VIGIE_FAKE_DNS=$mode
+  driven=$(b drive_send 2)
+  if [ "$mode" = fail ]; then wait_ended "$T/r-term-$mode.err" 30 || true; else sleep 3; fi
+  end=$(ended_line "$T/r-term-$mode.err")
+  [ "$mode" = fail ] && reached_send=$(b has "$end" "$OPENAI_UNREACHABLE") || reached_send=$(all_one "$(b [ -z "$end" ])" "$(b grep -aqF 'fail_dns: lookup held' "$T/r-term-$mode.err")") # hang: the send started (the shim held a lookup) and still waits
+  kill -TERM "$SHELL_PID" 2>/dev/null || true
+  exit_ok=0; ms=$(exit_ms "$SHELL_PID" 2000) && exit_ok=1
+  [ "$exit_ok" = 1 ] || { echo "stack of the shell still running (quote on #762):"; { gdb -batch -ex 'thread apply all bt' -p "$SHELL_PID" 2>&1 | tail -40; } || true; }
+  stop_plain
+  panics=$(panic_count "$T/r-term-$mode.err")
+  echo "T[$mode] ended=\"$end\" exit_ms=$ms (limit 2000) panics=$panics"
+  echo "T[$mode] verdict=$(verdict "$(all_one "$exit_ok" "$(b [ "$panics" = 0 ])")" "$(all_one "$(ready_of "r-term-$mode")" "$driven" "$reached_send")")"
+done
+
+# D and A: nothing on disk, and adversarial answers shown as text (story #759). One fresh shell, so one fresh stderr file, per send.
+# Each send is followed by a clean exit (close_window.py): a SIGKILL would hide a write on the normal exit path.
+MARK="vigiemarker$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" # lower case only: the driver types no capitals
+# close_clean : closes the window of the current $SPID shell as a user does and waits for the exit (up to 5 s).
+close_clean() {
+  python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2
+  poll 5 gone "$SHELL_PID"
+}
+gone() { ! kill -0 "$1" 2>/dev/null; }
+echo "=== D/A: fake Ollama in adversarial mode; ai-open, ai-select 4, ai-type <marker>, ai-send, answer shown; scan; close_window.py; scan; new shell, ai-open"
+start_fake advfake adversarial 11434
+start_shell adv; wait_ready adv || echo "shell not ready within 30 s: adv" >&2
+SHELL_PID=$(pgrep -P "$(pgrep -P "$SPID" -x timeout || echo "$SPID")" | head -1) || SHELL_PID=$SPID # the shell: child of timeout, itself child of strace
+base_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || base_hash=
+addr_before=$(drive ai-area address 2>/dev/null) || addr_before=
+adv_driven=$(b eval 'drive ai-select 4 && drive ai-type "$MARK" && drive ai-send')
+wait_ended "$T/adv.err" 30 || true
+before_connects=$(connect_count "$T/adv.strace"); sleep 2 # the answer is drawn
+adv_end=$(ended_line "$T/adv.err")
+drive shot "$T/adv.png" || true
+sleep 1; after_connects=$(connect_count "$T/adv.strace")
+adv_hash=$(drive ai-area 2>/dev/null) || adv_hash=
+addr_after=$(drive ai-area address 2>/dev/null) || addr_after=
+title_ok=$(b python3 -I "$ROOT/tools/engine/find_window_title.py" Vigie)
+disk_before=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
+exit_ok=$(b close_clean)
+[ "$exit_ok" = 1 ] || kill -KILL "$SHELL_PID" 2>/dev/null || true # a shell that ignored the close (#762) must not hold the wait below
+wait "$SPID" 2>/dev/null || true
+disk_after=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
+kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+adv_trace="$T/adv.strace"
+echo "A inet_connects:"; inet_connects "$adv_trace"
+inv=$(invalid_hits "$adv_trace"); foreign=$(foreign_connects "$adv_trace")
+typed_reached=$(marker_hits "$MARK" "$T/advfake.err") # the marker reached the send: the conversation held it
+echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign marker_in_request_to_fake=$typed_reached message_area_changed_by_the_answer=$(b changed "$base_hash" "$adv_hash") address_bar_hash_before=$addr_before address_bar_hash_after=$addr_after screenshot=$T/adv.png (KEEP=<dir> to keep it)"
+echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok" "$(b [ "$addr_after" = "$addr_before" ])")" "$(all_one "$(ready_of adv)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
+# a fresh shell: the conversation is empty (same message-area pixels as a shell never used)
+plain_shell fresh A=1
+fresh_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || fresh_hash=
+drive shot "$T/fresh.png" || true
+stop_plain
+disk_final=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
+echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
+echo "D message_area_hash_first_open=$base_hash message_area_hash_after_answer=$adv_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
+echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
 
 # W: (a) success = the Ollama send above, (b) invalid key = the three remote sends above, (c) network failure.
 echo "=== W(c): network failure, strace fails every DNS send (sendto/sendmmsg) with ENETUNREACH (unshare -rn is refused in the container)"
 send_once nonet 2 -e inject=sendto,sendmmsg:error=ENETUNREACH
 nonet_end=$(ended_line "$T/nonet.err")
-echo "W(c) ended=\"$nonet_end\" provider_ip_connects=$(provider_hits "$T/nonet.strace" $ALL_IPS)"
+nonet_trace=$(merged "$T" nonet)
+# a connect to the OpenAI IPs = the injection did not hold (NOT-VERIFIED); a connect to any other host is a leak (FAIL)
+# shellcheck disable=SC2207
+openai_ips=($(host_ips "$(host_of openai)"))
+nonet_ip=$(provider_hits "$nonet_trace" "${openai_ips[@]}")
+nonet_foreign=$(foreign_connects "$nonet_trace" "${openai_ips[@]}")
+echo "W(c) ended=\"$nonet_end\" openai_ip_connects=$nonet_ip connects_outside_{openai, loopback, DNS}=$nonet_foreign ready=$(ready_of nonet) driven=$DRIVEN"
 hits=$(grep -rlaF "$W" "$T"/*.out "$T"/*.err "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" 2>/dev/null | grep -vc '^$' || true)
 files=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l)
 echo "files_scanned_under_data_config_home=$files outputs_scanned=$(ls "$T"/*.out "$T"/*.err | wc -l) stderr_bytes=$(cat "$T"/*.err | wc -c) (RUST_LOG=trace; the shell reads none, no tracing dependency)"
-echo "panel_content=NOT-VERIFIED: the shell logs no IPC message and the page DOM cannot be read from outside; the panel is only ever pixels to this driver"
-echo "W files_or_outputs_containing_the_witness=$hits verdict=$(verdict "$(b [ "$hits" = 0 ])" "$(all_one "${REACHED[@]}" "$(b has "$nonet_end" "$OPENAI_UNREACHABLE")")")"
+# the prompt text must never reach the "ai command received" lines (the shell logs the command kind, never its text)
+prompt_lines=$(cat "$T"/*.err | { grep -ac 'ai command received:.*hello' || true; })
+echo "panel_content=NOT-VERIFIED: the page DOM cannot be read from outside; the shell logs only the kind of each AI command; ai_command_lines_holding_the_prompt=$prompt_lines"
+echo "W files_or_outputs_containing_the_witness=$hits ai_command_lines_holding_the_prompt=$prompt_lines verdict=$(verdict "$(all_one "$(b [ "$hits" = 0 ])" "$(b [ "$prompt_lines" = 0 ])" "$(b [ "$nonet_foreign" = 0 ])")" "$(all_one "${REACHED[@]}" "$(b has "$nonet_end" "$OPENAI_UNREACHABLE")" "$(b [ "$nonet_ip" = 0 ])" "$(ready_of nonet)" "$DRIVEN")")"

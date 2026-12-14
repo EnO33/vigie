@@ -21,10 +21,11 @@
   ui_drive.py keys-set ROW TEXT           types and saves (ROW: 0 Anthropic, 1 OpenAI, 2 Mistral); view open
   ui_drive.py keys-remove ROW          "Retirer" (two clicks); view open
   ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
-  ui_drive.py ai-open                  opens the AI panel with its "AI" button (not the Ctrl+Shift+A chord)
+  ui_drive.py ai-open                  waits up to 20 s for the interface, opens the AI panel with its "AI" button (not the Ctrl+Shift+A chord)
   ui_drive.py ai-select N              picks the Nth provider of the panel list (1 Anthropic, 2 OpenAI, 3 Mistral, 4 Ollama): select, Down x N, Return
   ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
   ui_drive.py ai-send                  clicks "Send"
+                                       ai-*: each checks the pixel state it expects (panel open, a provider selected, ...) and exits non-zero when it is not
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
                                        (no capitals: refused before the first key)
@@ -35,6 +36,7 @@ Les positions se déduisent des pixels de la colonne d'interface (x < 300) : lig
 """
 
 import ctypes
+import hashlib
 import os
 import sys
 import time
@@ -218,6 +220,70 @@ AI_OPEN = (176, 140)  # "AI" button, measured on an 800x600 screenshot
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
+AI_MESSAGES = (305, 40, 372, 400)  # message list, above the field
+ADDRESS_BAR = (24, 15, 250, 16)  # inside the address field (past the caret, inside the focus ring), blank in the AI measurements (story #759)
+AI_CLOSE = (621, 9, 56, 26)  # "Close" button of the panel: dark text pixels only once the panel is painted (the page behind it is blank)
+AI_FIELD = (320, 494, 340, 44)  # message field, past the caret column: dark text pixels once something is typed
+
+
+def region_has(rect, test):
+    """True when a pixel of the window rectangle (x, y, w, h) satisfies test(0xRRGGBB)."""
+    x, y, w, h = rect
+    image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
+    if not image:
+        return False
+    try:
+        img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
+        return any(test(color_at(img, i, j)) for j in range(img.height) for i in range(img.width))
+    finally:
+        x11.XDestroyImage(image)
+
+
+def dark(c):
+    return (c >> 16) < 0x90 and (c >> 8 & 0xFF) < 0x90 and (c & 0xFF) < 0x90
+
+
+FIELD_FILLED = "message field not empty (dark text pixels)"
+AI_STATES = {  # the failure message of an action quotes the name
+    FIELD_FILLED: lambda: region_has(AI_FIELD, dark),
+}
+PANEL_DRAWN = "panel painted (dark text pixels of the Close button)"
+AI_STATES[PANEL_DRAWN] = lambda: region_has(AI_CLOSE, dark)
+PROVIDERS = ("Anthropic", "OpenAi", "Mistral", "Ollama")  # panel list order = ProviderKind Debug names
+
+
+def provider_index(arg):
+    """0-based index of the 1-based N of `ai-select N`; exits naming the range otherwise (N = 0 would wrap to the last)."""
+    if not arg.isdigit() or not 1 <= int(arg) <= len(PROVIDERS):
+        sys.exit(f"ai-select: N must be 1..{len(PROVIDERS)}, got {arg!r}")
+    return int(arg) - 1
+
+
+def expect_line(token, timeout=5.0):
+    """Waits for the shell's 'ai command received: <token>' stderr line (VIGIE_SHELL_ERR = its file, needs --ready-marker)."""
+    path = os.environ.get("VIGIE_SHELL_ERR")
+    if not path:
+        sys.exit("ai panel: VIGIE_SHELL_ERR is not set (path of the shell stderr file)")
+    wanted = f"vigie-shell : ai command received: {token}"
+    end = time.monotonic() + timeout
+    while True:
+        with open(path, errors="replace") as f:
+            if any(line.rstrip("\n") == wanted for line in f):
+                return
+        if time.monotonic() > end:
+            sys.exit(f"ai panel: expected shell line not seen within {timeout:g} s: {wanted}")
+        time.sleep(0.05)
+
+
+def expect_state(name, timeout=5.0):
+    """Waits for the named AI panel state; exits non-zero naming it when it is not reached (input lost)."""
+    end = time.monotonic() + timeout
+    while True:
+        if AI_STATES[name]():
+            return
+        if time.monotonic() > end:
+            sys.exit(f"ai panel: expected state not reached within {timeout:g} s: {name}")
+        time.sleep(0.05)
 
 
 def shot(path, width, height):
@@ -383,23 +449,26 @@ def main():
         click(*KEYS_CLOSE)
         time.sleep(0.5)
     elif cmd == "ai-open":
-        time.sleep(1)
+        wait_row(height, None, timeout=20.0)  # interface drawn: the first paint after the ready marker can be slow
         click(*AI_OPEN)
-        time.sleep(1)
+        expect_line("open")
+        expect_state(PANEL_DRAWN)  # the log line comes before the layout and the paint
         mark_driven()
     elif cmd == "ai-select":
+        index = provider_index(sys.argv[2])  # refused before the first click
         click(*AI_SELECT)
-        time.sleep(0.5)
-        for _ in range(int(sys.argv[2])):
+        time.sleep(0.5)  # the list pops up: nothing observable before the keys
+        for _ in range(index + 1):
             key(0xFF54)  # Down
             time.sleep(0.1)
         key(0xFF0D)
-        time.sleep(0.5)
+        expect_line(f"select {PROVIDERS[index]}")
         mark_driven()
     elif cmd == "ai-type":
         click(*AI_PROMPT)
         time.sleep(0.3)
         type_text(sys.argv[2])
+        expect_state(FIELD_FILLED)
         mark_driven()
     elif cmd == "ai-key":
         # Keyboard only, no click: shows where the focus is (Enter in the field, Escape, Tab from the field reaches Send).
@@ -407,9 +476,47 @@ def main():
         time.sleep(0.3)
         mark_driven()
     elif cmd == "ai-send":
+        expect_state(FIELD_FILLED)
         click(*AI_SEND)
-        time.sleep(0.3)
+        expect_line("send")
         mark_driven()
+    elif cmd == "ai-area":
+        # Hash of the pixels of a region (story #759): `ai-area` = the message list, `ai-area address` = the address field. Equal hashes = same content.
+        # shortcut: the cursor and the animations of the panel are not masked; a flaky hash reads as FAIL, never PASS, then fix the region.
+        x, y, w, h = ADDRESS_BAR if sys.argv[2:] == ["address"] else AI_MESSAGES
+        def area_hash():
+            image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
+            if not image:
+                sys.exit("ai-area: cannot read the window pixels")
+            try:
+                img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
+                raw = bytearray(ctypes.string_at(img.data, img.bytes_per_line * img.height))
+                raw[3::4] = bytes(len(raw[3::4]))  # the 4th byte of a 32-bit pixel is undefined: keep it out of the hash
+                return hashlib.sha256(raw).hexdigest()[:16]
+            finally:
+                x11.XDestroyImage(image)
+
+        # two reads 200 ms apart must agree: a region still being painted is not measured
+        end = time.monotonic() + 5.0
+        digest = area_hash()
+        while True:
+            time.sleep(0.2)
+            again = area_hash()
+            if again == digest:
+                break
+            digest = again
+            if time.monotonic() > end:
+                sys.exit("ai-area: the region keeps changing")
+        print(digest)
+    elif cmd == "alive":
+        # The window answers a tab switch: "New tab" adds a row and moves the active one; prints the ms it took
+        # (the caller holds the limit; argv[2] = give-up seconds, default 5).
+        give_up = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
+        first, bottom = wait_row(height, None, timeout=give_up)
+        click(150, bottom + 20)
+        t0 = time.monotonic()
+        wait_row(height, first, timeout=give_up)
+        print(f"{(time.monotonic() - t0) * 1000:.0f}")
     elif cmd == "idle":
         wait_row(height, None)
         mark_driven()

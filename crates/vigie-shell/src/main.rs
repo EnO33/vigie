@@ -40,7 +40,7 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
-use crate::ai_dock::{Dock, close, dock_step, is_open, wanted};
+use crate::ai_dock::{Dock, Focus, close, dock_step, wanted};
 use crate::ai_step::{AiStep, ai_step};
 use crate::args::{Args, ArgsError, parse_args};
 use crate::deadline::spawn_after;
@@ -52,7 +52,7 @@ use crate::history::{compose_history, unavailable_line};
 use crate::keys::{
     KeysWorker, dispatch, dispatch_panel, spawn_keys_worker, unavailable, worker_or_unavailable,
 };
-use crate::ready::{ReadyMarker, emit};
+use crate::ready::{ReadyMarker, emit, log_ai_event};
 use crate::signals::{SignalsError, spawn_signal_watcher};
 
 /// Erreur racine : une variante par code de sortie.
@@ -313,14 +313,15 @@ fn feed_panel(
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
 }
 
-/// When the panel `opens`, asks the keychain worker for its key states (its own route).
+/// When the panel is open, asks the keychain worker for its key states (its own route).
 fn read_panel_keys(
-    opens: bool,
     panel: &mut AiPanel,
     keys: &mut Option<KeysWorker>,
     render: impl FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
 ) {
-    if opens && let Some(view) = dispatch_panel(keys, report) {
+    if panel.is_open()
+        && let Some(view) = dispatch_panel(keys, report)
+    {
         feed_panel(panel, &view, render);
     }
 }
@@ -463,8 +464,8 @@ where
     }
 }
 
-/// Applies an open or a close: the layout, the panel view, then the focus when it goes back to
-/// the page. A failure is reported, not fatal.
+/// Applies an open or a close: the layout, the panel view, then the focus the dock asks for
+/// (back to the page, or to the interface once the panel is open). A failure is reported, not fatal.
 fn on_dock<E, C, R, F, G>(
     dock: &Dock,
     Surface {
@@ -487,17 +488,23 @@ fn on_dock<E, C, R, F, G>(
     let applied = on_resize(engine, set_chrome, size, dock.state, episode);
     follow_layout(panel, applied);
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
-    if dock.focus_page
-        && let Err(error) = focus(engine)
-    {
-        report(&error);
-    }
-    // After the layout: a refused open leaves no panel, so the page keeps the keyboard.
-    if dock.focus_interface
-        && panel.is_open()
-        && let Err(error) = focus_interface()
-    {
-        report(&error);
+    // A refused open (window too narrow) leaves the focus where it was, e.g. in the URL bar:
+    // nothing appeared, so the keyboard does not move. A resize that closes an open panel is
+    // different: the focused panel is gone, so the page takes the focus (`Focus::Page`).
+    match dock.focus {
+        Focus::Keep => {}
+        Focus::Page => {
+            if let Err(error) = focus(engine) {
+                report(&error);
+            }
+        }
+        Focus::Interface => {
+            if panel.is_open()
+                && let Err(error) = focus_interface()
+            {
+                report(&error);
+            }
+        }
     }
 }
 
@@ -698,8 +705,8 @@ fn run_window(args: &Args) -> ExitCode {
     let start_timer = timer_starter(event_loop.create_proxy());
     guard_first_load(&mut watch, &start_timer);
     let post = toggle_poster(event_loop.create_proxy());
-    on_panel_toggle(window.gtk_window(), post);
-    let mut default_read = false;
+    drop(on_panel_toggle(window.gtk_window(), post)); // never disconnected
+    let (mut default_read, ai_lines) = (false, args.ready_marker); // 'static closure: no borrow of `args`
     let mut ai = AiPanel::new(None);
     // No worker until the first send: no thread, no keychain, no connection.
     let mut ai_worker: Option<AiWorker> = None;
@@ -731,6 +738,7 @@ fn run_window(args: &Args) -> ExitCode {
                 *flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
             }
         } else if let Event::UserEvent(event) = event {
+            log_ai_event(ai_lines, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
             let event = match keys_step(&mut keys_gate, event) {
                 Ok(step) => {
                     run_keys_step(step, &keys_gate, &mut keys, &mut ai, render_keys, render_ai);
@@ -738,7 +746,6 @@ fn run_window(args: &Args) -> ExitCode {
                 }
                 Err(event) => event,
             };
-            let opens = is_open(&event, &ai);
             let event = match dock_step(&mut ai, &mut default_read, &settings, event) {
                 Ok(dock) => {
                     on_dock(
@@ -746,7 +753,8 @@ fn run_window(args: &Args) -> ExitCode {
                         live_surface!(engine, browser, chrome, window, ep),
                         &mut ai,
                     );
-                    read_panel_keys(opens, &mut ai, &mut keys, render_ai);
+                    // After the layout: a refused open leaves no panel, so no keychain read.
+                    read_panel_keys(&mut ai, &mut keys, render_ai);
                     return;
                 }
                 Err(event) => event,
@@ -1041,13 +1049,26 @@ mod tests {
     #[test]
     fn the_panel_key_request_answers_the_panel_not_the_keys_view() {
         let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
+        p.set_open(true);
         let drawn = std::cell::Cell::new(0);
         // No worker: the unavailable snapshot is still given to the panel, and drawn.
-        read_panel_keys(true, &mut p, &mut None, |_| {
+        read_panel_keys(&mut p, &mut None, |_| {
             drawn.set(drawn.get() + 1);
             Ok(())
         });
         assert_eq!(drawn.get(), 1);
+    }
+
+    #[test]
+    fn a_closed_panel_does_not_read_the_keychain() {
+        let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
+        let drawn = std::cell::Cell::new(0);
+        // Without a worker an open panel would draw the unavailable snapshot: no draw, no dispatch.
+        read_panel_keys(&mut p, &mut None, |_| {
+            drawn.set(drawn.get() + 1);
+            Ok(())
+        });
+        assert_eq!(drawn.get(), 0);
     }
 
     #[test]
@@ -1329,8 +1350,7 @@ mod tests {
         p.set_open(true);
         let dock = Dock {
             state: PanelState::Open,
-            focus_page: false,
-            focus_interface: false,
+            focus: Focus::Keep,
         };
         on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
         let l = layout(1024, 768, PanelState::Open).unwrap();
@@ -1354,8 +1374,7 @@ mod tests {
         p.set_open(true);
         let dock = Dock {
             state: PanelState::Open,
-            focus_page: false,
-            focus_interface: true,
+            focus: Focus::Interface,
         };
         on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
         assert!(seen.into_inner().interface_focused);
@@ -1372,8 +1391,7 @@ mod tests {
         p.set_open(true);
         let dock = Dock {
             state: PanelState::Open,
-            focus_page: false,
-            focus_interface: true,
+            focus: Focus::Interface,
         };
         on_dock(&dock, surface_of!(engine, 480, ep, seen), &mut p);
         let seen = seen.into_inner();
