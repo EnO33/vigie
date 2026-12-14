@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-KCIW4qIDcPtaAOjASAbCiNUdZX8IihpWhNL+KBsaz5M='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-9B2mGK+DFZuMamtqtZGmA0s9fYyyJQQkDpjMrYtg1n4='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -730,7 +730,8 @@ window.vigie.renderAi = (state) => {
     if (aiStatus.textContent !== text) aiStatus.textContent = text;
   }
   aiSending = sending;
-  if (opening) aiPrompt.focus();
+  // A rebuilt page keeps the focus where the shell put it (AC4); only a real opening takes it.
+  if (opening && state.rebuilt !== true) aiPrompt.focus();
   aiWasOpen = open;
   aiKeys.hidden = state.notice?.code !== "key_missing";
   aiSendButton.disabled = sending;

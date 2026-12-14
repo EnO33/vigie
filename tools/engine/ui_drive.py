@@ -402,7 +402,7 @@ def main():
         type_text(sys.argv[2])
         mark_driven()
     elif cmd == "ai-key":
-        # Keyboard only, no click: shows where the focus is (Enter in the field, Escape, Tab to Close).
+        # Keyboard only, no click: shows where the focus is (Enter in the field, Escape, Tab from the field reaches Send).
         key({"enter": 0xFF0D, "escape": 0xFF1B, "tab": 0xFF09}[sys.argv[2]])
         time.sleep(0.3)
         mark_driven()

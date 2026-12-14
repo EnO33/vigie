@@ -735,6 +735,7 @@ struct WireAi<'a> {
     turns: Vec<WireAiTurn<'a>>,
     sending: bool,
     notice: Option<WireAiNotice>,
+    rebuilt: bool,
 }
 
 impl From<AiNotice> for WireAiNotice {
@@ -813,6 +814,7 @@ pub fn encode_ai(view: &AiPanelView<'_>) -> Result<String, UiMessageError> {
             .collect(),
         sending: view.sending,
         notice: view.notice.map(WireAiNotice::from),
+        rebuilt: view.rebuilt,
     };
     encode_call("renderAi", &wire)
 }
@@ -2235,6 +2237,7 @@ mod keys_tests {
             turns,
             sending: true,
             notice: Some(AiNotice::KeyMissing(ProviderKind::Ollama)),
+            rebuilt: false,
         }
     }
 

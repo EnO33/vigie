@@ -624,6 +624,7 @@ mod tests {
         for needle in [
             "let aiWasOpen = false;",
             "const opening = !aiWasOpen && open;",
+            "if (opening && state.rebuilt !== true) aiPrompt.focus();",
             "aiAnnounceText = null; aiPending = null; }, 100);",
             "const held = document.activeElement;",
             "aiPanel.contains(held) && (held.disabled",
@@ -693,6 +694,7 @@ mod tests {
                 turns: vec![],
                 sending: false,
                 notice: Some(notice),
+                rebuilt: false,
             };
             let script = encode_ai(&view).expect("encode");
             let code = script

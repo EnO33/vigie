@@ -181,7 +181,12 @@ fn replay_interface(
     render: impl FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
 ) {
     refresh_tabs();
-    draw_ai(AiStep::Render, panel, render, |_| Ok(()));
+    // Marked so the fresh page does not move the keyboard focus into the panel.
+    render(&AiPanelView {
+        rebuilt: true,
+        ..panel.view()
+    })
+    .unwrap_or_else(|e| report(&e));
 }
 
 /// How long an interface being loaded may take to finish loading before it counts as lost.
@@ -1263,6 +1268,22 @@ mod tests {
             },
         );
         assert_eq!(*calls.borrow(), ["tabs", "ai:true"]);
+    }
+
+    #[test]
+    fn the_replay_marks_the_render_as_a_rebuild_and_a_plain_render_does_not() {
+        let p = open_panel();
+        let mut replayed = None;
+        replay_interface(
+            &p,
+            || {},
+            |v| {
+                replayed = Some(v.rebuilt);
+                Ok(())
+            },
+        );
+        assert_eq!(replayed, Some(true));
+        assert!(!p.view().rebuilt);
     }
 
     /// What a surface did: layout areas, drawn `open` flags, whether the page got the focus.

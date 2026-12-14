@@ -251,6 +251,8 @@ pub struct AiPanelView<'a> {
     pub sending: bool,
     /// What blocks the next send (derived), else the last refusal or failure (stored).
     pub notice: Option<AiNotice>,
+    /// Whether this render redraws a rebuilt interface: the interface must not take the focus.
+    pub rebuilt: bool,
 }
 
 impl AiPanel {
@@ -322,6 +324,7 @@ impl AiPanel {
                 .collect(),
             sending: self.running().is_some(),
             notice: derived.or(self.notice),
+            rebuilt: false,
         }
     }
 

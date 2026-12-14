@@ -85,7 +85,8 @@ pub(crate) fn is_open(event: &ShellEvent, panel: &AiPanel) -> bool {
     }
 }
 
-/// Closes the panel and sends the focus back to the page view.
+/// Closes the panel and sends the focus back to the page view (the Close button overrides this
+/// and keeps it in the interface).
 pub(crate) fn close(panel: &mut AiPanel) -> Dock {
     panel.set_open(false);
     Dock {
