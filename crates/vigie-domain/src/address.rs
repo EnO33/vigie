@@ -509,7 +509,7 @@ fn unc_like(text: &str) -> bool {
 
 /// The part of `text` judged by `unc_like`: all of it without whitespace, else (#640) its leading run of
 /// two or more `/` or `\` (one `\` at least) and the host segment after it, if that segment has no whitespace
-/// and ends at a `/` or `\`.
+/// and ends at a `/`, `\`, `?` or `#` (#783).
 fn unc_head(text: &str, spaced: bool) -> &str {
     if !spaced {
         return text;
@@ -520,7 +520,7 @@ fn unc_head(text: &str, spaced: bool) -> &str {
     if prefix.chars().count() < 2 || !prefix.contains('\\') {
         return "";
     }
-    rest.find(['/', '\\'])
+    rest.find(['/', '\\', '?', '#'])
         .and_then(|end| rest.get(..end))
         .filter(|host| !host.contains(char::is_whitespace))
         .and_then(|host| text.get(..run.saturating_add(host.len())))
@@ -967,6 +967,23 @@ mod tests {
             ("u@2130706433.", Want::Err(m)),
             ("u@10.0.1.", Want::Err(m)),
             ("u@0177.1.", Want::Err(m)),
+            // #783: a port after a double-dot host is Malformed (three labels, #573); without it, a search.
+            ("u@9..:80", Want::Err(m)),
+            ("u@2130706433..:80", Want::Err(m)),
+            ("u@2130706433..", Search),
+            ("u@10.0.1..", Search),
+            ("meeting@10.05", Want::Err(m)),
+            ("pay@1.05", Want::Err(m)),
+            ("call@0700", Want::Err(m)),
+            // #783: the host segment of a UNC-like run also ends at `?` or `#`.
+            ("\\\\nas?a b", Want::Err(m)),
+            ("\\\\nas#x y", Want::Err(m)),
+            ("\\\\[::1]?a b", Want::Err(m)),
+            ("\\\\nas@?a b", Want::Err(m)),
+            ("\\/nas?q x", Want::Err(m)),
+            ("\\nas?a b", Search),
+            ("\\ foo?", Search),
+            ("//nas?a b", Search),
             ("\\\\nas/My Documents/x.pdf", Want::Err(m)),
             ("\\\\192.168.1.10/share/Q3 report.xlsx", Want::Err(m)),
             ("\\\\\\nas\\My Documents\\x.pdf", Want::Err(m)),
@@ -1165,17 +1182,18 @@ mod tests {
         // one trailing dot stripped (`3.12.`).
         let mapped_host = host_text(host).unwrap_or_default();
         let mapped = mapped_host.strip_suffix('.').unwrap_or(&mapped_host);
-        let mapped_labels: Vec<&str> = mapped.split('.').collect();
-        let short_decimal = mapped_labels.len() <= 2
-            && mapped_labels.iter().all(|l| {
-                !l.is_empty()
-                    && l.bytes().all(|b| b.is_ascii_digit())
-                    && (*l == "0" || !l.starts_with('0'))
-            })
-            && mapped_labels
-                .last()
-                .and_then(|l| l.parse::<u64>().ok())
-                .is_some_and(|v| v < 1 << 24);
+        // #783: independent of `is_version_or_time`: at most two labels, each printing back as written.
+        let short_decimal = {
+            let short_labels: Vec<&str> = mapped.split('.').collect();
+            short_labels.len() <= 2
+                && short_labels
+                    .iter()
+                    .all(|l| l.parse::<u32>().is_ok_and(|v| v.to_string() == *l))
+                && short_labels
+                    .last()
+                    .and_then(|l| l.parse::<u32>().ok())
+                    .is_some_and(|v| v < 1 << 24)
+        };
         let user_ipv4 = authority.contains('@')
             && !core.contains(char::is_whitespace)
             && !short_decimal
@@ -1188,13 +1206,16 @@ mod tests {
         let unc_blank = core.contains(char::is_whitespace)
             && run.chars().count() >= 2
             && run.contains('\\')
-            && lead.split_once(['/', '\\']).is_some_and(|(h, _)| {
-                let (has_user, tail) = split_userinfo(h);
-                let (raw, _) = split_host(tail);
-                !h.contains(char::is_whitespace)
-                    && ((has_user && raw.is_empty())
-                        || host_text(raw).is_some_and(|t| !t.is_empty() && !t.starts_with('[')))
-            });
+            && lead
+                .split_once(['/', '\\', '?', '#'])
+                .is_some_and(|(h, _)| {
+                    let (has_user, tail) = split_userinfo(h);
+                    let (raw, _) = split_host(tail);
+                    !h.contains(char::is_whitespace)
+                        && ((has_user && raw.is_empty())
+                            || (raw.starts_with('[') && is_ip_literal(raw))
+                            || host_text(raw).is_some_and(|t| !t.is_empty() && !t.starts_with('[')))
+                });
         if user_ipv4 || unc_blank {
             return false;
         }
@@ -1632,6 +1653,7 @@ mod tests {
             text in prop_oneof![
                 "[\\PC\\t\\n\\r\\u{7}\\u{202E}]{0,2048}",
                 "[a-z0-9.:/@\\[\\]%?#\\\\ ]{0,64}",
+                "\\\\\\\\[a-z]{1,4}[?#][a-z ]{1,6}",
             ]
         ) {
             let input = AddressInput::new(&text).unwrap();
