@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-9B2mGK+DFZuMamtqtZGmA0s9fYyyJQQkDpjMrYtg1n4='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-UrQA5ExH2TUs9d2jb0+bx+yl11g0mGNAqxWfOzldj04='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -619,7 +619,6 @@ let aiAnnounce = 0; // timer of the reopen announcement
 let aiAnnounceText = null; // text the running timer will write; null when no timer runs
 let aiSent = false; // one `ai_send` per gesture, like `entrySent`
 let aiSentTimer = 0;
-let aiLastNotice = ""; // notice of the last render: a new one answers a send
 const AI_ENDED = { complete: "Answer complete", stopped: "Answer stopped" };
 // True when the user has not scrolled up (or the panel is hidden, so nothing was read yet).
 const aiAtBottom = () => aiPanel.hidden || aiTurns.scrollHeight - aiTurns.scrollTop - aiTurns.clientHeight <= 4;
@@ -670,11 +669,10 @@ window.vigie.renderAi = (state) => {
   aiCount = turns.length;
   const answer = aiNoticeText(state.notice);
   // The latch opens only on the render that answers the send, so an unrelated render between two Enters keeps it.
-  if (grew || sending !== aiSending || answer !== aiLastNotice) {
+  if (grew || sending !== aiSending) {
     aiSent = false;
     clearTimeout(aiSentTimer);
   }
-  aiLastNotice = answer;
   aiTurns.replaceChildren();
   aiTail = null;
   aiSelect.replaceChildren();
@@ -723,7 +721,7 @@ window.vigie.renderAi = (state) => {
   } else if (opening) {
     // Plain reopen or first render: the text is set without an announcement delay.
     aiPending = null;
-    aiStatus.textContent = text;
+    if (aiStatus.textContent !== text) aiStatus.textContent = text;
   } else {
     // A pending end text survives renders until shown, unless a new send started.
     aiPending = null;

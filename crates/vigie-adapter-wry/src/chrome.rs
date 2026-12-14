@@ -145,11 +145,12 @@ impl State {
     }
 }
 
-struct Loading(RefCell<State>);
+/// `.1`: a page has finished loading once, so a later load is a rebuild.
+struct Loading(RefCell<State>, Cell<bool>);
 
 impl Default for Loading {
     fn default() -> Self {
-        Self(RefCell::new(State::pending()))
+        Self(RefCell::new(State::pending()), Cell::new(false))
     }
 }
 
@@ -161,8 +162,13 @@ impl std::fmt::Debug for Loading {
                 .debug_struct("Loading")
                 .field("loaded", &false)
                 .field("pending", &kept.keys().collect::<Vec<_>>())
+                .field("ever_loaded", &self.1.get())
                 .finish(),
-            State::Loaded => f.debug_struct("Loading").field("loaded", &true).finish(),
+            State::Loaded => f
+                .debug_struct("Loading")
+                .field("loaded", &true)
+                .field("ever_loaded", &self.1.get())
+                .finish(),
         }
     }
 }
@@ -217,6 +223,7 @@ impl Loading {
             } => {
                 let kept = std::mem::take(kept);
                 *state = State::Loaded;
+                self.1.set(true);
                 kept.into_values().collect()
             }
             State::Pending { .. } | State::Loaded => Vec::new(),
@@ -225,11 +232,11 @@ impl Loading {
 }
 
 /// The AI panel script. One encoded before the page has loaded is kept and only reaches a fresh
-/// page (first load or rebuild), so it is marked `rebuilt`: that page must not move the keyboard
-/// focus into the panel (#741 AC4), whichever render the shell sent last. At the first load the
-/// panel is closed, so the mark changes nothing there.
+/// page (first load or rebuild). After a rebuild it is marked `rebuilt`: that page must not move
+/// the keyboard focus into the panel (#741 AC4), whichever render the shell sent last. At the
+/// first load nothing is marked: a `Ctrl+Shift+A` open during the load must focus the field (#765).
 fn ai_script(loading: &Loading, view: &AiPanelView<'_>) -> Result<String, UiMessageError> {
-    encode_ai(view, !loading.is_loaded())
+    encode_ai(view, !loading.is_loaded() && loading.1.get())
 }
 
 /// Whether a web-process death must reach `on_lost`. A `TerminatedByApi` that [`WryChrome::restart`]
@@ -657,7 +664,8 @@ mod tests {
             "aiAnnounceText = null; aiPending = null; }, 100);",
             "const held = document.activeElement;",
             "aiPanel.contains(held) && (held.disabled",
-            "if (grew || sending !== aiSending || answer !== aiLastNotice) {",
+            "if (grew || sending !== aiSending) {",
+            "if (aiStatus.textContent !== text) aiStatus.textContent = text;\n  }\n  aiSending",
             "refocus(aiOpenButton, document.getElementById(keysShown",
             "if (aiSent || text.trim() === \"\") return;",
             "setTimeout(() => { aiSent = false; }, SENT_MS)",
@@ -971,6 +979,15 @@ mod tests {
             flushed.iter().all(|s| s.contains("\"rebuilt\":true")),
             "{flushed:?}"
         );
+    }
+
+    /// #765: a chord open during the first load must take the focus, so the first load is not
+    /// a replay.
+    #[test]
+    fn ai_script_kept_during_the_first_load_is_not_rebuilt() {
+        let l = Loading::default();
+        let script = ai_script(&l, &open_ai()).expect("encode");
+        assert!(script.contains("\"rebuilt\":false"), "{script}");
     }
 
     #[test]
