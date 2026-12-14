@@ -174,7 +174,7 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     }
     // #591: `\\nas\share`, `\nas:8080\x`: a UNC-like path whose first segment reads as a host is never a search.
     // #620: with whitespace, only the leading `\\host\` counts.
-    if unc_like(unc_head(text, spaced)) {
+    if unc_as_url_reads(text) {
         return Err(AddressError::Malformed);
     }
     // 4 et 5
@@ -525,6 +525,15 @@ fn unc_head(text: &str, spaced: bool) -> &str {
         .filter(|host| !host.contains(char::is_whitespace))
         .and_then(|host| text.get(..run.saturating_add(host.len())))
         .unwrap_or_default()
+}
+
+/// #794: `unc_like` on `unc_head`, judged as url reads the text, without the ASCII tab, LF and CR it drops before parsing.
+fn unc_as_url_reads(text: &str) -> bool {
+    let seen: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    unc_like(unc_head(&seen, seen.contains(char::is_whitespace)))
 }
 
 /// #640: a mapped host a browser reads as IPv4, short, hex, octal or integer, that is not a version or a
@@ -904,6 +913,8 @@ mod tests {
         let m = AddressError::Malformed;
         check(vec![
             ("u:p@10:00", Want::Err(m)),
+            ("u_x:p@10:0\n0", Want::Err(m)),
+            ("u_x:p@10:00", Want::Err(m)),
             ("lunch:x@10:30", Want::Err(m)),
             ("a:b@3.14:80", Want::Err(m)),
             ("u:p@9:1", Want::Err(m)),
@@ -981,6 +992,12 @@ mod tests {
             ("\\\\[::1]?a b", Want::Err(m)),
             ("\\\\nas@?a b", Want::Err(m)),
             ("\\/nas?q x", Want::Err(m)),
+            // #794: url drops ASCII tab, LF and CR before parsing, so the host is judged without them.
+            ("\\\\na\ts?a b", Want::Err(m)),
+            ("\\\\na\ts/a b", Want::Err(m)),
+            ("\\\\na\ns/a b", Want::Err(m)),
+            ("\\\\na\rs#a b", Want::Err(m)),
+            ("\\\\na s/a b", Search),
             ("\\nas?a b", Search),
             ("\\ foo?", Search),
             ("//nas?a b", Search),
@@ -1199,11 +1216,13 @@ mod tests {
             && !short_decimal
             && matches!(Host::parse(&mapped_host), Ok(Host::Ipv4(_)));
         // #640 decision 2: with whitespace, a run of two or more `/` or `\` with a `\`, then a host segment without whitespace and a separator, is UNC-like.
-        let lead = core.trim_start_matches(['/', '\\']);
-        let run = core
-            .get(..core.len().saturating_sub(lead.len()))
+        // #794: own strip of tab, LF and CR (url drops them), then the same whitespace test.
+        let seen: String = core.chars().filter(|c| !"\t\n\r".contains(*c)).collect();
+        let lead = seen.trim_start_matches(['/', '\\']);
+        let run = seen
+            .get(..seen.len().saturating_sub(lead.len()))
             .unwrap_or_default();
-        let unc_blank = core.contains(char::is_whitespace)
+        let unc_blank = seen.contains(char::is_whitespace)
             && run.chars().count() >= 2
             && run.contains('\\')
             && lead
@@ -1654,6 +1673,7 @@ mod tests {
                 "[\\PC\\t\\n\\r\\u{7}\\u{202E}]{0,2048}",
                 "[a-z0-9.:/@\\[\\]%?#\\\\ ]{0,64}",
                 "\\\\\\\\[a-z]{1,4}[?#][a-z ]{1,6}",
+                "\\\\\\\\[a-z]{1,3}[\t\n\r][a-z]{1,3}[/?#][a-z ]{1,6}",
             ]
         ) {
             let input = AddressInput::new(&text).unwrap();
