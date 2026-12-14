@@ -54,6 +54,14 @@ attempts_foreign() {
   [ ! -e "$dir/$label.strace" ] || n=$((n + $(foreign_connects "$dir/$label.strace" "$@")))
   echo "$n"
 }
+# attempts_ollama <dir> <label> : connects to port 11434 over both attempts of the label. The first attempt may have really sent to Ollama
+# (the list was left on it, end line naming it): its connects are allowed in that trace only.
+attempts_ollama() {
+  local dir=$1 label=$2 n=0
+  if [ -e "$dir/$label-try1.strace" ] && ! has "$(ended_line "$dir/$label-try1.err")" "(Ollama)"; then n=$(port_hits "$dir/$label-try1.strace" 11434); fi
+  [ ! -e "$dir/$label.strace" ] || n=$((n + $(port_hits "$dir/$label.strace" 11434)))
+  echo "$n"
+}
 # ended_for <shell stderr> <provider name> : the last end-of-send line names that provider (a list left on another one fails).
 ended_for() { has "$(ended_line "$1")" "($2)"; }
 # changed <a> <b> : both hashes were read and they differ (an unread or equal pair proves nothing).
@@ -108,7 +116,7 @@ stop_plain() {
   if [ -n "$SHELL_PID" ]; then kill -KILL "$SHELL_PID" 2>/dev/null || true; else kill -TERM "$SPID" 2>/dev/null || true; fi
   PLAIN_RC=0; wait "$SPID" || PLAIN_RC=$?
 }
-# measure_exit <limit ms> : sets ms and exit_ok for $SHELL_PID (ms empty and exit_ok 0 without a shell pid or past the limit).
+# measure_exit <limit ms> : sets ms and exit_ok for $SHELL_PID (exit_ok 0 without a shell pid or past the limit; ms is empty only without a pid).
 measure_exit() { ms=; exit_ok=0; [ -z "$SHELL_PID" ] || ! ms=$(exit_ms "$SHELL_PID" "$1") || exit_ok=1; }
 # exit_checks <exit_ok> <exit status> <panics> : 1 when the shell left in time, with status 0 and no panic (rows E and T).
 exit_checks() { all_one "$1" "$(b [ "$2" = 0 ])" "$(b [ "$3" = 0 ])"; }
@@ -233,7 +241,7 @@ for i in 0 1 2 3; do
     allowed=($(host_ips "$(host_of "$p")"))
     # only a provider answer (the real 401) proves the key was sent: a connect alone may be cut mid-handshake
     reached=$(all_one "$(b provider_answered "$end")" "$(b has "$end" "(${NAMES[$i]})")")
-    clean=$(b [ "$ollama" = 0 ]); extra=""
+    clean=$(b [ "$(attempts_ollama "$T" "send-$p")" = 0 ]); extra=""
   fi
   reached=$(all_one "$reached" "$(ready_of "send-$p")" "$DRIVEN")
   REACHED+=("$reached")
@@ -348,8 +356,9 @@ adv_hash=$(drive ai-area 2>/dev/null) || adv_hash=
 addr_after=$(drive ai-area address 2>/dev/null) || addr_after=
 title_ok=$(b python3 -I "$ROOT/tools/engine/find_window_title.py" Vigie)
 disk_before=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
-exit_ok=$(b close_clean)
-[ "$exit_ok" = 1 ] || kill -KILL "$SHELL_PID" 2>/dev/null || true # a shell that ignored the close (#762) must not hold the wait below
+adv_pid=$SHELL_PID # plain_shell fresh below overwrites SHELL_PID
+exit_ok=0; [ -z "$adv_pid" ] || exit_ok=$(b close_clean)
+[ "$exit_ok" = 1 ] || [ -z "$adv_pid" ] || kill -KILL "$adv_pid" 2>/dev/null || true # a shell that ignored the close (#762) must not hold the wait below
 wait "$SPID" 2>/dev/null || true
 disk_after=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
 kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
@@ -367,7 +376,7 @@ stop_plain
 disk_final=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
 echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
 echo "D message_area_hash_first_open=$base_hash message_area_hash_after_answer=$adv_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
-echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$(b [ -n "$SHELL_PID" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
+echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$(b [ -n "$adv_pid" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
 
 # W: (a) success = the Ollama send above, (b) invalid key = the three remote sends above, (c) network failure.
 echo "=== W(c): network failure, strace fails every DNS send (sendto/sendmmsg) with ENETUNREACH (unshare -rn is refused in the container)"

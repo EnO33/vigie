@@ -91,6 +91,17 @@ c 5.5.5.5 >>"$t/w/s.strace"
 rm "$t/w/s-try1.strace" "$t/w/s-try1.err"
 [ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 1 ] || fail "no try1: the retry trace alone"
 [ "$(attempts_foreign "$t/w" none)" = 0 ] || fail "no trace at all"
+# Ollama connects (#768): allowed in a try1 trace whose end line names Ollama, never in the retry trace
+o() { echo "1 connect(8, {sa_family=AF_INET, sin_port=htons(11434), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = 0"; }
+echo 'vigie-shell : ai send 1 (Ollama) ended: Done' >"$t/w/s-try1.err"
+o >"$t/w/s-try1.strace"; c 4.4.4.4 >"$t/w/s.strace"
+[ "$(attempts_ollama "$t/w" s)" = 0 ] || fail "try1 left on Ollama: its 11434 connect is not a leak"
+o >>"$t/w/s.strace"
+[ "$(attempts_ollama "$t/w" s)" = 1 ] || fail "11434 connect in the retry trace is a leak"
+echo 'vigie-shell : ai send 1 (Mistral) ended: Done' >"$t/w/s-try1.err"
+[ "$(attempts_ollama "$t/w" s)" = 2 ] || fail "try1 not on Ollama: its 11434 connect counts"
+rm "$t/w/s-try1.strace" "$t/w/s-try1.err"
+[ "$(attempts_ollama "$t/w" s)" = 1 ] || fail "no try1: the retry trace alone"
 # exit status of a plain shell (#768): recorded, never lost; no child pid means no shell
 # no shell pid: the fixture has already exited when stop_plain runs, so its own status 3 is what wait reports (no race with TERM)
 bash -c 'exit 3' & SPID=$!; SHELL_PID=; sleep 0.5; stop_plain
