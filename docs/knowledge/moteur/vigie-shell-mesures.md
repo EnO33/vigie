@@ -488,12 +488,52 @@ Limits, stated:
   non-zero naming it; a send row whose drive fails restarts the shell and drives once more (the script prints `retry:`); a second
   failure ends the row NOT-VERIFIED, never PASS.
 - The shell was still running 8 minutes after a `SIGTERM` in the network-failure run (DNS sends failing under `strace`), so the
-  script stops it with `SIGKILL`. Cause not investigated (follow-up issue opened).
+  traced rows stop it with `SIGKILL`; see 12.1 for the untraced measurement (#762).
 - DNS lookups (`dns_hits`) are counted for the idle row only; the S rows bound the connects to the chosen provider's addresses and loopback (`foreign_connects`) but do not count DNS names.
 - The idle row browses one local page (`a.html`), not the scenario pages: the method is the same, the page set is smaller.
 - The injection `-e inject=sendto,sendmmsg` hits every traced socket, not only DNS (not narrowed); the shell is still stopped
   with `SIGKILL`, which skips its clean shutdown path, so exit-time writes are not seen (matters for #759).
 - Positions of the panel controls are measured on an 800x600 window.
+
+
+### 12.1 AI panel: robustness (story #719)
+
+Rows `R`, `E` and `T` of the same script, run without `strace` (it slowed the answer-too-long case to a 2142 ms tab switch,
+42 ms without it). Provenance as above, base commit `86308e0`. Methods:
+- `R`: one send per failure category, the shell's own `ended: <category>` stderr line is the message (the panel text is
+  pixels only to this driver: **not verified**). Ollama categories go through `fake_llm_server.py bad 11434 <mode>` (`status400/401/404/429`,
+  `http500`, `cutstream`, `malformed`, `toolong`); unreachable has no listener; invalid settings is a non-loopback Ollama endpoint;
+  invalid key is the real OpenAI host answering 401 to the witness key (Ollama maps 401 to `Rejected` on purpose, row `ollama-auth`);
+  keychain locked is `Service.Lock` after the provider is picked, then Cancel on the unlock prompt. After each send `ui_drive.py alive`
+  clicks "New tab" and times the new active row (limit 1000 ms). 0 `panicked` lines in stderr (`RUST_BACKTRACE=1`).
+- `E`: fake `slow` (a valid chunk every 100 ms), `close_window.py` (WM_DELETE_WINDOW) after 1 s, time until the shell pid is gone (limit 2000 ms).
+- `T` (#762): the lookup fails through `tools/engine/fail_dns.c` (`LD_PRELOAD`, no `strace`; `unshare -rn` and `bwrap` are refused in the container):
+  `fail` = `getaddrinfo` returns `EAI_AGAIN`, `hang` = it never returns. SIGTERM, time until the pid is gone (limit 2000 ms).
+
+```
+R[ollama-auth] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(Rejected)" expected_category=Provider(Rejected) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[rate-limit] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(QuotaOrRateLimit)" expected_category=Provider(QuotaOrRateLimit) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[unknown-model] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(ModelUnknown)" expected_category=Provider(ModelUnknown) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[rejected] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(Rejected)" expected_category=Provider(Rejected) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[provider-failure] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(ProviderFailure)" expected_category=Provider(ProviderFailure) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[interrupted] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(Interrupted)" expected_category=Provider(Interrupted) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[malformed] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(MalformedAnswer)" expected_category=Provider(MalformedAnswer) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[answer-too-long] ended="vigie-shell : ai send 1 (Ollama) ended: AnswerTooLong" expected_category=AnswerTooLong panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[invalid-key] ended="vigie-shell : ai send 1 (OpenAi) ended: Provider(InvalidKey)" expected_category=Provider(InvalidKey) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[unreachable] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(Unreachable)" expected_category=Provider(Unreachable) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[invalid-settings] ended="vigie-shell : ai send 1 (Ollama) ended: Settings(InvalidOllamaEndpoint(NotLoopback))" expected_category=Settings( panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+R[keychain-locked] ended="vigie-shell : ai send 1 (OpenAi) ended: Keychain(AccessDenied)" expected_category=Keychain( panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
+E exit_ms=22 (limit 2000) panics=0 ended_before_close=0 fake_requests=1
+E verdict=PASS
+T[fail] ended="vigie-shell : ai send 1 (OpenAi) ended: Provider(Unreachable)" exit_ms=22 (limit 2000) panics=0
+T[fail] verdict=PASS
+T[hang] ended="" exit_ms=23 (limit 2000) panics=0
+T[hang] verdict=PASS
+```
+
+#762: not reproduced. With a failing or a never-answering lookup and no `strace`, SIGTERM ends the shell in about 22 ms. The 8 minutes were
+seen only under the broad `strace` injection; whether the injection itself holds the shell was not investigated. Limits: the resolver is
+simulated by the shim, not a real DNS failure; `T[hang]` covers only ureq's detached resolver thread (`recv_timeout`), which cannot block exit by design; `R` rows judge the tab switch by pixels (an active row moves), and a lost click shows as FAIL.
 
 ## Note: `switch` sampling bias
 
