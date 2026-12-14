@@ -475,18 +475,21 @@ W files_or_outputs_containing_the_witness=0 verdict=PASS
 How each row proves it reached its point: `I` needs the ready marker, `ai-open` and `ai-select` both succeeding and a connect of the shell to the
 local page server; `S` for a remote provider needs the `ended:` line to be a provider outcome (the real host answers 401 to the witness key;
 not `Unreachable`, not `Interrupted`) and no connect to the loopback port 11434; for Ollama a request seen by the fake, a
-connect to port 11434 and `(Ollama) ended: Done`; every `S` row also needs the ready marker. `W` needs all four sends reached and the
-OpenAI send under injection to end `Unreachable`. A row that did not reach prints NOT-VERIFIED.
+connect to port 11434 and `(Ollama) ended: Done`; every `S` row also needs the ready marker. `W` needs all four sends reached, the
+OpenAI send under injection to end `Unreachable` with no connect to a provider address, the ready marker and a successful drive for that send. A row that did not reach prints NOT-VERIFIED.
 
 Limits, stated:
 - **Panel content**: not verified. The shell logs no IPC message and the page DOM cannot be read from outside, so the witness
   key is searched in stdout, stderr (`RUST_LOG=trace`, which the shell does not read: no tracing dependency) and in every file
   under data, config and `HOME`, not in the rendered panel.
-- **Flaky send row**: before round 2 the Anthropic send missed its type/send clicks (empty prompt in the end screenshot, no connect). Each send now waits for the
-  ready marker before driving; one full run reached all four rows. Root cause not verified, and one run does not prove the flake gone: a row that misses still prints NOT-VERIFIED.
+- **Flaky drive**: the panel input (clicks, keys) was lost intermittently, on the Anthropic send before round 2, then on an Ollama send
+  (provider list left on Mistral, empty prompt) at `6094a8b`: any row can be hit. Root cause not verified. Each `ui_drive.py` panel
+  action now checks the state it expects from pixels (panel open, provider selected, field not empty, message shown) and exits
+  non-zero naming it; a send row whose drive fails restarts the shell and drives once more (the script prints `retry:`); a second
+  failure ends the row NOT-VERIFIED, never PASS.
 - The shell was still running 8 minutes after a `SIGTERM` in the network-failure run (DNS sends failing under `strace`), so the
   script stops it with `SIGKILL`. Cause not investigated (follow-up issue opened).
-- DNS names of providers other than the chosen one are counted together (`dns_hits`), not per provider.
+- DNS lookups (`dns_hits`) are counted for the idle row only; the S rows bound the connects to the chosen provider's addresses and loopback (`foreign_connects`) but do not count DNS names.
 - The idle row browses one local page (`a.html`), not the scenario pages: the method is the same, the page set is smaller.
 - The injection `-e inject=sendto,sendmmsg` hits every traced socket, not only DNS (not narrowed); the shell is still stopped
   with `SIGKILL`, which skips its clean shutdown path, so exit-time writes are not seen (matters for #759).

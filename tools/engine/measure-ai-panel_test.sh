@@ -30,4 +30,14 @@ unreach='vigie-shell : ai send 1 (OpenAi) ended: Provider(Unreachable)'
 SECONDS=0; wait_ended "$t/err" 2 || fail "wait_ended sees the line"
 wait_ended "$t/empty" 1 && fail "wait_ended must fail when no send ended"
 [ "$(all_one 1 1 1)" = 1 ] && [ "$(all_one 1 0 1)" = 0 ] && [ "$(all_one)" = 0 ] || fail "all_one: nothing measured must not pass"
+# try_twice: a drive that fails once is retried (and says so); failing twice fails; passing first time never restarts.
+calls=0; restarts=0
+restart() { restarts=$((restarts + 1)); }
+flaky() { calls=$((calls + 1)); [ "$calls" -gt "$1" ]; }
+try_twice lbl restart flaky 0 2>"$t/e" || fail "first-time success"
+[ "$restarts" = 0 ] && [ ! -s "$t/e" ] || fail "no retry message nor restart on first-time success"
+calls=0; try_twice lbl restart flaky 1 2>"$t/e" || fail "one failure then success must pass"
+[ "$restarts" = 1 ] && [ "$calls" = 2 ] && grep -q '^retry:' "$t/e" || fail "retry must restart once and say so"
+calls=0; restarts=0; try_twice lbl restart flaky 2 2>"$t/e" && fail "two failures must fail"
+[ "$restarts" = 1 ] && [ "$calls" = 2 ] || fail "never more than one retry"
 echo OK
