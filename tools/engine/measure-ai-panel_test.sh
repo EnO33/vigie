@@ -92,8 +92,24 @@ rm "$t/w/s-try1.strace" "$t/w/s-try1.err"
 [ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 1 ] || fail "no try1: the retry trace alone"
 [ "$(attempts_foreign "$t/w" none)" = 0 ] || fail "no trace at all"
 # exit status of a plain shell (#768): recorded, never lost; no child pid means no shell
-bash -c 'exit 3' & SPID=$!; SHELL_PID=; stop_plain
+# no shell pid: the fixture has already exited when stop_plain runs, so its own status 3 is what wait reports (no race with TERM)
+bash -c 'exit 3' & SPID=$!; SHELL_PID=; sleep 0.5; stop_plain
 [ "$PLAIN_RC" = 3 ] || fail "stop_plain must record the exit status (got $PLAIN_RC)"
+# with a shell pid: KILL goes to that pid, never to the parent, and the parent's status is recorded
+bash -c 'sleep 30; exit $?' & SPID=$!; SHELL_PID=; poll 5 shell_child "$SPID" >/dev/null && SHELL_PID=$(shell_child "$SPID"); [ -n "$SHELL_PID" ] || fail "fixture child"
+stop_plain
+[ "$PLAIN_RC" = 137 ] || fail "stop_plain with a shell pid must KILL it (got $PLAIN_RC)"
+# a shell that ignores TERM must still die (#762): the plain shell runs under timeout -k
+grep -q 'timeout -k [0-9]* 150 env' measure-ai-panel.sh || fail "plain_shell must run timeout with -k"
+# plain_shell without a child pid: SHELL_PID stays empty (no fallback to timeout), the row is NOT-VERIFIED
+printf '#!/usr/bin/env bash\necho VIGIE_SPIKE_READY\n' >"$t/gone"; chmod +x "$t/gone"
+T=$t BIN=$t/gone plain_shell gone A=1 2>/dev/null; wait "$SPID" 2>/dev/null
+[ -z "$SHELL_PID" ] || fail "plain_shell must leave SHELL_PID empty when the shell has no pid (got $SHELL_PID)"
+[ "$(verdict 1 "$(all_one 1 "$(b [ -n "$SHELL_PID" ])")")" = NOT-VERIFIED ] || fail "no shell pid: NOT-VERIFIED"
+# E/T verdict: a non-zero exit status is a FAIL even with no panic and a timely exit
+[ "$(exit_checks 1 3 0)" = 0 ] && [ "$(exit_checks 1 0 0)" = 1 ] && [ "$(exit_checks 0 0 0)" = 0 ] && [ "$(exit_checks 1 0 2)" = 0 ] || fail "exit_checks"
+[ "$(verdict "$(exit_checks 1 3 0)" 1)" = FAIL ] || fail "status 3 must FAIL the row"
+SHELL_PID=; ms=stale; measure_exit 100; [ -z "$ms" ] && [ "$exit_ok" = 0 ] || fail "measure_exit without a shell pid resets ms"
 sleep 5 & lone=$!
 shell_child "$lone" && fail "shell_child found a child of a process with none"
 bash -c 'sleep 5; :' & par=$!; sleep 0.3

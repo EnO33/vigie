@@ -98,7 +98,7 @@ shell_child() { pgrep -P "$1" | head -1 | grep .; }
 # empty when it was not found (no fallback to the `timeout` pid: a row built on it is NOT-VERIFIED).
 plain_shell() {
   local label=$1; shift; LABEL=$label # drive() reads the stderr file of $LABEL
-  RUST_LOG=trace RUST_BACKTRACE=1 timeout 150 env "$@" "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
+  RUST_LOG=trace RUST_BACKTRACE=1 timeout -k 5 150 env "$@" "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
   SPID=$!
   SHELL_PID=; poll 5 shell_child "$SPID" >/dev/null && SHELL_PID=$(shell_child "$SPID")
   poll 30 is_ready "$label" || echo "shell not ready within 30 s: $label" >&2
@@ -108,6 +108,10 @@ stop_plain() {
   if [ -n "$SHELL_PID" ]; then kill -KILL "$SHELL_PID" 2>/dev/null || true; else kill -TERM "$SPID" 2>/dev/null || true; fi
   PLAIN_RC=0; wait "$SPID" || PLAIN_RC=$?
 }
+# measure_exit <limit ms> : sets ms and exit_ok for $SHELL_PID (ms empty and exit_ok 0 without a shell pid or past the limit).
+measure_exit() { ms=; exit_ok=0; [ -z "$SHELL_PID" ] || ! ms=$(exit_ms "$SHELL_PID" "$1") || exit_ok=1; }
+# exit_checks <exit_ok> <exit status> <panics> : 1 when the shell left in time, with status 0 and no panic (rows E and T).
+exit_checks() { all_one "$1" "$(b [ "$2" = 0 ])" "$(b [ "$3" = 0 ])"; }
 # gated_out <end line> <gate> : the row needs a provider answer (gate set) and the send got none: it proves nothing.
 gated_out() { [ -n "$2" ] && ! provider_answered "$1"; }
 
@@ -295,11 +299,11 @@ plain_shell r-exit A=1
 driven=$(b drive_send 4); sleep 1
 streaming=$(b [ -z "$(ended_line "$T/r-exit.err")" ]); fake_reqs=$(fake_hits "$T/r-endless.err")
 python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2
-exit_ok=0; [ -z "$SHELL_PID" ] || ! ms=$(exit_ms "$SHELL_PID" 2000) || exit_ok=1
+measure_exit 2000
 stop_plain; kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
 panics=$(panic_count "$T/r-exit.err")
 echo "E exit_ms=${ms:-unmeasured} (limit 2000) exit_status=$PLAIN_RC (expected 0: ControlFlow::Exit) panics=$panics ended_before_close=$((1 - streaming)) fake_requests=$fake_reqs"
-echo "E verdict=$(verdict "$(all_one "$exit_ok" "$(b [ "$PLAIN_RC" = 0 ])" "$(b [ "$panics" = 0 ])")" "$(all_one "$(ready_of r-exit)" "$(b [ -n "$SHELL_PID" ])" "$driven" "$streaming" "$(b [ "$fake_reqs" -ge 1 ])")")"
+echo "E verdict=$(verdict "$(exit_checks "$exit_ok" "$PLAIN_RC" "$panics")" "$(all_one "$(ready_of r-exit)" "$(b [ -n "$SHELL_PID" ])" "$driven" "$streaming" "$(b [ "$fake_reqs" -ge 1 ])")")"
 # T: SIGTERM during a failing send (#762): the lookup fails through fail_dns.c (LD_PRELOAD), no strace.
 gcc -shared -fPIC -O2 -o "$T/fail_dns.so" "$ROOT/tools/engine/fail_dns.c" -ldl
 for mode in fail hang; do
@@ -310,12 +314,12 @@ for mode in fail hang; do
   end=$(ended_line "$T/r-term-$mode.err")
   [ "$mode" = fail ] && reached_send=$(b has "$end" "$OPENAI_UNREACHABLE") || reached_send=$(all_one "$(b [ -z "$end" ])" "$(b grep -axqF "fail_dns: lookup held: $(host_of openai)" "$T/r-term-$mode.err")") # hang: the send started (the shim held a lookup) and still waits
   [ -z "$SHELL_PID" ] || kill -TERM "$SHELL_PID" 2>/dev/null || true
-  exit_ok=0; [ -z "$SHELL_PID" ] || ! ms=$(exit_ms "$SHELL_PID" 2000) || exit_ok=1
+  measure_exit 2000
   [ "$exit_ok" = 1 ] || [ -z "$SHELL_PID" ] || { echo "stack of the shell still running (quote on #762):"; { gdb -batch -ex 'thread apply all bt' -p "$SHELL_PID" 2>&1 | tail -40; } || true; }
   stop_plain
   panics=$(panic_count "$T/r-term-$mode.err")
   echo "T[$mode] ended=\"$end\" exit_ms=${ms:-unmeasured} (limit 2000) exit_status=$PLAIN_RC (expected 0: clean shutdown on SIGTERM, signals.rs) panics=$panics"
-  echo "T[$mode] verdict=$(verdict "$(all_one "$exit_ok" "$(b [ "$PLAIN_RC" = 0 ])" "$(b [ "$panics" = 0 ])")" "$(all_one "$(ready_of "r-term-$mode")" "$(b [ -n "$SHELL_PID" ])" "$driven" "$reached_send")")"
+  echo "T[$mode] verdict=$(verdict "$(exit_checks "$exit_ok" "$PLAIN_RC" "$panics")" "$(all_one "$(ready_of "r-term-$mode")" "$(b [ -n "$SHELL_PID" ])" "$driven" "$reached_send")")"
 done
 
 # D and A: nothing on disk, and adversarial answers shown as text (story #759). One fresh shell, so one fresh stderr file, per send.
@@ -330,7 +334,8 @@ gone() { ! kill -0 "$1" 2>/dev/null; }
 echo "=== D/A: fake Ollama in adversarial mode; ai-open, ai-select 4, ai-type <marker>, ai-send, answer shown; scan; close_window.py; scan; new shell, ai-open"
 start_fake advfake adversarial 11434
 start_shell adv; wait_ready adv || echo "shell not ready within 30 s: adv" >&2
-SHELL_PID=$(pgrep -P "$(pgrep -P "$SPID" -x timeout || echo "$SPID")" | head -1) || SHELL_PID=$SPID # the shell: child of timeout, itself child of strace
+tm=$(pgrep -P "$SPID" -x timeout || true) # the shell: child of timeout, itself child of strace; no fallback to another pid
+SHELL_PID=; [ -z "$tm" ] || SHELL_PID=$(shell_child "$tm") || SHELL_PID=
 base_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || base_hash=
 addr_before=$(drive ai-area address 2>/dev/null) || addr_before=
 adv_driven=$(b eval 'drive ai-select 4 && drive ai-type "$MARK" && drive ai-send')
@@ -353,7 +358,7 @@ echo "A inet_connects:"; inet_connects "$adv_trace"
 inv=$(invalid_hits "$adv_trace"); foreign=$(foreign_connects "$adv_trace")
 typed_reached=$(marker_hits "$MARK" "$T/advfake.err") # the marker reached the send: the conversation held it
 echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign marker_in_request_to_fake=$typed_reached message_area_changed_by_the_answer=$(b changed "$base_hash" "$adv_hash") address_bar_hash_before=$addr_before address_bar_hash_after=$addr_after screenshot=$T/adv.png (KEEP=<dir> to keep it)"
-echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok" "$(b [ "$addr_after" = "$addr_before" ])")" "$(all_one "$(ready_of adv)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
+echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok" "$(b [ "$addr_after" = "$addr_before" ])")" "$(all_one "$(ready_of adv)" "$(b [ -n "$SHELL_PID" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
 # a fresh shell: the conversation is empty (same message-area pixels as a shell never used)
 plain_shell fresh A=1
 fresh_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || fresh_hash=
@@ -362,7 +367,7 @@ stop_plain
 disk_final=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
 echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
 echo "D message_area_hash_first_open=$base_hash message_area_hash_after_answer=$adv_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
-echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
+echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$(b [ -n "$SHELL_PID" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
 
 # W: (a) success = the Ollama send above, (b) invalid key = the three remote sends above, (c) network failure.
 echo "=== W(c): network failure, strace fails every DNS send (sendto/sendmmsg) with ENETUNREACH (unshare -rn is refused in the container)"
