@@ -21,10 +21,11 @@
   ui_drive.py keys-set ROW TEXT           types and saves (ROW: 0 Anthropic, 1 OpenAI, 2 Mistral); view open
   ui_drive.py keys-remove ROW          "Retirer" (two clicks); view open
   ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
-  ui_drive.py ai-open                  opens the AI panel with its "AI" button (not the Ctrl+Shift+A chord)
+  ui_drive.py ai-open                  waits up to 20 s for the interface, opens the AI panel with its "AI" button (not the Ctrl+Shift+A chord)
   ui_drive.py ai-select N              picks the Nth provider of the panel list (1 Anthropic, 2 OpenAI, 3 Mistral, 4 Ollama): select, Down x N, Return
   ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
   ui_drive.py ai-send                  clicks "Send"
+                                       ai-*: each checks the pixel state it expects (panel open, a provider selected, ...) and exits non-zero when it is not
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
                                        (no capitals: refused before the first key)

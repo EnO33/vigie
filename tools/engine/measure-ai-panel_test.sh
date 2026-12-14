@@ -40,4 +40,17 @@ calls=0; try_twice lbl restart flaky 1 2>"$t/e" || fail "one failure then succes
 [ "$restarts" = 1 ] && [ "$calls" = 2 ] && grep -q '^retry:' "$t/e" || fail "retry must restart once and say so"
 calls=0; restarts=0; try_twice lbl restart flaky 2 2>"$t/e" && fail "two failures must fail"
 [ "$restarts" = 1 ] && [ "$calls" = 2 ] || fail "never more than one retry"
+# a retry keeps the first attempt's files, and the counts see both attempts
+mkdir "$t/d"; echo 'first out' >"$t/d/x.out"; echo 'first err' >"$t/d/x.err"
+printf '%s\n' '1 connect(7, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("9.9.9.9")}, 16) = 0' >"$t/d/x.strace"
+keep_try1 "$t/d" x
+[ ! -e "$t/d/x.out" ] && grep -q 'first out' "$t/d/x-try1.out" && grep -q 'first err' "$t/d/x-try1.err" || fail "keep_try1 moves the files"
+echo '1 connect(7, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("1.2.3.4")}, 16) = 0' >"$t/d/x.strace"
+[ "$(foreign_connects "$(merged "$t/d" x)" 1.2.3.4)" = 1 ] || fail "merged keeps the connect of the first attempt"
+keep_try1 "$t/d" none || fail "keep_try1 without files"
+# a send that ended on another provider is a failed drive
+echo 'vigie-shell : ai send 1 (Mistral) ended: Provider(InvalidKey)' >"$t/m"
+ended_for "$t/m" Mistral || fail "ended_for the right provider"
+ended_for "$t/m" Anthropic && fail "ended_for must refuse another provider"
+ended_for "$t/empty" Mistral && fail "ended_for must refuse no end line"
 echo OK
