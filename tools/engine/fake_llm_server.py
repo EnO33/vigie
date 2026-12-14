@@ -41,10 +41,12 @@ ADVERSARIAL = (
 
 
 class Canary(BaseHTTPRequestHandler):
-    def do_GET(self):
+    def answer(self):  # any method is a leak: GET, POST, HEAD...
         print("fake-canary request", file=sys.stderr, flush=True)
         self.send_response(204)
         self.end_headers()
+
+    do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = answer
 
     def log_message(self, *args):
         pass
