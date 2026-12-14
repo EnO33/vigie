@@ -496,9 +496,8 @@ def main():
         since = log_size()
         click(*AI_OPEN)
         expect_line("open", since=since)
-        expect_line("shown", since=since, prefix="ai panel ")  # written once the view has painted the panel
-        if not AI_STATES[PANEL_DRAWN]():  # one check, no retry: the line promises the paint
-            sys.exit(f"ai panel: line seen but state not drawn: {PANEL_DRAWN}")
+        expect_line("shown", since=since, prefix="ai panel ")  # the line proves the layout (clicks hit-test the DOM); the paint reaches X asynchronously
+        expect_state(PANEL_DRAWN)  # bounded poll: a single check missed 2/20 (16/20) and 1/20 under strace
         mark_driven()
     elif cmd == "ai-select":
         index = provider_index(sys.argv[2])  # refused before the first click

@@ -134,7 +134,6 @@ u.time.sleep = lambda s: None
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
 u.expect_state = lambda name, timeout=5.0: log.append(("state", name))
 u.expect_line = lambda token, timeout=5.0, since=0, prefix="ai command received: ": log.append(("line", token if prefix.startswith("ai command") else prefix + token))
-u.AI_STATES[u.PANEL_DRAWN] = lambda: log.append(("check", u.PANEL_DRAWN)) or True
 u.log_size = lambda: 0
 def run(*argv):
     log.clear()
@@ -142,7 +141,7 @@ def run(*argv):
     u.main()
     return list(log)
 assert run("ai-open") == [
-    ("click", *u.AI_OPEN), ("line", "open"), ("line", "ai panel shown"), ("check", u.PANEL_DRAWN),
+    ("click", *u.AI_OPEN), ("line", "open"), ("line", "ai panel shown"), ("state", u.PANEL_DRAWN),
 ], log
 assert run("ai-send") == [("state", u.FIELD_FILLED), ("click", *u.AI_SEND), ("line", "send")], log
 assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello"), ("state", u.FIELD_FILLED)], log
@@ -158,6 +157,41 @@ for bad in ("0", "5", "x"):
         assert not log, log  # refused before the first click
     else:
         raise AssertionError("ai-select " + bad + " accepted")
+PY
+
+  # ai-open end to end: the line seen but the pixels never drawn names PANEL_DRAWN; no line names the missing line.
+  python3 -I -B - <<PY || fail "ai-open failure messages"
+import sys, os, tempfile
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.time.sleep = lambda s: None
+u.window_geometry = lambda: (0, 0, 800, 600)
+u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
+pending = []
+u.click = lambda x, y: open(err, "w").write(pending[0])  # the shell answers the click
+u.mark_driven = lambda: None
+err = tempfile.mkdtemp() + "/shell.err"
+os.environ["VIGIE_SHELL_ERR"] = err
+real_state, real_line = u.expect_state, u.expect_line
+u.expect_state = lambda name, timeout=5.0: real_state(name, timeout=0.01)
+u.expect_line = lambda token, timeout=5.0, **kw: real_line(token, timeout=0.01, **kw)
+u.AI_STATES[u.PANEL_DRAWN] = lambda: False
+def code(lines):
+    pending[:] = [lines]
+    if os.path.exists(err):
+        os.remove(err)
+    sys.argv = ["ui_drive.py", "ai-open"]
+    try:
+        u.main()
+    except SystemExit as e:
+        return str(e.code)
+    return None
+shown = code("vigie-shell : ai command received: open\\nvigie-shell : ai panel shown\\n")
+assert shown and u.PANEL_DRAWN in shown, shown
+missing = code("vigie-shell : ai command received: open\\n")
+assert missing and "ai panel shown" in missing and u.PANEL_DRAWN not in missing, missing
+u.AI_STATES[u.PANEL_DRAWN] = lambda: True
+assert code("vigie-shell : ai command received: open\\nvigie-shell : ai panel shown\\n") is None
 PY
 
   # ai-area: the region choice refuses unknown arguments; the hash waits until two reads agree.
