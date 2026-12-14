@@ -59,6 +59,7 @@ class Bad(BaseHTTPRequestHandler):
             for _ in range(400):
                 out.write(b'{"message":{"content":"' + b"x" * 1000 + b'"},"done":false}\n')
         elif case == "slow":
+            print("fake-ollama request", file=sys.stderr, flush=True)  # the stream started: measure-ai-panel.sh row E counts it
             while True:
                 out.write(b'{"message":{"content":"x"},"done":false}\n')
                 out.flush()

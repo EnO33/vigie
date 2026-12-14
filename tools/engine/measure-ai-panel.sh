@@ -7,7 +7,7 @@
 #   W  witness key: 0 occurrences in stdout/stderr (RUST_LOG=trace) and in the data, config and HOME files, on a successful
 #      send, an invalid key (the real host answers 401) and a network failure
 # Requirements: cargo build --release -p vigie-shell; xvfb-run, dbus-run-session, gnome-keyring-daemon, secret-tool, busctl,
-# strace, python3, getent, gcc (fail_dns.c). Every row prints its command, raw values and PASS, FAIL or NOT-VERIFIED (a row whose send never
+# strace, gdb, python3, getent, gcc (fail_dns.c). Every row prints its command, raw values and PASS, FAIL or NOT-VERIFIED (a row whose send never
 # reached the point it is about is never PASS). Sourced by measure-ai-panel_test.sh: only the helpers below run then.
 
 # shellcheck disable=SC1091
@@ -51,7 +51,7 @@ panic_count() { { grep -ac 'panicked' "$1"; } || true; }
 end_category() { [[ $1 == *"ended: "* ]] && echo "${1##*ended: }" || true; }
 # category_is <end line> <category> : the line ended on that category (a prefix: `Settings(` matches any settings error) (an empty one never matches).
 category_is() { local c; c=$(end_category "$1"); [ -n "$c" ] && [[ $c == "$2"* ]]; }
-now_ms() { echo $((${EPOCHREALTIME/./} / 1000)); }
+now_ms() { echo $((${EPOCHREALTIME//[.,]/} / 1000)); } # the separator follows the locale
 # exit_ms <pid> <limit ms> : prints the milliseconds until the process is gone; fails when it still runs at the limit.
 exit_ms() {
   local t0 n; t0=$(now_ms)
@@ -107,7 +107,7 @@ start_shell() {
   SPID=$!
 }
 # stop_shell : SIGKILL to the shell (child of `timeout`, itself child of strace), then wait for strace. Not SIGTERM: under the
-# injected DNS failure of W(c) the shell was measured still running 8 minutes after a SIGTERM (cause not investigated).
+# injected DNS failure of W(c) the shell was measured still running 8 minutes after a SIGTERM (#762: not reproduced without strace, see row T).
 stop_shell() {
   local tm; tm=$(pgrep -P "$SPID" -x timeout || true)
   [ -n "$tm" ] || [ -z "${NO_STRACE:-}" ] || tm=$SPID # without strace SPID is `timeout` itself
@@ -229,7 +229,8 @@ LABEL=r-keychain-locked STRACE_ARGS=(); DRIVEN=1
 start_shell "$LABEL"; wait_ready "$LABEL" || echo "shell not ready within 30 s: $LABEL" >&2
 { drive ai-open && drive ai-select 2 \
   && busctl --user --timeout=2 call org.freedesktop.secrets /org/freedesktop/secrets org.freedesktop.Secret.Service Lock ao 1 /org/freedesktop/secrets/collection/login >/dev/null \
-  && drive ai-type hello && drive ai-send && sleep 2 && drive click 435 130 && wait_ended "$T/$LABEL.err" 30; } # click: Cancel of the unlock prompt || { DRIVEN=0; echo "driver failed: $LABEL" >&2; }
+  && drive ai-type hello && drive ai-send && sleep 2 && drive click 435 130 && wait_ended "$T/$LABEL.err" 30; } \
+  || { DRIVEN=0; echo "driver failed: $LABEL" >&2; } # click 435 130: Cancel of the unlock prompt
 ALIVE_MS=$(drive alive 5 2>/dev/null) || ALIVE_MS=none
 drive shot "$T/$LABEL.png" || true
 stop_shell
@@ -252,13 +253,13 @@ echo "=== E: fake Ollama slow (a chunk every 100 ms); ai-open, ai-select 4, ai-t
 start_fake r-endless bad 11434 slow
 plain_shell r-exit A=1
 driven=$(b drive_send 4); sleep 1
-streaming=$(b [ -z "$(ended_line "$T/r-exit.err")" ])
+streaming=$(b [ -z "$(ended_line "$T/r-exit.err")" ]); fake_reqs=$(fake_hits "$T/r-endless.err")
 python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2
 exit_ok=0; ms=$(exit_ms "$SHELL_PID" 2000) && exit_ok=1
 stop_plain; kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
 panics=$(panic_count "$T/r-exit.err")
-echo "E exit_ms=$ms (limit 2000) panics=$panics ended_before_close=$((1 - streaming))"
-echo "E verdict=$(verdict "$(all_one "$exit_ok" "$(b [ "$panics" = 0 ])")" "$(all_one "$(ready_of r-exit)" "$driven" "$streaming")")"
+echo "E exit_ms=$ms (limit 2000) panics=$panics ended_before_close=$((1 - streaming)) fake_requests=$fake_reqs"
+echo "E verdict=$(verdict "$(all_one "$exit_ok" "$(b [ "$panics" = 0 ])")" "$(all_one "$(ready_of r-exit)" "$driven" "$streaming" "$(b [ "$fake_reqs" -ge 1 ])")")"
 # T: SIGTERM during a failing send (#762): the lookup fails through fail_dns.c (LD_PRELOAD), no strace.
 gcc -shared -fPIC -O2 -o "$T/fail_dns.so" "$ROOT/tools/engine/fail_dns.c" -ldl
 for mode in fail hang; do
@@ -268,9 +269,9 @@ for mode in fail hang; do
   if [ "$mode" = fail ]; then wait_ended "$T/r-term-$mode.err" 30 || true; else sleep 3; fi
   end=$(ended_line "$T/r-term-$mode.err")
   [ "$mode" = fail ] && reached_send=$(b has "$end" "$OPENAI_UNREACHABLE") || reached_send=$(b [ -z "$end" ]) # hang: the send is still waiting
-  kill -TERM "$SHELL_PID"
+  kill -TERM "$SHELL_PID" 2>/dev/null || true
   exit_ok=0; ms=$(exit_ms "$SHELL_PID" 2000) && exit_ok=1
-  [ "$exit_ok" = 1 ] || { echo "stack of the shell still running (quote on #762):"; gdb -batch -ex 'thread apply all bt' -p "$SHELL_PID" 2>&1 | tail -40; }
+  [ "$exit_ok" = 1 ] || { echo "stack of the shell still running (quote on #762):"; { gdb -batch -ex 'thread apply all bt' -p "$SHELL_PID" 2>&1 | tail -40; } || true; }
   stop_plain
   panics=$(panic_count "$T/r-term-$mode.err")
   echo "T[$mode] ended=\"$end\" exit_ms=$ms (limit 2000) panics=$panics"

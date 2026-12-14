@@ -523,7 +523,7 @@ R[invalid-key] ended="vigie-shell : ai send 1 (OpenAi) ended: Provider(InvalidKe
 R[unreachable] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(Unreachable)" expected_category=Provider(Unreachable) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
 R[invalid-settings] ended="vigie-shell : ai send 1 (Ollama) ended: Settings(InvalidOllamaEndpoint(NotLoopback))" expected_category=Settings( panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
 R[keychain-locked] ended="vigie-shell : ai send 1 (OpenAi) ended: Keychain(AccessDenied)" expected_category=Keychain( panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS
-E exit_ms=22 (limit 2000) panics=0 ended_before_close=0 fake_requests=0
+E exit_ms=22 (limit 2000) panics=0 ended_before_close=0 fake_requests=1
 E verdict=PASS
 T[fail] ended="vigie-shell : ai send 1 (OpenAi) ended: Provider(Unreachable)" exit_ms=22 (limit 2000) panics=0
 T[fail] verdict=PASS
