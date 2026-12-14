@@ -546,7 +546,7 @@ Ollama runs in `adversarial` mode (`fake_llm_server.py adversarial 11434`): one 
   with the hash of the first open of the first shell (empty panel). Proof the row measured something: the marker appears in the request the fake received (`advfake.err`,
   outside the scanned directories), and the message-list hash after the answer differs from the empty one (the region shows messages). Otherwise NOT-VERIFIED.
 - `A`: the screenshot of the answer (`ai-panel-adversarial.png`, next to this file); in the `strace` (connect, sendto, sendmmsg, and sendmsg on a DNS socket only: one connected to or naming port 53; the page IPC also uses `sendmsg` and carries
-  the answer text) 0 lines name `example.invalid` (text or DNS query), 0 connect outside loopback and DNS, 0 requests at the canary listener (`canary_requests`: a hit means the page executed or loaded the markup), and 0 new `connect` in the 3 s after the answer; the window title is still `Vigie`; the hash of the address-field pixels (`ai-area address`) is equal before the send and after the answer.
+  the answer text) 0 lines name `example.invalid` (text or DNS query), 0 connect outside loopback and DNS, 0 requests at the canary listener (`canary_requests`: a hit means the page loaded the markup; a 0 is weak evidence, see the CSP limit below), and 0 new `connect` in the 3 s after the answer; the window title is still `Vigie`; the hash of the address-field pixels (`ai-area address`) is equal before the send and after the answer.
   A row is never PASS without the ready marker, a successful drive, `(Ollama) ended: Done` and the connect to the fake in the trace.
 
 ```
@@ -564,6 +564,7 @@ Limits, stated:
 - **Active tab URL**: not readable as text from outside the process. It is bounded by the pixel hash of the (blank) address field before the send and after the answer (the baseline is taken once the panel is open: opening it redraws the field, measured), the
   absence of any connect, and the unchanged title. The window title is the active tab's title, so it does not show script running in the panel.
   A `javascript:` link was not clicked (the panel renders no link; clicking would be a separate drive).
+- **Canary and CSP**: the chrome CSP (`chrome.html`: `default-src 'none'`, no `img-src`) blocks every image load, so `canary_requests=0` holds whatever the markup handling does. The canary fires only if the CSP *and* text-only insertion (`appendData`) both regress. Under the current CSP, markup handling is judged by the CSP and the screenshot, not by the canary. No positive control (proof that a page fetch can reach the listener) exists.
 - **Literal text** is judged on the screenshot by a reader: the script checks the network, the disk and the window title, not the rendered glyphs.
 - The conversation is "empty" when the message-list pixels equal those of a never-used panel; the region does not include the status line, and the caret blink is not masked
   (a mismatch reads FAIL, never PASS).
