@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-h4YDNZjqs7hpcFINKig2HUGP5GnW5qlmigLuB6xQPhQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-QRxey4wSk3yEf3Ww09Vzem8ZtG+0bbd/6fF13ry/KIQ='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -658,15 +658,16 @@ aiSendButton.onclick = () => {
   post({ cmd: "ai_send", text: text.toWellFormed() });
 };
 // Tells the shell once the opened panel has its full box in the viewport (the resize may arrive after the
-// script), plus one frame. Gives up after 60 frames: no message, so the driver fails visibly.
+// script), plus one frame. Gives up after 10 s (the driver waits 5 s): no message, so the driver fails visibly.
 let aiShownRun = 0;
 const announceShown = () => {
   const run = ++aiShownRun;
-  let frames = 0;
+  const until = performance.now() + 10000;
+  const live = () => run === aiShownRun && !aiPanel.hidden;
   const step = () => {
-    if (run !== aiShownRun || aiPanel.hidden || ++frames > 60) return;
+    if (!live() || performance.now() > until) return;
     const r = aiPanel.getBoundingClientRect();
-    if (r.width > 0 && r.right <= innerWidth) requestAnimationFrame(() => { if (run === aiShownRun && !aiPanel.hidden) post({ cmd: "ai_shown" }); });
+    if (r.width > 0 && r.right <= innerWidth + 1) requestAnimationFrame(() => { if (live()) post({ cmd: "ai_shown" }); });
     else requestAnimationFrame(step);
   };
   requestAnimationFrame(step);

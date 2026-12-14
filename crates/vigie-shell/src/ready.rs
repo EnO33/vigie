@@ -64,16 +64,23 @@ pub(crate) fn log_ai_event(
     event: &ShellEvent,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let line = if let ShellEvent::Ui(Ok(UiCommand::Ai(command))) = event {
-        ai_command_line(command)
-    } else if matches!(event, ShellEvent::Ui(Ok(UiCommand::AiPanelShown))) {
-        "ai panel shown".to_owned()
-    } else {
+    if !enabled {
         return Ok(());
-    };
-    if enabled {
-        writeln!(out, "vigie-shell : {line}")?;
     }
+    let line = match event {
+        ShellEvent::Ui(Ok(UiCommand::Ai(command))) => ai_command_line(command),
+        ShellEvent::Ui(Ok(UiCommand::AiPanelShown)) => "ai panel shown".to_owned(),
+        ShellEvent::Page(_)
+        | ShellEvent::Ui(_)
+        | ShellEvent::Keys(..)
+        | ShellEvent::PanelKeys(_)
+        | ShellEvent::KeysStopped
+        | ShellEvent::ChromeLost
+        | ShellEvent::ChromeReloadDue(_)
+        | ShellEvent::Ai(_)
+        | ShellEvent::Shutdown => return Ok(()),
+    };
+    writeln!(out, "vigie-shell : {line}")?;
     Ok(())
 }
 
