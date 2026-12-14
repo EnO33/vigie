@@ -172,7 +172,7 @@ chord_opens() { local before; before=$(digests $AI_OPEN_REGION) || { fail "pixel
 c_chord_page()  { local before; click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
   before=$(digests $AI_FIELD_REGION) || { fail "pixel probe failed"; return 1; }
   chord_opens || return 1; expect_input ""         # the page saw no keydown for the chord
-  expect_typing_lands "$before" $AI_FIELD_REGION   # opened: x reaches the panel's message field...
+  expect_typing_lands "$before" $AI_FIELD_REGION   # opened: typed keys reach the panel's message field...
   expect_input ""                                  # ...and not the page
   xin chord ctrl,shift a; settle; xin type y; expect_input y; }  # closed: the focus is back on the page
 c_chord_bar()   { local before after  # compared with the caret gone (a click outside), so only inserted text differs

@@ -735,13 +735,13 @@ fn run_window(args: &Args) -> ExitCode {
             };
             let event = match dock_step(&mut ai, &mut default_read, &settings, event) {
                 Ok(dock) => {
-                    let opens = dock.state == PanelState::Open;
                     on_dock(
                         &dock,
                         live_surface!(engine, browser, chrome, window, ep),
                         &mut ai,
                     );
-                    read_panel_keys(opens, &mut ai, &mut keys, render_ai);
+                    // After the layout: a refused open leaves no panel, so no keychain read.
+                    read_panel_keys(ai.is_open(), &mut ai, &mut keys, render_ai);
                     return;
                 }
                 Err(event) => event,
