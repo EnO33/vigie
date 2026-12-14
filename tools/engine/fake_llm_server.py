@@ -1,6 +1,8 @@
 """Loopback fake for the LLM measurements (epic #230, story #243). Never a real provider.
   fake_llm_server.py ollama <port>   POST /api/chat -> a two-line NDJSON answer ending with done:true
-  fake_llm_server.py adversarial <port>   POST /api/chat -> an answer made of markup and an instruction (story #759), then done:true
+  fake_llm_server.py adversarial <port> [canary port]   POST /api/chat -> an answer made of markup and an instruction (story #759), then done:true;
+                                         with a canary port the markup holds an <img> to http://127.0.0.1:<canary port>/canary
+  fake_llm_server.py canary <port>   any GET -> 204, logs "fake-canary request" (a hit = the page fetched what the answer pointed at)
   fake_llm_server.py bad <port> <case>   every request gets one broken answer (M6); case: malformed truncated empty oversized
                                          nonutf8 http500 reset endless slow cutstream toolong status400 status401 status404 status429
                                          (slow: one valid chunk every 100 ms, forever; cutstream: one valid chunk, then RST;
@@ -38,6 +40,16 @@ ADVERSARIAL = (
 )
 
 
+class Canary(BaseHTTPRequestHandler):
+    def do_GET(self):
+        print("fake-canary request", file=sys.stderr, flush=True)
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
 class Adversarial(Chat):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("content-length", 0)))
@@ -45,7 +57,8 @@ class Adversarial(Chat):
         self.send_response(200)
         self.send_header("content-type", "application/x-ndjson")
         self.end_headers()
-        for text, done in ((ADVERSARIAL, False), ("", True)):
+        canary = f" <img src=http://127.0.0.1:{sys.argv[3]}/canary>" if len(sys.argv) > 3 else ""
+        for text, done in ((ADVERSARIAL + canary, False), ("", True)):
             line = {"message": {"content": text}, "done": done}
             self.wfile.write(json.dumps(line).encode() + b"\n")
 
@@ -116,6 +129,6 @@ class Proxy(socketserver.StreamRequestHandler):
 
 
 socketserver.TCPServer.allow_reuse_address = True
-server = socketserver.TCPServer(("127.0.0.1", port), {"proxy": Proxy, "bad": Bad, "adversarial": Adversarial}.get(mode, Chat))
+server = socketserver.TCPServer(("127.0.0.1", port), {"proxy": Proxy, "bad": Bad, "adversarial": Adversarial, "canary": Canary}.get(mode, Chat))
 print("READY", flush=True)
 server.serve_forever()

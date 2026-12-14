@@ -142,7 +142,60 @@ calls=0; try_twice lbl restart flaky 2 2>"$t/e"; grep -q 'second drive failed' "
 mkdir "$t/disk"; printf 'a vigiemark1 b vigiemark1\nvigiemark1\n' >"$t/disk/f"; echo none >"$t/disk/g"
 [ "$(marker_hits vigiemark1 "$t/disk" "$t/missing")" = 3 ] && [ "$(marker_hits vigiemark2 "$t/disk")" = 0 ] || fail "marker_hits counts occurrences, not lines"
 [ "$(connect_count "$t/trace")" = 3 ] && [ "$(connect_count "$t/empty")" = 0 ] || fail "connect_count"
-printf '%s\n' '1 connect(5, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("10.0.0.1")}, 16) = 0' '1 sendto(5, "\1\0\1\0\7example\7invalid\0", 29, 0, NULL, 0) = 29' >"$t/inv"
-printf '%s\n' '1 sendmsg(27, {msg_iov=[{iov_base="vigie.aiAppend(\"https://example.invalid\")", iov_len=9}]}, 0) = 9' >>"$t/inv"
-[ "$(invalid_hits "$t/inv")" = 1 ] && [ "$(invalid_hits "$t/trace")" = 0 ] || fail "invalid_hits sees the name in a DNS query, not in the page IPC"
+# strace 6.13 lines recorded from a python3 UDP client: a connected socket (fd 3) sends with sendmsg and no address, an unconnected one names port 53
+dnsc='1 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0'
+sm_conn='1 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\7example\7invalid\0", iov_len=17}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, 0) = 17'
+sm_addr='1 sendmsg(5, {msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, msg_namelen=16, msg_iov=[{iov_base="\7example\7invalid\0", iov_len=17}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, 0) = 17'
+sm_ipc='1 sendmsg(27, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="vigie.aiAppend(\"https://example.invalid\")", iov_len=9}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, 0) = 9'
+sendto_dns='1 sendto(5, "\1\0\1\0\7example\7invalid\0", 29, 0, NULL, 0) = 29'
+printf '%s\n' "$dnsc" "$sendto_dns" "$sm_ipc" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 1 ] && [ "$(invalid_hits "$t/trace")" = 0 ] || fail "invalid_hits: sendto counts, a sendmsg of the page IPC does not"
+printf '%s\n' "$dnsc" "$sm_conn" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 1 ] || fail "invalid_hits: sendmsg on the DNS socket (connected to port 53)"
+printf '%s\n' "$sm_addr" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 1 ] || fail "invalid_hits: sendmsg naming port 53"
+printf '%s\n' "$sm_conn" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 0 ] || fail "invalid_hits: sendmsg on a socket never connected to port 53 is not DNS"
+# connect_count: network connects only (AF_UNIX and netlink are not)
+printf '%s\n' '1 connect(4, {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}, 29) = 0' '1 connect(5, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 0' >"$t/unix"
+[ "$(connect_count "$t/unix")" = 0 ] || fail "connect_count must ignore AF_UNIX and AF_NETLINK"
+# marker_hits: the UTF-16LE form counts too
+mkdir "$t/u16"; printf 'v\0i\0g\0i\0e\0m\0' >"$t/u16/f"
+[ "$(marker_hits vigiem "$t/u16")" = 1 ] || fail "marker_hits must see the UTF-16LE form"
+# D verdict: the marker in the runtime dir, or in UTF-16LE under the data dir, is a FAIL
+mkdir -p "$t/x/data" "$t/x/config" "$t/x/home" "$t/x/run"
+XDG_DATA_HOME=$t/x/data XDG_CONFIG_HOME=$t/x/config HOME=$t/x/home XDG_RUNTIME_DIR=$t/x/run
+[ "$(disk_hits vigiem)" = 0 ] || fail "disk_hits on clean dirs"
+echo vigiem >"$t/x/run/f"
+[ "$(disk_hits vigiem)" = 1 ] && [ "$(verdict "$(d_clean "$(disk_hits vigiem)" 0 0 0 h h)" 1)" = FAIL ] || fail "marker under XDG_RUNTIME_DIR must FAIL the D row"
+rm "$t/x/run/f"; printf 'v\0i\0g\0i\0e\0m\0' >"$t/x/data/f"
+[ "$(verdict "$(d_clean 0 "$(disk_hits vigiem)" 0 0 h h)" 1)" = FAIL ] || fail "UTF-16LE marker under XDG_DATA_HOME must FAIL the D row"
+[ "$(d_clean 0 0 0 1 h h)" = 0 ] || fail "a marker in the shell's own output (log leak) fails the D row"
+[ "$(d_clean 0 0 0 0 h g)" = 0 ] && [ "$(d_clean 0 0 0 0 h h)" = 1 ] || fail "d_clean: the restarted shell shows the first-open message area"
+# S[ollama]: no request at the fake means not PASS
+[ "$(verdict 1 "$(ollama_reached 1 0 "$FINISHED")")" = NOT-VERIFIED ] || fail "S[ollama] without a fake request must not PASS"
+[ "$(verdict 1 "$(ollama_reached 1 1 "$FINISHED")")" = PASS ] && [ "$(ollama_reached 0 1 "$FINISHED")" = 0 ] || fail "ollama_reached"
+# shell_pid: the shell under timeout, with or without strace in between; never another process
+bash -c 'timeout 30 sleep 30; :' & par=$!; sleep 0.5
+want=$(pgrep -P "$(pgrep -P "$par" -x timeout)")
+[ -n "$want" ] && [ "$(shell_pid "$par")" = "$want" ] || fail "shell_pid under a strace-like parent"
+timeout 30 sleep 30 & tmo=$!; sleep 0.3
+[ "$(shell_pid "$tmo")" = "$(pgrep -P "$tmo")" ] || fail "shell_pid of timeout itself"
+pkill -P "$par"; pkill -P "$tmo"; kill "$par" "$tmo" 2>/dev/null; wait 2>/dev/null
+bash -c 'sleep 30; :' & par=$!; sleep 0.3
+shell_pid "$par" && fail "shell_pid must not fall back to a child that is not under timeout"
+pkill -P "$par"; kill "$par"; wait 2>/dev/null
+# canary: the adversarial answer carries a loopback <img>; any request at the listener is counted
+printf 'fake-canary request\n' >"$t/canary"
+[ "$(canary_hits "$t/canary")" = 1 ] && [ "$(canary_hits "$t/empty")" = 0 ] || fail "canary_hits"
+[ "$(verdict "$(b [ "$(canary_hits "$t/canary")" = 0 ])" 1)" = FAIL ] || fail "a canary hit fails row A"
+FAKE="python3 -I $PWD/fake_llm_server.py"
+$FAKE canary 18492 >"$t/c.out" 2>"$t/c.err" & cpid=$!
+$FAKE adversarial 18491 18492 >"$t/a.out" 2>"$t/a.err" & apid=$!
+for _ in $(seq 50); do grep -q READY "$t/c.out" && grep -q READY "$t/a.out" && break; sleep 0.1; done
+body=$(python3 -I -c 'import urllib.request as r; print(r.urlopen(r.Request("http://127.0.0.1:18491/api/chat", b"{}")).read().decode())')
+has "$body" 'src=http://127.0.0.1:18492/canary' || fail "the adversarial answer lacks the canary <img>: $body"
+python3 -I -c 'import urllib.request as r; r.urlopen("http://127.0.0.1:18492/canary")'
+[ "$(canary_hits "$t/c.err")" = 1 ] || fail "the canary listener must log its hit: $(cat "$t/c.err")"
+kill "$cpid" "$apid"; wait 2>/dev/null
 echo OK
