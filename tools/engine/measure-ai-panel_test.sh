@@ -74,7 +74,40 @@ kill "$slow"; wait "$slow" 2>/dev/null
 gcc -shared -fPIC -o "$t/fail_dns.so" fail_dns.c -ldl || fail "gcc fail_dns.c"
 VIGIE_FAKE_DNS=fail LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null && fail "shim fail mode must fail the lookup"
 LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null || fail "shim without mode must pass through"
-VIGIE_FAKE_DNS=hang LD_PRELOAD="$t/fail_dns.so" timeout 1 getent ahosts localhost >/dev/null; [ $? = 124 ] || fail "shim hang mode must never answer"
+VIGIE_FAKE_DNS=hang LD_PRELOAD="$t/fail_dns.so" timeout 1 getent ahosts localhost >/dev/null 2>"$t/dns.err"; [ $? = 124 ] || fail "shim hang mode must never answer"
+grep -qxF "fail_dns: lookup held: localhost" "$t/dns.err" || fail "shim hang mode must name the host: $(cat "$t/dns.err")"
+# wrong-provider first attempt (#768): its connects to the provider its end line names are allowed in the try1 trace only
+host_of() { echo "$1.test"; }
+host_ips() { case $1 in mistral.test) echo "5.5.5.5 " ;; openai.test) echo "4.4.4.4 " ;; esac; }
+mkdir "$t/w"
+c() { echo "1 connect(7, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr(\"$1\")}, 16) = 0"; }
+echo 'vigie-shell : ai send 1 (Mistral) ended: Provider(InvalidKey)' >"$t/w/s-try1.err"
+c 5.5.5.5 >"$t/w/s-try1.strace"; c 4.4.4.4 >"$t/w/s.strace"
+[ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 0 ] || fail "try1 sent to Mistral, retry to OpenAI: not a leak"
+c 9.9.9.9 >>"$t/w/s-try1.strace"
+[ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 1 ] || fail "a third host in try1 is still foreign"
+c 5.5.5.5 >>"$t/w/s.strace"
+[ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 2 ] || fail "the allowance holds for the try1 trace only"
+rm "$t/w/s-try1.strace" "$t/w/s-try1.err"
+[ "$(attempts_foreign "$t/w" s 4.4.4.4)" = 1 ] || fail "no try1: the retry trace alone"
+[ "$(attempts_foreign "$t/w" none)" = 0 ] || fail "no trace at all"
+# exit status of a plain shell (#768): recorded, never lost; no child pid means no shell
+bash -c 'exit 3' & SPID=$!; SHELL_PID=; stop_plain
+[ "$PLAIN_RC" = 3 ] || fail "stop_plain must record the exit status (got $PLAIN_RC)"
+sleep 5 & lone=$!
+shell_child "$lone" && fail "shell_child found a child of a process with none"
+bash -c 'sleep 5; :' & par=$!; sleep 0.3
+[ -n "$(shell_child "$par")" ] || fail "shell_child must find the child"
+pkill -P "$par"; kill "$lone"; wait 2>/dev/null
+# a row about the provider's answer is gated out on no answer
+gated_out "$unreach" answer || fail "unreachable host: gated out"
+gated_out "$(ended_line "$t/err")" answer && fail "an answered send is not gated out"
+gated_out "$unreach" "" && fail "no gate, never gated out"
+# try_twice names the step that failed
+restart_bad() { return 1; }
+calls=0; try_twice lbl restart_bad flaky 1 2>"$t/e" && fail "failed restart must fail"
+[ "$calls" = 1 ] && grep -q 'restart failed' "$t/e" || fail "try_twice must say the restart failed"
+calls=0; try_twice lbl restart flaky 2 2>"$t/e"; grep -q 'second drive failed' "$t/e" || fail "try_twice must say the second drive failed"
 # disk and adversarial helpers (story #759)
 mkdir "$t/disk"; printf 'a vigiemark1 b vigiemark1\nvigiemark1\n' >"$t/disk/f"; echo none >"$t/disk/g"
 [ "$(marker_hits vigiemark1 "$t/disk" "$t/missing")" = 3 ] && [ "$(marker_hits vigiemark2 "$t/disk")" = 0 ] || fail "marker_hits counts occurrences, not lines"

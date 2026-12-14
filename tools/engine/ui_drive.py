@@ -162,14 +162,14 @@ def active_row(height):
     return (ys[0] + ys[-1]) // 2 if ys else None, (ys[-1] if ys else None)
 
 
-def wait_row(height, previous, timeout=5.0):
+def wait_row(height, previous, timeout=5.0, failure="aucune nouvelle ligne active : clic non reçu par la vue d'interface"):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         center, bottom = active_row(height)
         if center is not None and center != previous:
             return center, bottom
         time.sleep(0.02)
-    sys.exit("aucune nouvelle ligne active : clic non reçu par la vue d'interface")
+    sys.exit(failure)
 
 
 def open_tabs(count, height):
@@ -259,17 +259,36 @@ def provider_index(arg):
     return int(arg) - 1
 
 
-def expect_line(token, timeout=5.0):
-    """Waits for the shell's 'ai command received: <token>' stderr line (VIGIE_SHELL_ERR = its file, needs --ready-marker)."""
+def shell_err_path():
     path = os.environ.get("VIGIE_SHELL_ERR")
     if not path:
         sys.exit("ai panel: VIGIE_SHELL_ERR is not set (path of the shell stderr file)")
+    return path
+
+
+def log_size():
+    """Size of the shell stderr file now: the offset from which expect_line looks, taken before the click."""
+    try:
+        return os.path.getsize(shell_err_path())
+    except FileNotFoundError:
+        return 0
+
+
+def expect_line(token, timeout=5.0, since=0):
+    """Waits for the shell's 'ai command received: <token>' stderr line written at or after byte offset `since`
+    (log_size() before the click: an older line must not confirm this click). Needs --ready-marker."""
+    path = shell_err_path()
     wanted = f"vigie-shell : ai command received: {token}"
     end = time.monotonic() + timeout
     while True:
-        with open(path, errors="replace") as f:
-            if any(line.rstrip("\n") == wanted for line in f):
-                return
+        try:
+            with open(path, "rb") as f:
+                f.seek(since)
+                text = f.read().decode(errors="replace")
+        except FileNotFoundError:
+            text = ""
+        if any(line == wanted for line in text.splitlines()):
+            return
         if time.monotonic() > end:
             sys.exit(f"ai panel: expected shell line not seen within {timeout:g} s: {wanted}")
         time.sleep(0.05)
@@ -449,20 +468,22 @@ def main():
         click(*KEYS_CLOSE)
         time.sleep(0.5)
     elif cmd == "ai-open":
-        wait_row(height, None, timeout=20.0)  # interface drawn: the first paint after the ready marker can be slow
+        wait_row(height, None, timeout=20.0, failure="ai panel: the interface was not drawn within 20 s")  # the first paint after the ready marker can be slow
+        since = log_size()
         click(*AI_OPEN)
-        expect_line("open")
+        expect_line("open", since=since)
         expect_state(PANEL_DRAWN)  # the log line comes before the layout and the paint
         mark_driven()
     elif cmd == "ai-select":
         index = provider_index(sys.argv[2])  # refused before the first click
+        since = log_size()
         click(*AI_SELECT)
         time.sleep(0.5)  # the list pops up: nothing observable before the keys
         for _ in range(index + 1):
             key(0xFF54)  # Down
             time.sleep(0.1)
         key(0xFF0D)
-        expect_line(f"select {PROVIDERS[index]}")
+        expect_line(f"select {PROVIDERS[index]}", since=since)
         mark_driven()
     elif cmd == "ai-type":
         click(*AI_PROMPT)
@@ -472,8 +493,9 @@ def main():
         mark_driven()
     elif cmd == "ai-send":
         expect_state(FIELD_FILLED)
+        since = log_size()
         click(*AI_SEND)
-        expect_line("send")
+        expect_line("send", since=since)
         mark_driven()
     elif cmd == "ai-area":
         # Hash of the pixels of a region (story #759): `ai-area` = the message list, `ai-area address` = the address field. Equal hashes = same content.
