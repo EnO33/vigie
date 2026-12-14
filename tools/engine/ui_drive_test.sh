@@ -146,6 +146,8 @@ assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello"), (
 assert run("ai-key", "enter") == [("key", 0xFF0D)], log  # keyboard path: no click, focus stays where the panel put it
 assert run("ai-key", "escape") == [("key", 0xFF1B)], log
 assert run("ai-key", "tab") == [("key", 0xFF09)], log
+assert run("ai-key", "enter2") == [("key", 0xFF0D), ("key", 0xFF0D)], log  # a double press: two full key presses
+assert run("ai-wait-panel") == [("state", u.PANEL_DRAWN)], log  # no click: the panel opened by a key or a replay
 assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D), ("line", "select OpenAi")], log
 for bad in ("0", "5", "x"):
     try:
