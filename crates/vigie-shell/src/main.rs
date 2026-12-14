@@ -52,7 +52,7 @@ use crate::history::{compose_history, unavailable_line};
 use crate::keys::{
     KeysWorker, dispatch, dispatch_panel, spawn_keys_worker, unavailable, worker_or_unavailable,
 };
-use crate::ready::{ReadyMarker, emit};
+use crate::ready::{ReadyMarker, emit, log_ai_event};
 use crate::signals::{SignalsError, spawn_signal_watcher};
 
 /// Erreur racine : une variante par code de sortie.
@@ -701,7 +701,7 @@ fn run_window(args: &Args) -> ExitCode {
     guard_first_load(&mut watch, &start_timer);
     let post = toggle_poster(event_loop.create_proxy());
     drop(on_panel_toggle(window.gtk_window(), post)); // never disconnected
-    let mut default_read = false;
+    let (mut default_read, ai_lines) = (false, args.ready_marker); // 'static closure: no borrow of `args`
     let mut ai = AiPanel::new(None);
     // No worker until the first send: no thread, no keychain, no connection.
     let mut ai_worker: Option<AiWorker> = None;
@@ -733,6 +733,7 @@ fn run_window(args: &Args) -> ExitCode {
                 *flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
             }
         } else if let Event::UserEvent(event) = event {
+            log_ai_event(ai_lines, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
             let event = match keys_step(&mut keys_gate, event) {
                 Ok(step) => {
                     run_keys_step(step, &keys_gate, &mut keys, &mut ai, render_keys, render_ai);

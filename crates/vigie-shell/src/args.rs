@@ -8,6 +8,7 @@ use vigie_domain::{WebUrl, WebUrlError};
 /// Arguments reconnus.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Args {
+    /// Measurement switch: the ready marker on stdout, and one stderr line per AI command received.
     pub(crate) ready_marker: bool,
     pub(crate) url: Option<WebUrl>,
     /// Diagnostic mode: one AI send from the command line, no window.

@@ -3,6 +3,9 @@
 use std::io::{self, Write};
 
 use vigie_app::ports::PageEventKind;
+use vigie_app::ui_command::{AiCommand, UiCommand};
+
+use crate::events::ShellEvent;
 
 /// Décide quand émettre le marqueur : au plus une fois.
 #[derive(Debug)]
@@ -40,9 +43,92 @@ pub(crate) fn emit(out: &mut impl Write) -> io::Result<()> {
     out.flush()
 }
 
+/// The measurement token of an AI command: a fixed word per variant, plus the provider for `Select`.
+/// Exhaustive on purpose: a new variant must decide its token. Never the prompt text (principle 3).
+pub(crate) fn ai_command_line(command: &AiCommand) -> String {
+    let token = match command {
+        AiCommand::Open => "open",
+        AiCommand::Close => "close",
+        AiCommand::Toggle => "toggle",
+        AiCommand::Select(provider) => return format!("ai command received: select {provider:?}"),
+        AiCommand::Send(_) => "send",
+        AiCommand::Stop => "stop",
+        AiCommand::NewConversation => "new-conversation",
+    };
+    format!("ai command received: {token}")
+}
+
+/// Writes the `--ready-marker` line of an AI command event to `out` when `enabled`; nothing otherwise.
+pub(crate) fn log_ai_event(
+    enabled: bool,
+    event: &ShellEvent,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let ShellEvent::Ui(Ok(UiCommand::Ai(command))) = event else {
+        return Ok(());
+    };
+    if enabled {
+        writeln!(out, "vigie-shell : {}", ai_command_line(command))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vigie_app::ai::{MessageText, ProviderKind};
+
+    #[test]
+    fn send_line_never_holds_the_prompt() {
+        let text = MessageText::parse("W1TNESS-prompt-773");
+        let line = text.map(|t| ai_command_line(&AiCommand::Send(t)));
+        assert_eq!(line.as_deref(), Ok("ai command received: send"));
+    }
+
+    #[test]
+    fn each_command_has_its_token() {
+        let table = [
+            (AiCommand::Open, "open"),
+            (AiCommand::Close, "close"),
+            (AiCommand::Toggle, "toggle"),
+            (AiCommand::Select(ProviderKind::Ollama), "select Ollama"),
+            (AiCommand::Select(ProviderKind::OpenAi), "select OpenAi"),
+            (AiCommand::Stop, "stop"),
+            (AiCommand::NewConversation, "new-conversation"),
+        ];
+        for (command, token) in table {
+            assert_eq!(
+                ai_command_line(&command),
+                format!("ai command received: {token}")
+            );
+        }
+    }
+
+    fn logged(enabled: bool, event: &ShellEvent) -> String {
+        let mut out = Vec::new();
+        assert!(log_ai_event(enabled, event, &mut out).is_ok());
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn an_ai_event_is_written_when_enabled() {
+        let event = ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Open)));
+        assert_eq!(
+            logged(true, &event),
+            "vigie-shell : ai command received: open\n"
+        );
+    }
+
+    #[test]
+    fn an_ai_event_is_not_written_when_disabled() {
+        let event = ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Open)));
+        assert_eq!(logged(false, &event), "");
+    }
+
+    #[test]
+    fn another_event_is_never_written() {
+        assert_eq!(logged(true, &ShellEvent::Shutdown), "");
+    }
 
     #[test]
     fn without_url_fires_at_start_only() {
