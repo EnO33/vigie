@@ -118,8 +118,11 @@ T=$t BIN=$t/gone plain_shell gone A=1 2>/dev/null; wait "$SPID" 2>/dev/null
 [ -z "$SHELL_PID" ] || fail "plain_shell must leave SHELL_PID empty when the shell has no pid (got $SHELL_PID)"
 [ "$(verdict 1 "$(all_one 1 "$(b [ -n "$SHELL_PID" ])")")" = NOT-VERIFIED ] || fail "no shell pid: NOT-VERIFIED"
 # E/T verdict: a non-zero exit status is a FAIL even with no panic and a timely exit
-[ "$(exit_checks 1 3 0)" = 0 ] && [ "$(exit_checks 1 0 0)" = 1 ] && [ "$(exit_checks 0 0 0)" = 0 ] && [ "$(exit_checks 1 0 2)" = 0 ] || fail "exit_checks"
+SHELL_PID=1; [ "$(exit_checks 1 3 0)" = 0 ] && [ "$(exit_checks 1 0 0)" = 1 ] && [ "$(exit_checks 0 0 0)" = 0 ] && [ "$(exit_checks 1 0 2)" = 0 ] || fail "exit_checks"
 [ "$(verdict "$(exit_checks 1 3 0)" 1)" = FAIL ] || fail "status 3 must FAIL the row"
+# no shell pid: the real E/T composition is NOT-VERIFIED, not FAIL (measure_exit leaves exit_ok 0)
+SHELL_PID=; measure_exit 100
+[ "$(verdict "$(exit_checks "$exit_ok" 3 0)" "$(all_one 1 "$(b [ -n "$SHELL_PID" ])")")" = NOT-VERIFIED ] || fail "E/T without a shell pid must be NOT-VERIFIED"
 SHELL_PID=; ms=stale; measure_exit 100; [ -z "$ms" ] && [ "$exit_ok" = 0 ] || fail "measure_exit without a shell pid resets ms"
 sleep 5 & lone=$!
 shell_child "$lone" && fail "shell_child found a child of a process with none"

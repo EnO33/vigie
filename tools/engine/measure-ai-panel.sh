@@ -118,8 +118,9 @@ stop_plain() {
 }
 # measure_exit <limit ms> : sets ms and exit_ok for $SHELL_PID (exit_ok 0 without a shell pid or past the limit; ms is empty only without a pid).
 measure_exit() { ms=; exit_ok=0; [ -z "$SHELL_PID" ] || ! ms=$(exit_ms "$SHELL_PID" "$1") || exit_ok=1; }
-# exit_checks <exit_ok> <exit status> <panics> : 1 when the shell left in time, with status 0 and no panic (rows E and T).
-exit_checks() { all_one "$1" "$(b [ "$2" = 0 ])" "$(b [ "$3" = 0 ])"; }
+# exit_checks <exit_ok> <exit status> <panics> : 1 when the shell left in time, with status 0 and no panic (rows E and T). Without a
+# shell pid nothing was measured: 1 (never a FAIL), the row's reached term turns it into NOT-VERIFIED.
+exit_checks() { [ -n "$SHELL_PID" ] || { echo 1; return; }; all_one "$1" "$(b [ "$2" = 0 ])" "$(b [ "$3" = 0 ])"; }
 # gated_out <end line> <gate> : the row needs a provider answer (gate set) and the send got none: it proves nothing.
 gated_out() { [ -n "$2" ] && ! provider_answered "$1"; }
 
@@ -163,7 +164,7 @@ start_shell() {
   local label=$1; shift; LABEL=$label # drive() reads the stderr file of $LABEL
   local tracer=("${STRACE[@]}" "$@" -o "$T/$label.strace")
   [ -z "${NO_STRACE:-}" ] || tracer=(env) # R rows: strace slows the shell down, and they read no trace
-  RUST_LOG=trace RUST_BACKTRACE=1 "${tracer[@]}" timeout 150 "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
+  RUST_LOG=trace RUST_BACKTRACE=1 "${tracer[@]}" timeout -k 5 150 "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
   SPID=$!
 }
 # stop_shell : SIGKILL to the shell (child of `timeout`, itself child of strace), then wait for strace. Not SIGTERM: under the
@@ -357,8 +358,13 @@ addr_after=$(drive ai-area address 2>/dev/null) || addr_after=
 title_ok=$(b python3 -I "$ROOT/tools/engine/find_window_title.py" Vigie)
 disk_before=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
 adv_pid=$SHELL_PID # plain_shell fresh below overwrites SHELL_PID
-exit_ok=0; [ -z "$adv_pid" ] || exit_ok=$(b close_clean)
-[ "$exit_ok" = 1 ] || [ -z "$adv_pid" ] || kill -KILL "$adv_pid" 2>/dev/null || true # a shell that ignored the close (#762) must not hold the wait below
+exit_ok=0
+if [ -n "$adv_pid" ]; then
+  exit_ok=$(b close_clean)
+  [ "$exit_ok" = 1 ] || kill -KILL "$adv_pid" 2>/dev/null || true # a shell that ignored the close (#762) must not hold the wait below
+else
+  python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2 # no pid: nothing measured, `timeout -k` bounds the wait
+fi
 wait "$SPID" 2>/dev/null || true
 disk_after=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
 kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
