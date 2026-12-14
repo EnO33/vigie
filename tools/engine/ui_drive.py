@@ -27,7 +27,8 @@
   ui_drive.py ai-send                  clicks "Send"
   ui_drive.py ai-key NAME              enter, escape, tab, enter2 (two Enters), shift-tab, enter-hold (8 key-downs, one release); no click
   ui_drive.py ai-chord                 Ctrl+Shift+A
-  ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 1 when it stays empty
+  ui_drive.py ai-wait-panel [SECONDS]  waits for the panel pixels, no click (panel opened by a key or a replay)
+  ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 3 when it stays empty (1 or other: the driver failed)
                                        ai-*: each checks the pixel state it expects (panel open, a provider selected, ...) and exits non-zero when it is not
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
@@ -552,10 +553,10 @@ def main():
         time.sleep(0.3)
         mark_driven()
     elif cmd == "ai-keys-text":
-        # Types TEXT with no click, then exits 0 when the field shows it (focus is in the field) and 1 when it stays empty.
+        # Types TEXT with no click, then exits 0 when the field shows it (focus is in the field) and 3 when it stays empty; any other code is a driver failure.
         type_text(sys.argv[2])
         time.sleep(0.5)
-        sys.exit(0 if AI_STATES[FIELD_FILLED]() else 1)
+        sys.exit(0 if AI_STATES[FIELD_FILLED]() else 3)
     elif cmd == "ai-send":
         expect_state(FIELD_FILLED)
         since = log_size()

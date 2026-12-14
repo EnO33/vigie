@@ -91,11 +91,21 @@ start k3
 ok=1
 drive ai-open || ok=0
 drive address || ok=0
-pkill -KILL -f WebKitWebProcess || ok=0
+# The interface view is built after the page view, so its web process is the highest pid under the shell (same as measure-scenarios.sh).
+shell=$(pgrep -P "$SPID" | head -n1 || true)
+webs=$([ -n "$shell" ] && pgrep -P "$shell" -f WebKitWebProcess | sort -n || true)
+web=$(tail -n1 <<<"$webs")
+# No page is loaded, so the page view may have no web process yet: one process is the interface's (the panel is drawn), two: the highest.
+[ -n "$web" ] || ok=0
+[ "$ok" = 1 ] && { kill -9 "$web" || ok=0; }
 sleep 1
+rebuilt=0
+[ "$ok" = 1 ] && [ "$(pgrep -P "$shell" -f WebKitWebProcess | sort -n | tail -n1)" != "$web" ] && rebuilt=1
 poll 30 drive ai-wait-panel && drawn=1 || drawn=0
-drive ai-keys-text hello && landed=1 || landed=0
-row K3 "$([ "$landed" = 0 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$drawn" = 1 ] && echo 1 || echo 0)" "driven=$ok panel_redrawn=$drawn typed_text_in_field=$landed (want 0)"
+landed=0; rc=0
+drive ai-keys-text hello || rc=$?
+[ "$rc" = 0 ] && landed=1
+row K3 "$([ "$rc" = 3 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$rebuilt" = 1 ] && [ "$drawn" = 1 ] && echo 1 || echo 0)" "driven=$ok interface_web_replaced=$rebuilt panel_redrawn=$drawn ai_keys_text_exit=$rc (want 3 = field stays empty)"
 stop
 
 echo "=== K4: Enter held on Close: closes once, does not reopen"
