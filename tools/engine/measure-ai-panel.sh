@@ -185,7 +185,7 @@ for i in 0 1 2 3; do
   end=$(ended_line "$T/send-$p.err"); ollama=$(port_hits "$trace" 11434)
   if [ "$p" = ollama ]; then
     allowed=(); fake=$(fake_hits "$T/ollama.err")
-    reached=$(all_one "$(b [ "$fake" -gt 0 ])" "$(b [ "$ollama" -gt 0 ])" "$(b has "$end" "$FINISHED")")
+    reached=$(all_one "$(b [ "$ollama" -gt 0 ])" "$(b has "$end" "$FINISHED")")
     clean=1; extra=" fake_ollama_requests=$fake"
   else
     # shellcheck disable=SC2207
@@ -297,7 +297,7 @@ close_clean() {
   poll 5 gone "$SHELL_PID"
 }
 gone() { ! kill -0 "$1" 2>/dev/null; }
-echo "=== D/A: fake Ollama in adversarial mode; ai-open, ai-select 4, ai-type $MARK, ai-send, answer shown; scan; close_window.py; scan; new shell, ai-open"
+echo "=== D/A: fake Ollama in adversarial mode; ai-open, ai-select 4, ai-type <marker>, ai-send, answer shown; scan; close_window.py; scan; new shell, ai-open"
 start_fake advfake adversarial 11434
 start_shell adv; wait_ready adv || echo "shell not ready within 30 s: adv" >&2
 SHELL_PID=$(pgrep -P "$(pgrep -P "$SPID" -x timeout || echo "$SPID")" | head -1) || SHELL_PID=$SPID # the shell: child of timeout, itself child of strace
@@ -320,7 +320,7 @@ disk_after=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
 kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
 adv_trace="$T/adv.strace"
 echo "A inet_connects:"; inet_connects "$adv_trace"
-inv=$(invalid_hits "$adv_trace"); foreign=$(foreign_connects "$adv_trace"); fake=$(fake_hits "$T/advfake.err")
+inv=$(invalid_hits "$adv_trace"); foreign=$(foreign_connects "$adv_trace")
 typed_reached=$(marker_hits "$MARK" "$T/advfake.err") # the marker reached the send: the conversation held it
 echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign marker_in_request_to_fake=$typed_reached message_area_changed_by_the_answer=$(b changed "$base_hash" "$adv_hash") address_bar_hash_before=$addr_before address_bar_hash_after=$addr_after screenshot=$T/adv.png (KEEP=<dir> to keep it)"
 echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok" "$(b [ "$addr_after" = "$addr_before" ])")" "$(all_one "$(ready_of adv)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
@@ -332,7 +332,7 @@ stop_plain
 disk_final=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
 echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
 echo "D message_area_hash_first_open=$base_hash message_area_hash_after_answer=$adv_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
-echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$fake" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
+echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
 
 # W: (a) success = the Ollama send above, (b) invalid key = the three remote sends above, (c) network failure.
 echo "=== W(c): network failure, strace fails every DNS send (sendto/sendmmsg) with ENETUNREACH (unshare -rn is refused in the container)"

@@ -485,7 +485,7 @@ Limits, stated:
 - **Flaky drive**: the panel input (clicks, keys) was lost intermittently, on the Anthropic send before round 2, then on an Ollama send
   (provider list left on Mistral, empty prompt) at `6094a8b`: any row can be hit. Root cause not verified. Since #777 `ai-open`, `ai-select`
   and `ai-send` wait for the shell stderr line `ai command received: <token>` (so a lost click exits non-zero naming the missing line); only
-  `ai-type` keeps a pixel probe (message field not empty). A send row whose drive fails restarts the shell and drives once more (the script
+  `ai-type` and `ai-send` keep a pixel probe (message field not empty), and `ai-open` also waits for the dark pixels of the panel's Close button. A send row whose drive fails restarts the shell and drives once more (the script
   prints `retry:`); a second failure ends the row NOT-VERIFIED, never PASS. The raw block above was recorded before #777 and stays as recorded.
 - The shell was still running 8 minutes after a `SIGTERM` in the network-failure run (DNS sends failing under `strace`), so the
   traced rows stop it with `SIGKILL`; see 12.1 for the untraced measurement (#762).
@@ -566,6 +566,8 @@ Limits, stated:
 - **Literal text** is judged on the screenshot by a reader: the script checks the network, the disk and the window title, not the rendered glyphs.
 - The conversation is "empty" when the message-list pixels equal those of a never-used panel; the region does not include the status line, and the caret blink is not masked
   (a mismatch reads FAIL, never PASS).
+- **Paint race**: `ai-open` returns only once the Close button of the panel is painted (the shell logs the command before the layout), and `ai-area` needs two equal reads 200 ms apart. A panel never painted gives NOT-VERIFIED, not PASS.
+- Rows `D` and `A` do not retry a lost drive: they end NOT-VERIFIED (only the send rows use `try_twice`).
 - `marker_hits` searches UTF-8 bytes only; a UTF-16 copy (WebKit storage) would not be seen. Incognito webviews lower the risk.
 - `invalid_hits` ignores `sendmsg` (the page IPC carries the answer text), so a DNS query sent with `sendmsg` is not seen; the foreign-connect count and the 3 s window limit the impact.
 - The data scan covers the directories of the measurement (`XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `HOME`); the WebKit cache and storage live there too. Any other path is not scanned.
