@@ -63,6 +63,8 @@ start_shell() { # PAGE (file name under $site)
   # from the same-size, always empty end of the input (an empty bordered bar passes neither the difference nor, once
   # the URL arrives late, the window). The chrome is ~300 px wide and the URL ends before x+264.
   URL_REGION="$((ox + 17)) $((oy + 14)) 24 20" EMPTY_REGION="$((ox + 264)) $((oy + 14)) 24 20"
+  # Window-relative like ui_drive.py's AI_SEND_LABEL (dark "Send" label: only the open panel paints it) and AI_FIELD.
+  AI_OPEN_REGION="$((ox + 340)) $((oy + 560)) 50 20" AI_FIELD_REGION="$((ox + 320)) $((oy + 494)) 340 44"
   KEY_REGION="$((ox + 4)) $((oy + 149)) 292 36"
   # Only the keys view has a white input here: its inside reads like the white page (the other views show the grey chrome).
   KEYS_FIELD_REGION="$((ox + 12)) $((oy + 160)) 100 12"
@@ -163,14 +165,21 @@ c_outside_field()   { local region=$BAR_REGION before after
 c_theft_control()   { click "$BLANK_X" "$BLANK_Y"; xin type abc; expect_input abc; }
 # Ctrl+Shift+A toggles the AI panel from any focus and the page never sees it (#717). Where the focus is shows in
 # the page's key log: a key typed after the chord reaches the page only if the page still holds the focus.
-c_chord_page()  { click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
-  xin chord ctrl,shift a; expect_input ""          # the page saw no keydown for the chord
-  xin type x; expect_input ""                      # opened: the focus left the page, for the panel's field
+# chord_opens: the chord changes the open-panel region, so the toggle handler ran (a still-closed panel keeps its digests).
+chord_opens() { local before; before=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
+  xin chord ctrl,shift a
+  await_change "$before" "the AI panel did not open after the chord" $AI_OPEN_REGION; }
+c_chord_page()  { local before; click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
+  before=$(digests $AI_FIELD_REGION) || { fail "pixel probe failed"; return 1; }
+  chord_opens || return 1; expect_input ""         # the page saw no keydown for the chord
+  expect_typing_lands "$before" $AI_FIELD_REGION   # opened: x reaches the panel's message field...
+  expect_input ""                                  # ...and not the page
   xin chord ctrl,shift a; settle; xin type y; expect_input y; }  # closed: the focus is back on the page
 c_chord_bar()   { local before after  # compared with the caret gone (a click outside), so only inserted text differs
   click "$BLANK_X" "$BLANK_Y" 0.05; before=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   click "$BAR_X" "$BAR_Y" 0.05; await_focus false
-  xin chord ctrl,shift a; settle; xin chord ctrl,shift a; settle  # open then close: no character inserted in the bar
+  chord_opens || return 1                          # the toggle happened: the panel is drawn
+  xin chord ctrl,shift a; settle                   # closes it: no character inserted in the bar
   click "$BLANK_X" "$BLANK_Y" 0.05; after=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   [ "$before" = "$after" ] || fail "the URL bar changed after the chord"; }
 c_other_keys()  { click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true

@@ -40,7 +40,7 @@ use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Set
 use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
-use crate::ai_dock::{Dock, close, dock_step, is_open, wanted};
+use crate::ai_dock::{Dock, Focus, close, dock_step, wanted};
 use crate::ai_step::{AiStep, ai_step};
 use crate::args::{Args, ArgsError, parse_args};
 use crate::deadline::spawn_after;
@@ -458,8 +458,8 @@ where
     }
 }
 
-/// Applies an open or a close: the layout, the panel view, then the focus when it goes back to
-/// the page. A failure is reported, not fatal.
+/// Applies an open or a close: the layout, the panel view, then the focus the dock asks for
+/// (back to the page, or to the interface once the panel is open). A failure is reported, not fatal.
 fn on_dock<E, C, R, F, G>(
     dock: &Dock,
     Surface {
@@ -482,13 +482,13 @@ fn on_dock<E, C, R, F, G>(
     let applied = on_resize(engine, set_chrome, size, dock.state, episode);
     follow_layout(panel, applied);
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
-    if dock.focus_page
+    if dock.focus == Focus::Page
         && let Err(error) = focus(engine)
     {
         report(&error);
     }
     // After the layout: a refused open leaves no panel, so the page keeps the keyboard.
-    if dock.focus_interface
+    if dock.focus == Focus::Interface
         && panel.is_open()
         && let Err(error) = focus_interface()
     {
@@ -733,9 +733,9 @@ fn run_window(args: &Args) -> ExitCode {
                 }
                 Err(event) => event,
             };
-            let opens = is_open(&event, &ai);
             let event = match dock_step(&mut ai, &mut default_read, &settings, event) {
                 Ok(dock) => {
+                    let opens = dock.state == PanelState::Open;
                     on_dock(
                         &dock,
                         live_surface!(engine, browser, chrome, window, ep),
@@ -1308,8 +1308,7 @@ mod tests {
         p.set_open(true);
         let dock = Dock {
             state: PanelState::Open,
-            focus_page: false,
-            focus_interface: false,
+            focus: Focus::Keep,
         };
         on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
         let l = layout(1024, 768, PanelState::Open).unwrap();
@@ -1333,8 +1332,7 @@ mod tests {
         p.set_open(true);
         let dock = Dock {
             state: PanelState::Open,
-            focus_page: false,
-            focus_interface: true,
+            focus: Focus::Interface,
         };
         on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
         assert!(seen.into_inner().interface_focused);
@@ -1351,8 +1349,7 @@ mod tests {
         p.set_open(true);
         let dock = Dock {
             state: PanelState::Open,
-            focus_page: false,
-            focus_interface: true,
+            focus: Focus::Interface,
         };
         on_dock(&dock, surface_of!(engine, 480, ep, seen), &mut p);
         let seen = seen.into_inner();
