@@ -53,6 +53,8 @@ def chord(mods, char):
     if not all(n in MODIFIERS for n in names) or not (len(char) == 1 and char.isascii() and char.islower()):
         sys.exit(f"unsupported chord {mods!r} {char!r}")
     codes = [x11.XKeysymToKeycode(display, MODIFIERS[n]) for n in names]
+    if 0 in codes:
+        sys.exit(f"no keycode for a modifier of {mods!r}")
     for code in codes:
         xtst.XTestFakeKeyEvent(display, code, 1, 0)
     # Shift gives the upper-case keysym on the wire, as a real keyboard does.

@@ -693,7 +693,7 @@ fn run_window(args: &Args) -> ExitCode {
     let start_timer = timer_starter(event_loop.create_proxy());
     guard_first_load(&mut watch, &start_timer);
     let post = toggle_poster(event_loop.create_proxy());
-    on_panel_toggle(window.gtk_window(), post);
+    drop(on_panel_toggle(window.gtk_window(), post)); // never disconnected
     let mut default_read = false;
     let mut ai = AiPanel::new(None);
     // No worker until the first send: no thread, no keychain, no connection.

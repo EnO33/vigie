@@ -80,7 +80,9 @@ impl Held {
 /// Connect it on the toplevel: a handler there runs before the window's default handler, which
 /// is what forwards the key to the focused widget.
 ///
-/// Returns the connected handlers, for a caller that must disconnect them.
+/// Returns the connected handlers, for a caller that must disconnect them; dropping them keeps
+/// the handlers connected.
+#[must_use]
 pub fn on_panel_toggle(
     window: &impl IsA<gtk::Widget>,
     toggle: impl Fn() + 'static,
@@ -215,6 +217,26 @@ mod tests {
         assert!(held.press(38));
         held.clear();
         assert!(held.press(38));
+    }
+
+    /// Real keymap: needs a display, so it skips itself without `VIGIE_REQUIRE_X11=1`.
+    #[test]
+    fn group_0_keyval_of_the_a_key_is_a() {
+        let require = std::env::var("VIGIE_REQUIRE_X11").is_ok_and(|v| v == "1");
+        if gtk::init().is_err() {
+            assert!(!require, "gtk::init failed under VIGIE_REQUIRE_X11=1");
+            return;
+        }
+        let keymap = gdk::Display::default()
+            .and_then(|d| gdk::Keymap::for_display(&d))
+            .expect("keymap");
+        let entry = keymap
+            .entries_for_keyval(*constants::a)
+            .into_iter()
+            .next()
+            .expect("a key for a");
+        let code = u16::try_from(entry.keycode()).expect("keycode fits u16");
+        assert_eq!(group0_keyval(code), Some(constants::a));
     }
 
     #[test]

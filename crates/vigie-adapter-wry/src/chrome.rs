@@ -60,9 +60,9 @@ pub enum ChromeError {
         reason: String,
     },
     /// The keyboard focus could not be given to the view.
-    #[error("focus de la vue d'interface : {reason}")]
+    #[error("interface view focus: {reason}")]
     Focus {
-        /// Message de wry.
+        /// wry message.
         reason: String,
     },
     /// Le rendu n'a pas pu être encodé.
