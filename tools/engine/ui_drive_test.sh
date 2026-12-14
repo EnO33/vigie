@@ -157,6 +157,31 @@ for bad in ("0", "5", "x"):
         raise AssertionError("ai-select " + bad + " accepted")
 PY
 
+  # ai-area: the region choice refuses unknown arguments; the hash waits until two reads agree.
+  python3 -I -B - <<PY || fail "ai-area region / stability"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+assert u.area_region([]) == u.AI_MESSAGES and u.area_region(["address"]) == u.ADDRESS_BAR
+for bad in (["foo"], ["address", "x"], [""]):
+    try:
+        u.area_region(bad)
+    except SystemExit as e:
+        assert "ai-area" in str(e.code) and "address" in str(e.code), e.code
+    else:
+        raise AssertionError("ai-area accepted " + repr(bad))
+u.time.sleep = lambda s: None
+reads = iter(["a", "b", "c", "c"])
+assert u.stable_hash(lambda: next(reads)) == "c"
+n = iter(range(100))
+try:
+    u.stable_hash(lambda: next(n), give_up=0.0)
+except SystemExit as e:
+    assert "keeps changing" in str(e.code), e.code
+else:
+    raise AssertionError("a region that never settles was hashed")
+PY
+
   # AI panel state checks: a state never reached exits non-zero naming it; a reached one returns.
   python3 -I -B - <<PY || fail "ai panel state checks"
 import sys

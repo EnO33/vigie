@@ -25,6 +25,7 @@
   ui_drive.py ai-select N              picks the Nth provider of the panel list (1 Anthropic, 2 OpenAI, 3 Mistral, 4 Ollama): select, Down x N, Return
   ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
   ui_drive.py ai-send                  clicks "Send"
+  ui_drive.py ai-area [address]        prints a hash of the message list (or of the address field); any other argument is refused
                                        ai-*: each checks the pixel state it expects (panel open, a provider selected, ...) and exits non-zero when it is not
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
@@ -250,6 +251,29 @@ AI_STATES = {  # the failure message of an action quotes the name
 PANEL_DRAWN = "panel painted (dark text pixels of the Close button)"
 AI_STATES[PANEL_DRAWN] = lambda: region_has(AI_CLOSE, dark)
 PROVIDERS = ("Anthropic", "OpenAi", "Mistral", "Ollama")  # panel list order = ProviderKind Debug names
+
+
+def area_region(args):
+    """Region of `ai-area`: the message list, or the address field with `address`; anything else is refused."""
+    if args == []:
+        return AI_MESSAGES
+    if args == ["address"]:
+        return ADDRESS_BAR
+    sys.exit(f"ai-area: unknown argument {args!r}; usage: ai-area [address]")
+
+
+def stable_hash(read, give_up=5.0):
+    """Two reads 200 ms apart must agree: a region still being painted is not measured."""
+    end = time.monotonic() + give_up
+    digest = read()
+    while True:
+        time.sleep(0.2)
+        again = read()
+        if again == digest:
+            return digest
+        digest = again
+        if time.monotonic() > end:
+            sys.exit("ai-area: the region keeps changing")
 
 
 def provider_index(arg):
@@ -505,7 +529,8 @@ def main():
     elif cmd == "ai-area":
         # Hash of the pixels of a region (story #759): `ai-area` = the message list, `ai-area address` = the address field. Equal hashes = same content.
         # shortcut: the cursor and the animations of the panel are not masked; a flaky hash reads as FAIL, never PASS, then fix the region.
-        x, y, w, h = ADDRESS_BAR if sys.argv[2:] == ["address"] else AI_MESSAGES
+        x, y, w, h = area_region(sys.argv[2:])
+
         def area_hash():
             image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
             if not image:
@@ -518,18 +543,7 @@ def main():
             finally:
                 x11.XDestroyImage(image)
 
-        # two reads 200 ms apart must agree: a region still being painted is not measured
-        end = time.monotonic() + 5.0
-        digest = area_hash()
-        while True:
-            time.sleep(0.2)
-            again = area_hash()
-            if again == digest:
-                break
-            digest = again
-            if time.monotonic() > end:
-                sys.exit("ai-area: the region keeps changing")
-        print(digest)
+        print(stable_hash(area_hash))
     elif cmd == "alive":
         # The window answers a tab switch: "New tab" adds a row and moves the active one; prints the ms it took
         # (the caller holds the limit; argv[2] = give-up seconds, default 5).
