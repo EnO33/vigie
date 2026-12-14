@@ -133,14 +133,17 @@ u.type_text = lambda text: log.append(("type", text))
 u.time.sleep = lambda s: None
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
 u.expect_state = lambda name, timeout=5.0: log.append(("state", name))
-u.expect_line = lambda token, timeout=5.0, since=0: log.append(("line", token))
+u.expect_line = lambda token, timeout=5.0, since=0, prefix="ai command received: ": log.append(("line", token if prefix.startswith("ai command") else prefix + token))
+u.AI_STATES[u.PANEL_DRAWN] = lambda: log.append(("check", u.PANEL_DRAWN)) or True
 u.log_size = lambda: 0
 def run(*argv):
     log.clear()
     sys.argv = ["ui_drive.py", *argv]
     u.main()
     return list(log)
-assert run("ai-open") == [("click", *u.AI_OPEN), ("line", "open"), ("state", u.PANEL_DRAWN)], log
+assert run("ai-open") == [
+    ("click", *u.AI_OPEN), ("line", "open"), ("line", "ai panel shown"), ("check", u.PANEL_DRAWN),
+], log
 assert run("ai-send") == [("state", u.FIELD_FILLED), ("click", *u.AI_SEND), ("line", "send")], log
 assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello"), ("state", u.FIELD_FILLED)], log
 assert run("ai-key", "enter") == [("key", 0xFF0D)], log  # keyboard path: no click, focus stays where the panel put it
@@ -204,6 +207,9 @@ else:
 with open(err, "a") as f:
     f.write("vigie-shell : ai command received: open\n")
 u.expect_line("open", timeout=0.01, since=len("vigie-shell : ai command received: open\n"))
+with open(err, "a") as f:
+    f.write("vigie-shell : ai panel shown\n")
+u.expect_line("shown", timeout=0.01, prefix="ai panel ")
 # wait_row names its own failure
 u.active_row = lambda h: (None, None)
 try:

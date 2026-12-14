@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-9B2mGK+DFZuMamtqtZGmA0s9fYyyJQQkDpjMrYtg1n4='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-h4YDNZjqs7hpcFINKig2HUGP5GnW5qlmigLuB6xQPhQ='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -657,6 +657,20 @@ aiSendButton.onclick = () => {
   aiSentTimer = setTimeout(() => { aiSent = false; }, SENT_MS);
   post({ cmd: "ai_send", text: text.toWellFormed() });
 };
+// Tells the shell once the opened panel has its full box in the viewport (the resize may arrive after the
+// script), plus one frame. Gives up after 60 frames: no message, so the driver fails visibly.
+let aiShownRun = 0;
+const announceShown = () => {
+  const run = ++aiShownRun;
+  let frames = 0;
+  const step = () => {
+    if (run !== aiShownRun || aiPanel.hidden || ++frames > 60) return;
+    const r = aiPanel.getBoundingClientRect();
+    if (r.width > 0 && r.right <= innerWidth) requestAnimationFrame(() => { if (run === aiShownRun && !aiPanel.hidden) post({ cmd: "ai_shown" }); });
+    else requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+};
 window.vigie.renderAi = (state) => {
   const stick = aiAtBottom();
   const open = state.open === true;
@@ -733,6 +747,7 @@ window.vigie.renderAi = (state) => {
   // A rebuilt page keeps the focus where the shell put it (AC4); only a real opening takes it.
   if (opening && state.rebuilt !== true) aiPrompt.focus();
   aiWasOpen = open;
+  if (opening) announceShown();
   aiKeys.hidden = state.notice?.code !== "key_missing";
   aiSendButton.disabled = sending;
   aiStopButton.disabled = !sending;

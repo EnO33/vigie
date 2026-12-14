@@ -158,6 +158,7 @@ enum WireCommand {
     },
     AiStop {},
     AiNew {},
+    AiShown {},
     #[serde(other)]
     Unknown,
 }
@@ -288,6 +289,7 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         WireCommand::KeyRemove { provider } => {
             Ok(UiCommand::Keys(KeyCommand::Remove(provider.into())))
         }
+        WireCommand::AiShown {} => Ok(UiCommand::AiPanelShown),
         WireCommand::AiOpen {} => Ok(UiCommand::Ai(AiCommand::Open)),
         WireCommand::AiClose {} => Ok(UiCommand::Ai(AiCommand::Close)),
         WireCommand::AiSelect { provider } => Ok(UiCommand::Ai(AiCommand::Select(provider.into()))),
@@ -1662,6 +1664,7 @@ mod tests {
         ("ai_send", &[("text", r#""hi""#)]),
         ("ai_stop", &[]),
         ("ai_new", &[]),
+        ("ai_shown", &[]),
     ];
 
     /// Exhaustive on purpose: a new `WireCommand` variant does not compile until it is listed
@@ -1690,6 +1693,7 @@ mod tests {
             WireCommand::AiSend { .. } => "ai_send",
             WireCommand::AiStop {} => "ai_stop",
             WireCommand::AiNew {} => "ai_new",
+            WireCommand::AiShown {} => "ai_shown",
             WireCommand::Unknown => return None,
         })
     }
@@ -2133,6 +2137,12 @@ mod keys_tests {
             r#"{{"cmd":"ai_send","text":{}}}"#,
             serde_json::to_string(text).map_err(|_| UiMessageError::Encode)?
         ))
+    }
+
+    #[test]
+    fn ai_shown_decodes_and_rejects_fields() {
+        assert_eq!(decode(r#"{"cmd":"ai_shown"}"#), Ok(UiCommand::AiPanelShown));
+        assert!(decode(r#"{"cmd":"ai_shown","text":"x"}"#).is_err());
     }
 
     #[test]

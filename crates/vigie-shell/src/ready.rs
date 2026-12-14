@@ -64,11 +64,15 @@ pub(crate) fn log_ai_event(
     event: &ShellEvent,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let ShellEvent::Ui(Ok(UiCommand::Ai(command))) = event else {
+    let line = if let ShellEvent::Ui(Ok(UiCommand::Ai(command))) = event {
+        ai_command_line(command)
+    } else if matches!(event, ShellEvent::Ui(Ok(UiCommand::AiPanelShown))) {
+        "ai panel shown".to_owned()
+    } else {
         return Ok(());
     };
     if enabled {
-        writeln!(out, "vigie-shell : {}", ai_command_line(command))?;
+        writeln!(out, "vigie-shell : {line}")?;
     }
     Ok(())
 }
@@ -108,6 +112,13 @@ mod tests {
         let mut out = Vec::new();
         assert!(log_ai_event(enabled, event, &mut out).is_ok());
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn the_panel_shown_line_follows_the_flag() {
+        let event = ShellEvent::Ui(Ok(UiCommand::AiPanelShown));
+        assert_eq!(logged(true, &event), "vigie-shell : ai panel shown\n");
+        assert_eq!(logged(false, &event), "");
     }
 
     #[test]
