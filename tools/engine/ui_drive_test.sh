@@ -143,6 +143,9 @@ def run(*argv):
 assert run("ai-open") == [("click", *u.AI_OPEN), ("line", "open"), ("state", u.PANEL_DRAWN)], log
 assert run("ai-send") == [("state", u.FIELD_FILLED), ("click", *u.AI_SEND), ("line", "send")], log
 assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello"), ("state", u.FIELD_FILLED)], log
+assert run("ai-key", "enter") == [("key", 0xFF0D)], log  # keyboard path: no click, focus stays where the panel put it
+assert run("ai-key", "escape") == [("key", 0xFF1B)], log
+assert run("ai-key", "tab") == [("key", 0xFF09)], log
 assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D), ("line", "select OpenAi")], log
 for bad in ("0", "5", "x"):
     try:

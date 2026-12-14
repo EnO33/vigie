@@ -735,6 +735,7 @@ struct WireAi<'a> {
     turns: Vec<WireAiTurn<'a>>,
     sending: bool,
     notice: Option<WireAiNotice>,
+    rebuilt: bool,
 }
 
 impl From<AiNotice> for WireAiNotice {
@@ -778,12 +779,13 @@ fn wire_turn_state(state: TurnState) -> (WireTurnState, Option<WireAiNotice>) {
 }
 
 /// Produces the JavaScript call `vigie.renderAi(<json>);`. The wire structs have no field a key
-/// could go in; turn text goes through the same escaping as every render.
+/// could go in; turn text goes through the same escaping as every render. `rebuilt`: the script
+/// reaches a fresh page, which must not move the keyboard focus into the panel.
 ///
 /// # Errors
 ///
 /// [`UiMessageError::Encode`] if serialisation fails.
-pub fn encode_ai(view: &AiPanelView<'_>) -> Result<String, UiMessageError> {
+pub fn encode_ai(view: &AiPanelView<'_>, rebuilt: bool) -> Result<String, UiMessageError> {
     let wire = WireAi {
         open: view.open,
         selected: view.selected.map(WireProvider::from),
@@ -813,6 +815,7 @@ pub fn encode_ai(view: &AiPanelView<'_>) -> Result<String, UiMessageError> {
             .collect(),
         sending: view.sending,
         notice: view.notice.map(WireAiNotice::from),
+        rebuilt,
     };
     encode_call("renderAi", &wire)
 }
@@ -2253,7 +2256,7 @@ mod keys_tests {
                 state: TurnState::Failed(AiNotice::Truncated),
             },
         ]);
-        let v: OwnedAi = call_arg(&encode_ai(&view).unwrap(), "renderAi");
+        let v: OwnedAi = call_arg(&encode_ai(&view, false).unwrap(), "renderAi");
         assert!(v.open && v.sending);
         assert_eq!(v.selected.as_deref(), Some("openai"));
         assert_eq!(v.providers.len(), 4);
@@ -2304,6 +2307,6 @@ mod keys_tests {
     #[test]
     fn render_ai_never_carries_a_key() {
         let view = ai_view(Vec::new());
-        assert!(!encode_ai(&view).unwrap().contains("sk-"));
+        assert!(!encode_ai(&view, false).unwrap().contains("sk-"));
     }
 }

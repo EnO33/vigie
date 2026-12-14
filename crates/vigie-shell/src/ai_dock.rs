@@ -63,7 +63,11 @@ pub(crate) fn dock_step(
                 },
             })
         }
-        ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Close))) => Ok(close(panel)),
+        ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Close))) => Ok(Dock {
+            // The Close button already put the focus back on the AI open button.
+            focus: Focus::Keep,
+            ..close(panel)
+        }),
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Ai(_)
@@ -76,7 +80,8 @@ pub(crate) fn dock_step(
     }
 }
 
-/// Closes the panel and sends the focus back to the page view.
+/// Closes the panel and sends the focus back to the page view (the Close button overrides this
+/// and keeps it in the interface).
 pub(crate) fn close(panel: &mut AiPanel) -> Dock {
     panel.set_open(false);
     Dock {
@@ -133,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn open_shows_the_panel_and_close_hides_it_with_the_focus_on_the_page() {
+    fn open_shows_the_panel_and_close_hides_it_and_keeps_the_focus_in_the_interface() {
         let (mut p, mut read) = (AiPanel::new(None), false);
         let s = Counting(Cell::new(0), Ok(None));
         let opened = dock_step(&mut p, &mut read, &s, cmd(AiCommand::Open)).unwrap();
@@ -151,7 +156,7 @@ mod tests {
             closed,
             Dock {
                 state: PanelState::Closed,
-                focus: Focus::Page
+                focus: Focus::Keep
             }
         );
         assert_eq!(wanted(&p), PanelState::Closed);
