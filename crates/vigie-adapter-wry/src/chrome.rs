@@ -224,6 +224,14 @@ impl Loading {
     }
 }
 
+/// The AI panel script. One encoded before the page has loaded is kept and only reaches a fresh
+/// page (first load or rebuild), so it is marked `rebuilt`: that page must not move the keyboard
+/// focus into the panel (#741 AC4), whichever render the shell sent last. At the first load the
+/// panel is closed, so the mark changes nothing there.
+fn ai_script(loading: &Loading, view: &AiPanelView<'_>) -> Result<String, UiMessageError> {
+    encode_ai(view, !loading.is_loaded())
+}
+
 /// Whether a web-process death must reach `on_lost`. A `TerminatedByApi` that [`WryChrome::restart`]
 /// asked for consumes `requested` and is not a loss. Any other reason is reported and leaves the
 /// flag set: only Vigie calls the API, so a flag left behind by a signal that never came is
@@ -397,7 +405,7 @@ impl WryChrome {
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
     pub fn render_ai(&self, view: &AiPanelView<'_>) -> Result<(), ChromeError> {
-        self.send(Slot::Ai, encode_ai(view)?)
+        self.send(Slot::Ai, ai_script(&self.loading, view)?)
     }
 
     /// Appends answer text to the streaming turn. Dropped before the page has loaded: the next
@@ -715,9 +723,8 @@ mod tests {
                 turns: vec![],
                 sending: false,
                 notice: Some(notice),
-                rebuilt: false,
             };
-            let script = encode_ai(&view).expect("encode");
+            let script = encode_ai(&view, false).expect("encode");
             let code = script
                 .split("\"code\":\"")
                 .nth(1)
@@ -933,6 +940,43 @@ mod tests {
         l.start();
         l.finish();
         l
+    }
+
+    fn open_ai() -> AiPanelView<'static> {
+        use vigie_app::keys_view::KeyState;
+        AiPanelView {
+            open: true,
+            selected: None,
+            providers: ProviderKind::ALL.map(|k| (k, KeyState::Configured)),
+            turns: vec![],
+            sending: false,
+            notice: None,
+        }
+    }
+
+    /// #741 AC4: every AI script kept while the interface reloads reaches a fresh page, so it is
+    /// marked rebuilt, the last one included (a stream end or a dock render after the replay).
+    #[test]
+    fn ai_script_kept_during_a_reload_stays_rebuilt_whatever_render_comes_last() {
+        let l = loaded();
+        l.restart();
+        for _ in 0..2 {
+            let script = ai_script(&l, &open_ai()).expect("encode");
+            assert_eq!(l.submit(Slot::Ai, script), None);
+        }
+        l.start();
+        let flushed = l.finish();
+        assert_eq!(flushed.len(), 1);
+        assert!(
+            flushed.iter().all(|s| s.contains("\"rebuilt\":true")),
+            "{flushed:?}"
+        );
+    }
+
+    #[test]
+    fn ai_script_on_a_loaded_page_is_not_rebuilt() {
+        let script = ai_script(&loaded(), &open_ai()).expect("encode");
+        assert!(script.contains("\"rebuilt\":false"), "{script}");
     }
 
     #[test]

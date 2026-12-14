@@ -3326,7 +3326,6 @@ fn ai_rendering(ui: &Ui) -> Result<(), String> {
         }],
         sending: true,
         notice: None,
-        rebuilt: false,
     };
     ui.chrome.render_ai(&view).map_err(|e| e.to_string())?;
     let turns = "document.getElementById('ai-turns').textContent";
