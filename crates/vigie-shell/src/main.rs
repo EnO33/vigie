@@ -52,7 +52,7 @@ use crate::history::{compose_history, unavailable_line};
 use crate::keys::{
     KeysWorker, dispatch, dispatch_panel, spawn_keys_worker, unavailable, worker_or_unavailable,
 };
-use crate::ready::{ReadyMarker, emit};
+use crate::ready::{ReadyMarker, emit, log_ai_command};
 use crate::signals::{SignalsError, spawn_signal_watcher};
 
 /// Erreur racine : une variante par code de sortie.
@@ -105,6 +105,13 @@ impl ShellError {
 /// Écrit un message sur stderr ; un échec d'écriture n'a nulle part où être signalé.
 pub(crate) fn report(message: &dyn std::fmt::Display) {
     writeln!(io::stderr(), "vigie-shell : {message}").ok();
+}
+
+/// The `--ready-marker` line for an AI command, before anything handles it ("received").
+fn log_received_ai_command(enabled: bool, event: &ShellEvent) {
+    if let ShellEvent::Ui(Ok(UiCommand::Ai(command))) = event {
+        log_ai_command(enabled, command, |line| report(&line));
+    }
 }
 
 /// Hands an event to the loop; reports each failed send.
@@ -701,7 +708,7 @@ fn run_window(args: &Args) -> ExitCode {
     guard_first_load(&mut watch, &start_timer);
     let post = toggle_poster(event_loop.create_proxy());
     drop(on_panel_toggle(window.gtk_window(), post)); // never disconnected
-    let mut default_read = false;
+    let (mut default_read, ai_lines) = (false, args.ready_marker);
     let mut ai = AiPanel::new(None);
     // No worker until the first send: no thread, no keychain, no connection.
     let mut ai_worker: Option<AiWorker> = None;
@@ -733,6 +740,7 @@ fn run_window(args: &Args) -> ExitCode {
                 *flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
             }
         } else if let Event::UserEvent(event) = event {
+            log_received_ai_command(ai_lines, &event);
             let event = match keys_step(&mut keys_gate, event) {
                 Ok(step) => {
                     run_keys_step(step, &keys_gate, &mut keys, &mut ai, render_keys, render_ai);

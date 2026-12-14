@@ -97,7 +97,7 @@ mkdir -p "$XDG_CONFIG_HOME/vigie"
 write_config
 keyring_start_unlocked "$PASSWORD" || exit 1
 PROVIDERS=(anthropic openai mistral ollama) # the order of the panel's list: `ai-select N` is the Nth
-drive() { python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
+drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
 # start_shell <label> [strace options…] : the shell under strace and `timeout` (the safety net), RUST_LOG=trace.
 start_shell() {
   local label=$1; shift
@@ -241,7 +241,7 @@ clear3; for p in anthropic openai mistral; do printf '%s' "$W" | secret-tool sto
 
 # plain_shell <label> [env VAR=value…] : the shell without strace (a measurement of its own behaviour), under `timeout`; SHELL_PID is the shell.
 plain_shell() {
-  local label=$1; shift
+  local label=$1; shift; LABEL=$label # drive() reads the stderr file of $LABEL
   RUST_LOG=trace RUST_BACKTRACE=1 timeout 150 env "$@" "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
   SPID=$!
   poll 5 pgrep -P "$SPID" >/dev/null && SHELL_PID=$(pgrep -P "$SPID" | head -1) || SHELL_PID=$SPID

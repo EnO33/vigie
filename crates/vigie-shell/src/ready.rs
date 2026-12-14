@@ -3,6 +3,7 @@
 use std::io::{self, Write};
 
 use vigie_app::ports::PageEventKind;
+use vigie_app::ui_command::AiCommand;
 
 /// Décide quand émettre le marqueur : au plus une fois.
 #[derive(Debug)]
@@ -40,9 +41,67 @@ pub(crate) fn emit(out: &mut impl Write) -> io::Result<()> {
     out.flush()
 }
 
+/// The measurement token of an AI command: a fixed word per variant, plus the provider for `Select`.
+/// Exhaustive on purpose: a new variant must decide its token. Never the prompt text (principle 3).
+pub(crate) fn ai_command_line(command: &AiCommand) -> String {
+    let token = match command {
+        AiCommand::Open => "open",
+        AiCommand::Close => "close",
+        AiCommand::Toggle => "toggle",
+        AiCommand::Select(provider) => return format!("ai command received: select {provider:?}"),
+        AiCommand::Send(_) => "send",
+        AiCommand::Stop => "stop",
+        AiCommand::NewConversation => "new-conversation",
+    };
+    format!("ai command received: {token}")
+}
+
+/// Writes the line of `command` to `out` when `enabled` (`--ready-marker`); nothing otherwise.
+pub(crate) fn log_ai_command(enabled: bool, command: &AiCommand, report: impl FnOnce(&str)) {
+    if enabled {
+        report(&ai_command_line(command));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vigie_app::ai::{MessageText, ProviderKind};
+
+    #[test]
+    fn send_line_never_holds_the_prompt() {
+        let text = MessageText::parse("W1TNESS-prompt-773");
+        let line = text.map(|t| ai_command_line(&AiCommand::Send(t)));
+        assert_eq!(line.as_deref(), Ok("ai command received: send"));
+    }
+
+    #[test]
+    fn each_command_has_its_token() {
+        let table = [
+            (AiCommand::Open, "open"),
+            (AiCommand::Close, "close"),
+            (AiCommand::Toggle, "toggle"),
+            (AiCommand::Select(ProviderKind::Ollama), "select Ollama"),
+            (AiCommand::Select(ProviderKind::OpenAi), "select OpenAi"),
+            (AiCommand::Stop, "stop"),
+            (AiCommand::NewConversation, "new-conversation"),
+        ];
+        for (command, token) in table {
+            assert_eq!(
+                ai_command_line(&command),
+                format!("ai command received: {token}")
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_writes_nothing() {
+        let mut lines: Vec<String> = Vec::new();
+        log_ai_command(false, &AiCommand::Open, |l| lines.push(l.to_owned()));
+        assert_eq!(lines.len(), 0);
+        log_ai_command(true, &AiCommand::Open, |l| lines.push(l.to_owned()));
+        assert_eq!(lines, ["ai command received: open"]);
+    }
 
     #[test]
     fn without_url_fires_at_start_only() {

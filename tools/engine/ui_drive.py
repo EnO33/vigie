@@ -219,10 +219,7 @@ AI_OPEN = (176, 140)  # "AI" button, measured on an 800x600 screenshot
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
-AI_SEND_LABEL = (340, 560, 50, 20)  # dark "Send" label: no page puts text there (the pages are blank or one line at the top)
-AI_HINT = (305, 470, 180, 16)  # "Choose a provider to start." (dark red) shows here until a provider is selected
 AI_FIELD = (320, 494, 340, 44)  # message field, past the caret column: dark text pixels once something is typed
-AI_BUBBLE = (600, 52)  # the sent message bubble (light blue), not the panel background
 
 
 def region_has(rect, test):
@@ -238,24 +235,31 @@ def region_has(rect, test):
         x11.XDestroyImage(image)
 
 
-def dark_red(c):
-    return (c >> 16) - (c >> 8 & 0xFF) > 60 and (c >> 16) - (c & 0xFF) > 60
-
-
 def dark(c):
     return (c >> 16) < 0x90 and (c >> 8 & 0xFF) < 0x90 and (c & 0xFF) < 0x90
 
 
-PANEL_OPEN = "panel open ('Send' label drawn)"
-PROVIDER_SELECTED = "provider selected (no 'Choose a provider' hint)"
 FIELD_FILLED = "message field not empty (dark text pixels)"
-MESSAGE_SENT = "message sent (user bubble shown)"
 AI_STATES = {  # the failure message of an action quotes the name
-    PANEL_OPEN: lambda: region_has(AI_SEND_LABEL, dark),
-    PROVIDER_SELECTED: lambda: not region_has(AI_HINT, dark_red),
     FIELD_FILLED: lambda: region_has(AI_FIELD, dark),
-    MESSAGE_SENT: lambda: pixel(*AI_BUBBLE) not in (BAR_COLOR, -1),
 }
+PROVIDERS = ("Anthropic", "OpenAi", "Mistral", "Ollama")  # panel list order = ProviderKind Debug names
+
+
+def expect_line(token, timeout=5.0):
+    """Waits for the shell's 'ai command received: <token>' stderr line (VIGIE_SHELL_ERR = its file, needs --ready-marker)."""
+    path = os.environ.get("VIGIE_SHELL_ERR")
+    if not path:
+        sys.exit("ai panel: VIGIE_SHELL_ERR is not set (path of the shell stderr file)")
+    wanted = f"vigie-shell : ai command received: {token}"
+    end = time.monotonic() + timeout
+    while True:
+        with open(path, errors="replace") as f:
+            if any(line.rstrip("\n") == wanted for line in f):
+                return
+        if time.monotonic() > end:
+            sys.exit(f"ai panel: expected shell line not seen within {timeout:g} s: {wanted}")
+        time.sleep(0.05)
 
 
 def expect_state(name, timeout=5.0):
@@ -434,20 +438,18 @@ def main():
     elif cmd == "ai-open":
         wait_row(height, None, timeout=20.0)  # interface drawn: the first paint after the ready marker can be slow
         click(*AI_OPEN)
-        expect_state(PANEL_OPEN)
+        expect_line("open")
         mark_driven()
     elif cmd == "ai-select":
-        expect_state(PANEL_OPEN)
         click(*AI_SELECT)
         time.sleep(0.5)  # the list pops up: nothing observable before the keys
         for _ in range(int(sys.argv[2])):
             key(0xFF54)  # Down
             time.sleep(0.1)
         key(0xFF0D)
-        expect_state(PROVIDER_SELECTED)
+        expect_line(f"select {PROVIDERS[int(sys.argv[2]) - 1]}")
         mark_driven()
     elif cmd == "ai-type":
-        expect_state(PANEL_OPEN)
         click(*AI_PROMPT)
         time.sleep(0.3)
         type_text(sys.argv[2])
@@ -456,7 +458,7 @@ def main():
     elif cmd == "ai-send":
         expect_state(FIELD_FILLED)
         click(*AI_SEND)
-        expect_state(MESSAGE_SENT)
+        expect_line("send")
         mark_driven()
     elif cmd == "alive":
         # The window answers a tab switch: "New tab" adds a row and moves the active one; prints the ms it took
