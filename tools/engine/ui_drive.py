@@ -458,6 +458,15 @@ def main():
         click(*AI_SEND)
         expect_state(MESSAGE_SENT)
         mark_driven()
+    elif cmd == "alive":
+        # The window answers a tab switch: "New tab" adds a row and moves the active one; prints the ms it took
+        # (the caller holds the limit; argv[2] = give-up seconds, default 5).
+        give_up = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
+        first, bottom = wait_row(height, None, timeout=give_up)
+        click(150, bottom + 20)
+        t0 = time.monotonic()
+        wait_row(height, first, timeout=give_up)
+        print(f"{(time.monotonic() - t0) * 1000:.0f}")
     elif cmd == "idle":
         wait_row(height, None)
         mark_driven()

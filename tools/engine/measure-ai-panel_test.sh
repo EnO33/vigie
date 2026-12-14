@@ -53,4 +53,22 @@ echo 'vigie-shell : ai send 1 (Mistral) ended: Provider(InvalidKey)' >"$t/m"
 ended_for "$t/m" Mistral || fail "ended_for the right provider"
 ended_for "$t/m" Anthropic && fail "ended_for must refuse another provider"
 ended_for "$t/empty" Mistral && fail "ended_for must refuse no end line"
+# robustness helpers (story #719)
+printf 'thread main panicked at x.rs:1\nnormal\nthread t panicked at y.rs:2\n' >"$t/p"
+[ "$(panic_count "$t/p")" = 2 ] && [ "$(panic_count "$t/empty")" = 0 ] || fail "panic_count"
+[ "$(end_category "$(ended_line "$t/err")")" = "Provider(InvalidKey)" ] && [ -z "$(end_category "")" ] || fail "end_category"
+l=$(ended_line "$t/err")
+[ "$(b category_is "$l" "Provider(InvalidKey)")" = 1 ] && [ "$(b category_is "$l" "Provider(Rejected)")" = 0 ] && [ "$(b category_is "" "")" = 0 ] || fail "category_is: an empty category never matches"
+sleep 0.3 & gone=$!
+ms=$(exit_ms "$gone" 3000) || fail "exit_ms must succeed for a process ending in 0.3 s"
+[ "$ms" -ge 200 ] && [ "$ms" -lt 3000 ] || fail "exit_ms measures ($ms)"
+sleep 5 & slow=$!
+ms=$(exit_ms "$slow" 300) && fail "exit_ms must fail past the limit"
+[ "$ms" -ge 300 ] || fail "exit_ms reports the elapsed time ($ms)"
+kill "$slow"; wait "$slow" 2>/dev/null
+# the DNS shim: fails at once, hangs on demand, is transparent otherwise
+gcc -shared -fPIC -o "$t/fail_dns.so" fail_dns.c -ldl || fail "gcc fail_dns.c"
+VIGIE_FAKE_DNS=fail LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null && fail "shim fail mode must fail the lookup"
+LD_PRELOAD="$t/fail_dns.so" getent ahosts localhost >/dev/null || fail "shim without mode must pass through"
+VIGIE_FAKE_DNS=hang LD_PRELOAD="$t/fail_dns.so" timeout 1 getent ahosts localhost >/dev/null; [ $? = 124 ] || fail "shim hang mode must never answer"
 echo OK
