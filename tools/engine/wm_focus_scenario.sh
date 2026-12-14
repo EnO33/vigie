@@ -43,18 +43,7 @@ start_shell_process() { # PAGE (file name under $site)
   poll grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
   poll probe title || { fail "no Vigie window with a probe title"; return 1; }
 }
-start_shell() { # PAGE (file name under $site)
-  local page=$1
-  start_shell_process "$page" || return 1
-  # A window manager that failed to start must not give a false green.
-  # Under CPU load openbox sometimes never activates the first window it sees (_NET_ACTIVE_WINDOW stays
-  # unset for 20 s; reproduced on main too, not root-caused). A second window then gets focus, so remap once.
-  if ! POLL_TRIES=100 poll probe active; then
-    echo "retry [$case_name]: openbox did not activate the first window, restarting the shell" >&2
-    stop_shell; start_shell_process "$page" || return 1
-    POLL_TRIES=100 poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
-  fi
-  origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
+set_regions() { # from ox, oy: every click point and probed region is window-relative
   BAR_X=$((ox + 150)) BAR_Y=$((oy + 24))
   INPUT_X=$((ox + 420)) INPUT_Y=$((oy + 35))
   BLANK_X=$((ox + 600)) BLANK_Y=$((oy + 300))
@@ -68,6 +57,20 @@ start_shell() { # PAGE (file name under $site)
   KEY_REGION="$((ox + 4)) $((oy + 149)) 292 36"
   # Only the keys view has a white input here: its inside reads like the white page (the other views show the grey chrome).
   KEYS_FIELD_REGION="$((ox + 12)) $((oy + 160)) 100 12"
+}
+start_shell() { # PAGE (file name under $site)
+  local page=$1
+  start_shell_process "$page" || return 1
+  # A window manager that failed to start must not give a false green.
+  # Under CPU load openbox sometimes never activates the first window it sees (_NET_ACTIVE_WINDOW stays
+  # unset for 20 s; reproduced on main too, not root-caused). A second window then gets focus, so remap once.
+  if ! POLL_TRIES=100 poll probe active; then
+    echo "retry [$case_name]: openbox did not activate the first window, restarting the shell" >&2
+    stop_shell; start_shell_process "$page" || return 1
+    POLL_TRIES=100 poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
+  fi
+  origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
+  set_regions
   read -r keys_x keys_y < <(python3 -I "$here/ui_drive.py" keys-open-xy) || { fail "cannot read the AI-keys tab position"; return 1; }
   # Interface view drawn: the URL is painted in the bar (see bar_drawn).
   poll bar_drawn || { fail "the interface view was never drawn (no URL in the bar, or still changing)"; return 1; }
@@ -169,19 +172,34 @@ c_theft_control()   { click "$BLANK_X" "$BLANK_Y"; xin type abc; expect_input ab
 chord_opens() { local before; before=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
   xin chord ctrl,shift a
   await_change "$before" "the AI panel did not open after the chord" $AI_OPEN_REGION; }
+# expect_closed CLOSED: the open-panel region shows its closed digests again (the panel is not drawn).
+expect_closed() { local after; settle; after=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
+  [ "$after" = "$1" ] || fail "the AI panel is still drawn: the open-panel region is not back to its closed digests"; }
 c_chord_page()  { local before; click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
-  before=$(digests $AI_FIELD_REGION) || { fail "pixel probe failed"; return 1; }
   chord_opens || return 1; expect_input ""         # the page saw no keydown for the chord
+  # After the open: the field's baseline does not depend on the probe page's background colour.
+  before=$(digests $AI_FIELD_REGION) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $AI_FIELD_REGION   # opened: typed keys reach the panel's message field...
   expect_input ""                                  # ...and not the page
   xin chord ctrl,shift a; settle; xin type y; expect_input y; }  # closed: the focus is back on the page
-c_chord_bar()   { local before after  # compared with the caret gone (a click outside), so only inserted text differs
+c_chord_bar()   { local before after closed  # compared with the caret gone (a click outside), so only inserted text differs
   click "$BLANK_X" "$BLANK_Y" 0.05; before=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
   click "$BAR_X" "$BAR_Y" 0.05; await_focus false
   chord_opens || return 1                          # the toggle happened: the panel is drawn
-  xin chord ctrl,shift a; settle                   # closes it: no character inserted in the bar
+  xin chord ctrl,shift a; expect_closed "$closed"  # closes it: the panel is gone, no character inserted in the bar
   click "$BLANK_X" "$BLANK_Y" 0.05; after=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   [ "$before" = "$after" ] || fail "the URL bar changed after the chord"; }
+# A window too narrow for the panel (#771, PO decision): the layout refuses the open, nothing appears, so the focus
+# stays in the URL bar and typed text lands there.
+c_chord_narrow() { local closed
+  probe resize 450 600; settle
+  origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
+  set_regions  # the window manager may have moved the window
+  closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
+  click "$BAR_X" "$BAR_Y" 0.05; await_focus false
+  xin chord ctrl,shift a; expect_closed "$closed"  # refused: the panel did not open
+  bar_types; expect_input ""; }                    # the focus stayed in the bar: typed text lands there, not in the page
 c_other_keys()  { click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
   xin chord ctrl a; xin chord shift a; xin chord ctrl,shift b; xin chord - a
   expect_input "aABa"; }  # Ctrl+A, Shift+A, Ctrl+Shift+B, A each reach the page (logged as a A B a)
@@ -245,6 +263,7 @@ run() {
     run_case ai-keys-field          probe.html c_keys
     run_case ai-chord-from-page     keys.html c_chord_page
     run_case ai-chord-from-bar      keys.html c_chord_bar
+    run_case ai-chord-narrow-window keys.html c_chord_narrow
     run_case ai-other-keys-reach    keys.html c_other_keys
     run_case focus-theft-control    theft.html c_theft_control
     run_case focus-theft-bar        theft.html c_bar_types

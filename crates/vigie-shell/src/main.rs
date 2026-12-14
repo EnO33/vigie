@@ -308,14 +308,15 @@ fn feed_panel(
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
 }
 
-/// When the panel `opens`, asks the keychain worker for its key states (its own route).
+/// When the panel is open, asks the keychain worker for its key states (its own route).
 fn read_panel_keys(
-    opens: bool,
     panel: &mut AiPanel,
     keys: &mut Option<KeysWorker>,
     render: impl FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
 ) {
-    if opens && let Some(view) = dispatch_panel(keys, report) {
+    if panel.is_open()
+        && let Some(view) = dispatch_panel(keys, report)
+    {
         feed_panel(panel, &view, render);
     }
 }
@@ -482,17 +483,23 @@ fn on_dock<E, C, R, F, G>(
     let applied = on_resize(engine, set_chrome, size, dock.state, episode);
     follow_layout(panel, applied);
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
-    if dock.focus == Focus::Page
-        && let Err(error) = focus(engine)
-    {
-        report(&error);
-    }
-    // After the layout: a refused open leaves no panel, so the page keeps the keyboard.
-    if dock.focus == Focus::Interface
-        && panel.is_open()
-        && let Err(error) = focus_interface()
-    {
-        report(&error);
+    // A refused open (window too narrow) leaves the focus where it was, e.g. in the URL bar:
+    // nothing appeared, so the keyboard does not move. A resize that closes an open panel is
+    // different: the focused panel is gone, so the page takes the focus (`Focus::Page`).
+    match dock.focus {
+        Focus::Keep => {}
+        Focus::Page => {
+            if let Err(error) = focus(engine) {
+                report(&error);
+            }
+        }
+        Focus::Interface => {
+            if panel.is_open()
+                && let Err(error) = focus_interface()
+            {
+                report(&error);
+            }
+        }
     }
 }
 
@@ -741,7 +748,7 @@ fn run_window(args: &Args) -> ExitCode {
                         &mut ai,
                     );
                     // After the layout: a refused open leaves no panel, so no keychain read.
-                    read_panel_keys(ai.is_open(), &mut ai, &mut keys, render_ai);
+                    read_panel_keys(&mut ai, &mut keys, render_ai);
                     return;
                 }
                 Err(event) => event,
@@ -1036,13 +1043,26 @@ mod tests {
     #[test]
     fn the_panel_key_request_answers_the_panel_not_the_keys_view() {
         let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
+        p.set_open(true);
         let drawn = std::cell::Cell::new(0);
         // No worker: the unavailable snapshot is still given to the panel, and drawn.
-        read_panel_keys(true, &mut p, &mut None, |_| {
+        read_panel_keys(&mut p, &mut None, |_| {
             drawn.set(drawn.get() + 1);
             Ok(())
         });
         assert_eq!(drawn.get(), 1);
+    }
+
+    #[test]
+    fn a_closed_panel_does_not_read_the_keychain() {
+        let mut p = AiPanel::new(Some(ProviderKind::Anthropic));
+        let drawn = std::cell::Cell::new(0);
+        // Without a worker an open panel would draw the unavailable snapshot: no draw, no dispatch.
+        read_panel_keys(&mut p, &mut None, |_| {
+            drawn.set(drawn.get() + 1);
+            Ok(())
+        });
+        assert_eq!(drawn.get(), 0);
     }
 
     #[test]

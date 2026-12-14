@@ -4,6 +4,7 @@
   wm_probe.py active             exit 0 if _NET_ACTIVE_WINDOW on the root is the Vigie window
   wm_probe.py title              prints the title of the Vigie window (its page's title)
   wm_probe.py origin             prints "X Y": root coordinates of the Vigie window's client area
+  wm_probe.py resize W H         resizes the Vigie window's client area to W x H pixels
   wm_probe.py hash X Y W H [--samples N --interval S]
                                  prints a digest of the root pixels in that rectangle (a value is never read back).
                                  With --samples: N samples (1..50) S seconds apart (0..1), the distinct digests, one per line.
@@ -26,6 +27,7 @@ x11.XGetWindowProperty.argtypes = [
     ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
     ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte)),
 ]
+x11.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ctypes.c_uint]
 x11.XTranslateCoordinates.argtypes = [
     ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
     ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
@@ -112,6 +114,14 @@ def main():
         x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
         x11.XTranslateCoordinates(display, window, root, 0, 0, ctypes.byref(x), ctypes.byref(y), ctypes.byref(child))
         print(x.value, y.value)
+    elif cmd == "resize":
+        try:
+            width, height = int(sys.argv[2]), int(sys.argv[3])
+        except (IndexError, ValueError):
+            print("wm_probe: usage: resize W H", file=sys.stderr)
+            sys.exit(2)
+        x11.XResizeWindow(display, window, width, height)
+        x11.XSync(display, 0)
     else:
         sys.exit(f"unknown command: {cmd}")
 
