@@ -389,7 +389,7 @@ every main-frame `LoadEvent::Committed`, however, emits even for the address alr
   also moves `Search` → `Malformed` three-label or larger texts: `lodash@4.17.21`, `react@18.2.0`, `python@3.12.1`,
   `meeting@10.12.2024` (three decimal labels), and `release@20241210`, `order@123456789` (one label of 16777216 or more).
   Cost: three-part semver `package@x.y.z` and dotted dates are refused, because they are IPv4 to a browser. Accepted
-  (architect decision on #640): they cannot be told apart from `u@10.0.1`, and the user can rephrase without `@`. A port does not change the result: `u@2130706433:80`, `u@0177.1:80` are `Malformed`. (2) A UNC-like prefix is an
+  (architect decision on #640): they cannot be told apart from `u@10.0.1`, and the user can rephrase without `@`. A port does not change the result: `u@2130706433:80`, `u@0177.1:80` are `Malformed`. The host is read as the browser reads it, with one trailing dot dropped and no more: `u@1.2.3.4.` is `Malformed`, `a@1.` and `u@3.12.` stay a search (version shape once the dot is off), and `@0..`, `u@9..`, `u@3.12..` stay a search because a host ending in two dots is a domain, not an IPv4 (url 2.5.9 `ends_in_a_number`). (2) A UNC-like prefix is an
   address even when whitespace comes later, extending #620 decision 3: a run of two or more `/` or `\` with at least one `\`, then
   a host segment with no whitespace ending at `/` or `\`, judged as for a text without whitespace. `\\nas/My Documents/x.pdf`,
   `\\192.168.1.10/share/Q3 report.xlsx`, `\\\nas\My Documents\x.pdf`, `/\nas\My Documents\x`, `\/nas\My Documents` are `Malformed`

@@ -201,7 +201,7 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         && !text.contains(char::is_whitespace)
         && (is_ip_literal(local)
             || local.eq_ignore_ascii_case("localhost")
-            || reads_as_user_ipv4(local))
+            || reads_as_user_ipv4(user_host))
     {
         return Err(AddressError::Malformed);
     }
@@ -532,10 +532,12 @@ fn unc_head(text: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// #640: a host a browser reads as IPv4, short, hex, octal or integer, that is not a version or a time.
+/// #640: a mapped host a browser reads as IPv4, short, hex, octal or integer, that is not a version or a
+/// time. The host is parsed as the browser sees it (`Host::parse` drops one trailing dot itself, so
+/// `9..` stays a domain); the version or time shape is judged with that one dot off (`3.12.`).
 fn reads_as_user_ipv4(host: &str) -> bool {
-    let host = host.strip_suffix('.').unwrap_or(host);
-    matches!(Host::parse(host), Ok(Host::Ipv4(_))) && !is_version_or_time(host)
+    matches!(Host::parse(host), Ok(Host::Ipv4(_)))
+        && !is_version_or_time(host.strip_suffix('.').unwrap_or(host))
 }
 
 /// #640: one or two plain decimal labels (no leading zero) whose last one is below 16777216: the shape of
@@ -922,6 +924,11 @@ mod tests {
             ("release@20241210", Want::Err(m)),
             ("u@16777215", Search),
             ("a@1.", Search),
+            ("u@1.2.3.4.", Want::Err(m)),
+            // Two trailing dots: a domain for the browser (url 2.5.9 strips one dot only), not an IPv4.
+            ("@0..", Search),
+            ("u@9..", Search),
+            ("u@3.12..", Search),
             ("u@%39", Search),
             ("\\\\%?@\\", Search),
             ("u@10:00", Search),
@@ -1111,9 +1118,10 @@ mod tests {
             return false;
         }
         // #640 decision 1: `u@` before a host read as IPv4 is never a search, but one or two plain decimal labels below 2^24.
-        // Judged on the mapped host with one trailing dot stripped, as the classifier does.
-        let mapped = host_text(host).unwrap_or_default();
-        let mapped = mapped.strip_suffix('.').unwrap_or(&mapped);
+        // IPv4 judged on the mapped host as the browser parses it (`9..` is a domain); the decimal shape with
+        // one trailing dot stripped (`3.12.`).
+        let mapped_host = host_text(host).unwrap_or_default();
+        let mapped = mapped_host.strip_suffix('.').unwrap_or(&mapped_host);
         let mapped_labels: Vec<&str> = mapped.split('.').collect();
         let short_decimal = mapped_labels.len() <= 2
             && mapped_labels.iter().all(|l| {
@@ -1128,7 +1136,7 @@ mod tests {
         let user_ipv4 = authority.contains('@')
             && !core.contains(char::is_whitespace)
             && !short_decimal
-            && matches!(Host::parse(mapped), Ok(Host::Ipv4(_)));
+            && matches!(Host::parse(&mapped_host), Ok(Host::Ipv4(_)));
         // #640 decision 2: with whitespace, a run of two or more `/` or `\` with a `\`, then a host segment without whitespace and a separator, is UNC-like.
         let lead = core.trim_start_matches(['/', '\\']);
         let run = core
@@ -1158,6 +1166,27 @@ mod tests {
         host_port_host(core.trim_start_matches('/'), has_blank(core))
             .is_some_and(|(h, tail)| tail.is_empty() && numeric(h) && h.split(dots).count() < 3)
             || (Url::parse(core).is_err() && refused_scheme(core).is_none())
+    }
+
+    /// #640 review round 4: a host with two trailing dots (`9..`) is a domain for the browser, not an IPv4
+    /// (url 2.5.9 `ends_in_a_number` drops one trailing dot only), so a user name before it is a search,
+    /// and the oracle agrees with the classifier on it.
+    #[test]
+    fn user_before_a_double_dot_host_is_a_search_the_oracle_accepts() {
+        for text in [
+            "@0..",
+            "u@1..",
+            "u@9..",
+            "u@3.12..",
+            "u@127.1..",
+            "u@1.2.3.4..",
+        ] {
+            let input = AddressInput::new(text).unwrap();
+            let Ok(Destination::Search(q)) = classify(&input) else {
+                panic!("{text:?} is not a search");
+            };
+            assert!(search_is_not_a_url(q.as_str()), "{text:?}");
+        }
     }
 
     #[test]
