@@ -337,7 +337,7 @@ fn split_host(text: &str) -> (&str, &str) {
     text.split_at(end)
 }
 
-/// Rule 3: `host:port[/…|?…|#…]`, no blank. Returns the host text and the tail (empty if none).
+/// Rule 3: `host:port[/…|\…|?…|#…]`, no blank (`blank` includes `\`, which keeps a `\` tail out). Returns the host text and the tail (empty if none).
 fn host_port_host(text: &str, blank: bool) -> Option<(&str, &str)> {
     if blank {
         return None;
@@ -1082,6 +1082,8 @@ mod tests {
     /// A `host:port` that is a search has every raw host label empty or made of ASCII digits (`10:00`,
     /// `1.5:80`), at most two labels and no tail, although `Url::parse` reads it as a scheme; no
     /// all-numeric host of three or more labels is followed by `:`, `/`, `?` or `#`.
+    /// With no whitespace, a bracketed IPv6 host, a `host:port` whose tail holds a `\` (#633) and a
+    /// leading `\` (UNC) on any host, numeric included, are never a search (#591, #640).
     /// Judged on the text `classify` sees.
     fn search_is_not_a_url(q: &str) -> bool {
         let core = q.trim_end_matches(edge);
