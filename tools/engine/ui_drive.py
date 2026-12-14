@@ -36,6 +36,7 @@ Les positions se déduisent des pixels de la colonne d'interface (x < 300) : lig
 """
 
 import ctypes
+import hashlib
 import os
 import sys
 import time
@@ -219,6 +220,7 @@ AI_OPEN = (176, 140)  # "AI" button, measured on an 800x600 screenshot
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
+AI_MESSAGES = (305, 40, 372, 400)  # message list, above the field
 AI_FIELD = (320, 494, 340, 44)  # message field, past the caret column: dark text pixels once something is typed
 
 
@@ -468,6 +470,18 @@ def main():
         click(*AI_SEND)
         expect_line("send")
         mark_driven()
+    elif cmd == "ai-area":
+        # Hash of the pixels of the message list (story #759): equal hashes = same content, so an empty conversation after a restart.
+        # shortcut: the cursor and the animations of the panel are not masked; a flaky hash reads as FAIL, never PASS, then fix the region.
+        x, y, w, h = AI_MESSAGES
+        image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
+        if not image:
+            sys.exit("ai-area: cannot read the window pixels")
+        try:
+            img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
+            print(hashlib.sha256(bytes(c for j in range(img.height) for i in range(img.width) for c in color_at(img, i, j).to_bytes(3, "big"))).hexdigest()[:16])
+        finally:
+            x11.XDestroyImage(image)
     elif cmd == "alive":
         # The window answers a tab switch: "New tab" adds a row and moves the active one; prints the ms it took
         # (the caller holds the limit; argv[2] = give-up seconds, default 5).

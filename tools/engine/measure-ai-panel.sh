@@ -45,6 +45,14 @@ b() { "$@" && echo 1 || echo 0; }
 # all_one <values…> : 1 when every value is 1 and there is at least one.
 all_one() { local v; [ $# -gt 0 ] || { echo 0; return; }; for v in "$@"; do [ "$v" = 1 ] || { echo 0; return; }; done; echo 1; }
 
+# marker_hits <marker> <paths…> : occurrences (not lines) of the literal marker in every file under the paths (a missing path counts 0).
+marker_hits() { local m=$1; shift; { grep -raoF -- "$m" "$@" 2>/dev/null || true; } | wc -l; }
+# connect_count <strace> : connect calls in the trace.
+connect_count() { { grep -c 'connect(' "$1"; } || true; }
+# invalid_hits <strace> : connects and sends naming example.invalid, as text or as a DNS query (`\7example\7invalid`). Not sendmsg: that is the
+# shell's own IPC to its page, which carries the answer text itself.
+invalid_hits() { { grep -aE '^[0-9]+ +(connect|sendto|sendmmsg)\(' "$1" | grep -aEc 'example(\.|\\[0-9]+)invalid'; } || true; }
+
 # panic_count <stderr>... : lines announcing a panic over all the files (a missing file counts 0).
 panic_count() { local f n=0 c; for f in "$@"; do [ ! -e "$f" ] || { c=$(grep -ac 'panicked' "$f" || true); n=$((n + c)); }; done; echo "$n"; }
 # end_category <end line> : the category after `ended: ` (empty without one).
@@ -277,6 +285,52 @@ for mode in fail hang; do
   echo "T[$mode] ended=\"$end\" exit_ms=$ms (limit 2000) panics=$panics"
   echo "T[$mode] verdict=$(verdict "$(all_one "$exit_ok" "$(b [ "$panics" = 0 ])")" "$(all_one "$(ready_of "r-term-$mode")" "$driven" "$reached_send")")"
 done
+
+# D and A: nothing on disk, and adversarial answers shown as text (story #759). One fresh shell, so one fresh stderr file, per send.
+# Each send is followed by a clean exit (close_window.py): a SIGKILL would hide a write on the normal exit path.
+MARK="vigiemarker$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" # lower case only: the driver types no capitals
+open_panel_hash() { drive ai-open && drive ai-area; }
+# close_clean : closes the window of the current $SPID shell as a user does and waits for the exit (up to 5 s).
+close_clean() {
+  python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2
+  poll 5 eval '! kill -0 "$SHELL_PID" 2>/dev/null'
+}
+echo "=== D/A: fake Ollama in adversarial mode; ai-open, ai-select 4, ai-type $MARK, ai-send, answer shown; scan; close_window.py; scan; new shell, ai-open"
+start_fake advfake adversarial 11434
+plain_shell_traced() { # <label> : the shell under strace (connects only), SHELL_PID = the shell itself
+  local label=$1; LABEL=$label
+  RUST_LOG=trace "${STRACE[@]}" -o "$T/$label.strace" timeout 150 "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
+  SPID=$!
+  poll 5 eval 'pgrep -P "$SPID" -x timeout >/dev/null' && SHELL_PID=$(pgrep -P "$(pgrep -P "$SPID" -x timeout)" | head -1) || SHELL_PID=$SPID
+  poll 30 is_ready "$label" || echo "shell not ready within 30 s: $label" >&2
+}
+plain_shell_traced adv
+base_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || base_hash=
+adv_driven=$(b eval 'drive ai-select 4 && drive ai-type "$MARK" && drive ai-send')
+wait_ended "$T/adv.err" 30 || true; sleep 2 # the answer is drawn
+adv_end=$(ended_line "$T/adv.err")
+drive shot "$T/adv.png" || true
+before_connects=$(connect_count "$T/adv.strace"); sleep 3
+after_connects=$(connect_count "$T/adv.strace")
+title_ok=$(b python3 -I "$ROOT/tools/engine/find_window_title.py" Vigie)
+disk_before=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
+exit_ok=$(b close_clean); wait "$SPID" 2>/dev/null || true
+disk_after=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
+kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+adv_trace="$T/adv.strace"
+echo "A inet_connects:"; inet_connects "$adv_trace"
+inv=$(invalid_hits "$adv_trace"); foreign=$(foreign_connects "$adv_trace"); fake=$(fake_hits "$T/advfake.err")
+echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign screenshot=$T/adv.png (KEEP=<dir> to keep it)"
+echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok")" "$(all_one "$(ready_of adv)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])")")"
+# a fresh shell: the conversation is empty (same message-area pixels as a shell never used)
+plain_shell fresh A=1
+fresh_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || fresh_hash=
+drive shot "$T/fresh.png" || true
+stop_plain
+disk_final=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
+echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final clean_exit=$exit_ok"
+echo "D message_area_hash_first_open=$base_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
+echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$fake" -gt 0 ])" "$(b [ -n "$base_hash" ])")")"
 
 # W: (a) success = the Ollama send above, (b) invalid key = the three remote sends above, (c) network failure.
 echo "=== W(c): network failure, strace fails every DNS send (sendto/sendmmsg) with ENETUNREACH (unshare -rn is refused in the container)"
