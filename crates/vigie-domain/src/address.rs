@@ -125,7 +125,8 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     if text.is_empty() {
         return Err(AddressError::Empty);
     }
-    let blank = has_blank(text);
+    let spaced = text.contains(char::is_whitespace);
+    let blank = spaced || text.contains('\\');
     // 2
     if starts_with_ignore_case(text, "http://") || starts_with_ignore_case(text, "https://") {
         return page(WebUrl::parse(text));
@@ -154,8 +155,13 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
         // fragment (`192.168.1:8080/admin`), and any with three or more labels, empty ones
         // included (`192.168.1:8080`, `1.2.:80`, ADR-0007 #564, #573). Everything else is a search.
         // #640: `u@2130706433:80` leaks as `u@2130706433` does.
-        let user_ipv4 = has_user && reads_as_user_ipv4(host);
-        return if names_a_host(host) || !tail.is_empty() || is_numeric_address(host) || user_ipv4 {
+        // #791: a raw password before a short `host:port` (`u:p@10:00`) is never searched (rule 6).
+        return if names_a_host(host)
+            || !tail.is_empty()
+            || is_numeric_address(host)
+            || (has_user && reads_as_user_ipv4(host))
+            || has_raw_credentials(text)
+        {
             Err(AddressError::Malformed)
         } else {
             Ok(search(text))
@@ -163,14 +169,12 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     }
     // #584: `host:port\…` (`nas:8080\admin`) is an address with a path, not a `nas:` scheme nor a search.
     // Judged before rules 4 and 5, which would call it a forbidden scheme.
-    if !text.contains(char::is_whitespace)
-        && host_port_backslash(after_user, !has_user && !text.starts_with(['/', '\\']))
-    {
+    if !spaced && host_port_backslash(after_user, !has_user && !text.starts_with(['/', '\\'])) {
         return Err(AddressError::Malformed);
     }
     // #591: `\\nas\share`, `\nas:8080\x`: a UNC-like path whose first segment reads as a host is never a search.
     // #620: with whitespace, only the leading `\\host\` counts.
-    if unc_like(unc_head(text)) {
+    if unc_as_url_reads(text) {
         return Err(AddressError::Malformed);
     }
     // 4 et 5
@@ -189,20 +193,15 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     }
     // #573, #579, #584: a numeric address followed by `:`, `/`, `\`, `?` or `#`, an IP literal with a `\` tail
     // or a user name is never a search (`192.168.1/admin`, `[::1]\x`, `u@[::1]/x`). A blank (whitespace) text is a query.
-    if !text.contains(char::is_whitespace) && numeric_address_with_tail(bare) {
+    if !spaced && numeric_address_with_tail(bare) {
         return Err(AddressError::Malformed);
     }
     // #620: a user name before an IP literal or `localhost` is an address too, with or without a path (`u@localhost\x`), no email address ends in one.
+    // Whitespace: this block and the rest of the function both give up, skip the IDNA mapping.
     let (user_raw, user_after) = split_host(after_user);
-    let user_host = host_text(user_raw);
+    let user_host = if spaced { None } else { host_text(user_raw) };
     let user_host = user_host.as_deref().unwrap_or_default();
-    let local = user_host.strip_suffix('.').unwrap_or(user_host);
-    if has_user
-        && !text.contains(char::is_whitespace)
-        && (is_ip_literal(local)
-            || local.eq_ignore_ascii_case("localhost")
-            || reads_as_user_ipv4(user_host))
-    {
+    if has_user && !spaced && (is_ip_or_localhost(user_host) || reads_as_user_ipv4(user_host)) {
         return Err(AddressError::Malformed);
     }
     if blank {
@@ -267,11 +266,10 @@ fn split_scheme(text: &str) -> Option<(&str, &str)> {
 }
 
 fn authority_has_password(text: &str) -> bool {
-    let rest = text.trim_start_matches(['/', '\\']);
-    let end = rest
-        .find(|c: char| matches!(c, '/' | '\\' | '?' | '#') || c.is_whitespace())
-        .unwrap_or(rest.len());
-    let authority = rest.get(..end).unwrap_or_default();
+    let authority = authority(text.trim_start_matches(['/', '\\']))
+        .split(char::is_whitespace)
+        .next()
+        .unwrap_or_default();
     authority
         .rsplit_once('@')
         .is_some_and(|(userinfo, _)| userinfo.contains(':'))
@@ -281,10 +279,6 @@ fn is_scheme(text: &str) -> bool {
     let mut chars = text.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-}
-
-fn has_blank(text: &str) -> bool {
-    text.contains(|c: char| c.is_whitespace() || c == '\\')
 }
 
 fn search(text: &str) -> Destination {
@@ -311,13 +305,15 @@ fn refused_scheme(text: &str) -> Option<AddressError> {
     if text.contains(char::is_whitespace) {
         return None;
     }
-    Some(
-        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-            AddressError::Malformed
-        } else {
-            AddressError::ForbiddenScheme
-        },
-    )
+    Some(if is_http(scheme) {
+        AddressError::Malformed
+    } else {
+        AddressError::ForbiddenScheme
+    })
+}
+
+fn is_http(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
 }
 
 fn has_password(url: &WebUrl) -> bool {
@@ -343,15 +339,15 @@ fn split_host(text: &str) -> (&str, &str) {
     text.split_at(end)
 }
 
-/// Rule 3: `host:port[/…|?…|#…]`, no blank. Returns the host text and the tail (empty if none).
+/// Rule 3: `host:port[/…|\…|?…|#…]`, no blank (`blank` includes `\`, which keeps a `\` tail out). Returns the host text and the tail (empty if none).
 fn host_port_host(text: &str, blank: bool) -> Option<(&str, &str)> {
     if blank {
         return None;
     }
-    host_port(text).filter(|(_, tail)| tail.is_empty() || tail.starts_with(['/', '?', '#']))
+    host_port(text)
 }
 
-/// `host:port` followed by any tail: the host text and the tail.
+/// `host:port` followed by nothing or by `/`, `\`, `?` or `#`: the host text and the tail.
 fn host_port(text: &str) -> Option<(&str, &str)> {
     let (host, rest) = split_host(text);
     let rest = rest.strip_prefix(':')?;
@@ -365,7 +361,8 @@ fn host_port(text: &str) -> Option<(&str, &str)> {
     }
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
     let tail = rest.get(digits..)?;
-    (1..=5).contains(&digits).then_some((host, tail))
+    let ends_port = tail.is_empty() || tail.starts_with(['/', '\\', '?', '#']);
+    ((1..=5).contains(&digits) && ends_port).then_some((host, tail))
 }
 
 /// Host check shared by rules 3 and 7.
@@ -435,11 +432,16 @@ fn is_numeric_address(host: &str) -> bool {
         && (all_digit_labels(host) || matches!(Host::parse(host), Ok(Host::Ipv4(_))))
 }
 
+/// The authority: up to the first `/`, `\`, `?` or `#` (a browser reads `\` as `/`).
+fn authority(text: &str) -> &str {
+    let end = text.find(['/', '\\', '?', '#']).unwrap_or(text.len());
+    text.get(..end).unwrap_or_default()
+}
+
 /// `user@` stripped from the authority (read up to the first `/`, `\`, `?` or `#`, a browser reads `\` as `/`).
 /// Returns whether a user name was present, and the text from the host on.
 fn split_userinfo(bare: &str) -> (bool, &str) {
-    let end = bare.find(['/', '\\', '?', '#']).unwrap_or(bare.len());
-    let at = bare.get(..end).and_then(|authority| authority.rfind('@'));
+    let at = authority(bare).rfind('@');
     // `@` is one byte: the host starts right after it.
     match at.and_then(|i| bare.get(i.saturating_add(1)..)) {
         Some(host) => (true, host),
@@ -476,14 +478,7 @@ fn numeric_address_with_tail(bare: &str) -> bool {
 /// (`nas:8080\admin`, `10.1:8080\secret`, `_nas:80/a\b`). `http:80\x` and `https:443\x` keep their rule 4 result (ADR-0007 #584).
 /// The `http`/`https` exemption only holds where rule 4 runs, that is without a leading `/` or `\` nor a user name (`rule4`).
 fn host_port_backslash(bare: &str, rule4: bool) -> bool {
-    host_port(bare).is_some_and(|(host, tail)| {
-        tail.starts_with(['\\', '/', '?', '#'])
-            && tail.contains('\\')
-            && !(rule4
-                && ["http", "https"]
-                    .iter()
-                    .any(|s| host.eq_ignore_ascii_case(s)))
-    })
+    host_port(bare).is_some_and(|(host, tail)| tail.contains('\\') && !(rule4 && is_http(host)))
 }
 
 /// #591: the text starts with `\` (after any `/`) and its first segment, read after `user@`, is a host (named or numeric)
@@ -514,9 +509,9 @@ fn unc_like(text: &str) -> bool {
 
 /// The part of `text` judged by `unc_like`: all of it without whitespace, else (#640) its leading run of
 /// two or more `/` or `\` (one `\` at least) and the host segment after it, if that segment has no whitespace
-/// and ends at a `/` or `\`.
-fn unc_head(text: &str) -> &str {
-    if !text.contains(char::is_whitespace) {
+/// and ends at a `/`, `\`, `?` or `#` (#783).
+fn unc_head(text: &str, spaced: bool) -> &str {
+    if !spaced {
         return text;
     }
     let rest = text.trim_start_matches(['/', '\\']);
@@ -525,11 +520,20 @@ fn unc_head(text: &str) -> &str {
     if prefix.chars().count() < 2 || !prefix.contains('\\') {
         return "";
     }
-    rest.find(['/', '\\'])
+    rest.find(['/', '\\', '?', '#'])
         .and_then(|end| rest.get(..end))
         .filter(|host| !host.contains(char::is_whitespace))
         .and_then(|host| text.get(..run.saturating_add(host.len())))
         .unwrap_or_default()
+}
+
+/// #794: `unc_like` on `unc_head`, judged as url reads the text, without the ASCII tab, LF and CR it drops before parsing.
+fn unc_as_url_reads(text: &str) -> bool {
+    let seen: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    unc_like(unc_head(&seen, seen.contains(char::is_whitespace)))
 }
 
 /// #640: a mapped host a browser reads as IPv4, short, hex, octal or integer, that is not a version or a
@@ -567,13 +571,19 @@ fn is_plain_quad(host: &str) -> bool {
         })
 }
 
+/// IP literal or `localhost`, one trailing dot ignored.
+fn is_ip_or_localhost(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    is_ip_literal(host) || host.eq_ignore_ascii_case("localhost")
+}
+
 /// Mapped host that reads as a host: IP literal, `localhost`, or a dotted name whose last label
 /// starts with a letter (versions and times end in a number). One trailing dot is ignored.
 fn reads_as_host(host: &str) -> bool {
-    let host = host.strip_suffix('.').unwrap_or(host);
-    if is_ip_literal(host) || host.eq_ignore_ascii_case("localhost") {
+    if is_ip_or_localhost(host) {
         return true;
     }
+    let host = host.strip_suffix('.').unwrap_or(host);
     let mut labels = host.split('.');
     let last = labels.next_back().unwrap_or_default();
     host.contains('.') && !labels.any(str::is_empty) && starts_with_letter(last)
@@ -897,6 +907,35 @@ mod tests {
         ]);
     }
 
+    /// #791: a password before a short numeric `host:port` is never searched; no password stays a search.
+    #[test]
+    fn password_before_short_host_port_table() {
+        let m = AddressError::Malformed;
+        check(vec![
+            ("u:p@10:00", Want::Err(m)),
+            ("u_x:p@10:0\n0", Want::Err(m)),
+            ("u_x:p@10:00", Want::Err(m)),
+            ("lunch:x@10:30", Want::Err(m)),
+            ("a:b@3.14:80", Want::Err(m)),
+            ("u:p@9:1", Want::Err(m)),
+            ("//u:p@10:00", Want::Err(m)),
+            ("x:@1:1", Want::Err(m)),
+            ("u:@0:0", Want::Err(m)),
+            ("u:p@10:00\u{200B}", Want::Err(m)),
+            // Fullwidth digits skip rule 3: rule 4 already refuses them (unchanged).
+            (
+                "u:p@\u{FF11}\u{FF10}:\u{FF10}\u{FF10}",
+                Want::Err(AddressError::ForbiddenScheme),
+            ),
+            ("lunch@10:00", Search),
+            ("rdv@10:30", Search),
+            ("@10:00", Search),
+            ("10:00", Search),
+            ("u@9", Search),
+            ("python@3.12", Search),
+        ]);
+    }
+
     /// #640 decision 1: a user name before a host a browser reads as IPv4 is never searched, except one or
     /// two plain decimal labels below 16777216 (`python@3.12` shape). Accepted cost: `u@127.1`, `u@10.1` leak.
     /// Decision 2: a UNC-like run (two or more `/` or `\\`, one `\\` at least) then a host is an address
@@ -934,6 +973,34 @@ mod tests {
             ("u@10:00", Search),
             ("\\nas\\a b", Search),
             ("u@0x7f.1", Want::Err(m)),
+            // #783: one trailing dot still reads as an address; these rows guard the user@IPv4 refactor.
+            ("u@0x7f.1.", Want::Err(m)),
+            ("u@2130706433.", Want::Err(m)),
+            ("u@10.0.1.", Want::Err(m)),
+            ("u@0177.1.", Want::Err(m)),
+            // #783: a port after a double-dot host is Malformed (three labels, #573); without it, a search.
+            ("u@9..:80", Want::Err(m)),
+            ("u@2130706433..:80", Want::Err(m)),
+            ("u@2130706433..", Search),
+            ("u@10.0.1..", Search),
+            ("meeting@10.05", Want::Err(m)),
+            ("pay@1.05", Want::Err(m)),
+            ("call@0700", Want::Err(m)),
+            // #783: the host segment of a UNC-like run also ends at `?` or `#`.
+            ("\\\\nas?a b", Want::Err(m)),
+            ("\\\\nas#x y", Want::Err(m)),
+            ("\\\\[::1]?a b", Want::Err(m)),
+            ("\\\\nas@?a b", Want::Err(m)),
+            ("\\/nas?q x", Want::Err(m)),
+            // #794: url drops ASCII tab, LF and CR before parsing, so the host is judged without them.
+            ("\\\\na\ts?a b", Want::Err(m)),
+            ("\\\\na\ts/a b", Want::Err(m)),
+            ("\\\\na\ns/a b", Want::Err(m)),
+            ("\\\\na\rs#a b", Want::Err(m)),
+            ("\\\\na s/a b", Search),
+            ("\\nas?a b", Search),
+            ("\\ foo?", Search),
+            ("//nas?a b", Search),
             ("\\\\nas/My Documents/x.pdf", Want::Err(m)),
             ("\\\\192.168.1.10/share/Q3 report.xlsx", Want::Err(m)),
             ("\\\\\\nas\\My Documents\\x.pdf", Want::Err(m)),
@@ -1078,6 +1145,8 @@ mod tests {
     /// A `host:port` that is a search has every raw host label empty or made of ASCII digits (`10:00`,
     /// `1.5:80`), at most two labels and no tail, although `Url::parse` reads it as a scheme; no
     /// all-numeric host of three or more labels is followed by `:`, `/`, `?` or `#`.
+    /// With no whitespace, a bracketed IPv6 host, a `host:port` whose tail holds a `\` (#633) and a
+    /// leading `\` (UNC) on any host, numeric included, are never a search (#591, #640).
     /// Judged on the text `classify` sees.
     fn search_is_not_a_url(q: &str) -> bool {
         let core = q.trim_end_matches(edge);
@@ -1088,6 +1157,14 @@ mod tests {
         let end = bare.find(['/', '\\', '?', '#']).unwrap_or(bare.len());
         // Own `u@` strip: the host starts after the last `@` of the authority.
         let (authority, rest) = bare.split_at(end);
+        // #791: a raw `:` before the last `@` of the authority is a password, never a search (own split).
+        if !core.contains(char::is_whitespace)
+            && authority
+                .rsplit_once('@')
+                .is_some_and(|(user, _)| user.contains(':'))
+        {
+            return false;
+        }
         let judged = format!("{}{rest}", authority.rsplit('@').next().unwrap_or_default());
         let (host, after) = split_host(&judged);
         let n = host.split(dots).count();
@@ -1101,7 +1178,7 @@ mod tests {
             && labels
                 .iter()
                 .any(|l| !l.parse::<u16>().is_ok_and(|v| v <= 255));
-        // #591: no whitespace and a bracketed IPv6 host, any `host:port` with a `\` after it, or a leading `\` on any host, numeric included.
+        // #591: no whitespace and a bracketed IPv6 host, any `host:port[/…]` whose tail has a `\` (#633), or a leading `\` on any host, numeric included.
         let unc = bare.starts_with('\\') && {
             let lead = bare.trim_start_matches('\\');
             let first = lead.split(['/', '\\', '?', '#']).next().unwrap_or_default();
@@ -1122,36 +1199,42 @@ mod tests {
         // one trailing dot stripped (`3.12.`).
         let mapped_host = host_text(host).unwrap_or_default();
         let mapped = mapped_host.strip_suffix('.').unwrap_or(&mapped_host);
-        let mapped_labels: Vec<&str> = mapped.split('.').collect();
-        let short_decimal = mapped_labels.len() <= 2
-            && mapped_labels.iter().all(|l| {
-                !l.is_empty()
-                    && l.bytes().all(|b| b.is_ascii_digit())
-                    && (*l == "0" || !l.starts_with('0'))
-            })
-            && mapped_labels
-                .last()
-                .and_then(|l| l.parse::<u64>().ok())
-                .is_some_and(|v| v < 1 << 24);
+        // #783: independent of `is_version_or_time`: at most two labels, each printing back as written.
+        let short_decimal = {
+            let short_labels: Vec<&str> = mapped.split('.').collect();
+            short_labels.len() <= 2
+                && short_labels
+                    .iter()
+                    .all(|l| l.parse::<u32>().is_ok_and(|v| v.to_string() == *l))
+                && short_labels
+                    .last()
+                    .and_then(|l| l.parse::<u32>().ok())
+                    .is_some_and(|v| v < 1 << 24)
+        };
         let user_ipv4 = authority.contains('@')
             && !core.contains(char::is_whitespace)
             && !short_decimal
             && matches!(Host::parse(&mapped_host), Ok(Host::Ipv4(_)));
         // #640 decision 2: with whitespace, a run of two or more `/` or `\` with a `\`, then a host segment without whitespace and a separator, is UNC-like.
-        let lead = core.trim_start_matches(['/', '\\']);
-        let run = core
-            .get(..core.len().saturating_sub(lead.len()))
+        // #794: own strip of tab, LF and CR (url drops them), then the same whitespace test.
+        let seen: String = core.chars().filter(|c| !"\t\n\r".contains(*c)).collect();
+        let lead = seen.trim_start_matches(['/', '\\']);
+        let run = seen
+            .get(..seen.len().saturating_sub(lead.len()))
             .unwrap_or_default();
-        let unc_blank = core.contains(char::is_whitespace)
+        let unc_blank = seen.contains(char::is_whitespace)
             && run.chars().count() >= 2
             && run.contains('\\')
-            && lead.split_once(['/', '\\']).is_some_and(|(h, _)| {
-                let (has_user, tail) = split_userinfo(h);
-                let (raw, _) = split_host(tail);
-                !h.contains(char::is_whitespace)
-                    && ((has_user && raw.is_empty())
-                        || host_text(raw).is_some_and(|t| !t.is_empty() && !t.starts_with('[')))
-            });
+            && lead
+                .split_once(['/', '\\', '?', '#'])
+                .is_some_and(|(h, _)| {
+                    let (has_user, tail) = split_userinfo(h);
+                    let (raw, _) = split_host(tail);
+                    !h.contains(char::is_whitespace)
+                        && ((has_user && raw.is_empty())
+                            || (raw.starts_with('[') && is_ip_literal(raw))
+                            || host_text(raw).is_some_and(|t| !t.is_empty() && !t.starts_with('[')))
+                });
         if user_ipv4 || unc_blank {
             return false;
         }
@@ -1163,9 +1246,18 @@ mod tests {
         {
             return false;
         }
-        host_port_host(core.trim_start_matches('/'), has_blank(core))
-            .is_some_and(|(h, tail)| tail.is_empty() && numeric(h) && h.split(dots).count() < 3)
+        host_port_host(
+            core.trim_start_matches('/'),
+            core.contains(|c: char| c.is_whitespace() || c == '\\'),
+        )
+        .is_some_and(|(h, tail)| tail.is_empty() && numeric(h) && h.split(dots).count() < 3)
             || (Url::parse(core).is_err() && refused_scheme(core).is_none())
+    }
+
+    /// #630: `%:0a\\` is a search for `classify`, and the oracle must agree (fixed, repeatable pin).
+    #[test]
+    fn percent_host_port_with_a_backslash_is_a_search_the_oracle_accepts() {
+        assert!(search_is_not_a_url("%:0a\\"));
     }
 
     /// #640 review round 4: a host with two trailing dots (`9..`) is a domain for the browser, not an IPv4
@@ -1568,10 +1660,20 @@ mod tests {
         }
 
         #[test]
+        fn raw_password_before_host_port_is_never_searched(
+            text in "([a-z]{1,5}:)?/{0,2}[a-z]{0,3}:[a-z]{0,3}@[0-9]{1,4}(\\.[0-9]{1,3})?:[0-9]{1,5}"
+        ) {
+            let input = AddressInput::new(&text).unwrap();
+            prop_assert!(!matches!(classify(&input), Ok(Destination::Search(_))), "{}", text.len());
+        }
+
+        #[test]
         fn classify_never_panics_and_keeps_invariants(
             text in prop_oneof![
                 "[\\PC\\t\\n\\r\\u{7}\\u{202E}]{0,2048}",
                 "[a-z0-9.:/@\\[\\]%?#\\\\ ]{0,64}",
+                "\\\\\\\\[a-z]{1,4}[?#][a-z ]{1,6}",
+                "\\\\\\\\[a-z]{1,3}[\t\n\r][a-z]{1,3}[/?#][a-z ]{1,6}",
             ]
         ) {
             let input = AddressInput::new(&text).unwrap();

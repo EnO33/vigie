@@ -73,13 +73,34 @@ b() { "$@" && echo 1 || echo 0; }
 # all_one <values…> : 1 when every value is 1 and there is at least one.
 all_one() { local v; [ $# -gt 0 ] || { echo 0; return; }; for v in "$@"; do [ "$v" = 1 ] || { echo 0; return; }; done; echo 1; }
 
-# marker_hits <marker> <paths…> : occurrences (not lines) of the literal marker in every file under the paths (a missing path counts 0).
-marker_hits() { local m=$1; shift; { grep -raoF -- "$m" "$@" 2>/dev/null || true; } | wc -l; }
-# connect_count <strace> : connect calls in the trace.
-connect_count() { { grep -c 'connect(' "$1"; } || true; }
-# invalid_hits <strace> : connects and sends naming example.invalid, as text or as a DNS query (`\7example\7invalid`). Not sendmsg: that is the
-# shell's own IPC to its page, which carries the answer text itself.
-invalid_hits() { { grep -aE '^[0-9]+ +(connect|sendto|sendmmsg)\(' "$1" | grep -aEc 'example(\.|\\[0-9]+)invalid'; } || true; }
+# marker_hits <marker> <paths…> : occurrences (not lines) of the literal marker, as ASCII and as UTF-16LE, in every file under the paths
+# (a missing path counts 0). A marker is lower case and digits: the UTF-16LE pattern is the same text with a NUL after each character.
+marker_hits() {
+  local m=$1 wide; shift; wide=$(sed 's/./&\\x00/g' <<<"$m")
+  { { grep -raoF -D skip -- "$m" "$@" 2>/dev/null || true; LC_ALL=C grep -raoP -D skip -- "$wide" "$@" 2>/dev/null || true; } | wc -l; }
+}
+# disk_hits <marker> : the marker in every place the conversation could land: data, config, HOME and the runtime directory.
+disk_hits() { marker_hits "$1" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" "$XDG_RUNTIME_DIR"; }
+# d_clean <before exit> <after exit> <after restart> <log leak> <hash after restart> <hash of the first open> : 1 when the D row's checks hold.
+d_clean() { [ "$1$2$3$4" = 0000 ] && [ "$5" = "$6" ] && echo 1 || echo 0; }
+# ollama_reached <ollama connects> <fake requests> <end line> : the S[ollama] send went through to the fake and finished.
+ollama_reached() { all_one "$(b [ "$1" -gt 0 ])" "$(b [ "$2" -gt 0 ])" "$(b has "$3" "$FINISHED")"; }
+# canary_hits <canary stderr> : requests the loopback canary listener received (the adversarial answer holds an <img> to it).
+canary_hits() { { grep -ac 'fake-canary request' "$1"; } || true; }
+# connect_count <strace> : network connects in the trace (AF_INET, AF_INET6: not AF_UNIX nor netlink).
+connect_count() { { grep 'connect(' "$1" | grep -cE 'AF_INET6?'; } || true; }
+# invalid_hits <strace> : connects and sends naming example.invalid, as text or as a DNS query (`\7example\7invalid`). sendmsg counts only
+# on the DNS socket: one named port 53 or an fd connected to port 53 (the resolver sends with sendmsg on a connected socket); the shell's
+# own IPC to its page also uses sendmsg and carries the answer text itself.
+# shortcut: an fd is never forgotten once connected to port 53; a reused fd could over-count (a FAIL, never a PASS).
+invalid_hits() {
+  awk '
+    / connect\(/ && /htons\(53\)/ { match($0, /connect\([0-9]+/); dns[substr($0, RSTART + 8, RLENGTH - 8)] = 1 }
+    $0 !~ /example(\.|\\[0-9]+)invalid/ { next }
+    /^[0-9]+ +(connect|sendto|sendmmsg)\(/ { n++; next }
+    /^[0-9]+ +sendmsg\(/ { match($0, /sendmsg\([0-9]+/); if (/htons\(53\)/ || (substr($0, RSTART + 8, RLENGTH - 8) in dns)) n++ }
+    END { print n + 0 }' "$1"
+}
 
 # panic_count <stderr>... : lines announcing a panic over all the files (a missing file counts 0).
 panic_count() { local f n=0 c; for f in "$@"; do [ ! -e "$f" ] || { c=$(grep -ac 'panicked' "$f" || true); n=$((n + c)); }; done; echo "$n"; }
@@ -102,13 +123,20 @@ exit_ms() {
 is_ready() { grep -qxF VIGIE_SPIKE_READY "$T/$1.out"; }
 # shell_child <pid> : the first child of the pid (nothing, status 1, when it has none).
 shell_child() { pgrep -P "$1" | head -1 | grep .; }
+# shell_pid <pid> : the shell under `timeout`, whether <pid> is `timeout` itself or its parent (strace); nothing, status 1, when not found.
+# Never a fallback to <pid>: a KILL sent to the wrong process proves nothing.
+shell_pid() {
+  local tm=$1
+  [ "$(cat "/proc/$1/comm" 2>/dev/null)" = timeout ] || tm=$(pgrep -P "$1" -x timeout | head -1) || return 1
+  [ -n "$tm" ] && shell_child "$tm"
+}
 # plain_shell <label> [env VAR=value…] : the shell without strace (a measurement of its own behaviour), under `timeout`; SHELL_PID is the shell,
 # empty when it was not found (no fallback to the `timeout` pid: a row built on it is NOT-VERIFIED).
 plain_shell() {
   local label=$1; shift; LABEL=$label # drive() reads the stderr file of $LABEL
   RUST_LOG=trace RUST_BACKTRACE=1 timeout -k 5 150 env "$@" "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
   SPID=$!
-  SHELL_PID=; poll 5 shell_child "$SPID" >/dev/null && SHELL_PID=$(shell_child "$SPID")
+  SHELL_PID=; poll 5 shell_pid "$SPID" >/dev/null && SHELL_PID=$(shell_pid "$SPID")
   poll 30 is_ready "$label" || echo "shell not ready within 30 s: $label" >&2
 }
 # stop_plain : PLAIN_RC = the exit status of the shell (`timeout` passes it on). Without a shell pid, TERM to `timeout`, which forwards it.
@@ -170,10 +198,7 @@ start_shell() {
 # stop_shell : SIGKILL to the shell (child of `timeout`, itself child of strace), then wait for strace. Not SIGTERM: under the
 # injected DNS failure of W(c) the shell was measured still running 8 minutes after a SIGTERM (#762: not reproduced without strace, see row T).
 stop_shell() {
-  local tm; tm=$(pgrep -P "$SPID" -x timeout || true)
-  [ -n "$tm" ] || [ -z "${NO_STRACE:-}" ] || tm=$SPID # without strace SPID is `timeout` itself
-  # shellcheck disable=SC2046
-  [ -z "$tm" ] || kill -KILL $(pgrep -P "$tm" || true) 2>/dev/null || true
+  local pid; pid=$(shell_pid "$SPID") && kill -KILL "$pid" 2>/dev/null || true
   wait "$SPID" || true
 }
 drive_idle() { drive ai-open && drive ai-select 1; }
@@ -235,7 +260,7 @@ for i in 0 1 2 3; do
   end=$(ended_line "$T/send-$p.err"); ollama=$(port_hits "$trace" 11434)
   if [ "$p" = ollama ]; then
     allowed=(); fake=$(fake_hits "$T/ollama.err")
-    reached=$(all_one "$(b [ "$ollama" -gt 0 ])" "$(b has "$end" "$FINISHED")")
+    reached=$(ollama_reached "$ollama" "$fake" "$end")
     clean=1; extra=" fake_ollama_requests=$fake"
   else
     # shellcheck disable=SC2207
@@ -341,10 +366,11 @@ close_clean() {
 }
 gone() { ! kill -0 "$1" 2>/dev/null; }
 echo "=== D/A: fake Ollama in adversarial mode; ai-open, ai-select 4, ai-type <marker>, ai-send, answer shown; scan; close_window.py; scan; new shell, ai-open"
-start_fake advfake adversarial 11434
+start_fake canary canary 18492
+CANARY_PID=$FAKE_PID
+start_fake advfake adversarial 11434 18492
 start_shell adv; wait_ready adv || echo "shell not ready within 30 s: adv" >&2
-tm=$(pgrep -P "$SPID" -x timeout || true) # the shell: child of timeout, itself child of strace; no fallback to another pid
-SHELL_PID=; [ -z "$tm" ] || SHELL_PID=$(shell_child "$tm") || SHELL_PID=
+SHELL_PID=$(shell_pid "$SPID") || SHELL_PID=
 base_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || base_hash=
 addr_before=$(drive ai-area address 2>/dev/null) || addr_before=
 adv_driven=$(b eval 'drive ai-select 4 && drive ai-type "$MARK" && drive ai-send')
@@ -356,7 +382,7 @@ sleep 1; after_connects=$(connect_count "$T/adv.strace")
 adv_hash=$(drive ai-area 2>/dev/null) || adv_hash=
 addr_after=$(drive ai-area address 2>/dev/null) || addr_after=
 title_ok=$(b python3 -I "$ROOT/tools/engine/find_window_title.py" Vigie)
-disk_before=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
+disk_before=$(disk_hits "$MARK")
 adv_pid=$SHELL_PID # plain_shell fresh below overwrites SHELL_PID
 exit_ok=0
 if [ -n "$adv_pid" ]; then
@@ -366,23 +392,25 @@ else
   python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2 # no pid: nothing measured, `timeout -k` bounds the wait
 fi
 wait "$SPID" 2>/dev/null || true
-disk_after=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
-kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+disk_after=$(disk_hits "$MARK")
+kill "$FAKE_PID" "$CANARY_PID" 2>/dev/null || true; wait "$FAKE_PID" "$CANARY_PID" 2>/dev/null || true
 adv_trace="$T/adv.strace"
 echo "A inet_connects:"; inet_connects "$adv_trace"
 inv=$(invalid_hits "$adv_trace"); foreign=$(foreign_connects "$adv_trace")
+canary=$(canary_hits "$T/canary.err") # a request here = the page loaded the <img> of the answer: markup executed
 typed_reached=$(marker_hits "$MARK" "$T/advfake.err") # the marker reached the send: the conversation held it
-echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign marker_in_request_to_fake=$typed_reached message_area_changed_by_the_answer=$(b changed "$base_hash" "$adv_hash") address_bar_hash_before=$addr_before address_bar_hash_after=$addr_after screenshot=$T/adv.png (KEEP=<dir> to keep it)"
-echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok" "$(b [ "$addr_after" = "$addr_before" ])")" "$(all_one "$(ready_of adv)" "$(b [ -n "$SHELL_PID" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
+echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv canary_requests=$canary connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign marker_in_request_to_fake=$typed_reached message_area_changed_by_the_answer=$(b changed "$base_hash" "$adv_hash") address_bar_hash_before=$addr_before address_bar_hash_after=$addr_after screenshot=$T/adv.png (KEEP=<dir> to keep it)"
+echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$canary" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok" "$(b [ "$addr_after" = "$addr_before" ])")" "$(all_one "$(ready_of adv)" "$(b [ -n "$SHELL_PID" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
 # a fresh shell: the conversation is empty (same message-area pixels as a shell never used)
 plain_shell fresh A=1
 fresh_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || fresh_hash=
 drive shot "$T/fresh.png" || true
 stop_plain
-disk_final=$(marker_hits "$MARK" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME")
-echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
+disk_final=$(disk_hits "$MARK")
+log_leak=$(marker_hits "$MARK" "$T/adv.out" "$T/adv.err" "$T/fresh.out" "$T/fresh.err") # RUST_LOG=trace outputs of the shells: a hit is a log leak
+echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" "$XDG_RUNTIME_DIR" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final log_leak_in_shell_outputs=$log_leak clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
 echo "D message_area_hash_first_open=$base_hash message_area_hash_after_answer=$adv_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
-echo "D verdict=$(verdict "$(all_one "$(b [ "$disk_before$disk_after$disk_final" = 000 ])" "$(b [ "$fresh_hash" = "$base_hash" ])")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$(b [ -n "$adv_pid" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
+echo "D verdict=$(verdict "$(d_clean "$disk_before" "$disk_after" "$disk_final" "$log_leak" "$fresh_hash" "$base_hash")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$(b [ -n "$adv_pid" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
 
 # W: (a) success = the Ollama send above, (b) invalid key = the three remote sends above, (c) network failure.
 echo "=== W(c): network failure, strace fails every DNS send (sendto/sendmmsg) with ENETUNREACH (unshare -rn is refused in the container)"

@@ -33,6 +33,8 @@ pub enum UiCommand {
     Keys(KeyCommand),
     /// An AI panel command.
     Ai(AiCommand),
+    /// Notification: the interface view has laid out the open AI panel (one frame later; the pixels reach X asynchronously). Not a user command.
+    AiPanelShown,
 }
 
 /// What the AI panel can ask for.

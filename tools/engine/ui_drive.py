@@ -29,6 +29,7 @@
   ui_drive.py ai-chord                 Ctrl+Shift+A
   ui_drive.py ai-wait-panel [SECONDS]  waits for the panel pixels, no click (panel opened by a key or a replay)
   ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 3 when it stays empty (1 or other: the driver failed)
+  ui_drive.py ai-area [address]        prints a hash of the message list (or of the address field); any other argument is refused
                                        ai-*: each checks the pixel state it expects (panel open, a provider selected, ...) and exits non-zero when it is not
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
@@ -286,6 +287,29 @@ AI_STATES[PANEL_DRAWN] = lambda: region_has(AI_CLOSE, dark)
 PROVIDERS = ("Anthropic", "OpenAi", "Mistral", "Ollama")  # panel list order = ProviderKind Debug names
 
 
+def area_region(args):
+    """Region of `ai-area`: the message list, or the address field with `address`; anything else is refused."""
+    if args == []:
+        return AI_MESSAGES
+    if args == ["address"]:
+        return ADDRESS_BAR
+    sys.exit(f"ai-area: unknown argument {args!r}; usage: ai-area [address]")
+
+
+def stable_hash(read, give_up=5.0):
+    """Two reads 200 ms apart must agree: a region still being painted is not measured."""
+    end = time.monotonic() + give_up
+    digest = read()
+    while True:
+        time.sleep(0.2)
+        again = read()
+        if again == digest:
+            return digest
+        digest = again
+        if time.monotonic() > end:
+            sys.exit("ai-area: the region keeps changing")
+
+
 def provider_index(arg):
     """0-based index of the 1-based N of `ai-select N`; exits naming the range otherwise (N = 0 would wrap to the last)."""
     if not arg.isdigit() or not 1 <= int(arg) <= len(PROVIDERS):
@@ -308,11 +332,11 @@ def log_size():
         return 0
 
 
-def expect_line(token, timeout=5.0, since=0):
-    """Waits for the shell's 'ai command received: <token>' stderr line written at or after byte offset `since`
+def expect_line(token, timeout=5.0, since=0, prefix="ai command received: "):
+    """Waits for the shell's '<prefix><token>' stderr line written at or after byte offset `since`
     (log_size() before the click: an older line must not confirm this click). Needs --ready-marker."""
     path = shell_err_path()
-    wanted = f"vigie-shell : ai command received: {token}"
+    wanted = f"vigie-shell : {prefix}{token}"
     end = time.monotonic() + timeout
     while True:
         try:
@@ -506,7 +530,8 @@ def main():
         since = log_size()
         click(*AI_OPEN)
         expect_line("open", since=since)
-        expect_state(PANEL_DRAWN)  # the log line comes before the layout and the paint
+        expect_line("shown", since=since, prefix="ai panel ")  # the line proves the layout (clicks hit-test the DOM); the paint reaches X asynchronously
+        expect_state(PANEL_DRAWN)  # bounded poll: a single check missed 2/20 (16/20) and 1/20 under strace
         mark_driven()
     elif cmd == "ai-select":
         index = provider_index(sys.argv[2])  # refused before the first click
@@ -566,7 +591,8 @@ def main():
     elif cmd == "ai-area":
         # Hash of the pixels of a region (story #759): `ai-area` = the message list, `ai-area address` = the address field. Equal hashes = same content.
         # shortcut: the cursor and the animations of the panel are not masked; a flaky hash reads as FAIL, never PASS, then fix the region.
-        x, y, w, h = ADDRESS_BAR if sys.argv[2:] == ["address"] else AI_MESSAGES
+        x, y, w, h = area_region(sys.argv[2:])
+
         def area_hash():
             image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
             if not image:
@@ -579,18 +605,7 @@ def main():
             finally:
                 x11.XDestroyImage(image)
 
-        # two reads 200 ms apart must agree: a region still being painted is not measured
-        end = time.monotonic() + 5.0
-        digest = area_hash()
-        while True:
-            time.sleep(0.2)
-            again = area_hash()
-            if again == digest:
-                break
-            digest = again
-            if time.monotonic() > end:
-                sys.exit("ai-area: the region keeps changing")
-        print(digest)
+        print(stable_hash(area_hash))
     elif cmd == "alive":
         # The window answers a tab switch: "New tab" adds a row and moves the active one; prints the ms it took
         # (the caller holds the limit; argv[2] = give-up seconds, default 5).
