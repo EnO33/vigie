@@ -131,15 +131,38 @@ u.click = lambda x, y: log.append(("click", x, y))
 u.key = lambda keysym: log.append(("key", keysym))
 u.type_text = lambda text: log.append(("type", text))
 u.time.sleep = lambda s: None
+u.wait_row = lambda h, p, timeout=5.0: (0, 0)
+u.expect_state = lambda name, timeout=5.0: log.append(("state", name))
 def run(*argv):
     log.clear()
     sys.argv = ["ui_drive.py", *argv]
     u.main()
     return list(log)
-assert run("ai-open") == [("click", *u.AI_OPEN)], log
-assert run("ai-send") == [("click", *u.AI_SEND)], log
-assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello")], log
-assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D)], log
+assert run("ai-open") == [("click", *u.AI_OPEN), ("state", u.PANEL_OPEN)], log
+assert run("ai-send") == [("state", u.FIELD_FILLED), ("click", *u.AI_SEND), ("state", u.MESSAGE_SENT)], log
+assert run("ai-type", "hello") == [("state", u.PANEL_OPEN), ("click", *u.AI_PROMPT), ("type", "hello"), ("state", u.FIELD_FILLED)], log
+assert run("ai-select", "2") == [("state", u.PANEL_OPEN), ("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D), ("state", u.PROVIDER_SELECTED)], log
+PY
+
+  # AI panel state checks: a state never reached exits non-zero naming it; a reached one returns.
+  python3 -I -B - <<PY || fail "ai panel state checks"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.time.sleep = lambda s: None
+for name in u.AI_STATES:
+    u.AI_STATES[name] = lambda: False
+    try:
+        u.expect_state(name, timeout=0.01)
+    except SystemExit as e:
+        assert name in str(e.code), e.code
+    else:
+        raise AssertionError("no exit for " + name)
+    u.AI_STATES[name] = lambda: True
+    u.expect_state(name, timeout=0.01)
+# the colour tests: dark red hint, dark text, light grey is neither
+assert u.dark_red(0x8B1A1A) and not u.dark_red(0xF6F5F4) and not u.dark_red(0x202020)
+assert u.dark(0x202020) and not u.dark(0xF6F5F4) and not u.dark(0xFFFFFF)
 PY
 
   # Keymap: untouched by commands that never type; restore releases keys and waits for the shell before remapping.

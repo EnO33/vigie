@@ -30,4 +30,27 @@ unreach='vigie-shell : ai send 1 (OpenAi) ended: Provider(Unreachable)'
 SECONDS=0; wait_ended "$t/err" 2 || fail "wait_ended sees the line"
 wait_ended "$t/empty" 1 && fail "wait_ended must fail when no send ended"
 [ "$(all_one 1 1 1)" = 1 ] && [ "$(all_one 1 0 1)" = 0 ] && [ "$(all_one)" = 0 ] || fail "all_one: nothing measured must not pass"
+# try_twice: a drive that fails once is retried (and says so); failing twice fails; passing first time never restarts.
+calls=0; restarts=0
+restart() { restarts=$((restarts + 1)); }
+flaky() { calls=$((calls + 1)); [ "$calls" -gt "$1" ]; }
+try_twice lbl restart flaky 0 2>"$t/e" || fail "first-time success"
+[ "$restarts" = 0 ] && [ ! -s "$t/e" ] || fail "no retry message nor restart on first-time success"
+calls=0; try_twice lbl restart flaky 1 2>"$t/e" || fail "one failure then success must pass"
+[ "$restarts" = 1 ] && [ "$calls" = 2 ] && grep -q '^retry:' "$t/e" || fail "retry must restart once and say so"
+calls=0; restarts=0; try_twice lbl restart flaky 2 2>"$t/e" && fail "two failures must fail"
+[ "$restarts" = 1 ] && [ "$calls" = 2 ] || fail "never more than one retry"
+# a retry keeps the first attempt's files, and the counts see both attempts
+mkdir "$t/d"; echo 'first out' >"$t/d/x.out"; echo 'first err' >"$t/d/x.err"
+printf '%s\n' '1 connect(7, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("9.9.9.9")}, 16) = 0' >"$t/d/x.strace"
+keep_try1 "$t/d" x
+[ ! -e "$t/d/x.out" ] && grep -q 'first out' "$t/d/x-try1.out" && grep -q 'first err' "$t/d/x-try1.err" || fail "keep_try1 moves the files"
+echo '1 connect(7, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("1.2.3.4")}, 16) = 0' >"$t/d/x.strace"
+[ "$(foreign_connects "$(merged "$t/d" x)" 1.2.3.4)" = 1 ] || fail "merged keeps the connect of the first attempt"
+keep_try1 "$t/d" none || fail "keep_try1 without files"
+# a send that ended on another provider is a failed drive
+echo 'vigie-shell : ai send 1 (Mistral) ended: Provider(InvalidKey)' >"$t/m"
+ended_for "$t/m" Mistral || fail "ended_for the right provider"
+ended_for "$t/m" Anthropic && fail "ended_for must refuse another provider"
+ended_for "$t/empty" Mistral && fail "ended_for must refuse no end line"
 echo OK

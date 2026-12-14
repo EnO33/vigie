@@ -21,10 +21,11 @@
   ui_drive.py keys-set ROW TEXT           types and saves (ROW: 0 Anthropic, 1 OpenAI, 2 Mistral); view open
   ui_drive.py keys-remove ROW          "Retirer" (two clicks); view open
   ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
-  ui_drive.py ai-open                  opens the AI panel with its "AI" button (not the Ctrl+Shift+A chord)
+  ui_drive.py ai-open                  waits up to 20 s for the interface, opens the AI panel with its "AI" button (not the Ctrl+Shift+A chord)
   ui_drive.py ai-select N              picks the Nth provider of the panel list (1 Anthropic, 2 OpenAI, 3 Mistral, 4 Ollama): select, Down x N, Return
   ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
   ui_drive.py ai-send                  clicks "Send"
+                                       ai-*: each checks the pixel state it expects (panel open, a provider selected, ...) and exits non-zero when it is not
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
   ui_drive.py search TEXTE             clique dans le champ, tape TEXTE (accents compris) puis Entrée
                                        (no capitals: refused before the first key)
@@ -218,6 +219,54 @@ AI_OPEN = (176, 140)  # "AI" button, measured on an 800x600 screenshot
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
+AI_SEND_LABEL = (340, 560, 50, 20)  # dark "Send" label: no page puts text there (the pages are blank or one line at the top)
+AI_HINT = (305, 470, 180, 16)  # "Choose a provider to start." (dark red) shows here until a provider is selected
+AI_FIELD = (320, 494, 340, 44)  # message field, past the caret column: dark text pixels once something is typed
+AI_BUBBLE = (600, 52)  # the sent message bubble (light blue), not the panel background
+
+
+def region_has(rect, test):
+    """True when a pixel of the window rectangle (x, y, w, h) satisfies test(0xRRGGBB)."""
+    x, y, w, h = rect
+    image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
+    if not image:
+        return False
+    try:
+        img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
+        return any(test(color_at(img, i, j)) for j in range(img.height) for i in range(img.width))
+    finally:
+        x11.XDestroyImage(image)
+
+
+def dark_red(c):
+    return (c >> 16) - (c >> 8 & 0xFF) > 60 and (c >> 16) - (c & 0xFF) > 60
+
+
+def dark(c):
+    return (c >> 16) < 0x90 and (c >> 8 & 0xFF) < 0x90 and (c & 0xFF) < 0x90
+
+
+PANEL_OPEN = "panel open ('Send' label drawn)"
+PROVIDER_SELECTED = "provider selected (no 'Choose a provider' hint)"
+FIELD_FILLED = "message field not empty (dark text pixels)"
+MESSAGE_SENT = "message sent (user bubble shown)"
+AI_STATES = {  # the failure message of an action quotes the name
+    PANEL_OPEN: lambda: region_has(AI_SEND_LABEL, dark),
+    PROVIDER_SELECTED: lambda: not region_has(AI_HINT, dark_red),
+    FIELD_FILLED: lambda: region_has(AI_FIELD, dark),
+    MESSAGE_SENT: lambda: pixel(*AI_BUBBLE) not in (BAR_COLOR, -1),
+}
+
+
+def expect_state(name, timeout=5.0):
+    """Waits for the named AI panel state; exits non-zero naming it when it is not reached (input lost)."""
+    end = time.monotonic() + timeout
+    while True:
+        if AI_STATES[name]():
+            return
+        if time.monotonic() > end:
+            sys.exit(f"ai panel: expected state not reached within {timeout:g} s: {name}")
+        time.sleep(0.05)
 
 
 def shot(path, width, height):
@@ -383,27 +432,31 @@ def main():
         click(*KEYS_CLOSE)
         time.sleep(0.5)
     elif cmd == "ai-open":
-        time.sleep(1)
+        wait_row(height, None, timeout=20.0)  # interface drawn: the first paint after the ready marker can be slow
         click(*AI_OPEN)
-        time.sleep(1)
+        expect_state(PANEL_OPEN)
         mark_driven()
     elif cmd == "ai-select":
+        expect_state(PANEL_OPEN)
         click(*AI_SELECT)
-        time.sleep(0.5)
+        time.sleep(0.5)  # the list pops up: nothing observable before the keys
         for _ in range(int(sys.argv[2])):
             key(0xFF54)  # Down
             time.sleep(0.1)
         key(0xFF0D)
-        time.sleep(0.5)
+        expect_state(PROVIDER_SELECTED)
         mark_driven()
     elif cmd == "ai-type":
+        expect_state(PANEL_OPEN)
         click(*AI_PROMPT)
         time.sleep(0.3)
         type_text(sys.argv[2])
+        expect_state(FIELD_FILLED)
         mark_driven()
     elif cmd == "ai-send":
+        expect_state(FIELD_FILLED)
         click(*AI_SEND)
-        time.sleep(0.3)
+        expect_state(MESSAGE_SENT)
         mark_driven()
     elif cmd == "idle":
         wait_row(height, None)
