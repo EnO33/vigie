@@ -374,6 +374,24 @@ sweep_worktrees() {
   git -C "$WORKDIR" worktree prune 2>/dev/null || true
 }
 
+# Reviewers and auditors check PRs out in /tmp (`pr<n>`, `rv<n>`, `sec<n>`, `pr<n>-target`…) and leave
+# them there: about fifty held 57 GB on 2026-12-14. Agents run one at a time, between two sweeps, so a
+# directory of TMP_SWEEP_DIR untouched for TMP_IDLE_HOURS is a leftover. Only the factory user's own
+# directories go; Claude Code's own (`claude-*`) stays.
+TMP_SWEEP_DIR="${TMP_SWEEP_DIR:-/tmp}"
+TMP_IDLE_HOURS="${TMP_IDLE_HOURS:-6}"
+
+sweep_tmp() {
+  local dir
+  [ -d "$TMP_SWEEP_DIR" ] || return 0
+  while IFS= read -r -d '' dir; do
+    rm -rf "$dir" && log "temporary directory ${dir##*/} removed"
+  done < <(find "$TMP_SWEEP_DIR" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" ! -name 'claude-*' \
+    -mmin +$((TMP_IDLE_HOURS * 60)) -print0)
+  # The removed checkouts were registered worktrees of the main repository.
+  git -C "$WORKDIR" worktree prune 2>/dev/null || true
+}
+
 # Docker's data disk is a virtual disk that grows on the host: `df` inside the container shows its
 # virtual size (~1 TB), not the host's free space. The guard therefore bounds the space used.
 MAX_DISK_USED_GB="${MAX_DISK_USED_GB:-150}"
@@ -627,6 +645,7 @@ main() {
     else
       # Before the disk guard: removing finished worktrees is what frees the space.
       sweep_worktrees || log "worktree sweep failed"
+      sweep_tmp || log "temporary directory sweep failed"
       if disk_gate; then
         log "workspace disk above ${MAX_DISK_USED_GB} GB: paused"
       else
