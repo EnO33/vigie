@@ -159,12 +159,15 @@ bridge to the interface (rank 3), nor going to a third-party search engine (rank
 a **parsed** `Url`, or in the raw authority (rule 6), is always `Malformed`; a `user@host` without a
 password is `Malformed` in rules 2 and 4 and `Search` in rule 7. Accepted limits: a password that is
 not in the authority position (`my password is u:p@x`) is not recognised, we do not parse prose; a
-passphrase that contains whitespace (`//admin:correct horse@bank.test`, `//u:\tp@x.test`) ends the
-authority at the blank and stays a `Search`; and
+passphrase that contains whitespace other than ASCII tab, LF and CR (space, NBSP, U+3000, VT, FF…:
+`//admin:correct horse@bank.test`, `//u:\u{A0}p@x.test`) ends the authority at the blank and stays a
+`Search`; and
 `U+2800` (Braille blank) stays a `Search`, since Unicode classifies it as neither whitespace nor
 ignorable and stripping it would damage page titles (an invisible query holds no secret).
 Limitation: a page URL that changes by itself (`UrlChanged`) is
 not filtered by this rule; that is the subject of #130.
+
+**Amendment (#805, 2026-12-15):** tab, LF and CR are removed before every rule (#796, PR #799), as WHATWG and `url` do, so `//u:\tp@x.test`, `//u:\np@x.test` and `//u:\rp@x.test` read as `//u:p@x.test` and are `Malformed`: the password never goes to the search engine. Examples → `Malformed`: `//u:\tp@x.test`, `//u:\np@x.test`, `//u:\rp@x.test`, `//u:p@x.test`; → `Search`: `//admin:correct horse@bank.test`, `//u:\u{A0}p@x.test`, `//u:\u{3000}p@x.test`, `//u:\u{B}p@x.test`, `//u:\u{C}p@x.test`.
 
 ### 2. Search engine: an `https` URL template validated in the domain
 
