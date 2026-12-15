@@ -541,6 +541,7 @@ macro_rules! refresh_all {
 }
 
 /// Tout ce que la boucle d'événements possède.
+/// Field order (window, engine, chrome) is checked by `run_drop_order` in the wry adapter's `tests/x11.rs`.
 struct Shell {
     event_loop: EventLoop<ShellEvent>,
     window: Rc<Window>,
@@ -1180,6 +1181,16 @@ mod tests {
         assert_eq!(
             ShellError::InterfaceLost.to_string(),
             "interface lost: rebuild budget spent"
+        );
+    }
+
+    #[test]
+    fn no_window_box_exits_with_failure_and_no_page_data() {
+        assert_eq!(ShellError::NoWindowBox.exit_code(), ExitCode::FAILURE);
+        assert_eq!(ShellError::NoWindowBox.exit_status(), 1);
+        assert_eq!(
+            ShellError::NoWindowBox.to_string(),
+            "the window has no default box to host the views"
         );
     }
 

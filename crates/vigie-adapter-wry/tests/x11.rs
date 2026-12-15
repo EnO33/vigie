@@ -1538,6 +1538,47 @@ fn open_chrome(
     Ok((chrome, window, host))
 }
 
+/// The shell exit: the window, then the page engine with a view, then the chrome, dropped in the
+/// order `Shell` declares them. Mirrors the `Shell` field order (see the comment there).
+struct ShellOrder {
+    _window: Rc<Window>,
+    _engine: WryPageEngine,
+    _chrome: WryChrome,
+}
+
+fn run_drop_order(env: &X11Environment) -> Result<(), String> {
+    let event_loop = EventLoop::new();
+    let window = Rc::new(
+        WindowBuilder::new()
+            .build(&event_loop)
+            .map_err(|err| err.to_string())?,
+    );
+    let host = host_of(env, &window)?;
+    let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
+    let chrome = WryChrome::new(
+        env.clone(),
+        host.clone(),
+        area,
+        Rc::new(|_| {}),
+        Rc::new(|| {}),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut engine = WryPageEngine::new(env.clone(), host, Rc::new(|_| {}));
+    let tab = TabStrip::new()
+        .open(url(serve()?, "/")?)
+        .map_err(|e| e.to_string())?;
+    ok(engine.create_view(tab))?;
+    pump(Duration::from_millis(500), || false);
+    let _mask = FatalMask::set(LogLevels::LEVEL_ERROR | LogLevels::LEVEL_CRITICAL);
+    drop(ShellOrder {
+        _window: window,
+        _engine: engine,
+        _chrome: chrome,
+    });
+    pump(Duration::from_millis(500), || false);
+    Ok(())
+}
+
 /// Interface seule, affichée 10 s : à lancer sous `strace -f -e trace=connect` (0 `connect` `AF_INET*`).
 fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
     let (chrome, _window, _host) = open_chrome(env, Rc::new(|_| {}), Rc::new(|| {}))?;
@@ -4189,6 +4230,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_history_query_recovery(&env))
             .and_then(|()| run_chrome_history_query_keeps_typing(&env))
             .and_then(|()| run_chrome_drop_disconnects(&env))
+            .and_then(|()| run_drop_order(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))
             .and_then(|()| run_chrome_double_restart_reload(&env))
