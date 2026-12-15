@@ -132,6 +132,10 @@ enum State {
     Pending {
         kept: BTreeMap<Slot, String>,
         started: bool,
+        /// The shell replayed an open panel onto the page being loaded: every later AI script
+        /// of this load is part of that replay and must not move the focus. It lives here so
+        /// it is reset when the load is lost or finishes.
+        replayed_open: bool,
     },
     Loaded,
 }
@@ -141,22 +145,19 @@ impl State {
         Self::Pending {
             kept: BTreeMap::new(),
             started: false,
+            replayed_open: false,
         }
     }
 }
 
 struct Loading {
     state: RefCell<State>,
-    /// The shell replayed an open panel onto the page being loaded: every later AI script of
-    /// this load is part of that replay and must not move the focus. Cleared when the page loads.
-    replayed_open: Cell<bool>,
 }
 
 impl Default for Loading {
     fn default() -> Self {
         Self {
             state: RefCell::new(State::pending()),
-            replayed_open: Cell::new(false),
         }
     }
 }
@@ -197,7 +198,6 @@ impl Loading {
     /// The page is gone: back to keeping scripts until the next load starts and finishes.
     fn lose(&self) {
         *self.state.borrow_mut() = State::pending();
-        self.replayed_open.set(false);
     }
 
     /// A new load is requested: a `Loaded` page goes back to keeping scripts; a `Pending` one
@@ -217,6 +217,22 @@ impl Loading {
         }
     }
 
+    /// Whether an AI script of this load is part of a replay of an open panel. `replay` sets the
+    /// mark to `open`; any other script that closes the panel clears it. Never on a loaded page.
+    fn ai_rebuilt(&self, open: bool, replay: bool) -> bool {
+        match &mut *self.state.borrow_mut() {
+            State::Pending { replayed_open, .. } => {
+                if replay {
+                    *replayed_open = open;
+                } else if !open {
+                    *replayed_open = false;
+                }
+                *replayed_open
+            }
+            State::Loaded => false,
+        }
+    }
+
     /// Marks the page loaded and returns the kept scripts in slot order, if a `start` was seen
     /// since the last reset; otherwise nothing changes. Each script is sent on its own, so a
     /// throwing script cannot hide the next.
@@ -226,10 +242,10 @@ impl Loading {
             State::Pending {
                 kept,
                 started: true,
+                ..
             } => {
                 let kept = std::mem::take(kept);
                 *state = State::Loaded;
-                self.replayed_open.set(false);
                 kept.into_values().collect()
             }
             State::Pending { .. } | State::Loaded => Vec::new(),
@@ -247,10 +263,7 @@ fn ai_script(
     view: &AiPanelView<'_>,
     replay: bool,
 ) -> Result<String, UiMessageError> {
-    if replay && !loading.is_loaded() {
-        loading.replayed_open.set(view.open);
-    }
-    encode_ai(view, loading.replayed_open.get() && !loading.is_loaded())
+    encode_ai(view, loading.ai_rebuilt(view.open, replay))
 }
 
 /// Whether a web-process death must reach `on_lost`. A `TerminatedByApi` that [`WryChrome::restart`]
@@ -711,6 +724,14 @@ mod tests {
     }
 
     #[test]
+    fn held_enter_is_blocked_on_every_button_by_one_document_guard() {
+        // Focus moves to a different button after Close (history, keys or open), so a per-button guard is not enough.
+        let guard = r#"if (event.repeat && event.key === "Enter" && event.target.closest("button")) event.preventDefault();"#;
+        assert_eq!(CHROME_HTML.matches(guard).count(), 1);
+        assert!(CHROME_HTML.contains("}, true);"));
+    }
+
+    #[test]
     fn csp_hash_matches_script() {
         use base64::Engine as _;
         use sha2::{Digest, Sha256};
@@ -1004,6 +1025,42 @@ mod tests {
             let script = ai_script(&l, &open_ai(), replay).expect("encode");
             assert!(script.contains("\"rebuilt\":true"), "{script}");
             assert_eq!(l.submit(Slot::Ai, script), None);
+        }
+        l.start();
+        let flushed = l.finish();
+        assert_eq!(flushed.len(), 1);
+        assert!(flushed[0].contains("\"rebuilt\":true"), "{flushed:?}");
+    }
+
+    /// Close then open by chord after a replay, before `Finished`: the open takes the focus.
+    #[test]
+    fn a_chord_close_then_open_after_a_replay_is_not_rebuilt() {
+        let l = loaded();
+        l.restart();
+        let closed = AiPanelView {
+            open: false,
+            ..open_ai()
+        };
+        ai_script(&l, &open_ai(), true).expect("encode");
+        ai_script(&l, &closed, false).expect("encode");
+        let script = ai_script(&l, &open_ai(), false).expect("encode");
+        assert!(script.contains("\"rebuilt\":false"), "{script}");
+    }
+
+    /// The mark ends with the load, whichever way the load ends.
+    #[test]
+    fn the_replay_mark_does_not_survive_a_finish_or_a_lose_then_restart() {
+        let ends: [fn(&Loading); 2] = [Loading::lose, |l| {
+            l.start();
+            l.finish();
+        }];
+        for end in ends {
+            let l = Loading::default();
+            ai_script(&l, &open_ai(), true).expect("encode");
+            end(&l);
+            l.restart();
+            let script = ai_script(&l, &open_ai(), false).expect("encode");
+            assert!(script.contains("\"rebuilt\":false"), "{script}");
         }
     }
 
