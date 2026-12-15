@@ -103,20 +103,20 @@ echo 'vigie-shell : ai send 1 (Mistral) ended: Done' >"$t/w/s-try1.err"
 [ "$(attempts_ollama "$t/w" s)" = 2 ] || fail "try1 not on Ollama: its 11434 connect counts"
 rm "$t/w/s-try1.strace" "$t/w/s-try1.err"
 [ "$(attempts_ollama "$t/w" s)" = 1 ] || fail "no try1: the retry trace alone"
-# exit status of a plain shell (#768): recorded, never lost; no child pid means no shell
-# no shell pid: the fixture has already exited when stop_plain runs, so its own status 3 is what wait reports (no race with TERM)
-bash -c 'exit 3' & SPID=$!; SHELL_PID=; sleep 0.5; stop_plain
-[ "$PLAIN_RC" = 3 ] || fail "stop_plain must record the exit status (got $PLAIN_RC)"
+# exit status of a shell (#768): recorded, never lost; no child pid means no shell
+# no shell pid: the fixture has already exited when stop_shell runs, so its own status 3 is what wait reports (no race with TERM)
+bash -c 'exit 3' & SPID=$!; SHELL_PID=; sleep 0.5; stop_shell
+[ "$STOP_RC" = 3 ] || fail "stop_shell must record the exit status (got $STOP_RC)"
 # with a shell pid: KILL goes to that pid, never to the parent, and the parent's status is recorded
 bash -c 'sleep 30; exit $?' & SPID=$!; SHELL_PID=; poll 5 shell_child "$SPID" >/dev/null && SHELL_PID=$(shell_child "$SPID"); [ -n "$SHELL_PID" ] || fail "fixture child"
-stop_plain
-[ "$PLAIN_RC" = 137 ] || fail "stop_plain with a shell pid must KILL it (got $PLAIN_RC)"
-# a shell that ignores TERM must still die (#762): the plain shell runs under timeout -k
-grep -q 'timeout -k [0-9]* 150 env' measure-ai-panel.sh || fail "plain_shell must run timeout with -k"
-# plain_shell without a child pid: SHELL_PID stays empty (no fallback to timeout), the row is NOT-VERIFIED
+stop_shell
+[ "$STOP_RC" = 137 ] || fail "stop_shell with a shell pid must KILL it (got $STOP_RC)"
+# a shell that ignores TERM must still die (#762): the shell runs under timeout -k
+grep -q 'timeout -k [0-9]* 150' measure-ai-panel.sh || fail "start_shell must run timeout with -k"
+# start_shell without a child pid: SHELL_PID stays empty (no fallback to timeout), the row is NOT-VERIFIED
 printf '#!/usr/bin/env bash\necho VIGIE_SPIKE_READY\n' >"$t/gone"; chmod +x "$t/gone"
-T=$t BIN=$t/gone plain_shell gone A=1 2>/dev/null; wait "$SPID" 2>/dev/null
-[ -z "$SHELL_PID" ] || fail "plain_shell must leave SHELL_PID empty when the shell has no pid (got $SHELL_PID)"
+T=$t BIN=$t/gone NO_STRACE=1 start_shell gone 2>/dev/null; wait "$SPID" 2>/dev/null
+[ -z "$SHELL_PID" ] || fail "start_shell must leave SHELL_PID empty when the shell has no pid (got $SHELL_PID)"
 [ "$(verdict 1 "$(all_one 1 "$(b [ -n "$SHELL_PID" ])")")" = NOT-VERIFIED ] || fail "no shell pid: NOT-VERIFIED"
 # E/T verdict: a non-zero exit status is a FAIL even with no panic and a timely exit
 SHELL_PID=1; [ "$(exit_checks 1 3 0)" = 0 ] && [ "$(exit_checks 1 0 0)" = 1 ] && [ "$(exit_checks 0 0 0)" = 0 ] && [ "$(exit_checks 1 0 2)" = 0 ] || fail "exit_checks"
@@ -254,4 +254,14 @@ for bad in garbage '{}' '{"data":[]}'; do (set -euo pipefail; x=$(cov_percent "$
 [ "$(verdict "$(all_one "$(ok_le 100 100)" "$(ok_le '' 250)" "$(ok_le '' 250)")" "$(all_one 1 1 "$(b [ -n '' ])")")" = NOT-VERIFIED ] || fail "L without a frame gap is NOT-VERIFIED"
 [ "$(verdict "$(all_one "$(ok_cov '')" "$(ok_cov '')")" "$(all_one "$(b [ -n '' ])" "$(b [ -n '' ])")")" = NOT-VERIFIED ] || fail "C without a report is NOT-VERIFIED"
 [ "$(verdict "$(ok_lt 250 200)" 0)" = FAIL ] || fail "a measured violation stays FAIL"
+# same <a> <b> : both hashes read and equal (an unread pair proves nothing)
+[ "$(b same a a)" = 1 ] && [ "$(b same a b)" = 0 ] && [ "$(b same '' '')" = 0 ] || fail "same"
+# robust_verdict: a lost tab-switch click (alive = none) is NOT-VERIFIED, never FAIL nor PASS
+end='vigie-shell : ai send 1 (Ollama) ended: Provider(Rejected)'
+[ "$(robust_verdict "$end" 0 none 'Provider(Rejected)' '' 1 1)" = NOT-VERIFIED ] || fail "lost click must be NOT-VERIFIED"
+[ "$(robust_verdict "$end" 0 120 'Provider(Rejected)' '' 1 1)" = PASS ] || fail "robust_verdict pass"
+[ "$(robust_verdict "$end" 0 1500 'Provider(Rejected)' '' 1 1)" = FAIL ] || fail "slow tab switch fails"
+[ "$(robust_verdict "$end" 1 120 'Provider(Rejected)' '' 1 1)" = FAIL ] || fail "a panic fails"
+[ "$(robust_verdict "$end" 0 none 'Provider(Quota)' '' 1 1)" = FAIL ] || fail "wrong category fails even with a lost click"
+[ "$(robust_verdict '' 0 120 'Provider(Rejected)' '' 1 1)" = NOT-VERIFIED ] || fail "no end line is NOT-VERIFIED"
 echo OK
