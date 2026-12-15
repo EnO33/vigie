@@ -702,6 +702,29 @@ def main():
                 print(f"{(time.monotonic() - start) * 1000:.1f}")
             time.sleep(0.002)
         mark_driven()
+    elif cmd == "ai-scroll-hold":
+        # Story #802 AC2: while an answer streams, the list at the bottom follows it; after a wheel up over the list the view
+        # must stay put. Prints `following=0|1 held=0|1`. Needs a stream long enough to scroll (stream-fast). No wheel back
+        # down: the stream grows the list faster than a wheel step, so the bottom is never caught again at that rate.
+        def capture():
+            x, y, w, h = AI_MESSAGES
+            raw = region_bytes((x, y, w - 16, h))  # without the scrollbar: its thumb shrinks as the answer grows
+            if raw is None:
+                sys.exit("ai-scroll-hold: cannot read the window pixels")
+            return raw
+
+        before = capture()
+        time.sleep(1.0)
+        following = before != capture()
+        for _ in range(5):
+            wheel(AI_MESSAGES[0] + 50, AI_MESSAGES[1] + 50, 4)
+            time.sleep(0.05)
+        time.sleep(0.5)
+        before = capture()
+        time.sleep(1.0)
+        held = before == capture()
+        print(f"following={int(following)} held={int(held)}")
+        mark_driven()
     elif cmd == "ai-area":
         # Hash of the pixels of a region (story #759): `ai-area` = the message list, `ai-area address` = the address field. Equal hashes = same content.
         # shortcut: the cursor and the animations of the panel are not masked; a flaky hash reads as FAIL, never PASS, then fix the region.

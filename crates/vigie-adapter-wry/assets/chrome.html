@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-EvaFOmeCppg/qCfJi/sozjcsl5bipC9nMxZNB7G2LrE='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-xgx4Uq9JxkNplRHRzWWh7YW9Ln7QPMdvECvJJTXq6ac='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -628,6 +628,8 @@ let aiStick = true;
 let aiQueued = ""; // chunks received since the last frame
 let aiFrame = 0; // rAF handle of the pending flush
 aiTurns.addEventListener("scroll", () => { aiStick = aiAtBottom(); });
+// Scrolls to the end when following; one place for the render and the frame.
+const aiFollow = () => { if (aiStick) aiTurns.scrollTop = aiTurns.scrollHeight; };
 aiOpenButton.onclick = () => post({ cmd: "ai_open" });
 document.getElementById("ai-close").onclick = () => {
   post({ cmd: "ai_close" });
@@ -764,7 +766,7 @@ window.vigie.renderAi = (state) => {
   if (open && aiPanel.contains(held) && (held.disabled || held.closest("[hidden]") !== null)) aiPrompt.focus();
   // After the status line and keys button: they can shrink `#ai-turns`.
   aiStick = stick || grew;
-  if (aiStick) aiTurns.scrollTop = aiTurns.scrollHeight;
+  aiFollow();
 };
 window.vigie.aiAppend = (text) => {
   if (aiTail === null || typeof text !== "string") return;
@@ -772,9 +774,9 @@ window.vigie.aiAppend = (text) => {
   if (aiFrame !== 0) return;
   aiFrame = requestAnimationFrame(() => {
     aiFrame = 0;
-    if (aiTail !== null) aiTail.appendData(aiQueued);
+    aiTail.appendData(aiQueued); // renderAi cancels the frame before it replaces `aiTail`
     aiQueued = "";
-    if (aiStick) aiTurns.scrollTop = aiTurns.scrollHeight;
+    aiFollow();
   });
 };
 </script>

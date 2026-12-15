@@ -505,6 +505,17 @@ echo "L command=ui_drive.py ai-echo-ms 8 echo_ms=${echo_ms[*]:-none} p95_ms=${ec
 echo "L command=ui_drive.py ai-frame-times $FRAME_SECONDS frame_changes=${#frames[@]} max_frame_gap_ms=${gap:-unmeasured} (limit <= 250) stream_still_running_at_the_end=$still_streaming fake_requests=$fake_reqs"
 echo "L verdict=$(verdict "$(all_one "$(ok_le "$echo_p95" 100)" "$(ok_le "$echo_max" 250)" "$(ok_le "$gap" 250)")" "$(all_one "$(ready_of r-input)" "$driven" "$(b [ -n "$gap" ])" "$(b [ "${#echo_ms[@]}" = 8 ])" "$still_streaming" "$(b [ "$fake_reqs" -ge 1 ])")")"
 
+# H: the follow state of the message list while an answer streams (story #802 AC2). At the bottom the pixels must change over 1 s (the list
+# follows); after 5 wheel steps up they must not change over 1 s (no snap back). One drive: ui_drive.py ai-scroll-hold.
+echo "=== H: fake Ollama stream-fast; ai-open, ai-select 4, ai-type hello, ai-send, 1 s, ai-scroll-hold"
+start_fake r-hold stream-fast 11434
+plain_shell r-hold-shell A=1
+driven=$(b drive_send 4); sleep 1
+hold_out=$(drive ai-scroll-hold 2>/dev/null || true)
+stop_plain; kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+echo "H command=ui_drive.py ai-scroll-hold output=${hold_out:-none}"
+echo "H verdict=$(verdict "$(b [ "$hold_out" = "following=1 held=1" ])" "$(all_one "$(ready_of r-hold-shell)" "$driven" "$(b [ -n "$hold_out" ])")")"
+
 # U: startup, the measurement of measure-scenarios.sh (median of 10, < 1000 ms).
 echo "=== U: tools/engine/measure-scenarios.sh startup"
 startup_out=$("$ROOT/tools/engine/measure-scenarios.sh" startup 2>&1 || true)
