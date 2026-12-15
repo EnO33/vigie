@@ -4,6 +4,8 @@
 #   K2 chord (Ctrl+Shift+A) while the page loads   -> once loaded, typed keys land in the message field
 #   K3 rebuild (web process killed) with panel open -> the replayed panel does not take the focus (keys do not reach the field)
 #   K4 Enter held on Close (server auto-repeat)    -> the panel closes once and does not reopen (without the repeat guard: open_lines=2)
+#   K5 Send clicked, then Escape (send in flight)   -> exactly one `ai command received: stop` line
+#   K6 panel closed with the keyboard (Close + Enter) -> the focus is on `#ai-open`: one more Enter reopens the panel
 # Limit: XTest cannot drive an IME composition, so the composition guard stays covered by the source guards only.
 # Requirements: cargo build --release -p vigie-shell; xvfb-run, dbus-run-session, gnome-keyring-daemon, secret-tool, python3.
 # Every row prints the raw values and PASS, FAIL or NOT-VERIFIED (a row whose precondition did not hold is never PASS).
@@ -129,6 +131,35 @@ drive ai-key enter-repeat || ok=0
 sleep 1
 opens=$(lines "$T/k4.err" open); closes=$(lines "$T/k4.err" close)
 row K4 "$([ "$closes" -le 1 ] && [ "$opens" -le 1 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$closes" -ge 1 ] && echo 1 || echo 0)" "driven=$ok open_lines=$opens (1 from ai-open) close_lines=$closes (want 1)"
+stop
+
+echo "=== K5: Send clicked, then Escape: the send stops once"
+# A fake that streams one chunk every 100 ms forever keeps the send in flight until Escape.
+python3 -I "$ROOT/tools/engine/fake_llm_server.py" bad 11435 slow >"$T/slow.out" 2>"$T/slow.err" &
+poll 10 grep -q READY "$T/slow.out" || { echo "slow fake Ollama not ready: $(cat "$T/slow.err")" >&2; exit 1; }
+sed -i 's/11434/11435/' "$XDG_CONFIG_HOME/vigie/config.toml"
+start k5
+ok=1
+drive ai-open && drive ai-select 4 && drive ai-type hello && drive ai-send || ok=0
+sends=$(lines "$T/k5.err" send)
+drive ai-key escape || ok=0
+sleep 1
+stops=$(lines "$T/k5.err" stop)
+row K5 "$([ "$stops" = 1 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$sends" = 1 ] && echo 1 || echo 0)" "driven=$ok send_lines=$sends (want 1) stop_lines=$stops (want 1)"
+stop
+
+echo "=== K6: closed with the keyboard: the focus is on the AI button"
+start k6
+ok=1
+drive ai-open || ok=0
+drive ai-key shift-tab && drive ai-key shift-tab || ok=0 # field -> conversation -> Close
+drive ai-key enter || ok=0 # closes the panel
+sleep 1
+closes=$(lines "$T/k6.err" close)
+drive ai-key enter || ok=0 # a focused AI button opens the panel again
+sleep 1
+opens=$(lines "$T/k6.err" open)
+row K6 "$([ "$opens" = 2 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$closes" = 1 ] && echo 1 || echo 0)" "driven=$ok close_lines=$closes (want 1) open_lines=$opens (1 from ai-open + 1 from Enter on the AI button, want 2)"
 stop
 
 exit "$FAILED"
