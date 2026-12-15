@@ -161,7 +161,7 @@ for bad in ("0", "5", "x"):
         raise AssertionError("ai-select " + bad + " accepted")
 PY
 
-  # ai-chord, ai-key shift-tab|enter-hold|enter-repeat, ai-keys-text exit codes 0 (field filled) and 3 (stays empty).
+  # ai-chord, ai-key shift-tab|enter-repeat, ai-keys-text exit codes 0 (field filled) and 3 (stays empty).
   python3 -I -B - <<PY || fail "ai-chord / ai-key / ai-keys-text"
 import sys
 sys.path.insert(0, "$tmp")
@@ -175,7 +175,6 @@ u.xtst.XTestFakeMotionEvent = lambda *a: None
 u.x11.XFlush = lambda d: None
 u.key = lambda keysym: log.append(("key", keysym))
 u.type_text = lambda text: log.append(("type", text))
-u.hold_key = lambda keysym, n: log.append(("hold", keysym, n))
 u.repeat_key = lambda keysym, s: log.append(("repeat", keysym, s))
 def run(*argv):
     log.clear()
@@ -189,7 +188,6 @@ released = []
 u.xlib.xtst.XTestFakeKeyEvent = lambda d, code, down, t: released.append((code, down))
 u.xlib.release_keys(u.display)  # the atexit handler lets go of Shift too
 assert (u.SHIFT, 0) in released and (u.CONTROL, 0) in released, released
-assert run("ai-key", "enter-hold") == [("hold", 0xFF0D, 8)], log
 assert run("ai-key", "enter-repeat") == [("repeat", 0xFF0D, 1.0)], log
 def exit_code(filled):
     u.AI_STATES[u.FIELD_FILLED] = lambda: filled
@@ -201,6 +199,65 @@ def exit_code(filled):
 assert exit_code(True) == 0 and ("type", "hello") in log
 u.time.monotonic = iter(range(0, 1000)).__next__  # the 2 s poll runs out at once
 assert exit_code(False) == 3
+def sigterm(*a, **k):
+    raise SystemExit(143)
+u.wait_state = sigterm
+assert exit_code(True) == 143  # SIGTERM (xlib handler: sys.exit(143)) is not the K3 answer
+PY
+
+  # repeat_key: sets the rate, proves it by read-back, restores the previous state on every exit path.
+  python3 -I -B - <<PY || fail "repeat_key auto-repeat read-back / restore"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.time.sleep = lambda s: None
+u.xlib.save_keycode = lambda d: None
+u.x11.XChangeKeyboardMapping = lambda *a: None
+u.x11.XSync = lambda *a: None
+u.x11.XFlush = lambda *a: None
+keys = []
+u.xtst.XTestFakeKeyEvent = lambda d, code, down, t: keys.append(down)
+server = {"state": (False, 500, 50)}  # (global auto-repeat, delay, interval) before the call
+applied = []
+def apply(on, delay, interval):
+    applied.append((on, delay, interval))
+    if server["accept"]:
+        server["state"] = (on, delay, interval)
+    return server["accept"]
+u.read_autorepeat = lambda: server["state"]
+u.apply_autorepeat = apply
+server["accept"] = True
+u.repeat_key(0xFF0D, 1.0)
+assert applied == [(True, 200, 30), (False, 500, 50)], applied  # set, then the previous state back
+assert server["state"] == (False, 500, 50) and keys == [1, 0], (server, keys)
+applied.clear(); keys.clear(); server["accept"] = False  # the server ignores the change
+try:
+    u.repeat_key(0xFF0D, 1.0)
+except SystemExit as e:
+    assert e.code and "auto-repeat" in str(e.code), e.code
+else:
+    raise AssertionError("repeat_key reported success though the rate was not applied")
+assert applied[-1] == (False, 500, 50) and 1 not in keys, (applied, keys)  # restored, no key pressed
+applied.clear(); keys.clear(); server["accept"] = True
+real_apply = u.apply_autorepeat
+u.apply_autorepeat = lambda on, delay, interval: (applied.append((on, delay, interval)), True)[1]  # claims success, state unchanged
+try:
+    u.repeat_key(0xFF0D, 1.0)
+except SystemExit as e:
+    assert e.code and "read back" in str(e.code), e.code
+else:
+    raise AssertionError("repeat_key trusted the apply result without the read-back")
+assert applied[-1] == (False, 500, 50) and 1 not in keys, (applied, keys)
+u.apply_autorepeat = real_apply
+applied.clear(); keys.clear()
+def boom(*a):
+    raise OSError("x")
+u.xtst.XTestFakeKeyEvent = lambda d, code, down, t: (keys.append(down), boom() if down else None)[0]
+try:
+    u.repeat_key(0xFF0D, 1.0)
+except OSError:
+    pass
+assert applied[-1] == (False, 500, 50) and keys[-1] == 0, (applied, keys)  # error path: key released, state restored
 PY
 
   # ai-open end to end: the line seen but the pixels never drawn names PANEL_DRAWN; no line names the missing line.

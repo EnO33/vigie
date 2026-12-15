@@ -22,6 +22,16 @@ row() {
   [ "$v" = PASS ] || FAILED=1
 }
 
+# replaced_pid <old pids> <new pids> : prints the highest new pid when it was not in the old list; nothing otherwise.
+# Known limit: a page-view process that starts in the window also has a fresh highest pid and counts as a replacement
+# (accepted: K3 loads no page, so none starts).
+replaced_pid() {
+  local top
+  top=$(sort -n <<<"$2" | tail -n1)
+  [ -n "$top" ] || return 0
+  grep -qxF "$top" <<<"$1" || echo "$top"
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -100,8 +110,8 @@ web=$(tail -n1 <<<"$webs")
 [ "$ok" = 1 ] && { kill -9 "$web" || ok=0; }
 sleep 1
 rebuilt=0
-# Replaced = a pid that was not in the old list (an empty list or a surviving page-view process is not a replacement).
-fresh=$(comm -13 <(echo "$webs") <(pgrep -P "$shell" -f WebKitWebProcess | sort -n || true) || true)
+# Replaced = the highest pid is new (an empty list or a surviving process is not a replacement; a page-view process starting in the window would count, K3 loads no page).
+fresh=$(replaced_pid "$webs" "$(pgrep -P "$shell" -f WebKitWebProcess || true)") || ok=0
 [ "$ok" = 1 ] && [ -n "$fresh" ] && rebuilt=1
 poll 30 drive ai-wait-panel && drawn=1 || drawn=0
 landed=0; rc=0
