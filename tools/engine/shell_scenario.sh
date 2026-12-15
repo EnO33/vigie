@@ -16,7 +16,6 @@ free_port() {
   python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
 }
 
-gone() { ! kill -0 "$1" 2>/dev/null; }
 ready_or_gone() { grep -qxF VIGIE_SPIKE_READY "$2" || gone "$1"; }
 
 # wait_ready PID OUT CASE [SECONDS]: waits for the ready marker in OUT. Fails, naming CASE, if the
@@ -295,9 +294,6 @@ close_case() {
   rm -f "$out"
   return "$rc"
 }
-
-# now_ms: prints the wall-clock time in milliseconds.
-now_ms() { local t=${EPOCHREALTIME//[.,]/}; echo $((t / 1000)); }
 
 # highest_pid: prints the highest of the pids read on stdin (nothing for empty input).
 highest_pid() { sort -n | tail -n1; }
