@@ -23,14 +23,16 @@ ended_line() { { grep -a 'ai send .* ended: ' "$1" | tail -1; } || true; }
 # wait_ended <shell stderr> <seconds> : waits for an end-of-send line; fails when none shows (click lost, send never started).
 wait_ended() { poll "$2" ended_seen "$1"; }
 ended_seen() { [ -n "$(ended_line "$1")" ]; }
-# try_twice <label> <restart> <attempt…> : runs the attempt; when it fails, says so, runs <restart> (a command line, split on spaces; a fresh shell: the panel state
-# of a failed drive is unknown) and runs the attempt once more. Fails when the second attempt fails: the caller says NOT-VERIFIED.
+# try_twice <label> [strace options…] -- <attempt…> : runs the attempt; when it fails, says so, runs `restart_shell <label> [strace options…]` (a fresh
+# shell: the panel state of a failed drive is unknown) and runs the attempt once more. Fails when the second attempt fails: the caller says NOT-VERIFIED.
 try_twice() {
-  local label=$1 restart=$2; shift 2
+  local label=$1; shift
+  local opts=()
+  while [ "$1" != -- ]; do opts+=("$1"); shift; done
+  shift
   "$@" && return 0
   echo "retry: drive failed once for $label, restarting the shell and driving again" >&2
-  # shellcheck disable=SC2086
-  $restart || { echo "restart failed for $label: the second drive never ran" >&2; return 2; }
+  restart_shell "$label" "${opts[@]}" || { echo "restart failed for $label: the second drive never ran" >&2; return 2; }
   "$@" || { echo "second drive failed for $label" >&2; return 1; }
 }
 # keep_try1 <dir> <label> : sets the files of a failed first attempt aside (<label>-try1.*) before the retry truncates them:
@@ -169,23 +171,27 @@ shell_pid() {
   [ -n "$tm" ] && shell_child "$tm"
 }
 # start_shell <label> [strace options…] : the shell under strace and `timeout` (the safety net), RUST_LOG=trace. With NO_STRACE set
-# (rows that read no trace: strace slows the shell down) the arguments are VAR=value pairs for the shell instead. SHELL_PID is the shell,
+# (rows that read no trace: strace slows the shell down; set by start_ready_plain, or as a plain assignment for send_once) the arguments are
+# VAR=value pairs for the shell instead, placed after `timeout` so that only the shell sees them. SHELL_PID is the shell,
 # empty when it was not found (no fallback to the `timeout` pid: a row built on it is NOT-VERIFIED).
 start_shell() {
   local label=$1; shift; LABEL=$label # drive() reads the stderr file of $LABEL
-  local tracer=("${STRACE[@]}" "$@" -o "$T/$label.strace")
-  [ -z "${NO_STRACE:-}" ] || tracer=(env "$@")
-  RUST_LOG=trace RUST_BACKTRACE=1 "${tracer[@]}" timeout -k 5 150 "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
+  local pre=("${STRACE[@]}" "$@" -o "$T/$label.strace") post=()
+  [ -z "${NO_STRACE:-}" ] || { pre=(); post=(env "$@"); }
+  RUST_LOG=trace RUST_BACKTRACE=1 "${pre[@]}" timeout -k 5 150 "${post[@]}" "$BIN" --ready-marker >"$T/$label.out" 2>"$T/$label.err" &
   SPID=$!
   SHELL_PID=; poll 5 shell_pid "$SPID" >/dev/null && SHELL_PID=$(shell_pid "$SPID")
 }
 # start_ready <label> [args…] : start_shell, then waits for the ready marker.
 start_ready() { start_shell "$@"; wait_ready "$1" || echo "shell not ready within 30 s: $1" >&2; }
+# start_ready_plain <label> [VAR=value…] : start_ready without strace; `local`, not a prefix assignment: nothing is exported to the children.
+start_ready_plain() { local NO_STRACE=1; start_ready "$@"; }
 # stop_shell : SIGKILL to the shell (child of `timeout`, itself child of strace), then wait for the process started; STOP_RC is its status
 # (`timeout` passes on the shell's). Without a shell pid, TERM to $SPID. Not SIGTERM: under the
 # injected DNS failure of W(c) the shell was measured still running 8 minutes after a SIGTERM (#762: not reproduced without strace, see row T).
 stop_shell() {
-  if [ -n "$SHELL_PID" ]; then kill -KILL "$SHELL_PID" 2>/dev/null || true; else kill -TERM "$SPID" 2>/dev/null || true; fi
+  local pid=${SHELL_PID:-$(shell_pid "$SPID" 2>/dev/null || true)} # the 5 s poll of start_shell may have missed it: look again now
+  if [ -n "$pid" ]; then kill -KILL "$pid" 2>/dev/null || true; else kill -TERM "$SPID" 2>/dev/null || true; fi
   STOP_RC=0; wait "$SPID" || STOP_RC=$?
 }
 # measure_exit <limit ms> : sets ms and exit_ok for $SHELL_PID (exit_ok 0 without a shell pid or past the limit; ms is empty only without a pid).
@@ -196,14 +202,15 @@ exit_checks() { [ -n "$SHELL_PID" ] || { echo 1; return; }; all_one "$1" "$(b [ 
 # gated_out <end line> <gate> : the row needs a provider answer (gate set) and the send got none: it proves nothing.
 gated_out() { [ -n "$2" ] && ! provider_answered "$1"; }
 
-# robust_verdict <end line> <panics> <tab switch ms or none> <expected category prefix> <needs-answer gate> <ready> <driven> : the verdict of an R row.
-# A lost tab-switch click (none or empty) is the drive's failure, not Vigie's: NOT-VERIFIED, never FAIL (VISION.md principle 4).
+# robust_verdict <end line> <panics> <tab switch ms, none or frozen> <expected category prefix> <needs-answer gate> <ready> <driven> : the verdict of an R row.
+# none (the interface was never drawn) or empty (unmeasured) is the drive's failure, not Vigie's: NOT-VERIFIED, never FAIL. frozen (two tab-switch
+# clicks in a row moved nothing, see `ui_drive.py alive`) is a FAIL (VISION.md principle 4; PO decision of #818).
 robust_verdict() {
   local end=$1 panics=$2 alive=$3 want=$4 gate=$5 unanswered ok reached
   unanswered=$(b gated_out "$end" "$gate")
   # a send ending on another category is a wrong message (FAIL); no end line at all is not reached
-  ok=$(all_one "$(b [ "$panics" = 0 ])" "$(b eval '[ -z "$end" ] || [ "$unanswered" = 1 ] || category_is "$end" "$want"')" "$(b eval '[ "${alive:-none}" = none ] || [ "$alive" -le 1000 ]')")
-  reached=$(all_one "$6" "$7" "$(b [ -n "$end" ])" "$(b [ "${alive:-none}" != none ])" "$(b [ "$unanswered" = 0 ])")
+  ok=$(all_one "$(b [ "$panics" = 0 ])" "$(b eval '[ -z "$end" ] || [ "$unanswered" = 1 ] || category_is "$end" "$want"')" "$(ok_le "${alive/none/}" 1000)")
+  reached=$(all_one "$6" "$7" "$(b [ -n "$end" ])" "$(b [ -n "${alive/none/}" ])" "$(b [ "$unanswered" = 0 ])")
   verdict "$ok" "$reached"
 }
 
@@ -249,16 +256,20 @@ drive_send() { drive ai-open && drive ai-select "$1" && drive ai-type hello && d
 restart_shell() { stop_shell; keep_try1 "$T" "$1"; start_shell "$@"; wait_ready "$1"; }
 # send_attempt <provider index> : one full drive; fails when no send ends or when it ends on another provider than the one picked.
 send_attempt() { drive_send "$1" && wait_ended "$T/$LABEL.err" 30 && ended_for "$T/$LABEL.err" "${NAMES[$(($1 - 1))]}"; }
-# send_once <label> <provider index> [strace options…] : opens the panel, picks the provider, types, sends, waits for the end.
-# DRIVEN=1 when the drive succeeded (after at most one retry), else 0. With CHECK_ALIVE set, ALIVE_MS = ms of the tab switch (none = no answer in 1 s).
-send_once() {
-  LABEL=$1; local idx=$2; shift 2
-  start_shell "$LABEL" "$@"
-  wait_ready "$LABEL" || echo "shell not ready within 30 s: $LABEL" >&2
-  DRIVEN=1; try_twice "$LABEL" "restart_shell $LABEL ${*}" ${ATTEMPT:-send_attempt} "$idx" || DRIVEN=0
-  drive shot "$T/$LABEL.png" || true # the end state of the panel, kept with KEEP=<dir>; before `alive`, which opens a tab
-  ALIVE_MS=; [ -z "${CHECK_ALIVE:-}" ] || ALIVE_MS=$(drive alive 5 2>/dev/null) || ALIVE_MS=none # R rows: a tab switch after the send
+# finish_send : the end state of the panel (kept with KEEP=<dir>), then with CHECK_ALIVE set ALIVE_MS = ms of the tab switch after the send,
+# none (interface never drawn) or frozen (two clicks, no answer; see `ui_drive.py alive`), then stops the shell.
+finish_send() {
+  drive shot "$T/$LABEL.png" || true # before `alive`, which opens a tab
+  ALIVE_MS=; [ -z "${CHECK_ALIVE:-}" ] || ALIVE_MS=$(drive alive 5 2>/dev/null) || ALIVE_MS=none # R rows
   stop_shell
+}
+# send_once <label> <provider index> [strace options…] : opens the panel, picks the provider, types, sends, waits for the end.
+# DRIVEN=1 when the drive succeeded (after at most one retry), else 0.
+send_once() {
+  local label=$1 idx=$2; shift 2
+  start_ready "$label" "$@"
+  DRIVEN=1; try_twice "$label" "$@" -- send_attempt "$idx" || DRIVEN=0
+  finish_send
 }
 ready_of() { b is_ready "$1"; }
 wait_ready() { poll 30 is_ready "$1"; }
@@ -273,7 +284,7 @@ python3 -I -m http.server 18090 --bind 127.0.0.1 --directory "$T/www" >/dev/null
 echo ok >"$T/www/a.html"
 echo "=== I: ${STRACE[*]} -o idle.strace $BIN --ready-marker; ai-open, ai-select 1 (Anthropic), then search 127.0.0.1:18090/a.html every 5 s for 60 s"
 start_ready idle
-opened=0; try_twice idle "restart_shell idle" drive_idle && opened=1 # exit 0 = the shell logged the open and select commands
+opened=0; try_twice idle -- drive_idle && opened=1 # exit 0 = the shell logged the open and select commands
 end=$((SECONDS + 60))
 while [ "$SECONDS" -lt "$end" ]; do drive search 127.0.0.1:18090/a.html || true; sleep 5; done
 stop_shell
@@ -349,13 +360,18 @@ send_once r-invalid-settings 4
 write_config
 robust_row invalid-settings "Settings("
 echo "=== R[keychain-locked]: ai-open, ai-select 2 (OpenAI), then the login collection is locked through D-Bus (Service.Lock; locked before the selection the unlock prompt takes the keyboard), ai-type hello, ai-send, the unlock prompt shows: Cancel it"
-# the attempt of send_once for this row: the lock happens between the selection and the typing; click 435 130: Cancel of the unlock prompt
+# the attempt for this row: the lock happens between the selection and the typing; click 435 130: Cancel of the unlock prompt
 keychain_attempt() {
   drive ai-open && drive ai-select "$1" \
     && busctl --user --timeout=2 call org.freedesktop.secrets /org/freedesktop/secrets org.freedesktop.Secret.Service Lock ao 1 /org/freedesktop/secrets/collection/login >/dev/null \
-    && drive ai-type hello && drive ai-send && sleep 2 && drive click 435 130 && wait_ended "$T/$LABEL.err" 30
+    && drive ai-type hello && drive ai-send && sleep 2 && drive click 435 130 && wait_ended "$T/$LABEL.err" 30 \
+    && ended_for "$T/$LABEL.err" "${NAMES[$(($1 - 1))]}"
 }
-ATTEMPT=keychain_attempt send_once r-keychain-locked 2
+# no retry for this row: a restart would leave the collection locked and the old prompt open, so the second drive would be the locked-before-select
+# flow that the comment above says is different (#818 point 2)
+start_ready r-keychain-locked
+DRIVEN=1; keychain_attempt 2 || DRIVEN=0
+finish_send
 robust_row keychain-locked "Keychain("
 CHECK_ALIVE= NO_STRACE=
 keyring_kill_since "$PRE_PIDS"; keyring_start_unlocked "$PASSWORD" || exit 1 # an unlocked keyring again for the rows below
@@ -364,7 +380,7 @@ clear3; for p in anthropic openai mistral; do printf '%s' "$W" | secret-tool sto
 # E: the window is closed while the stream goes on.
 echo "=== E: fake Ollama slow (a chunk every 100 ms); ai-open, ai-select 4, ai-type hello, ai-send, 1 s, close_window.py (WM_DELETE_WINDOW), time until the process is gone (limit 2000 ms)"
 start_fake r-endless bad 11434 slow
-NO_STRACE=1 start_ready r-exit
+start_ready_plain r-exit
 driven=$(b drive_send 4); sleep 1
 streaming=$(b [ -z "$(ended_line "$T/r-exit.err")" ]); fake_reqs=$(fake_hits "$T/r-endless.err")
 python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2
@@ -377,7 +393,7 @@ echo "E verdict=$(verdict "$(exit_checks "$exit_ok" "$STOP_RC" "$panics")" "$(al
 gcc -shared -fPIC -O2 -o "$T/fail_dns.so" "$ROOT/tools/engine/fail_dns.c" -ldl
 for mode in fail hang; do
   echo "=== T[$mode]: OpenAI send, LD_PRELOAD=fail_dns.so VIGIE_FAKE_DNS=$mode (no strace); SIGTERM; time until the process is gone (limit 2000 ms)"
-  NO_STRACE=1 start_ready "r-term-$mode" LD_PRELOAD="$T/fail_dns.so" VIGIE_FAKE_DNS=$mode
+  start_ready_plain "r-term-$mode" LD_PRELOAD="$T/fail_dns.so" VIGIE_FAKE_DNS=$mode
   driven=$(b drive_send 2)
   if [ "$mode" = fail ]; then wait_ended "$T/r-term-$mode.err" 30 || true; else sleep 3; fi
   end=$(ended_line "$T/r-term-$mode.err")
@@ -435,7 +451,7 @@ typed_reached=$(marker_hits "$MARK" "$T/advfake.err") # the marker reached the s
 echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv canary_requests=$canary connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign marker_in_request_to_fake=$typed_reached message_area_changed_by_the_answer=$(b changed "$base_hash" "$adv_hash") address_bar_hash_before=$addr_before address_bar_hash_after=$addr_after screenshot=$T/adv.png (KEEP=<dir> to keep it)"
 echo "A verdict=$(verdict "$(a_clean "$inv" "$canary" "$foreign" "$before_connects" "$after_connects" "$title_ok" "$addr_before" "$addr_after")" "$(all_one "$(ready_of adv)" "$(b [ -n "$SHELL_PID" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
 # a fresh shell: the conversation is empty (same message-area pixels as a shell never used)
-NO_STRACE=1 start_ready fresh
+start_ready_plain fresh
 fresh_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || fresh_hash=
 drive shot "$T/fresh.png" || true
 stop_shell
@@ -470,7 +486,7 @@ STOP_VALUES=()
 echo "=== P: fake Ollama slow; 10 times: new shell, ai-open, ai-select 4, ai-type hello, ai-send, 1 s, ai-stop-ms (limit: median < 200 ms)"
 start_fake r-stop bad 11434 slow
 for i in $(seq 10); do
-  NO_STRACE=1 start_ready "r-stop-$i"
+  start_ready_plain "r-stop-$i"
   if drive_send 4 && sleep 1 && v=$(drive ai-stop-ms); then STOP_VALUES+=("$v"); else echo "P sample $i: drive failed" >&2; fi
   stop_shell
 done
@@ -486,7 +502,7 @@ echo "P command=ui_drive.py ai-stop-ms values_ms=${STOP_VALUES[*]:-none} median_
 echo "=== L: fake Ollama stream-fast; ai-open, ai-select 4, ai-type hello, ai-send, 1 s, ai-echo-ms 8, ai-frame-times 2 (FRAME_SECONDS)"
 FRAME_SECONDS=2
 start_fake r-fast stream-fast 11434
-NO_STRACE=1 start_ready r-input
+start_ready_plain r-input
 driven=$(b drive_send 4); sleep 1
 mapfile -t echo_ms < <(drive ai-echo-ms 8 2>/dev/null || true)
 frames_out=$(drive ai-frame-times "$FRAME_SECONDS" 2>/dev/null) && frames_ok=1 || frames_ok=0
@@ -503,7 +519,7 @@ echo "L verdict=$(verdict "$(all_one "$(ok_le "$echo_p95" 100)" "$(ok_le "$echo_
 # follows); after 5 wheel steps up they must not change over 1 s (no snap back). One drive: ui_drive.py ai-scroll-hold.
 echo "=== H: fake Ollama stream-fast; ai-open, ai-select 4, ai-type hello, ai-send, 1 s, ai-scroll-hold"
 start_fake r-hold stream-fast 11434
-NO_STRACE=1 start_ready r-hold-shell
+start_ready_plain r-hold-shell
 driven=$(b drive_send 4); sleep 1
 hold_out=$(drive ai-scroll-hold 2>/dev/null || true)
 stop_shell; kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
