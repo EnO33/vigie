@@ -100,9 +100,9 @@ web=$(tail -n1 <<<"$webs")
 [ "$ok" = 1 ] && { kill -9 "$web" || ok=0; }
 sleep 1
 rebuilt=0
-# An empty pid list (no respawn yet) is not a replacement.
-now=$(pgrep -P "$shell" -f WebKitWebProcess | sort -n | tail -n1 || true)
-[ "$ok" = 1 ] && [ -n "$now" ] && [ "$now" != "$web" ] && rebuilt=1
+# Replaced = a pid that was not in the old list (an empty list or a surviving page-view process is not a replacement).
+fresh=$(comm -13 <(echo "$webs") <(pgrep -P "$shell" -f WebKitWebProcess | sort -n || true) || true)
+[ "$ok" = 1 ] && [ -n "$fresh" ] && rebuilt=1
 poll 30 drive ai-wait-panel && drawn=1 || drawn=0
 landed=0; rc=0
 drive ai-keys-text hello || rc=$?

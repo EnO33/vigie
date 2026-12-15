@@ -134,7 +134,7 @@ enum State {
         started: bool,
         /// The shell replayed an open panel onto the page being loaded: every later AI script
         /// of this load is part of that replay and must not move the focus. It lives here so
-        /// it ends with the load by construction.
+        /// it is reset when the load is lost or finishes.
         replayed_open: bool,
     },
     Loaded,
@@ -721,6 +721,14 @@ mod tests {
         assert!(
             CHROME_HTML.contains("if (aiStatus.textContent !== text) aiStatus.textContent = text;")
         );
+    }
+
+    #[test]
+    fn held_enter_is_blocked_on_every_button_by_one_document_guard() {
+        // Focus moves to a different button after Close (history, keys or open), so a per-button guard is not enough.
+        let guard = r#"if (event.repeat && event.key === "Enter" && event.target.closest("button")) event.preventDefault();"#;
+        assert_eq!(CHROME_HTML.matches(guard).count(), 1);
+        assert!(CHROME_HTML.contains("}, true);"));
     }
 
     #[test]

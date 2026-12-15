@@ -166,7 +166,7 @@ def chord_toggle():
 
 
 def hold_key(keysym, presses):
-    """Key-down `presses` times 30 ms apart with no release between, then one release: what an X server delivers for a held key."""
+    """Key-down `presses` times 30 ms apart with no release between, then one release: a synthetic held key (WebKit receives no auto-repeat from the server, see `repeat_key`)."""
     xlib.save_keycode(display)
     syms = (ctypes.c_ulong * 1)(keysym)
     x11.XChangeKeyboardMapping(display, xlib.SPARE_KEYCODE, 1, syms, 1)
@@ -185,6 +185,8 @@ def repeat_key(keysym, seconds):
     xlib.save_keycode(display)
     syms = (ctypes.c_ulong * 1)(keysym)
     x11.XChangeKeyboardMapping(display, xlib.SPARE_KEYCODE, 1, syms, 1)
+    x11.XAutoRepeatOn.argtypes = [ctypes.c_void_p]
+    x11.XkbSetAutoRepeatRate.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]
     x11.XAutoRepeatOn(display)
     x11.XkbSetAutoRepeatRate(display, 0x100, 200, 30)  # XkbUseCoreKbd
     x11.XSync(display, 0)
