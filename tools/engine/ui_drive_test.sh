@@ -239,6 +239,17 @@ else:
     raise AssertionError("repeat_key reported success though the rate was not applied")
 assert applied[-1] == (False, 500, 50) and 1 not in keys, (applied, keys)  # restored, no key pressed
 applied.clear(); keys.clear(); server["accept"] = True
+real_apply = u.apply_autorepeat
+u.apply_autorepeat = lambda on, delay, interval: (applied.append((on, delay, interval)), True)[1]  # claims success, state unchanged
+try:
+    u.repeat_key(0xFF0D, 1.0)
+except SystemExit as e:
+    assert e.code and "read back" in str(e.code), e.code
+else:
+    raise AssertionError("repeat_key trusted the apply result without the read-back")
+assert applied[-1] == (False, 500, 50) and 1 not in keys, (applied, keys)
+u.apply_autorepeat = real_apply
+applied.clear(); keys.clear()
 def boom(*a):
     raise OSError("x")
 u.xtst.XTestFakeKeyEvent = lambda d, code, down, t: (keys.append(down), boom() if down else None)[0]

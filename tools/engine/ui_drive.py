@@ -28,7 +28,7 @@
   ui_drive.py ai-stop-ms               while a send streams: clicks "Stop", prints the ms until the status line shows text (t0 = XFlush of the click)
   ui_drive.py ai-echo-ms N             clicks the message field, types N keys 250 ms apart, prints the ms of each keystroke to its echo (new columns with dark pixels)
   ui_drive.py ai-frame-times SECONDS   scrolls the message list with the wheel for SECONDS and prints the ms (from the start) at which its pixels changed
-  ui_drive.py ai-key NAME              enter, escape, tab, enter2 (two Enters), shift-tab, enter-hold (8 key-downs, one release), enter-repeat (held 1 s, the server repeats); no click
+  ui_drive.py ai-key NAME              enter, escape, tab, enter2 (two Enters), shift-tab, enter-repeat (held 1 s, the server repeats); no click
   ui_drive.py ai-chord                 Ctrl+Shift+A
   ui_drive.py ai-wait-panel [SECONDS]  waits for the panel pixels, no click (panel opened by a key or a replay)
   ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 3 when it stays empty (1 or other: the driver failed)
@@ -166,9 +166,9 @@ def chord_toggle():
 
 
 class XKeyboardState(ctypes.Structure):
-    _fields_ = [("led_mask", ctypes.c_ulong), ("key_click_percent", ctypes.c_int), ("bell_percent", ctypes.c_int),
-                ("bell_pitch", ctypes.c_uint), ("bell_duration", ctypes.c_uint), ("global_auto_repeat", ctypes.c_int),
-                ("auto_repeats", ctypes.c_char * 32)]
+    _fields_ = [("key_click_percent", ctypes.c_int), ("bell_percent", ctypes.c_int), ("bell_pitch", ctypes.c_uint),
+                ("bell_duration", ctypes.c_uint), ("led_mask", ctypes.c_ulong), ("global_auto_repeat", ctypes.c_int),
+                ("auto_repeats", ctypes.c_char * 32)]  # order of Xlib.h XKeyboardState
 
 
 x11.XAutoRepeatOn.argtypes = [ctypes.c_void_p]
@@ -209,8 +209,10 @@ def repeat_key(keysym, seconds):
     try:
         syms = (ctypes.c_ulong * 1)(keysym)
         x11.XChangeKeyboardMapping(display, xlib.SPARE_KEYCODE, 1, syms, 1)
-        if not apply_autorepeat(*wanted) or read_autorepeat() != wanted:
-            sys.exit(f"repeat_key: the server did not apply auto-repeat {wanted} (read back {read_autorepeat()})")
+        applied = apply_autorepeat(*wanted)
+        read_back = read_autorepeat()
+        if not applied or read_back != wanted:
+            sys.exit(f"repeat_key: the server did not apply auto-repeat {wanted} (read back {read_back})")
         x11.XSync(display, 0)
         time.sleep(0.01)
         pressed = True
@@ -645,7 +647,7 @@ def main():
         mark_driven()
     elif cmd == "ai-key":
         # Keyboard only, no click: shows where the focus is (Enter in the field, Escape, Tab from the field reaches Send).
-        # enter2: two Enters 30 ms apart (a double press);
+        # enter2: two Enters 30 ms apart (a double press).
         name = sys.argv[2]
         if name == "enter2":
             key(0xFF0D)
