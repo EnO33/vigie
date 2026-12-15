@@ -285,6 +285,7 @@ end='vigie-shell : ai send 1 (Ollama) ended: Provider(Rejected)'
 [ "$(robust_verdict "$end" 0 none 'Provider(Quota)' '' 1 1)" = FAIL ] || fail "wrong category fails even with a lost click"
 [ "$(robust_verdict '' 0 120 'Provider(Rejected)' '' 1 1)" = NOT-VERIFIED ] || fail "no end line is NOT-VERIFIED"
 # #818: a window that ignores two clicks is FAIL, a row never drawn is NOT-VERIFIED, 1000 passes and 1001 fails
+[ "$(robust_verdict "$end" 0 retried 'Provider(Rejected)' '' 1 1)" = NOT-VERIFIED ] || fail "retried must be NOT-VERIFIED"
 [ "$(robust_verdict "$end" 0 frozen 'Provider(Rejected)' '' 1 1)" = FAIL ] || fail "frozen window must FAIL"
 [ "$(robust_verdict "$end" 0 1000 'Provider(Rejected)' '' 1 1)" = PASS ] || fail "1000 ms passes"
 [ "$(robust_verdict "$end" 0 1001 'Provider(Rejected)' '' 1 1)" = FAIL ] || fail "1001 ms fails"
@@ -308,6 +309,6 @@ printf '#!/usr/bin/env bash\n[ "$1" = -o ] && shift 2\nexec "$@"\n' >"$t/fakestr
 ( PATH="$t/bin:$PATH"; T=$t BIN=$t/ok STRACE=("$t/fakestrace"); start_ready traced 2>/dev/null; wait "$SPID" )
 grep -q '^ARGS=-k 5 150 ' "$FAKE_LOG" || fail "traced shell must run under timeout -k"
 # stop_shell without a recorded pid looks the shell up at stop time (#818 point 7)
-timeout 40 sleep 30 & SPID=$!; SHELL_PID=; sleep 0.5; stop_shell
+timeout 40 sleep 30 & SPID=$!; SHELL_PID=; poll 5 shell_child "$SPID"; stop_shell
 [ "$STOP_RC" = 137 ] || fail "stop_shell must find the shell at stop time (got $STOP_RC)"
 echo OK

@@ -486,7 +486,7 @@ Limits, stated:
   (provider list left on Mistral, empty prompt) at `6094a8b`: any row can be hit. Root cause not verified. Since #777 `ai-open`, `ai-select`
   and `ai-send` wait for the shell stderr line `ai command received: <token>` (so a lost click exits non-zero naming the missing line); only
   `ai-type` and `ai-send` keep a pixel probe (message field not empty). `ai-open` also waits for the shell line `ai panel shown` (the view reports the panel laid out, one frame after opening: clicks hit-test the DOM, so the click race is gone), then polls, bounded to 5 s, for the dark pixels of the panel's Close button. A send row whose drive fails restarts the shell and drives once more (the script
-  prints `retry:`); a second failure ends the row NOT-VERIFIED, never PASS. The raw block above was recorded before #777 and stays as recorded.
+  prints `retry:`; R[keychain-locked] does not, see #818); a second failure ends the row NOT-VERIFIED, never PASS. The raw block above was recorded before #777 and stays as recorded.
 - The shell was still running 8 minutes after a `SIGTERM` in the network-failure run (DNS sends failing under `strace`), so the
   traced rows stop it with `SIGKILL`; see 12.1 for the untraced measurement (#762).
 - DNS lookups (`dns_hits`) are counted for the idle row only; the S rows bound the connects to the chosen provider's addresses and loopback (`foreign_connects`) but do not count DNS names.
@@ -505,7 +505,7 @@ Rows `R`, `E` and `T` of the same script, run without `strace` (it slowed the an
   `status500`, `cutstream`, `malformed`, `toolong`); unreachable has no listener; invalid settings is a non-loopback Ollama endpoint;
   invalid key is the real OpenAI host answering 401 to the witness key (Ollama maps 401 to `Rejected` on purpose, row `ollama-auth`);
   keychain locked is `Service.Lock` after the provider is picked, then Cancel on the unlock prompt. After each send `ui_drive.py alive`
-  clicks "New tab" and times the new active row (limit 1000 ms). A first click that moves nothing within 5 s is retried once (unless the row moved meanwhile: the time then counts from click 1); two ignored clicks print `frozen`, a FAIL (#818); an interface never drawn stays NOT-VERIFIED. 0 `panicked` lines in stderr (`RUST_BACKTRACE=1`).
+  clicks "New tab" and times the new active row (limit 1000 ms). A first click that moves nothing within 5 s is retried once; a move after the retry cannot tell a lost click from a late one, so it prints `retried`, NOT-VERIFIED, never PASS; two ignored clicks print `frozen`, a FAIL (#818); an interface never drawn stays NOT-VERIFIED. 0 `panicked` lines in stderr (`RUST_BACKTRACE=1`).
 - `E`: fake `slow` (a valid chunk every 100 ms), `close_window.py` (WM_DELETE_WINDOW) after 1 s, time until the shell pid is gone (limit 2000 ms).
 - `T` (#762): the lookup fails through `tools/engine/fail_dns.c` (`LD_PRELOAD`, no `strace`; `unshare -rn` and `bwrap` are refused in the container):
   `fail` = `getaddrinfo` returns `EAI_AGAIN`, `hang` = it never returns. SIGTERM, time until the pid is gone (limit 2000 ms).

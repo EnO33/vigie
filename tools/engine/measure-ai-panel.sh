@@ -29,6 +29,7 @@ try_twice() {
   local label=$1; shift
   local opts=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do opts+=("$1"); shift; done
+  [ "${1-}" = -- ] || return 2
   shift
   "$@" && return 0
   echo "retry: drive failed once for $label, restarting the shell and driving again" >&2
@@ -202,15 +203,16 @@ exit_checks() { [ -n "$SHELL_PID" ] || { echo 1; return; }; all_one "$1" "$(b [ 
 # gated_out <end line> <gate> : the row needs a provider answer (gate set) and the send got none: it proves nothing.
 gated_out() { [ -n "$2" ] && ! provider_answered "$1"; }
 
-# robust_verdict <end line> <panics> <tab switch ms, none or frozen> <expected category prefix> <needs-answer gate> <ready> <driven> : the verdict of an R row.
-# none (the interface was never drawn) or empty (unmeasured) is the drive's failure, not Vigie's: NOT-VERIFIED, never FAIL. frozen (two tab-switch
+# robust_verdict <end line> <panics> <tab switch ms, none, retried or frozen> <expected category prefix> <needs-answer gate> <ready> <driven> : the verdict of an R row.
+# none (the interface was never drawn), retried (a click moved nothing, the retry moved the row: lost or late, unknowable) or empty (unmeasured) is the drive's failure, not Vigie's: NOT-VERIFIED, never FAIL. frozen (two tab-switch
 # clicks in a row moved nothing, see `ui_drive.py alive`) is a FAIL (VISION.md principle 4; PO decision of #818).
 robust_verdict() {
   local end=$1 panics=$2 alive=$3 want=$4 gate=$5 unanswered ok reached
+  alive=${alive/none/}; alive=${alive/retried/}
   unanswered=$(b gated_out "$end" "$gate")
   # a send ending on another category is a wrong message (FAIL); no end line at all is not reached
-  ok=$(all_one "$(b [ "$panics" = 0 ])" "$(b eval '[ -z "$end" ] || [ "$unanswered" = 1 ] || category_is "$end" "$want"')" "$(ok_le "${alive/none/}" 1000)")
-  reached=$(all_one "$6" "$7" "$(b [ -n "$end" ])" "$(b [ -n "${alive/none/}" ])" "$(b [ "$unanswered" = 0 ])")
+  ok=$(all_one "$(b [ "$panics" = 0 ])" "$(b eval '[ -z "$end" ] || [ "$unanswered" = 1 ] || category_is "$end" "$want"')" "$(ok_le "$alive" 1000)")
+  reached=$(all_one "$6" "$7" "$(b [ -n "$end" ])" "$(b [ -n "$alive" ])" "$(b [ "$unanswered" = 0 ])")
   verdict "$ok" "$reached"
 }
 
@@ -329,7 +331,7 @@ done
 
 # R: robustness. One send per failure category; the Ollama ones against the fake on the loopback, the rest by their own setup.
 # Method: no strace (it slows the shell down); the end of a send is the shell's own `ended: <category>` line (the panel is pixels only to this driver, so its text
-# is NOT-VERIFIED, see W); the tab switch is `ui_drive.py alive` (a "New tab" click moves the active row; limit 1000 ms; each click waits up to 5 s, one lost click is retried once, two ignored clicks = frozen = FAIL).
+# is NOT-VERIFIED, see W); the tab switch is `ui_drive.py alive` (a "New tab" click moves the active row; limit 1000 ms; each click waits up to 5 s, a move after a retry = retried = NOT-VERIFIED, two ignored clicks = frozen = FAIL).
 kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
 CHECK_ALIVE=1 NO_STRACE=1
 # robust_row <name> <expected category prefix> [needs-answer] : the verdict of the send_once that just ran.

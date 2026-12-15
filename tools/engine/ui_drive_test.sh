@@ -272,7 +272,6 @@ def rows(h, previous, timeout=5.0, failure=""):
     waits.append((previous, timeout))
     return (40, 60)
 u.wait_row = rows
-u.active_row = lambda h: (40, 60)  # the row did not move behind the wait's back
 sys.argv = ["ui_drive.py", "alive", "2"]
 import io, contextlib
 out = io.StringIO()
@@ -289,7 +288,7 @@ except SystemExit as e:
     assert "not drawn" in str(e.code), e.code
 else:
     raise AssertionError("alive printed a time though the interface was never drawn")
-# the first click is lost, the second moves the row: a time, after two clicks
+# the first click is lost, the second moves the row
 def second_wait_only(h, previous, timeout=5.0, failure=""):
     if previous is None:
         return (40, 60)
@@ -300,23 +299,19 @@ calls = []; clicks.clear()
 out = io.StringIO()
 with contextlib.redirect_stdout(out):
     u.main()
-assert out.getvalue().strip().isdigit() and len(clicks) == 2, (out.getvalue(), clicks)
-# click 1 handled late (after the first wait timed out): the row already moved, one click, a time from click 1 (> the 0.05 s stall), never ~0
-import time
-u.time.sleep = time.sleep
-def late(h, previous, timeout=5.0, failure=""):
+assert out.getvalue().strip() == "retried" and len(clicks) == 2, (out.getvalue(), clicks)
+# the first wait times out, the row did not move, the second wait moves at once: lost or late click 1, unknowable: "retried", never a time
+def retried(h, previous, timeout=5.0, failure=""):
     if previous is None:
         return (40, 60)
-    time.sleep(0.05)
-    return None
-u.wait_row = late
-u.active_row = lambda h: (100, 120)
-clicks.clear()
+    calls.append(1)
+    return (100, 120) if len(calls) > 1 else None
+u.wait_row = retried
+calls = []; clicks.clear()
 out = io.StringIO()
 with contextlib.redirect_stdout(out):
     u.main()
-assert len(clicks) == 1 and out.getvalue().strip().isdigit() and int(out.getvalue()) >= 50, (out.getvalue(), clicks)
-u.active_row = lambda h: (40, 60)
+assert out.getvalue().strip() == "retried" and len(clicks) == 2, (out.getvalue(), clicks)
 # the row never moves after two clicks: frozen (PO decision of #818)
 u.wait_row = lambda h, previous, timeout=5.0, failure="": (40, 60) if previous is None else None
 clicks.clear()

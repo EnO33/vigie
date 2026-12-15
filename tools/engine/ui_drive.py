@@ -769,22 +769,17 @@ def main():
     elif cmd == "alive":
         # The window answers a tab switch: "New tab" adds a row and moves the active one; prints the ms it took
         # (the caller holds the limit; argv[2] = give-up seconds, default 5). Never drawn: exits non-zero (the drive failed).
-        # Two clicks in a row that move nothing: prints "frozen" (the window, not the drive). One lost click is retried once.
+        # Two clicks in a row that move nothing: prints "frozen" (the window, not the drive). One click that moves nothing is retried once;
+        # a move after the retry cannot tell a lost click from a late one, so it prints "retried" (never a time: NOT-VERIFIED, not PASS).
         give_up = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
         first, bottom = wait_row(height, None, timeout=give_up)
         click(150, bottom + 20)
         t0 = time.monotonic()
-        moved = wait_row(height, first, timeout=give_up, failure=None)
-        if not moved:
-            # Click 1 may have been handled late: then the row already moved, and the time counts from click 1 (never ~0 ms).
-            now, _ = active_row(height)
-            if now is not None and now != first:
-                moved = True
-            else:
-                click(150, bottom + 20)
-                t0 = time.monotonic()
-                moved = wait_row(height, first, timeout=give_up, failure=None)
-        print(f"{(time.monotonic() - t0) * 1000:.0f}" if moved else "frozen")
+        if wait_row(height, first, timeout=give_up, failure=None):
+            print(f"{(time.monotonic() - t0) * 1000:.0f}")
+        else:
+            click(150, bottom + 20)
+            print("retried" if wait_row(height, first, timeout=give_up, failure=None) else "frozen")
     elif cmd == "idle":
         wait_row(height, None)
         mark_driven()
