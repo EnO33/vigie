@@ -768,13 +768,18 @@ def main():
         print(stable_hash(area_hash))
     elif cmd == "alive":
         # The window answers a tab switch: "New tab" adds a row and moves the active one; prints the ms it took
-        # (the caller holds the limit; argv[2] = give-up seconds, default 5).
+        # (the caller holds the limit; argv[2] = give-up seconds, default 5). Never drawn: exits non-zero (the drive failed).
+        # Two clicks in a row that move nothing: prints "frozen" (the window, not the drive). One click that moves nothing is retried once;
+        # a move after the retry cannot tell a lost click from a late one, so it prints "retried" (never a time: NOT-VERIFIED, not PASS).
         give_up = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
         first, bottom = wait_row(height, None, timeout=give_up)
         click(150, bottom + 20)
         t0 = time.monotonic()
-        wait_row(height, first, timeout=give_up)
-        print(f"{(time.monotonic() - t0) * 1000:.0f}")
+        if wait_row(height, first, timeout=give_up, failure=None):
+            print(f"{(time.monotonic() - t0) * 1000:.0f}")
+        else:
+            click(150, bottom + 20)
+            print("retried" if wait_row(height, first, timeout=give_up, failure=None) else "frozen")
     elif cmd == "idle":
         wait_row(height, None)
         mark_driven()

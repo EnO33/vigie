@@ -260,7 +260,7 @@ except OSError:
 assert applied[-1] == (False, 500, 50) and keys[-1] == 0, (applied, keys)  # error path: key released, state restored
 PY
 
-  # alive: clicks "New tab" under the last row, waits for a new active row, prints the elapsed ms; a lost click exits non-zero.
+  # alive: clicks "New tab" under the last row, waits for a new active row, prints the elapsed ms; never drawn exits non-zero; two lost clicks print frozen.
   python3 -I -B - <<PY || fail "alive"
 import sys
 sys.path.insert(0, "$tmp")
@@ -279,17 +279,46 @@ with contextlib.redirect_stdout(out):
     u.main()
 assert clicks == [(150, 80)] and waits == [(None, 2.0), (40, 2.0)], (clicks, waits)
 assert out.getvalue().strip().isdigit(), out.getvalue()
-def lost(h, previous, timeout=5.0, failure=""):
-    if previous is not None:
-        sys.exit("no new active row")
-    return (40, 60)
-u.wait_row = lost
+def lost_first(h, previous, timeout=5.0, failure=""):
+    sys.exit("not drawn")
+u.wait_row = lost_first
 try:
     u.main()
 except SystemExit as e:
-    assert "no new active row" in str(e.code), e.code
+    assert "not drawn" in str(e.code), e.code
 else:
-    raise AssertionError("alive printed a time though the click was lost")
+    raise AssertionError("alive printed a time though the interface was never drawn")
+# the first click is lost, the second moves the row
+def second_wait_only(h, previous, timeout=5.0, failure=""):
+    if previous is None:
+        return (40, 60)
+    calls.append(1)
+    return (40, 60) if len(calls) > 1 else None
+u.wait_row = second_wait_only
+calls = []; clicks.clear()
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    u.main()
+assert out.getvalue().strip() == "retried" and len(clicks) == 2, (out.getvalue(), clicks)
+# the first wait times out, the row did not move, the second wait moves at once: lost or late click 1, unknowable: "retried", never a time
+def retried(h, previous, timeout=5.0, failure=""):
+    if previous is None:
+        return (40, 60)
+    calls.append(1)
+    return (100, 120) if len(calls) > 1 else None
+u.wait_row = retried
+calls = []; clicks.clear()
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    u.main()
+assert out.getvalue().strip() == "retried" and len(clicks) == 2, (out.getvalue(), clicks)
+# the row never moves after two clicks: frozen (PO decision of #818)
+u.wait_row = lambda h, previous, timeout=5.0, failure="": (40, 60) if previous is None else None
+clicks.clear()
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    u.main()
+assert out.getvalue().strip() == "frozen" and len(clicks) == 2, (out.getvalue(), clicks)
 PY
 
   # ai-open end to end: the line seen but the pixels never drawn names PANEL_DRAWN; no line names the missing line.

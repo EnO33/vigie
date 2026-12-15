@@ -35,13 +35,13 @@ wait_ended "$t/empty" 1 && fail "wait_ended must fail when no send ended"
 [ "$(all_one 1 1 1)" = 1 ] && [ "$(all_one 1 0 1)" = 0 ] && [ "$(all_one)" = 0 ] || fail "all_one: nothing measured must not pass"
 # try_twice: a drive that fails once is retried (and says so); failing twice fails; passing first time never restarts.
 calls=0; restarts=0
-restart() { restarts=$((restarts + 1)); }
+restart_shell() { restarts=$((restarts + 1)); RESTART_ARGS=("$@"); }
 flaky() { calls=$((calls + 1)); [ "$calls" -gt "$1" ]; }
-try_twice lbl restart flaky 0 2>"$t/e" || fail "first-time success"
+try_twice lbl -- flaky 0 2>"$t/e" || fail "first-time success"
 [ "$restarts" = 0 ] && [ ! -s "$t/e" ] || fail "no retry message nor restart on first-time success"
-calls=0; try_twice lbl restart flaky 1 2>"$t/e" || fail "one failure then success must pass"
+calls=0; try_twice lbl -- flaky 1 2>"$t/e" || fail "one failure then success must pass"
 [ "$restarts" = 1 ] && [ "$calls" = 2 ] && grep -q '^retry:' "$t/e" || fail "retry must restart once and say so"
-calls=0; restarts=0; try_twice lbl restart flaky 2 2>"$t/e" && fail "two failures must fail"
+calls=0; restarts=0; try_twice lbl -- flaky 2 2>"$t/e" && fail "two failures must fail"
 [ "$restarts" = 1 ] && [ "$calls" = 2 ] || fail "never more than one retry"
 # a retry keeps the first attempt's files, and the counts see both attempts
 mkdir "$t/d"; echo 'first out' >"$t/d/x.out"; echo 'first err' >"$t/d/x.err"
@@ -112,7 +112,6 @@ bash -c 'sleep 30; exit $?' & SPID=$!; SHELL_PID=; poll 5 shell_child "$SPID" >/
 stop_shell
 [ "$STOP_RC" = 137 ] || fail "stop_shell with a shell pid must KILL it (got $STOP_RC)"
 # a shell that ignores TERM must still die (#762): the shell runs under timeout -k
-grep -q 'timeout -k [0-9]* 150' measure-ai-panel.sh || fail "start_shell must run timeout with -k"
 # start_shell without a child pid: SHELL_PID stays empty (no fallback to timeout), the row is NOT-VERIFIED
 printf '#!/usr/bin/env bash\necho VIGIE_SPIKE_READY\n' >"$t/gone"; chmod +x "$t/gone"
 T=$t BIN=$t/gone NO_STRACE=1 start_shell gone 2>/dev/null; wait "$SPID" 2>/dev/null
@@ -135,10 +134,14 @@ gated_out "$unreach" answer || fail "unreachable host: gated out"
 gated_out "$(ended_line "$t/err")" answer && fail "an answered send is not gated out"
 gated_out "$unreach" "" && fail "no gate, never gated out"
 # try_twice names the step that failed
-restart_bad() { return 1; }
-calls=0; try_twice lbl restart_bad flaky 1 2>"$t/e" && fail "failed restart must fail"
+restart_shell() { return 1; }
+calls=0; try_twice lbl -- flaky 1 2>"$t/e" && fail "failed restart must fail"
 [ "$calls" = 1 ] && grep -q 'restart failed' "$t/e" || fail "try_twice must say the restart failed"
-calls=0; try_twice lbl restart flaky 2 2>"$t/e"; grep -q 'second drive failed' "$t/e" || fail "try_twice must say the second drive failed"
+restart_shell() { restarts=$((restarts + 1)); RESTART_ARGS=("$@"); }
+calls=0; try_twice lbl -- flaky 2 2>"$t/e"; grep -q 'second drive failed' "$t/e" || fail "try_twice must say the second drive failed"
+# the restart arguments reach restart_shell word for word: no split, no glob (#818 point 4)
+touch "$t/g1"; calls=0; try_twice lbl -e "inject=$t/g*" 'a b' -- flaky 1 2>/dev/null
+[ "${#RESTART_ARGS[@]}" = 4 ] && [ "${RESTART_ARGS[0]}" = lbl ] && [ "${RESTART_ARGS[1]}" = -e ] && [ "${RESTART_ARGS[2]}" = "inject=$t/g*" ] && [ "${RESTART_ARGS[3]}" = 'a b' ] || fail "try_twice must pass restart arguments unsplit (got ${RESTART_ARGS[*]})"
 # disk and adversarial helpers (story #759)
 mkdir "$t/disk"; printf 'a vigiemark1 b vigiemark1\nvigiemark1\n' >"$t/disk/f"; echo none >"$t/disk/g"
 [ "$(marker_hits vigiemark1 "$t/disk" "$t/missing")" = 3 ] && [ "$(marker_hits vigiemark2 "$t/disk")" = 0 ] || fail "marker_hits counts occurrences, not lines"
@@ -281,4 +284,31 @@ end='vigie-shell : ai send 1 (Ollama) ended: Provider(Rejected)'
 [ "$(robust_verdict "$end" 1 120 'Provider(Rejected)' '' 1 1)" = FAIL ] || fail "a panic fails"
 [ "$(robust_verdict "$end" 0 none 'Provider(Quota)' '' 1 1)" = FAIL ] || fail "wrong category fails even with a lost click"
 [ "$(robust_verdict '' 0 120 'Provider(Rejected)' '' 1 1)" = NOT-VERIFIED ] || fail "no end line is NOT-VERIFIED"
+# #818: a window that ignores two clicks is FAIL, a row never drawn is NOT-VERIFIED, 1000 passes and 1001 fails
+[ "$(robust_verdict "$end" 0 retried 'Provider(Rejected)' '' 1 1)" = NOT-VERIFIED ] || fail "retried must be NOT-VERIFIED"
+[ "$(robust_verdict "$end" 0 frozen 'Provider(Rejected)' '' 1 1)" = FAIL ] || fail "frozen window must FAIL"
+[ "$(robust_verdict "$end" 0 1000 'Provider(Rejected)' '' 1 1)" = PASS ] || fail "1000 ms passes"
+[ "$(robust_verdict "$end" 0 1001 'Provider(Rejected)' '' 1 1)" = FAIL ] || fail "1001 ms fails"
+[ "$(robust_verdict "$end" 0 '' 'Provider(Rejected)' '' 1 1)" = NOT-VERIFIED ] || fail "unmeasured alive is NOT-VERIFIED"
+[ "$(robust_verdict "$end" 0 120 'Provider(Rejected)' answer 1 1)" = PASS ] || fail "needs-answer gate with an answer passes"
+[ "$(robust_verdict "$unreach" 0 120 'Provider(Rejected)' answer 1 1)" = NOT-VERIFIED ] || fail "needs-answer gate without an answer is NOT-VERIFIED"
+[ "$(robust_verdict "$end" 0 120 'Provider(Rejected)' '' 0 1)" = NOT-VERIFIED ] || fail "shell not ready is NOT-VERIFIED"
+[ "$(robust_verdict "$end" 0 120 'Provider(Rejected)' '' 1 0)" = NOT-VERIFIED ] || fail "drive failed is NOT-VERIFIED"
+# start_shell: `timeout -k` in both modes (#762); env pairs reach the shell only, not `timeout` (#818 point 5); no exported mode (point 6)
+mkdir "$t/bin"
+printf '#!/usr/bin/env bash\necho "ZZQ=${ZZQ-unset}" >>"$FAKE_LOG"; echo "ARGS=$*" >>"$FAKE_LOG"; exec /usr/bin/timeout "$@"\n' >"$t/bin/timeout"; chmod +x "$t/bin/timeout"
+printf '#!/usr/bin/env bash\necho "NO_STRACE=${NO_STRACE-unset}" >>"$FAKE_LOG"; echo "SHELLZZQ=${ZZQ-unset}" >>"$FAKE_LOG"; echo VIGIE_SPIKE_READY\n' >"$t/ok"; chmod +x "$t/ok"
+export FAKE_LOG="$t/log"; : >"$FAKE_LOG"
+( PATH="$t/bin:$PATH"; T=$t BIN=$t/ok; start_ready_plain plain ZZQ=1 2>/dev/null; wait "$SPID" )
+grep -q '^ZZQ=unset' "$FAKE_LOG" || fail "env pairs must not reach timeout"
+grep -q '^SHELLZZQ=1' "$FAKE_LOG" || fail "env pairs must reach the shell"
+grep -q '^NO_STRACE=unset' "$FAKE_LOG" || fail "start_ready_plain must not export NO_STRACE"
+grep -q '^ARGS=-k 5 150 ' "$FAKE_LOG" || fail "untraced shell must run under timeout -k"
+printf '#!/usr/bin/env bash\n[ "$1" = -o ] && shift 2\nexec "$@"\n' >"$t/fakestrace"; chmod +x "$t/fakestrace"
+: >"$FAKE_LOG"
+( PATH="$t/bin:$PATH"; T=$t BIN=$t/ok STRACE=("$t/fakestrace"); start_ready traced 2>/dev/null; wait "$SPID" )
+grep -q '^ARGS=-k 5 150 ' "$FAKE_LOG" || fail "traced shell must run under timeout -k"
+# stop_shell without a recorded pid looks the shell up at stop time (#818 point 7)
+timeout 40 sleep 30 & SPID=$!; SHELL_PID=; poll 5 shell_child "$SPID"; stop_shell
+[ "$STOP_RC" = 137 ] || fail "stop_shell must find the shell at stop time (got $STOP_RC)"
 echo OK
