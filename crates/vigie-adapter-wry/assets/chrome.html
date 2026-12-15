@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-3q3lUqRFvSIqfLdD+8P4EvAQRMPD8Gfnb6iFJ0RT0bU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-BwAgizUNAYDplkEKKIzOgI7taHYbFZsju1xpq8DvJTI='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -636,6 +636,12 @@ aiKeys.onclick = () => {
   if (!panel.hidden) closeHistory(); // history and keys must not stack
   keysOpenButton.onclick();
 };
+// A held Enter must not chain commands: Close hands the focus to Open, which a repeat would click.
+for (const button of [aiOpenButton, document.getElementById("ai-close"), document.getElementById("ai-new"), aiStopButton, aiKeys, aiSendButton]) {
+  button.addEventListener("keydown", (event) => {
+    if (event.repeat && event.key === "Enter") event.preventDefault();
+  });
+}
 aiSelect.onchange = () => { if (aiSelect.value !== "") post({ cmd: "ai_select", provider: aiSelect.value }); };
 // Enter sends and Shift+Enter breaks the line; Enter and Escape that act on an IME composition are not commands.
 aiPrompt.addEventListener("keydown", (event) => {

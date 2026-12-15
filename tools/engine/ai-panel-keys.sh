@@ -3,7 +3,7 @@
 #   K1 Enter pressed twice in the field            -> exactly one `ai command received: send` line
 #   K2 chord (Ctrl+Shift+A) while the page loads   -> once loaded, typed keys land in the message field
 #   K3 rebuild (web process killed) with panel open -> the replayed panel does not take the focus (keys do not reach the field)
-#   K4 Enter held on Close (auto-repeat)           -> the panel closes once and does not reopen
+#   K4 Enter held on Close (server auto-repeat)    -> the panel closes once and does not reopen (without the repeat guard: open_lines=2)
 # Limit: XTest cannot drive an IME composition, so the composition guard stays covered by the source guards only.
 # Requirements: cargo build --release -p vigie-shell; xvfb-run, dbus-run-session, gnome-keyring-daemon, secret-tool, python3.
 # Every row prints the raw values and PASS, FAIL or NOT-VERIFIED (a row whose precondition did not hold is never PASS).
@@ -100,7 +100,9 @@ web=$(tail -n1 <<<"$webs")
 [ "$ok" = 1 ] && { kill -9 "$web" || ok=0; }
 sleep 1
 rebuilt=0
-[ "$ok" = 1 ] && [ "$(pgrep -P "$shell" -f WebKitWebProcess | sort -n | tail -n1)" != "$web" ] && rebuilt=1
+# An empty pid list (no respawn yet) is not a replacement.
+now=$(pgrep -P "$shell" -f WebKitWebProcess | sort -n | tail -n1 || true)
+[ "$ok" = 1 ] && [ -n "$now" ] && [ "$now" != "$web" ] && rebuilt=1
 poll 30 drive ai-wait-panel && drawn=1 || drawn=0
 landed=0; rc=0
 drive ai-keys-text hello || rc=$?
@@ -113,7 +115,7 @@ start k4
 ok=1
 drive ai-open || ok=0
 drive ai-key shift-tab && drive ai-key shift-tab || ok=0 # field -> conversation -> Close
-drive ai-key enter-hold || ok=0
+drive ai-key enter-repeat || ok=0
 sleep 1
 opens=$(lines "$T/k4.err" open); closes=$(lines "$T/k4.err" close)
 row K4 "$([ "$closes" -le 1 ] && [ "$opens" -le 1 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$closes" -ge 1 ] && echo 1 || echo 0)" "driven=$ok open_lines=$opens (1 from ai-open) close_lines=$closes (want 1)"
