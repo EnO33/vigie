@@ -642,14 +642,20 @@ def main():
         print(f"{(time.monotonic() - t0) * 1000:.1f}")
         mark_driven()
     elif cmd == "ai-echo-ms":
+        def readable_columns():
+            n = dark_columns(AI_FIELD)
+            if n < 0:
+                sys.exit("ai-echo-ms: cannot read the window pixels")
+            return n
+
         count = int(sys.argv[2])
         click(*AI_PROMPT)
         time.sleep(0.3)
         for _ in range(count):
-            before = dark_columns(AI_FIELD)
+            before = readable_columns()
             key(ord("m"))  # a wide glyph: the caret alone (a thin bar) never adds ECHO_COLUMNS columns
             t0 = time.monotonic()
-            while dark_columns(AI_FIELD) < before + ECHO_COLUMNS and time.monotonic() - t0 < ECHO_GIVE_UP:
+            while readable_columns() < before + ECHO_COLUMNS and time.monotonic() - t0 < ECHO_GIVE_UP:
                 time.sleep(0.001)
             print(f"{(time.monotonic() - t0) * 1000:.1f}")  # a key with no echo prints the give-up bound: a lower bound, never under a limit below it
             time.sleep(0.25)
@@ -665,6 +671,8 @@ def main():
                 wheel(AI_MESSAGES[0] + 50, AI_MESSAGES[1] + 50, 5 if (step // 20) % 2 == 0 else 4)
             step += 1
             now = region_bytes(AI_MESSAGES)
+            if now is None:
+                sys.exit("ai-frame-times: cannot read the window pixels")
             if now != last:
                 last = now
                 print(f"{(time.monotonic() - start) * 1000:.1f}")

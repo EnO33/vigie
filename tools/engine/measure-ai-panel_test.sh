@@ -246,6 +246,8 @@ python3 -I -c 'import sys, urllib.request as r; r.urlopen(r.Request("http://127.
 [ "$(startup_row_verdict $'startup_median_ms=281 threshold 1000 ms: met')" = PASS ] && [ "$(startup_row_verdict $'startup_median_ms=1281 threshold 1000 ms: exceeded')" = FAIL ] && [ "$(startup_row_verdict 'boom')" = NOT-VERIFIED ] || fail "startup_row_verdict"
 cov='{"data":[{"files":[{"filename":"/r/a.rs","summary":{"lines":{"percent":99.5}}},{"filename":"/r/b.rs","summary":{"lines":{"percent":40}}}]}]}'
 [ "$(cov_percent "$cov" /r/b.rs)" = 40 ] && [ -z "$(cov_percent "$cov" /r/none.rs)" ] && [ -z "$(cov_percent garbage /r/a.rs)" ] || fail "cov_percent"
+# a report that is not the expected JSON must not kill a `set -e` script (row C would never print)
+for bad in garbage '{}' '{"data":[]}'; do (set -euo pipefail; x=$(cov_percent "$bad" /a.rs); [ -z "$x" ]) || fail "cov_percent under set -e: $bad"; done
 # an empty value is no violation, so the row is NOT-VERIFIED and never FAIL (P: no sample, L: no frame read, C: no coverage report)
 [ "$(ok_lt '' 200)" = 1 ] && [ "$(ok_lt 200 200)" = 0 ] && [ "$(ok_le '' 100)" = 1 ] && [ "$(ok_le 100.5 100)" = 0 ] && [ "$(ok_cov '')" = 1 ] && [ "$(ok_cov 40)" = 0 ] && [ "$(ok_cov 80)" = 1 ] || fail "ok_lt / ok_le / ok_cov"
 [ "$(verdict "$(ok_lt '' 200)" "$(b [ 0 = 10 ])")" = NOT-VERIFIED ] || fail "P without a sample is NOT-VERIFIED"

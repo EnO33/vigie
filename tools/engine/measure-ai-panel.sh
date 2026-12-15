@@ -155,7 +155,7 @@ startup_row_verdict() {
   else echo NOT-VERIFIED; fi
 }
 # cov_percent <cargo llvm-cov --json --summary-only output> <file path> : line coverage percent of that file; nothing when the file is not in the report.
-cov_percent() { jq -r --arg f "$2" '.data[0].files[] | select(.filename == $f) | .summary.lines.percent' <<<"$1" 2>/dev/null; }
+cov_percent() { jq -r --arg f "$2" '.data[0].files[] | select(.filename == $f) | .summary.lines.percent' <<<"$1" 2>/dev/null || true; }
 
 is_ready() { grep -qxF VIGIE_SPIKE_READY "$T/$1.out"; }
 # shell_child <pid> : the first child of the pid (nothing, status 1, when it has none).
@@ -486,7 +486,7 @@ echo "P command=ui_drive.py ai-stop-ms values_ms=${STOP_VALUES[*]:-none} median_
 
 # L: input latency while an answer streams fast (story #772). Fake Ollama `stream-fast`: 500 chunks/s of 8 bytes for 10 s.
 # Method: 1 s into the stream, 8 keys typed in the panel field 250 ms apart; keystroke-to-echo = XFlush of the key to the first read where the
-# field gained >= 12 dark pixels (ui_drive.py ai-echo-ms; a key with no echo within 3 s prints 3000). Then 2 s of wheel scrolling over the
+# field gained ECHO_COLUMNS dark pixel columns (ui_drive.py ai-echo-ms; a key with no echo within 3 s prints 3000). Then 2 s of wheel scrolling over the
 # message list with the region read every ~2 ms; a frame gap is the time between two reads whose pixels differ, bracketed by the capture start
 # and end (ui_drive.py ai-frame-times). Limits: p95 <= 100 ms, max <= 250 ms, frame gap <= 250 ms. The stream must still run at the end.
 echo "=== L: fake Ollama stream-fast; ai-open, ai-select 4, ai-type hello, ai-send, 1 s, ai-echo-ms 8, ai-frame-times 2 (FRAME_SECONDS)"
