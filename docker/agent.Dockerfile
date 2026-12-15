@@ -37,10 +37,15 @@ RUN apt-get update \
 #     #247 (ADR-0011): without a WM, focus follows the pointer and the bug does not show. Pulls
 #     ~20 packages (imlib2, ghostscript libraries). Read with apt-cache policy on 2026-12-02;
 #     `xvfb-run -a sh -c 'openbox & sleep 1; kill -0 $!'` exits 0 (#257).
+#   at-spi2-core 2.56.2-1+deb13u2, python3-pyatspi 2.46.1-1: an AT-SPI client, to read what
+#     WebKitGTK exposes to assistive technology (epic #704, #720). Pulls libatk-adaptor,
+#     python3-gi and the girepository libraries. Read with apt-cache policy on 2026-12-15
+#     (Debian 13.8); under `xvfb-run -a dbus-run-session`, the session bus activates
+#     org.a11y.Bus by itself and pyatspi lists a GTK window and its label.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libwebkit2gtk-4.1-dev libgtk-3-dev libnss3 libasound2t64 xvfb xauth strace \
-      gnome-keyring libsecret-tools openbox \
+      gnome-keyring libsecret-tools openbox at-spi2-core python3-pyatspi \
  && rm -rf /var/lib/apt/lists/*
 
 # Toolchain aligned with rust-toolchain.toml (channel = "stable")
