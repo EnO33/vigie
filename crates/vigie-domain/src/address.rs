@@ -114,7 +114,13 @@ impl fmt::Debug for SearchQuery {
 ///
 /// [`AddressError::Empty`], [`AddressError::ForbiddenScheme`], or [`AddressError::Malformed`].
 pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
-    match classify_core(input.0.trim_end_matches(edge))? {
+    // #796: judged as url reads it, without the ASCII tab, LF and CR it drops anywhere in the input.
+    let seen: String = input
+        .0
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    match classify_core(seen.trim_end_matches(edge))? {
         Destination::Search(_) => Ok(search(&input.0)),
         page @ Destination::Page(_) => Ok(page),
     }
@@ -174,7 +180,7 @@ fn classify_core(text: &str) -> Result<Destination, AddressError> {
     }
     // #591: `\\nas\share`, `\nas:8080\x`: a UNC-like path whose first segment reads as a host is never a search.
     // #620: with whitespace, only the leading `\\host\` counts.
-    if unc_as_url_reads(text) {
+    if unc_like(unc_head(text, spaced)) {
         return Err(AddressError::Malformed);
     }
     // 4 et 5
@@ -527,15 +533,6 @@ fn unc_head(text: &str, spaced: bool) -> &str {
         .unwrap_or_default()
 }
 
-/// #794: `unc_like` on `unc_head`, judged as url reads the text, without the ASCII tab, LF and CR it drops before parsing.
-fn unc_as_url_reads(text: &str) -> bool {
-    let seen: String = text
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
-    unc_like(unc_head(&seen, seen.contains(char::is_whitespace)))
-}
-
 /// #640: a mapped host a browser reads as IPv4, short, hex, octal or integer, that is not a version or a
 /// time. The host is parsed as the browser sees it (`Host::parse` drops one trailing dot itself, so
 /// `9..` stays a domain); the version or time shape is judged with that one dot off (`3.12.`).
@@ -602,6 +599,51 @@ fn starts_with_letter(label: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// #796: every host rule judges the text as url reads it, without ASCII tab, LF and CR.
+    #[test]
+    fn tab_lf_cr_inside_a_host_do_not_hide_it() {
+        let rows = [
+            "1{}0.0.0.1/x",
+            "192.168.1{}/admin",
+            "1{}0.0.0.1",
+            "u@10.0.0{}.1",
+            "u@local{}host\\x",
+        ]; // The issue's sixth row, `192.168{}.1.1/admin x`, reads as `192.168.1.1/admin x`: a spaced text, a search on `main` too.
+        for row in rows {
+            for ws in ["\t", "\n", "\r"] {
+                let dirty = row.replace("{}", ws);
+                let clean = row.replace("{}", "");
+                let got = classify(&AddressInput::new(&dirty).unwrap());
+                let want = classify(&AddressInput::new(&clean).unwrap());
+                assert!(!matches!(got, Ok(Destination::Search(_))), "{dirty:?}");
+                assert_eq!(got, want, "{dirty:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn search_with_a_tab_keeps_its_original_text() {
+        let input = AddressInput::new("rust\tlifetimes").unwrap();
+        assert_eq!(classify(&input), Ok(search("rust\tlifetimes")));
+    }
+
+    #[test]
+    fn real_space_inside_a_host_stays_a_search() {
+        for text in [
+            "192.168\t.1.1/admin x",
+            "192.168 .1.1/admin x",
+            "192.168\u{3000}.1.1/admin x",
+        ] {
+            assert!(
+                matches!(
+                    classify(&AddressInput::new(text).unwrap()),
+                    Ok(Destination::Search(_))
+                ),
+                "{text:?}"
+            );
+        }
+    }
     use proptest::prelude::*;
     use url::Url;
 
