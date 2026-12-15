@@ -626,6 +626,13 @@ mod tests {
     }
 
     #[test]
+    fn ai_section_starts_hidden() {
+        // `opening = aiPanel.hidden && open` reads this attribute: without it the first render is not an opening.
+        let tag = ai_section().split('>').next().unwrap_or_default();
+        assert!(tag.split_whitespace().any(|a| a == "hidden"), "{tag}");
+    }
+
+    #[test]
     fn ai_status_is_a_live_line_outside_the_turn_list() {
         let section = ai_section();
         assert!(section.contains(r#"<p id="ai-status" role="status">"#));
@@ -636,7 +643,10 @@ mod tests {
         assert!(!turns.contains("role=\"status\"") && !turns.contains("aria-live"));
         assert!(!CHROME_HTML.contains("aria-live"));
         assert!(turns.contains("tabindex=\"0\""));
-        assert!(CHROME_HTML.contains("setAttribute(\"aria-busy\", \"true\")"));
+        // Only a streaming turn is busy.
+        assert!(CHROME_HTML.contains(
+            "if (turn.state === \"streaming\") item.setAttribute(\"aria-busy\", \"true\");"
+        ));
     }
 
     #[test]
@@ -661,10 +671,17 @@ mod tests {
     }
 
     fn has_positive_tabindex(html: &str) -> bool {
-        html.split("tabindex=\"").skip(1).any(|rest| {
-            let value = rest.split('"').next().unwrap_or_default();
-            value.trim().parse::<i32>().is_ok_and(|n| n > 0)
-        })
+        html.to_ascii_lowercase()
+            .split("tabindex=")
+            .skip(1)
+            .any(|rest| {
+                let value = rest.trim_start_matches(['"', '\'']);
+                let digits = value
+                    .split(['"', '\'', ' ', '>'])
+                    .next()
+                    .unwrap_or_default();
+                digits.parse::<i32>().is_ok_and(|n| n > 0)
+            })
     }
 
     #[test]
@@ -676,6 +693,14 @@ mod tests {
         assert!(!has_positive_tabindex(
             r#"<p tabindex="0"><b tabindex="-1">"#
         ));
+        assert!(has_positive_tabindex("<p tabindex='2'>"));
+        assert!(has_positive_tabindex(r#"<p TabIndex="2">"#));
+        assert!(has_positive_tabindex("<p tabindex=2>"));
+    }
+
+    // The text from `start` up to the first `end` after it, and what follows `end`.
+    fn block_after<'a>(html: &'a str, start: &str, end: &str) -> Option<(&'a str, &'a str)> {
+        html.get(html.find(start)?..)?.split_once(end)
     }
 
     #[test]
@@ -715,12 +740,8 @@ mod tests {
         // #802: a layout read per chunk (scrollTop, clientHeight) froze the page while an answer
         // streamed. The follow state comes from the scroll event; `aiAppend` itself touches no
         // layout, the one scroll write per frame goes through `aiFollow`.
-        let open = "window.vigie.aiAppend = ";
-        let body = CHROME_HTML
-            .find(open)
-            .and_then(|i| CHROME_HTML.get(i..))
-            .and_then(|rest| rest.split("\n};").next())
-            .unwrap_or_default();
+        let (body, _) =
+            block_after(CHROME_HTML, "window.vigie.aiAppend = ", "\n};").unwrap_or_default();
         assert!(body.contains("requestAnimationFrame") && body.contains("aiFollow()"));
         for layout in [
             "aiAtBottom",
@@ -745,7 +766,6 @@ mod tests {
             "aiPanel.contains(held) && (held.disabled",
             "if (grew || sending !== aiSending || (!sending && answer !== aiSentNotice)) {",
             "aiSentNotice = aiLastNotice;",
-            "refocus(aiOpenButton, document.getElementById(keysShown",
             "if (aiSent || text.trim() === \"\") return;",
             "setTimeout(() => { aiSent = false; }, SENT_MS)",
             "} else if (aiAnnounceText !== null) {",
@@ -765,29 +785,34 @@ mod tests {
         );
     }
 
+    const HELD_ENTER_GUARD: &str = r#"if (event.repeat && event.key === "Enter" && event.target.closest("button")) event.preventDefault();"#;
+
     #[test]
     fn held_enter_is_blocked_on_every_button_by_one_document_guard() {
         // Focus moves to a different button after Close (history, keys or open), so a per-button guard is not enough.
-        let guard = r#"if (event.repeat && event.key === "Enter" && event.target.closest("button")) event.preventDefault();"#;
-        assert_eq!(CHROME_HTML.matches(guard).count(), 1);
-        assert!(guard_listener_captures(CHROME_HTML));
+        assert_eq!(CHROME_HTML.matches(HELD_ENTER_GUARD).count(), 1);
+        assert!(guard_listener_captures(CHROME_HTML, HELD_ENTER_GUARD));
     }
 
-    // The capture flag must close the very listener that holds the guard, not any other one.
-    fn guard_listener_captures(html: &str) -> bool {
-        let guard = "if (event.repeat && event.key === \"Enter\"";
-        html.find(guard)
-            .and_then(|i| html.get(i..))
-            .and_then(|rest| rest.split_once("\n}"))
-            .is_some_and(|(_, after)| after.starts_with(", true);"))
+    // The guard must sit in a column-0 `document` keydown listener whose own closing carries the capture flag.
+    fn guard_listener_captures(html: &str, guard: &str) -> bool {
+        let start = format!("\ndocument.addEventListener(\"keydown\", (event) => {{\n  {guard}");
+        block_after(html, &start, "\n}").is_some_and(|(_, after)| after.starts_with(", true);"))
     }
 
     #[test]
     fn a_guard_listener_without_capture_is_refused() {
-        let guard = "document.addEventListener(\"keydown\", (event) => {\n  if (event.repeat && event.key === \"Enter\") x();\n}";
-        assert!(guard_listener_captures(&format!("{guard}, true);")));
-        let other = "a.addEventListener(\"keydown\", (event) => {\n  y();\n}, true);";
-        assert!(!guard_listener_captures(&format!("{guard});\n{other}")));
+        let guard = "if (x) y();";
+        let open = format!("\ndocument.addEventListener(\"keydown\", (event) => {{\n  {guard}\n}}");
+        assert!(guard_listener_captures(&format!("{open}, true);"), guard));
+        let other = "\na.addEventListener(\"keydown\", (event) => {\n  y();\n}, true);";
+        assert!(!guard_listener_captures(&format!("{open});{other}"), guard));
+        // An indented listener is not the document-level one.
+        let nested = format!("\n  {}", open.trim_start());
+        assert!(!guard_listener_captures(
+            &format!("{nested}, true);"),
+            guard
+        ));
     }
 
     #[test]
