@@ -8,7 +8,7 @@
 #      send, an invalid key (the real host answers 401) and a network failure
 # Requirements: cargo build --release -p vigie-shell; xvfb-run, dbus-run-session, gnome-keyring-daemon, secret-tool, busctl,
 # strace, python3, getent, gcc (fail_dns.c). Every row prints its command, raw values and PASS, FAIL or NOT-VERIFIED (a row whose send never
-# reached the point it is about is never PASS; a precondition that did not hold, such as a lost tab-switch click, is NOT-VERIFIED, never FAIL: it is the drive's failure, not Vigie's). Sourced by measure-ai-panel_test.sh: only the helpers below run then.
+# reached the point it is about is never PASS; a precondition that did not hold, such as an interface never drawn, is NOT-VERIFIED, never FAIL: it is the drive's failure, not Vigie's; two tab-switch clicks that moved nothing is a FAIL, #818). Sourced by measure-ai-panel_test.sh: only the helpers below run then.
 
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/measure-llm.sh"
@@ -28,7 +28,7 @@ ended_seen() { [ -n "$(ended_line "$1")" ]; }
 try_twice() {
   local label=$1; shift
   local opts=()
-  while [ "$1" != -- ]; do opts+=("$1"); shift; done
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do opts+=("$1"); shift; done
   shift
   "$@" && return 0
   echo "retry: drive failed once for $label, restarting the shell and driving again" >&2
@@ -329,7 +329,7 @@ done
 
 # R: robustness. One send per failure category; the Ollama ones against the fake on the loopback, the rest by their own setup.
 # Method: no strace (it slows the shell down); the end of a send is the shell's own `ended: <category>` line (the panel is pixels only to this driver, so its text
-# is NOT-VERIFIED, see W); the tab switch is `ui_drive.py alive` (a "New tab" click moves the active row; limit 1000 ms, given up at 5 s).
+# is NOT-VERIFIED, see W); the tab switch is `ui_drive.py alive` (a "New tab" click moves the active row; limit 1000 ms; each click waits up to 5 s, one lost click is retried once, two ignored clicks = frozen = FAIL).
 kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
 CHECK_ALIVE=1 NO_STRACE=1
 # robust_row <name> <expected category prefix> [needs-answer] : the verdict of the send_once that just ran.

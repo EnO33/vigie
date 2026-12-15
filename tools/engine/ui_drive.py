@@ -772,14 +772,19 @@ def main():
         # Two clicks in a row that move nothing: prints "frozen" (the window, not the drive). One lost click is retried once.
         give_up = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
         first, bottom = wait_row(height, None, timeout=give_up)
-        for _ in range(2):
-            click(150, bottom + 20)
-            t0 = time.monotonic()
-            if wait_row(height, first, timeout=give_up, failure=None):
-                print(f"{(time.monotonic() - t0) * 1000:.0f}")
-                break
-        else:
-            print("frozen")
+        click(150, bottom + 20)
+        t0 = time.monotonic()
+        moved = wait_row(height, first, timeout=give_up, failure=None)
+        if not moved:
+            # Click 1 may have been handled late: then the row already moved, and the time counts from click 1 (never ~0 ms).
+            now, _ = active_row(height)
+            if now is not None and now != first:
+                moved = True
+            else:
+                click(150, bottom + 20)
+                t0 = time.monotonic()
+                moved = wait_row(height, first, timeout=give_up, failure=None)
+        print(f"{(time.monotonic() - t0) * 1000:.0f}" if moved else "frozen")
     elif cmd == "idle":
         wait_row(height, None)
         mark_driven()

@@ -505,7 +505,7 @@ Rows `R`, `E` and `T` of the same script, run without `strace` (it slowed the an
   `status500`, `cutstream`, `malformed`, `toolong`); unreachable has no listener; invalid settings is a non-loopback Ollama endpoint;
   invalid key is the real OpenAI host answering 401 to the witness key (Ollama maps 401 to `Rejected` on purpose, row `ollama-auth`);
   keychain locked is `Service.Lock` after the provider is picked, then Cancel on the unlock prompt. After each send `ui_drive.py alive`
-  clicks "New tab" and times the new active row (limit 1000 ms). 0 `panicked` lines in stderr (`RUST_BACKTRACE=1`).
+  clicks "New tab" and times the new active row (limit 1000 ms). A first click that moves nothing within 5 s is retried once (unless the row moved meanwhile: the time then counts from click 1); two ignored clicks print `frozen`, a FAIL (#818); an interface never drawn stays NOT-VERIFIED. 0 `panicked` lines in stderr (`RUST_BACKTRACE=1`).
 - `E`: fake `slow` (a valid chunk every 100 ms), `close_window.py` (WM_DELETE_WINDOW) after 1 s, time until the shell pid is gone (limit 2000 ms).
 - `T` (#762): the lookup fails through `tools/engine/fail_dns.c` (`LD_PRELOAD`, no `strace`; `unshare -rn` and `bwrap` are refused in the container):
   `fail` = `getaddrinfo` returns `EAI_AGAIN`, `hang` = it never returns. SIGTERM, time until the pid is gone (limit 2000 ms).
