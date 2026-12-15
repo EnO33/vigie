@@ -161,6 +161,48 @@ for bad in ("0", "5", "x"):
         raise AssertionError("ai-select " + bad + " accepted")
 PY
 
+  # ai-chord, ai-key shift-tab|enter-hold|enter-repeat, ai-keys-text exit codes 0 (field filled) and 3 (stays empty).
+  python3 -I -B - <<PY || fail "ai-chord / ai-key / ai-keys-text"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.time.sleep = lambda s: None
+u.window_geometry = lambda: (0, 0, 800, 600)
+u.mark_driven = lambda: None
+log = []
+u.xtst.XTestFakeKeyEvent = lambda d, code, down, t: log.append((code, down))
+u.xtst.XTestFakeMotionEvent = lambda *a: None
+u.x11.XFlush = lambda d: None
+u.key = lambda keysym: log.append(("key", keysym))
+u.type_text = lambda text: log.append(("type", text))
+u.hold_key = lambda keysym, n: log.append(("hold", keysym, n))
+u.repeat_key = lambda keysym, s: log.append(("repeat", keysym, s))
+def run(*argv):
+    log.clear()
+    sys.argv = ["ui_drive.py", *argv]
+    u.main()
+    return list(log)
+chord = run("ai-chord")
+assert chord == [(u.CONTROL, 1), (u.SHIFT, 1), ("key", ord("a")), (u.SHIFT, 0), (u.CONTROL, 0)], chord  # Ctrl+Shift+A, all released
+assert run("ai-key", "shift-tab") == [(u.SHIFT, 1), ("key", 0xFF09), (u.SHIFT, 0)], log
+released = []
+u.xlib.xtst.XTestFakeKeyEvent = lambda d, code, down, t: released.append((code, down))
+u.xlib.release_keys(u.display)  # the atexit handler lets go of Shift too
+assert (u.SHIFT, 0) in released and (u.CONTROL, 0) in released, released
+assert run("ai-key", "enter-hold") == [("hold", 0xFF0D, 8)], log
+assert run("ai-key", "enter-repeat") == [("repeat", 0xFF0D, 1.0)], log
+def exit_code(filled):
+    u.AI_STATES[u.FIELD_FILLED] = lambda: filled
+    try:
+        run("ai-keys-text", "hello")
+    except SystemExit as e:
+        return e.code
+    raise AssertionError("ai-keys-text returned instead of exiting")
+assert exit_code(True) == 0 and ("type", "hello") in log
+u.time.monotonic = iter(range(0, 1000)).__next__  # the 2 s poll runs out at once
+assert exit_code(False) == 3
+PY
+
   # ai-open end to end: the line seen but the pixels never drawn names PANEL_DRAWN; no line names the missing line.
   python3 -I -B - <<PY || fail "ai-open failure messages"
 import sys, os, tempfile

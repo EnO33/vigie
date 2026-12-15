@@ -28,7 +28,7 @@
   ui_drive.py ai-stop-ms               while a send streams: clicks "Stop", prints the ms until the status line shows text (t0 = XFlush of the click)
   ui_drive.py ai-echo-ms N             clicks the message field, types N keys 250 ms apart, prints the ms of each keystroke to its echo (new columns with dark pixels)
   ui_drive.py ai-frame-times SECONDS   scrolls the message list with the wheel for SECONDS and prints the ms (from the start) at which its pixels changed
-  ui_drive.py ai-key NAME              enter, escape, tab, enter2 (two Enters), shift-tab, enter-hold (8 key-downs, one release); no click
+  ui_drive.py ai-key NAME              enter, escape, tab, enter2 (two Enters), shift-tab, enter-hold (8 key-downs, one release), enter-repeat (held 1 s, the server repeats); no click
   ui_drive.py ai-chord                 Ctrl+Shift+A
   ui_drive.py ai-wait-panel [SECONDS]  waits for the panel pixels, no click (panel opened by a key or a replay)
   ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 3 when it stays empty (1 or other: the driver failed)
@@ -166,7 +166,7 @@ def chord_toggle():
 
 
 def hold_key(keysym, presses):
-    """Key-down `presses` times 30 ms apart with no release between, then one release: what an X server delivers for a held key."""
+    """Key-down `presses` times 30 ms apart with no release between, then one release: a synthetic held key (WebKit receives no auto-repeat from the server, see `repeat_key`)."""
     xlib.save_keycode(display)
     syms = (ctypes.c_ulong * 1)(keysym)
     x11.XChangeKeyboardMapping(display, xlib.SPARE_KEYCODE, 1, syms, 1)
@@ -176,6 +176,24 @@ def hold_key(keysym, presses):
         xtst.XTestFakeKeyEvent(display, xlib.SPARE_KEYCODE, 1, 0)
         x11.XFlush(display)
         time.sleep(0.03)
+    xtst.XTestFakeKeyEvent(display, xlib.SPARE_KEYCODE, 0, 0)
+    x11.XFlush(display)
+
+
+def repeat_key(keysym, seconds):
+    """Holds a key down `seconds` with the server auto-repeat on (delay 200 ms, interval 30 ms): the server itself sends the repeated key-downs."""
+    xlib.save_keycode(display)
+    syms = (ctypes.c_ulong * 1)(keysym)
+    x11.XChangeKeyboardMapping(display, xlib.SPARE_KEYCODE, 1, syms, 1)
+    x11.XAutoRepeatOn.argtypes = [ctypes.c_void_p]
+    x11.XkbSetAutoRepeatRate.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]
+    x11.XAutoRepeatOn(display)
+    x11.XkbSetAutoRepeatRate(display, 0x100, 200, 30)  # XkbUseCoreKbd
+    x11.XSync(display, 0)
+    time.sleep(0.01)
+    xtst.XTestFakeKeyEvent(display, xlib.SPARE_KEYCODE, 1, 0)
+    x11.XFlush(display)
+    time.sleep(seconds)
     xtst.XTestFakeKeyEvent(display, xlib.SPARE_KEYCODE, 0, 0)
     x11.XFlush(display)
 
@@ -607,6 +625,8 @@ def main():
             key(0xFF09)
             xtst.XTestFakeKeyEvent(display, SHIFT, 0, 0)
             x11.XFlush(display)
+        elif name == "enter-repeat":
+            repeat_key(0xFF0D, 1.0)
         elif name == "enter-hold":
             hold_key(0xFF0D, 8)
         else:
@@ -623,8 +643,12 @@ def main():
     elif cmd == "ai-keys-text":
         # Types TEXT with no click, then exits 0 when the field shows it (focus is in the field) and 3 when it stays empty; any other code is a driver failure.
         type_text(sys.argv[2])
-        time.sleep(0.5)
-        sys.exit(0 if AI_STATES[FIELD_FILLED]() else 3)
+        # Polls up to 2 s: the paint reaches X asynchronously, and a field that stays empty is the expected answer of K3.
+        try:
+            expect_state(FIELD_FILLED, timeout=2.0)
+        except SystemExit:
+            sys.exit(3)
+        sys.exit(0)
     elif cmd == "ai-send":
         expect_state(FIELD_FILLED)
         since = log_size()

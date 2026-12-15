@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-3q3lUqRFvSIqfLdD+8P4EvAQRMPD8Gfnb6iFJ0RT0bU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-akwrV9YWlw4O4I2TBzb9X8SKN59fcWAQ8lPQ38DKUek='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -383,13 +383,10 @@ const entryCommand = (cmd, entry, event) => {
   resetRecover();
   post({ cmd, entry });
 };
-// One command per gesture: a held Enter must not chain onto the row focus lands on after a render.
-tabsList.addEventListener("keydown", (event) => {
-  if (event.repeat && event.key === "Enter") event.preventDefault();
-});
-rowsList.addEventListener("keydown", (event) => {
-  if (event.repeat && event.key === "Enter") event.preventDefault();
-});
+// One command per gesture: a held Enter must not click the button focus moves to after a render or a close.
+document.addEventListener("keydown", (event) => {
+  if (event.repeat && event.key === "Enter" && event.target.closest("button")) event.preventDefault();
+}, true);
 // Focus on a row control survives the rebuild: same kind, same position, else the last one.
 const focusedRowControl = () => {
   const active = document.activeElement;

@@ -119,8 +119,8 @@ def control_keycode(display):
 
 
 def release_keys(display):
-    """Releases SPARE_KEYCODE and Control_L: a SIGTERM between press and release must not leave them down."""
-    for code in (SPARE_KEYCODE, control_keycode(display)):
+    """Releases SPARE_KEYCODE, Control_L and Shift_L: a SIGTERM between press and release must not leave them down."""
+    for code in (SPARE_KEYCODE, control_keycode(display), x11.XKeysymToKeycode(display, 0xFFE1)):
         xtst.XTestFakeKeyEvent(display, code, 0, 0)
 
 
