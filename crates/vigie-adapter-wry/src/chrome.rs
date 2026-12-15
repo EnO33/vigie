@@ -657,7 +657,25 @@ mod tests {
             .map(|id| section.find(&format!("id=\"{id}\"")).expect(id))
             .collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
-        assert!(!section.contains("tabindex=\"1") && !section.contains("tabindex=\"2"));
+        assert!(!has_positive_tabindex(section));
+    }
+
+    fn has_positive_tabindex(html: &str) -> bool {
+        html.split("tabindex=\"").skip(1).any(|rest| {
+            let value = rest.split('"').next().unwrap_or_default();
+            value.trim().parse::<i32>().is_ok_and(|n| n > 0)
+        })
+    }
+
+    #[test]
+    fn any_positive_tabindex_is_refused() {
+        assert!(has_positive_tabindex(r#"<p tabindex="3">"#));
+        assert!(has_positive_tabindex(
+            r#"<p tabindex="0"><b tabindex="10">"#
+        ));
+        assert!(!has_positive_tabindex(
+            r#"<p tabindex="0"><b tabindex="-1">"#
+        ));
     }
 
     #[test]
@@ -720,8 +738,7 @@ mod tests {
     fn ai_panel_keyboard_guards() {
         // Source-string checks: the focus and announcement paths need a real WebKit, see the PR.
         for needle in [
-            "let aiWasOpen = false;",
-            "const opening = !aiWasOpen && open;",
+            "const opening = aiPanel.hidden && open;",
             "if (opening && state.rebuilt !== true) aiPrompt.focus();",
             "aiAnnounceText = null; aiPending = null; }, 100);",
             "const held = document.activeElement;",
@@ -753,7 +770,24 @@ mod tests {
         // Focus moves to a different button after Close (history, keys or open), so a per-button guard is not enough.
         let guard = r#"if (event.repeat && event.key === "Enter" && event.target.closest("button")) event.preventDefault();"#;
         assert_eq!(CHROME_HTML.matches(guard).count(), 1);
-        assert!(CHROME_HTML.contains("}, true);"));
+        assert!(guard_listener_captures(CHROME_HTML));
+    }
+
+    // The capture flag must close the very listener that holds the guard, not any other one.
+    fn guard_listener_captures(html: &str) -> bool {
+        let guard = "if (event.repeat && event.key === \"Enter\"";
+        html.find(guard)
+            .and_then(|i| html.get(i..))
+            .and_then(|rest| rest.split_once("\n}"))
+            .is_some_and(|(_, after)| after.starts_with(", true);"))
+    }
+
+    #[test]
+    fn a_guard_listener_without_capture_is_refused() {
+        let guard = "document.addEventListener(\"keydown\", (event) => {\n  if (event.repeat && event.key === \"Enter\") x();\n}";
+        assert!(guard_listener_captures(&format!("{guard}, true);")));
+        let other = "a.addEventListener(\"keydown\", (event) => {\n  y();\n}, true);";
+        assert!(!guard_listener_captures(&format!("{guard});\n{other}")));
     }
 
     #[test]

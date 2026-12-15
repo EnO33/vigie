@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-xgx4Uq9JxkNplRHRzWWh7YW9Ln7QPMdvECvJJTXq6ac='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-hvkXsmftZSUli9t+M8BNKQgp16O2UWQTplasbFb+/28='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -609,7 +609,6 @@ let aiTail = null;
 // Turn count of the last render: the prompt is cleared only once the shell accepted the send.
 let aiCount = 0;
 let aiSending = false;
-let aiWasOpen = false; // a first render with the panel open (first open, or a rebuilt page) counts as opening
 // Status of a send that ended while the panel was hidden: announced when it opens again.
 let aiPending = null;
 let aiAnnounce = 0; // timer of the reopen announcement
@@ -688,7 +687,7 @@ window.vigie.renderAi = (state) => {
   aiQueued = "";
   const open = state.open === true;
   const sending = state.sending === true;
-  const opening = !aiWasOpen && open;
+  const opening = aiPanel.hidden && open; // starts hidden, so a first open render or a rebuilt page counts
   const held = document.activeElement; // read before the buttons below are disabled
   aiPanel.hidden = !open;
   const turns = state.turns ?? [];
@@ -728,7 +727,7 @@ window.vigie.renderAi = (state) => {
       line.textContent = note;
       item.appendChild(line);
     }
-    if (sending && turn === turns[turns.length - 1]) item.setAttribute("aria-busy", "true");
+    if (turn.state === "streaming") item.setAttribute("aria-busy", "true");
     aiTurns.appendChild(item);
   }
   // One announcement per send; otherwise the line follows the notice (and clears with it).
@@ -757,7 +756,6 @@ window.vigie.renderAi = (state) => {
   aiSending = sending;
   // A rebuilt page keeps the focus where the shell put it (AC4); only a real opening takes it.
   if (opening && state.rebuilt !== true) aiPrompt.focus();
-  aiWasOpen = open;
   if (opening) announceShown();
   aiKeys.hidden = state.notice?.code !== "key_missing";
   aiSendButton.disabled = sending;
