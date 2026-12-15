@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 bash -n measure-ai-panel.sh || fail "bash -n"
 source ./measure-ai-panel.sh
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+t=$(mktemp -d); pids=()
+trap 'kill "${pids[@]}" 2>/dev/null; rm -rf "$t"' EXIT
 cat >"$t/trace" <<'TRACE'
 1 connect(5, {sa_family=AF_INET, sin_port=htons(11434), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
 1 connect(6, {sa_family=AF_INET6, sin6_port=htons(11434), sin6_flowinfo=htonl(0), inet_pton(AF_INET6, "::1", &sin6_addr), sin6_scope_id=0}, 28) = -1 ECONNREFUSED
@@ -164,23 +165,54 @@ mkdir "$t/u16"; printf 'v\0i\0g\0i\0e\0m\0' >"$t/u16/f"
 [ "$(marker_hits vigiem "$t/u16")" = 1 ] || fail "marker_hits must see the UTF-16LE form"
 # D verdict: the marker in the runtime dir, or in UTF-16LE under the data dir, is a FAIL
 mkdir -p "$t/x/data" "$t/x/config" "$t/x/home" "$t/x/run"
-XDG_DATA_HOME=$t/x/data XDG_CONFIG_HOME=$t/x/config HOME=$t/x/home XDG_RUNTIME_DIR=$t/x/run
-[ "$(disk_hits vigiem)" = 0 ] || fail "disk_hits on clean dirs"
+dh() ( XDG_DATA_HOME=$t/x/data XDG_CONFIG_HOME=$t/x/config HOME=$t/x/home XDG_RUNTIME_DIR=$t/x/run; disk_hits "$@" ) # fixture dirs, scoped to the call
+[ "$(dh vigiem)" = 0 ] || fail "disk_hits on clean dirs"
 echo vigiem >"$t/x/run/f"
-[ "$(disk_hits vigiem)" = 1 ] && [ "$(verdict "$(d_clean "$(disk_hits vigiem)" 0 0 0 h h)" 1)" = FAIL ] || fail "marker under XDG_RUNTIME_DIR must FAIL the D row"
+[ "$(dh vigiem)" = 1 ] && [ "$(verdict "$(d_clean "$(dh vigiem)" 0 0 0 h h)" 1)" = FAIL ] || fail "marker under XDG_RUNTIME_DIR must FAIL the D row"
 rm "$t/x/run/f"; printf 'v\0i\0g\0i\0e\0m\0' >"$t/x/data/f"
-[ "$(verdict "$(d_clean 0 "$(disk_hits vigiem)" 0 0 h h)" 1)" = FAIL ] || fail "UTF-16LE marker under XDG_DATA_HOME must FAIL the D row"
+[ "$(verdict "$(d_clean 0 "$(dh vigiem)" 0 0 h h)" 1)" = FAIL ] || fail "UTF-16LE marker under XDG_DATA_HOME must FAIL the D row"
 [ "$(d_clean 0 0 0 1 h h)" = 0 ] || fail "a marker in the shell's own output (log leak) fails the D row"
 [ "$(d_clean 0 0 0 0 h g)" = 0 ] && [ "$(d_clean 0 0 0 0 h h)" = 1 ] || fail "d_clean: the restarted shell shows the first-open message area"
 # S[ollama]: no request at the fake means not PASS
-[ "$(verdict 1 "$(ollama_reached 1 0 "$FINISHED")")" = NOT-VERIFIED ] || fail "S[ollama] without a fake request must not PASS"
-[ "$(verdict 1 "$(ollama_reached 1 1 "$FINISHED")")" = PASS ] && [ "$(ollama_reached 0 1 "$FINISHED")" = 0 ] || fail "ollama_reached"
+[ "$(verdict 1 "$(ollama_reached 1 0 0 "$FINISHED")")" = NOT-VERIFIED ] || fail "S[ollama] without a fake request must not PASS"
+[ "$(verdict 1 "$(ollama_reached 1 0 1 "$FINISHED")")" = PASS ] && [ "$(ollama_reached 0 0 1 "$FINISHED")" = 0 ] || fail "ollama_reached"
+[ "$(ollama_reached 1 2 2 "$FINISHED")" = 0 ] && [ "$(ollama_reached 1 2 3 "$FINISHED")" = 1 ] || fail "ollama_reached counts the send's requests only"
+# a_clean
+[ "$(a_clean 0 0 0 4 4 1 h h)" = 1 ] || fail "a_clean passes a clean row"
+for bad in "1 0 0 4 4 1 h h" "0 1 0 4 4 1 h h" "0 0 1 4 4 1 h h" "0 0 0 4 5 1 h h" "0 0 0 4 4 0 h h" "0 0 0 4 4 1 h g"; do
+  [ "$(a_clean $bad)" = 0 ] || fail "a_clean must fail: $bad"
+done
+# same fd number in two pids: only the one connected to port 53 is DNS
+printf '%s\n' '10 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0' \
+  "${sm_conn/1 sendmsg/11 sendmsg}" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 0 ] || fail "invalid_hits: fd 3 of another pid is not the DNS socket"
+printf '%s\n' '10 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0' \
+  "${sm_conn/1 sendmsg/10 sendmsg}" "${sm_conn/1 sendmsg/11 sendmsg}" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 1 ] || fail "invalid_hits: only the DNS pid counts"
+# two threads of one process share fd 3: the DNS connect in one, the sendmsg in the other
+printf '%s\n' '10 clone3({flags=CLONE_VM|CLONE_THREAD|CLONE_SETTLS, child_tid=0x1}, 88) = 12' \
+  '10 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0' \
+  "${sm_conn/1 sendmsg/12 sendmsg}" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 1 ] || fail "invalid_hits: a thread sends on the fd another thread of its process connected"
+# a fork (no CLONE_THREAD) is another process
+printf '%s\n' '10 clone(child_stack=NULL, flags=CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x1) = 12' \
+  '10 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0' \
+  "${sm_conn/1 sendmsg/12 sendmsg}" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 0 ] || fail "invalid_hits: a forked child is not a thread"
+# grep -P missing: have_grep_p fails
+mkdir "$t/nogrep"; printf '#!/bin/sh\nexit 2\n' >"$t/nogrep/grep"; chmod +x "$t/nogrep/grep"
+have_grep_p || fail "have_grep_p with the real grep"
+PATH=$t/nogrep:$PATH have_grep_p && fail "have_grep_p must fail without grep -P"
+[ "$(verdict 1 "$(all_one 1 "$(PATH=$t/nogrep:$PATH b have_grep_p)")")" = NOT-VERIFIED ] || fail "no grep -P: NOT-VERIFIED"
+# row W: a witness in UTF-16LE in the runtime directory is a hit
+W=sk-vigie-witness-ab12; printf 's\0k\0-\0v\0i\0g\0i\0e\0-\0w\0i\0t\0n\0e\0s\0s\0-\0a\0b\0\061\0\062\0' >"$t/x/run/w"
+[ "$(( $(dh "$W") + $(marker_hits "$W" "$t"/*.out) ))" = 1 ] || fail "the W count sees a UTF-16LE witness in the runtime directory"
 # shell_pid: the shell under timeout, with or without strace in between; never another process
 bash -c 'timeout 30 sleep 30; :' & par=$!; sleep 0.5
 want=$(pgrep -P "$(pgrep -P "$par" -x timeout)")
 [ -n "$want" ] && [ "$(shell_pid "$par")" = "$want" ] || fail "shell_pid under a strace-like parent"
 timeout 30 sleep 30 & tmo=$!; sleep 0.3
-[ "$(shell_pid "$tmo")" = "$(pgrep -P "$tmo")" ] || fail "shell_pid of timeout itself"
+[ -n "$(pgrep -P "$tmo")" ] && [ "$(shell_pid "$tmo")" = "$(pgrep -P "$tmo")" ] || fail "shell_pid of timeout itself"
 pkill -P "$par"; pkill -P "$tmo"; kill "$par" "$tmo" 2>/dev/null; wait 2>/dev/null
 bash -c 'sleep 30; :' & par=$!; sleep 0.3
 shell_pid "$par" && fail "shell_pid must not fall back to a child that is not under timeout"
@@ -190,12 +222,17 @@ printf 'fake-canary request\n' >"$t/canary"
 [ "$(canary_hits "$t/canary")" = 1 ] && [ "$(canary_hits "$t/empty")" = 0 ] || fail "canary_hits"
 [ "$(verdict "$(b [ "$(canary_hits "$t/canary")" = 0 ])" 1)" = FAIL ] || fail "a canary hit fails row A"
 FAKE="python3 -I $PWD/fake_llm_server.py"
-$FAKE canary 18492 >"$t/c.out" 2>"$t/c.err" & cpid=$!
-$FAKE adversarial 18491 18492 >"$t/a.out" 2>"$t/a.err" & apid=$!
+free_port() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+cport=$(free_port); aport=$(free_port)
+$FAKE canary "$cport" >"$t/c.out" 2>"$t/c.err" & pids+=($!)
+$FAKE adversarial "$aport" "$cport" >"$t/a.out" 2>"$t/a.err" & pids+=($!)
 for _ in $(seq 50); do grep -q READY "$t/c.out" && grep -q READY "$t/a.out" && break; sleep 0.1; done
-body=$(python3 -I -c 'import urllib.request as r; print(r.urlopen(r.Request("http://127.0.0.1:18491/api/chat", b"{}")).read().decode())')
-has "$body" 'src=http://127.0.0.1:18492/canary' || fail "the adversarial answer lacks the canary <img>: $body"
-python3 -I -c 'import urllib.request as r; r.urlopen("http://127.0.0.1:18492/canary")'
+grep -q READY "$t/c.out" && grep -q READY "$t/a.out" || fail "the fakes are not ready"
+body=$(python3 -I -c 'import sys, urllib.request as r; print(r.urlopen(r.Request("http://127.0.0.1:%s/api/chat" % sys.argv[1], b"{}")).read().decode())' "$aport")
+has "$body" "src=http://127.0.0.1:$cport/canary" || fail "the adversarial answer lacks the canary <img>: $body"
+python3 -I -c 'import sys, urllib.request as r; r.urlopen("http://127.0.0.1:%s/canary" % sys.argv[1])' "$cport"
 [ "$(canary_hits "$t/c.err")" = 1 ] || fail "the canary listener must log its hit: $(cat "$t/c.err")"
-kill "$cpid" "$apid"; wait 2>/dev/null
+# every method is a leak: POST and HEAD are logged too
+python3 -I -c 'import sys, urllib.request as r; r.urlopen(r.Request("http://127.0.0.1:%s/canary" % sys.argv[1], b"x")); r.urlopen(r.Request("http://127.0.0.1:%s/canary" % sys.argv[1], method="HEAD"))' "$cport"
+[ "$(canary_hits "$t/c.err")" = 3 ] || fail "the canary must log POST and HEAD: $(cat "$t/c.err")"
 echo OK

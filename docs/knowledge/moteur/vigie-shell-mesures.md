@@ -548,6 +548,9 @@ Ollama runs in `adversarial` mode (`fake_llm_server.py adversarial 11434`): one 
 - `A`: the screenshot of the answer (`ai-panel-adversarial.png`, next to this file); in the `strace` (connect, sendto, sendmmsg, and sendmsg on a DNS socket only: one connected to or naming port 53; the page IPC also uses `sendmsg` and carries
   the answer text) 0 lines name `example.invalid` (text or DNS query), 0 connect outside loopback and DNS, 0 requests at the canary listener (`canary_requests`: a hit means the page loaded the markup; a 0 is weak evidence, see the CSP limit below), and 0 new `connect` in the 3 s after the answer; the window title is still `Vigie`; the hash of the address-field pixels (`ai-area address`) is equal before the send and after the answer.
   A row is never PASS without the ready marker, a successful drive, `(Ollama) ended: Done` and the connect to the fake in the trace.
+  Limit (story #787): `connect_count` and the 3 s window count AF_INET and AF_INET6 connects only. A lookup through a unix resolver socket (nss-resolve) or a new
+  D-Bus or portal connect after the answer is not seen. A new AF_UNIX connect was not counted because the shell's own D-Bus and keyring traffic would make the row unstable.
+  Rows `D` and `W` need `grep -P` (UTF-16LE pass of `marker_hits`); without it they print NOT-VERIFIED.
 
 ```
 Replayed in full on `main` 75f5c88 plus this story, release binary built from that tree (`measure-ai-panel.sh`, one run, every row PASS):

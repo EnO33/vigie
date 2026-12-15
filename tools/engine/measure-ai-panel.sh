@@ -73,6 +73,8 @@ b() { "$@" && echo 1 || echo 0; }
 # all_one <values…> : 1 when every value is 1 and there is at least one.
 all_one() { local v; [ $# -gt 0 ] || { echo 0; return; }; for v in "$@"; do [ "$v" = 1 ] || { echo 0; return; }; done; echo 1; }
 
+# have_grep_p : grep supports -P (the UTF-16LE pass of marker_hits needs it; without it a row that counts markers is NOT-VERIFIED).
+have_grep_p() { printf x | LC_ALL=C grep -qP 'x' 2>/dev/null; }
 # marker_hits <marker> <paths…> : occurrences (not lines) of the literal marker, as ASCII and as UTF-16LE, in every file under the paths
 # (a missing path counts 0). A marker is lower case and digits: the UTF-16LE pattern is the same text with a NUL after each character.
 marker_hits() {
@@ -83,8 +85,12 @@ marker_hits() {
 disk_hits() { marker_hits "$1" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" "$XDG_RUNTIME_DIR"; }
 # d_clean <before exit> <after exit> <after restart> <log leak> <hash after restart> <hash of the first open> : 1 when the D row's checks hold.
 d_clean() { [ "$1$2$3$4" = 0000 ] && [ "$5" = "$6" ] && echo 1 || echo 0; }
-# ollama_reached <ollama connects> <fake requests> <end line> : the S[ollama] send went through to the fake and finished.
-ollama_reached() { all_one "$(b [ "$1" -gt 0 ])" "$(b [ "$2" -gt 0 ])" "$(b has "$3" "$FINISHED")"; }
+# ollama_reached <ollama connects> <fake requests before the send> <fake requests after it> <end line> : the S[ollama] send itself went
+# through to the fake (a request made earlier does not count) and finished.
+ollama_reached() { all_one "$(b [ "$1" -gt 0 ])" "$(b [ "$3" -gt "$2" ])" "$(b has "$4" "$FINISHED")"; }
+# a_clean <invalid hits> <canary hits> <foreign connects> <connects before> <connects after> <title ok> <address before> <address after> :
+# 1 when the A row's checks hold.
+a_clean() { all_one "$(b [ "$1" = 0 ])" "$(b [ "$2" = 0 ])" "$(b [ "$3" = 0 ])" "$(b [ "$4" = "$5" ])" "$6" "$(b [ "$7" = "$8" ])"; }
 # canary_hits <canary stderr> : requests the loopback canary listener received (the adversarial answer holds an <img> to it).
 canary_hits() { { grep -ac 'fake-canary request' "$1"; } || true; }
 # connect_count <strace> : network connects in the trace (AF_INET, AF_INET6: not AF_UNIX nor netlink).
@@ -92,13 +98,17 @@ connect_count() { { grep 'connect(' "$1" | grep -cE 'AF_INET6?'; } || true; }
 # invalid_hits <strace> : connects and sends naming example.invalid, as text or as a DNS query (`\7example\7invalid`). sendmsg counts only
 # on the DNS socket: one named port 53 or an fd connected to port 53 (the resolver sends with sendmsg on a connected socket); the shell's
 # own IPC to its page also uses sendmsg and carries the answer text itself.
-# shortcut: an fd is never forgotten once connected to port 53; a reused fd could over-count (a FAIL, never a PASS).
+# The fd map is keyed on process and fd: `strace -f` covers several processes, whose fd numbers overlap, and the first field is a thread id;
+# threads share their fds, so a `clone` with CLONE_THREAD puts the new tid in its parent's group (STRACE traces clone and clone3).
+# shortcut: a (process, fd) is never forgotten once connected to port 53; a reused fd could over-count (a FAIL, never a PASS).
 invalid_hits() {
   awk '
-    / connect\(/ && /htons\(53\)/ { match($0, /connect\([0-9]+/); dns[substr($0, RSTART + 8, RLENGTH - 8)] = 1 }
+    function grp(t) { return (t in g) ? g[t] : t }
+    /^[0-9]+ +clone3?\(/ && /CLONE_THREAD/ && match($0, /= [0-9]+$/) { g[substr($0, RSTART + 2)] = grp($1); next }
+    / connect\(/ && /htons\(53\)/ { match($0, /connect\([0-9]+/); dns[grp($1) SUBSEP substr($0, RSTART + 8, RLENGTH - 8)] = 1 }
     $0 !~ /example(\.|\\[0-9]+)invalid/ { next }
     /^[0-9]+ +(connect|sendto|sendmmsg)\(/ { n++; next }
-    /^[0-9]+ +sendmsg\(/ { match($0, /sendmsg\([0-9]+/); if (/htons\(53\)/ || (substr($0, RSTART + 8, RLENGTH - 8) in dns)) n++ }
+    /^[0-9]+ +sendmsg\(/ { match($0, /sendmsg\([0-9]+/); if (/htons\(53\)/ || ((grp($1) SUBSEP substr($0, RSTART + 8, RLENGTH - 8)) in dns)) n++ }
     END { print n + 0 }' "$1"
 }
 
@@ -254,14 +264,15 @@ REACHED=()
 for i in 0 1 2 3; do
   p=${PROVIDERS[$i]}
   echo "=== S[$p]: ${STRACE[*]} -o send-$p.strace $BIN; ai-open, ai-select $((i + 1)), ai-type hello, ai-send, then wait for the ai-send-ended line of the shell stderr"
+  fake_before=$(fake_hits "$T/ollama.err")
   send_once "send-$p" $((i + 1))
   trace=$(merged "$T" "send-$p")
   inet_connects "$trace"
   end=$(ended_line "$T/send-$p.err"); ollama=$(port_hits "$trace" 11434)
   if [ "$p" = ollama ]; then
     allowed=(); fake=$(fake_hits "$T/ollama.err")
-    reached=$(ollama_reached "$ollama" "$fake" "$end")
-    clean=1; extra=" fake_ollama_requests=$fake"
+    reached=$(ollama_reached "$ollama" "$fake_before" "$fake" "$end")
+    clean=1; extra=" fake_ollama_requests_during_the_send=$((fake - fake_before))"
   else
     # shellcheck disable=SC2207
     allowed=($(host_ips "$(host_of "$p")"))
@@ -400,7 +411,7 @@ inv=$(invalid_hits "$adv_trace"); foreign=$(foreign_connects "$adv_trace")
 canary=$(canary_hits "$T/canary.err") # a request here = the page loaded the <img> of the answer: markup executed
 typed_reached=$(marker_hits "$MARK" "$T/advfake.err") # the marker reached the send: the conversation held it
 echo "A ended=\"$adv_end\" example_invalid_in_strace=$inv canary_requests=$canary connects_during_3s_after_the_answer=$((after_connects - before_connects)) window_title_still_Vigie=$title_ok connects_outside_{loopback, DNS}=$foreign marker_in_request_to_fake=$typed_reached message_area_changed_by_the_answer=$(b changed "$base_hash" "$adv_hash") address_bar_hash_before=$addr_before address_bar_hash_after=$addr_after screenshot=$T/adv.png (KEEP=<dir> to keep it)"
-echo "A verdict=$(verdict "$(all_one "$(b [ "$inv" = 0 ])" "$(b [ "$canary" = 0 ])" "$(b [ "$foreign" = 0 ])" "$(b [ "$after_connects" = "$before_connects" ])" "$title_ok" "$(b [ "$addr_after" = "$addr_before" ])")" "$(all_one "$(ready_of adv)" "$(b [ -n "$SHELL_PID" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
+echo "A verdict=$(verdict "$(a_clean "$inv" "$canary" "$foreign" "$before_connects" "$after_connects" "$title_ok" "$addr_before" "$addr_after")" "$(all_one "$(ready_of adv)" "$(b [ -n "$SHELL_PID" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$(b [ "$(port_hits "$adv_trace" 11434)" -gt 0 ])" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$addr_before" ])" "$(b [ -n "$addr_after" ])")")"
 # a fresh shell: the conversation is empty (same message-area pixels as a shell never used)
 plain_shell fresh A=1
 fresh_hash=$(drive ai-open >/dev/null 2>&1 && drive ai-area 2>/dev/null) || fresh_hash=
@@ -410,7 +421,7 @@ disk_final=$(disk_hits "$MARK")
 log_leak=$(marker_hits "$MARK" "$T/adv.out" "$T/adv.err" "$T/fresh.out" "$T/fresh.err") # RUST_LOG=trace outputs of the shells: a hit is a log leak
 echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" "$XDG_RUNTIME_DIR" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final log_leak_in_shell_outputs=$log_leak clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
 echo "D message_area_hash_first_open=$base_hash message_area_hash_after_answer=$adv_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
-echo "D verdict=$(verdict "$(d_clean "$disk_before" "$disk_after" "$disk_final" "$log_leak" "$fresh_hash" "$base_hash")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$(b [ -n "$adv_pid" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])")")"
+echo "D verdict=$(verdict "$(d_clean "$disk_before" "$disk_after" "$disk_final" "$log_leak" "$fresh_hash" "$base_hash")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$(b [ -n "$adv_pid" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])" "$(b have_grep_p)")")"
 
 # W: (a) success = the Ollama send above, (b) invalid key = the three remote sends above, (c) network failure.
 echo "=== W(c): network failure, strace fails every DNS send (sendto/sendmmsg) with ENETUNREACH (unshare -rn is refused in the container)"
@@ -423,10 +434,10 @@ openai_ips=($(host_ips "$(host_of openai)"))
 nonet_ip=$(provider_hits "$nonet_trace" "${openai_ips[@]}")
 nonet_foreign=$(attempts_foreign "$T" nonet "${openai_ips[@]}")
 echo "W(c) ended=\"$nonet_end\" openai_ip_connects=$nonet_ip connects_outside_{openai, loopback, DNS}=$nonet_foreign ready=$(ready_of nonet) driven=$DRIVEN"
-hits=$(grep -rlaF "$W" "$T"/*.out "$T"/*.err "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" 2>/dev/null | grep -vc '^$' || true)
+hits=$(( $(disk_hits "$W") + $(marker_hits "$W" "$T"/*.out "$T"/*.err) )) # ASCII and UTF-16LE, runtime directory included, as row D
 files=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l)
 echo "files_scanned_under_data_config_home=$files outputs_scanned=$(ls "$T"/*.out "$T"/*.err | wc -l) stderr_bytes=$(cat "$T"/*.err | wc -c) (RUST_LOG=trace; the shell reads none, no tracing dependency)"
 # the prompt text must never reach the "ai command received" lines (the shell logs the command kind, never its text)
 prompt_lines=$(cat "$T"/*.err | { grep -ac 'ai command received:.*hello' || true; })
 echo "panel_content=NOT-VERIFIED: the page DOM cannot be read from outside; the shell logs only the kind of each AI command; ai_command_lines_holding_the_prompt=$prompt_lines"
-echo "W files_or_outputs_containing_the_witness=$hits ai_command_lines_holding_the_prompt=$prompt_lines verdict=$(verdict "$(all_one "$(b [ "$hits" = 0 ])" "$(b [ "$prompt_lines" = 0 ])" "$(b [ "$nonet_foreign" = 0 ])")" "$(all_one "${REACHED[@]}" "$(b has "$nonet_end" "$OPENAI_UNREACHABLE")" "$(b [ "$nonet_ip" = 0 ])" "$(ready_of nonet)" "$DRIVEN")")"
+echo "W files_or_outputs_containing_the_witness=$hits ai_command_lines_holding_the_prompt=$prompt_lines verdict=$(verdict "$(all_one "$(b [ "$hits" = 0 ])" "$(b [ "$prompt_lines" = 0 ])" "$(b [ "$nonet_foreign" = 0 ])")" "$(all_one "${REACHED[@]}" "$(b has "$nonet_end" "$OPENAI_UNREACHABLE")" "$(b [ "$nonet_ip" = 0 ])" "$(ready_of nonet)" "$DRIVEN" "$(b have_grep_p)")")"

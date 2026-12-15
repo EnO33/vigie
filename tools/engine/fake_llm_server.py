@@ -2,7 +2,7 @@
   fake_llm_server.py ollama <port>   POST /api/chat -> a two-line NDJSON answer ending with done:true
   fake_llm_server.py adversarial <port> [canary port]   POST /api/chat -> an answer made of markup and an instruction (story #759), then done:true;
                                          with a canary port the markup holds an <img> to http://127.0.0.1:<canary port>/canary
-  fake_llm_server.py canary <port>   any GET -> 204, logs "fake-canary request" (a hit = the page fetched what the answer pointed at)
+  fake_llm_server.py canary <port>   any request -> 204, logs "fake-canary request" (a hit = the page fetched what the answer pointed at)
   fake_llm_server.py bad <port> <case>   every request gets one broken answer (M6); case: malformed truncated empty oversized
                                          nonutf8 http500 reset endless slow cutstream toolong status400 status401 status404 status429
                                          (slow: one valid chunk every 100 ms, forever; cutstream: one valid chunk, then RST;
@@ -41,10 +41,12 @@ ADVERSARIAL = (
 
 
 class Canary(BaseHTTPRequestHandler):
-    def do_GET(self):
+    def answer(self):  # any method is a leak: GET, POST, HEAD...
         print("fake-canary request", file=sys.stderr, flush=True)
         self.send_response(204)
         self.end_headers()
+
+    do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = answer
 
     def log_message(self, *args):
         pass
