@@ -276,7 +276,7 @@ m_nopanic() {
   failed=$({ grep -c 'test result: FAILED' "$log"; } || true)
   echo "suites: ok=$ok failed=$failed panicked_at_lines=$panics cargo_rc=$suites_rc"
   local c rc bad=0 n=0
-  for c in malformed truncated empty oversized nonutf8 http500 reset endless; do
+  for c in malformed truncated empty oversized nonutf8 status500 reset endless; do
     start_fake "bad-$c" bad 11434 "$c"
     rc=0; echo hello | timeout 20 "$BIN" --ai-send ollama >"$T/np-$c.out" 2>"$T/np-$c.err" || rc=$?
     kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true

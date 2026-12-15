@@ -502,13 +502,16 @@ Rows `R`, `E` and `T` of the same script, run without `strace` (it slowed the an
 42 ms without it). Provenance as above, base commit `86308e0`. Methods:
 - `R`: one send per failure category, the shell's own `ended: <category>` stderr line is the message (the panel text is
   pixels only to this driver: **not verified**). Ollama categories go through `fake_llm_server.py bad 11434 <mode>` (`status400/401/404/429`,
-  `http500`, `cutstream`, `malformed`, `toolong`); unreachable has no listener; invalid settings is a non-loopback Ollama endpoint;
+  `status500`, `cutstream`, `malformed`, `toolong`); unreachable has no listener; invalid settings is a non-loopback Ollama endpoint;
   invalid key is the real OpenAI host answering 401 to the witness key (Ollama maps 401 to `Rejected` on purpose, row `ollama-auth`);
   keychain locked is `Service.Lock` after the provider is picked, then Cancel on the unlock prompt. After each send `ui_drive.py alive`
   clicks "New tab" and times the new active row (limit 1000 ms). 0 `panicked` lines in stderr (`RUST_BACKTRACE=1`).
 - `E`: fake `slow` (a valid chunk every 100 ms), `close_window.py` (WM_DELETE_WINDOW) after 1 s, time until the shell pid is gone (limit 2000 ms).
 - `T` (#762): the lookup fails through `tools/engine/fail_dns.c` (`LD_PRELOAD`, no `strace`; `unshare -rn` and `bwrap` are refused in the container):
   `fail` = `getaddrinfo` returns `EAI_AGAIN`, `hang` = it never returns. SIGTERM, time until the pid is gone (limit 2000 ms).
+
+Timing floor: `exit_ms` (`measure-ai-panel.sh`) and `ui_drive.py wait_row` (the `alive` time) both poll every 20 ms, so a value of about 20-45 ms
+(`tab_switch_ms=42`, `exit_ms=22`) is the polling step, not a measured latency; read them as "under about two polls".
 
 ```
 R[ollama-auth] ended="vigie-shell : ai send 1 (Ollama) ended: Provider(Rejected)" expected_category=Provider(Rejected) panics=0 tab_switch_ms=42 (limit 1000) verdict=PASS

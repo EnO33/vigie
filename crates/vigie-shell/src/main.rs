@@ -104,7 +104,7 @@ impl ShellError {
 
 /// Écrit un message sur stderr ; un échec d'écriture n'a nulle part où être signalé.
 pub(crate) fn report(message: &dyn std::fmt::Display) {
-    writeln!(io::stderr(), "vigie-shell : {message}").ok();
+    writeln!(io::stderr(), "{}{message}", ready::LINE_PREFIX).ok();
 }
 
 /// Hands an event to the loop; reports each failed send.

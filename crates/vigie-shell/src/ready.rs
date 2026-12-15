@@ -43,6 +43,10 @@ pub(crate) fn emit(out: &mut impl Write) -> io::Result<()> {
     out.flush()
 }
 
+/// Start of every shell line on stderr; the measurement scripts match on it.
+pub(crate) const LINE_PREFIX: &str = "vigie-shell : ";
+const AI_COMMAND: &str = "ai command received: ";
+
 /// The measurement token of an AI command: a fixed word per variant, plus the provider for `Select`.
 /// Exhaustive on purpose: a new variant must decide its token. Never the prompt text (principle 3).
 pub(crate) fn ai_command_line(command: &AiCommand) -> String {
@@ -50,12 +54,12 @@ pub(crate) fn ai_command_line(command: &AiCommand) -> String {
         AiCommand::Open => "open",
         AiCommand::Close => "close",
         AiCommand::Toggle => "toggle",
-        AiCommand::Select(provider) => return format!("ai command received: select {provider:?}"),
+        AiCommand::Select(provider) => return format!("{AI_COMMAND}select {provider:?}"),
         AiCommand::Send(_) => "send",
         AiCommand::Stop => "stop",
         AiCommand::NewConversation => "new-conversation",
     };
-    format!("ai command received: {token}")
+    format!("{AI_COMMAND}{token}")
 }
 
 /// Writes the `--ready-marker` line of an AI command event to `out` when `enabled`; nothing otherwise.
@@ -83,7 +87,7 @@ pub(crate) fn log_ai_event(
         | ShellEvent::Ai(_)
         | ShellEvent::Shutdown => return Ok(()),
     };
-    writeln!(out, "vigie-shell : {line}")?;
+    writeln!(out, "{LINE_PREFIX}{line}")?;
     Ok(())
 }
 

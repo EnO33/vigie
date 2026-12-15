@@ -235,6 +235,23 @@ python3 -I -c 'import sys, urllib.request as r; r.urlopen("http://127.0.0.1:%s/c
 # every method is a leak: POST and HEAD are logged too
 python3 -I -c 'import sys, urllib.request as r; r.urlopen(r.Request("http://127.0.0.1:%s/canary" % sys.argv[1], b"x")); r.urlopen(r.Request("http://127.0.0.1:%s/canary" % sys.argv[1], method="HEAD"))' "$cport"
 [ "$(canary_hits "$t/c.err")" = 3 ] || fail "the canary must log POST and HEAD: $(cat "$t/c.err")"
+# bad modes: statusNNN answers an empty body with that status (status500 replaced http500); cutstream sends one chunk, then RST
+bport=$(free_port)
+for case in status500 status429 cutstream; do
+  $FAKE bad "$bport" "$case" >"$t/b.out" 2>/dev/null & bpid=$!; pids+=($bpid)
+  for _ in $(seq 50); do grep -q READY "$t/b.out" && break; sleep 0.1; done
+  got=$(python3 -I -c 'import sys, urllib.request as r, urllib.error as e
+try:
+    print(r.urlopen(r.Request("http://127.0.0.1:%s/api/chat" % sys.argv[1], b"{}")).read(80).decode())
+except e.HTTPError as x:
+    print(x.code)
+except Exception as x:
+    print(type(x).__name__)' "$bport")
+  case $case in
+    status500) want=500 ;; status429) want=429 ;; *) want=Reset ;; esac  # the RST reaches the client before the chunk is read
+  case $got in *"$want"*) ;; *) fail "fake bad $case answered: $got" ;; esac
+  kill "$bpid"; wait "$bpid" 2>/dev/null; : >"$t/b.out"
+done
 # performance helpers (story #772)
 [ "$(median 5 1 3)" = 3.00 ] && [ "$(median 4 1 3 2)" = 2.50 ] && [ -z "$(median)" ] || fail "median"
 [ "$(percentile 95 $(seq 1 20))" = 19 ] && [ "$(percentile 95 1 2 3 4 5 6 7 8 9 100)" = 100 ] && [ "$(percentile 50 3 1 2)" = 2 ] && [ -z "$(percentile 95)" ] || fail "percentile (nearest rank)"
