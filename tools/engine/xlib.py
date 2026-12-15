@@ -118,9 +118,13 @@ def control_keycode(display):
     return x11.XKeysymToKeycode(display, 0xFFE3)  # Control_L
 
 
+def shift_keycode(display):
+    return x11.XKeysymToKeycode(display, 0xFFE1)  # Shift_L
+
+
 def release_keys(display):
     """Releases SPARE_KEYCODE, Control_L and Shift_L: a SIGTERM between press and release must not leave them down."""
-    for code in (SPARE_KEYCODE, control_keycode(display), x11.XKeysymToKeycode(display, 0xFFE1)):
+    for code in (SPARE_KEYCODE, control_keycode(display), shift_keycode(display)):
         xtst.XTestFakeKeyEvent(display, code, 0, 0)
 
 
@@ -164,13 +168,18 @@ def press_keysym(display, keysym, name):
     x11.XFlush(display)
 
 
-def press_remapped(display, keysym):
-    """Presses and releases keysym via SPARE_KEYCODE, remapped each time: no Shift or layout to handle (live clients only)."""
+def remap_spare(display, keysym):
+    """Maps SPARE_KEYCODE to keysym and gives the client time to see it."""
     save_keycode(display)
     syms = (ctypes.c_ulong * 1)(keysym)
     x11.XChangeKeyboardMapping(display, SPARE_KEYCODE, 1, syms, 1)
     x11.XSync(display, 0)
     time.sleep(0.01)  # lets GTK handle the MappingNotify before the key
+
+
+def press_remapped(display, keysym):
+    """Presses and releases keysym via SPARE_KEYCODE, remapped each time: no Shift or layout to handle (live clients only)."""
+    remap_spare(display, keysym)
     xtst.XTestFakeKeyEvent(display, SPARE_KEYCODE, 1, 0)
     xtst.XTestFakeKeyEvent(display, SPARE_KEYCODE, 0, 0)
     x11.XFlush(display)

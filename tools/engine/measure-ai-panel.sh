@@ -329,7 +329,7 @@ robust_row() {
   echo "R[$1] ended=\"$end\" expected_category=$2 panics=$panics tab_switch_ms=${ALIVE_MS:-unmeasured} (limit 1000) verdict=$(robust_verdict "$end" "$panics" "$ALIVE_MS" "$2" "${3:-}" "$(ready_of "$LABEL")" "$DRIVEN")"
 }
 for c in "ollama-auth:status401:Provider(Rejected)" "rate-limit:status429:Provider(QuotaOrRateLimit)" "unknown-model:status404:Provider(ModelUnknown)" "rejected:status400:Provider(Rejected)" \
-  "provider-failure:http500:Provider(ProviderFailure)" "interrupted:cutstream:Provider(Interrupted)" "malformed:malformed:Provider(MalformedAnswer)" "answer-too-long:toolong:AnswerTooLong"; do
+  "provider-failure:status500:Provider(ProviderFailure)" "interrupted:cutstream:Provider(Interrupted)" "malformed:malformed:Provider(MalformedAnswer)" "answer-too-long:toolong:AnswerTooLong"; do
   IFS=: read -r name mode want <<<"$c"
   start_fake "fake-r-$name" bad 11434 "$mode"
   echo "=== R[$name]: fake Ollama in mode $mode; ai-open, ai-select 4, ai-type hello, ai-send, wait for the end line, ai alive"

@@ -151,7 +151,7 @@ assert run("ai-key", "tab") == [("key", 0xFF09)], log
 assert run("ai-key", "enter2") == [("key", 0xFF0D), ("key", 0xFF0D)], log  # a double press: two full key presses
 assert run("ai-wait-panel") == [("state", u.PANEL_DRAWN)], log  # no click: the panel opened by a key or a replay
 assert run("ai-select", "2") == [("click", *u.AI_SELECT), ("key", 0xFF54), ("key", 0xFF54), ("key", 0xFF0D), ("line", "select OpenAi")], log
-for bad in ("0", "5", "x"):
+for bad in ("0", "5", "x", "\u00b2", "\u0663"):  # superscript two and Arabic-Indic three: str.isdigit() accepts them, int() refuses
     try:
         run("ai-select", bad)
     except SystemExit as e:
@@ -258,6 +258,38 @@ try:
 except OSError:
     pass
 assert applied[-1] == (False, 500, 50) and keys[-1] == 0, (applied, keys)  # error path: key released, state restored
+PY
+
+  # alive: clicks "New tab" under the last row, waits for a new active row, prints the elapsed ms; a lost click exits non-zero.
+  python3 -I -B - <<PY || fail "alive"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.window_geometry = lambda: (0, 0, 800, 600)
+clicks, waits = [], []
+u.click = lambda x, y: clicks.append((x, y))
+def rows(h, previous, timeout=5.0, failure=""):
+    waits.append((previous, timeout))
+    return (40, 60)
+u.wait_row = rows
+sys.argv = ["ui_drive.py", "alive", "2"]
+import io, contextlib
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    u.main()
+assert clicks == [(150, 80)] and waits == [(None, 2.0), (40, 2.0)], (clicks, waits)
+assert out.getvalue().strip().isdigit(), out.getvalue()
+def lost(h, previous, timeout=5.0, failure=""):
+    if previous is not None:
+        sys.exit("no new active row")
+    return (40, 60)
+u.wait_row = lost
+try:
+    u.main()
+except SystemExit as e:
+    assert "no new active row" in str(e.code), e.code
+else:
+    raise AssertionError("alive printed a time though the click was lost")
 PY
 
   # ai-open end to end: the line seen but the pixels never drawn names PANEL_DRAWN; no line names the missing line.

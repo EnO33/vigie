@@ -5,7 +5,7 @@
   fake_llm_server.py stream-fast <port>   POST /api/chat -> 500 chunks/s of 8 bytes for 10 s, then done:true (story #772: input latency while streaming)
   fake_llm_server.py canary <port>   any request -> 204, logs "fake-canary request" (a hit = the page fetched what the answer pointed at)
   fake_llm_server.py bad <port> <case>   every request gets one broken answer (M6); case: malformed truncated empty oversized
-                                         nonutf8 http500 reset endless slow cutstream toolong status400 status401 status404 status429
+                                         nonutf8 status500 reset endless slow cutstream toolong status400 status401 status404 status429
                                          (slow: one valid chunk every 100 ms, forever; cutstream: one valid chunk, then RST;
                                          statusNNN: an empty answer with that HTTP status; toolong: valid chunks past 256 KiB)
   fake_llm_server.py proxy <port> <log>   accepts, logs the first request line, answers 502 and closes
@@ -92,8 +92,8 @@ class Bad(BaseHTTPRequestHandler):
             self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             self.connection.close()
             return
-        if case == "http500" or case.startswith("status"):
-            self.send_response(500 if case == "http500" else int(case[len("status"):]))
+        if case.startswith("status"):
+            self.send_response(int(case[len("status"):]))
             self.send_header("content-length", "0")
             self.end_headers()
             return

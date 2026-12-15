@@ -141,28 +141,31 @@ def type_text(text):
         time.sleep(0.03)
 
 
+SHIFT = xlib.shift_keycode(display)
+
+
+def key_with(modifiers, keysym):
+    """Presses keysym while the modifier keycodes are held, released in reverse order."""
+    xlib.save_keycode(display)  # installs the SIGTERM handler before a modifier goes down
+    for code in modifiers:
+        xtst.XTestFakeKeyEvent(display, code, 1, 0)
+    key(keysym)
+    for code in reversed(modifiers):
+        xtst.XTestFakeKeyEvent(display, code, 0, 0)
+    x11.XFlush(display)
+
+
 def clear_field():
     """Vide le champ : Ctrl+A puis BackSpace, pour que chaque texte soit saisi seul."""
-    xlib.save_keycode(display)  # installs the SIGTERM handler before Control_L goes down
-    xtst.XTestFakeKeyEvent(display, CONTROL, 1, 0)
-    key(ord("a"))
-    xtst.XTestFakeKeyEvent(display, CONTROL, 0, 0)
+    key_with((CONTROL,), ord("a"))
     key(0xFF08)  # BackSpace
-
-
-SHIFT = xlib.x11.XKeysymToKeycode(display, 0xFFE1)  # Shift_L
 
 
 def chord_toggle():
     """Ctrl+Shift+A, the panel toggle chord, with the pointer over the window (no window manager: the pointer gives the focus)."""
     xlib.save_keycode(display)
     xtst.XTestFakeMotionEvent(display, -1, ORIGIN[0] + 600, ORIGIN[1] + 300, 0)
-    xtst.XTestFakeKeyEvent(display, CONTROL, 1, 0)
-    xtst.XTestFakeKeyEvent(display, SHIFT, 1, 0)
-    key(ord("a"))
-    xtst.XTestFakeKeyEvent(display, SHIFT, 0, 0)
-    xtst.XTestFakeKeyEvent(display, CONTROL, 0, 0)
-    x11.XFlush(display)
+    key_with((CONTROL, SHIFT), ord("a"))
 
 
 class XKeyboardState(ctypes.Structure):
@@ -207,14 +210,11 @@ def repeat_key(keysym, seconds):
     wanted = (True, 200, 30)
     pressed = False
     try:
-        syms = (ctypes.c_ulong * 1)(keysym)
-        x11.XChangeKeyboardMapping(display, xlib.SPARE_KEYCODE, 1, syms, 1)
         applied = apply_autorepeat(*wanted)
         read_back = read_autorepeat()
         if not applied or read_back != wanted:
             sys.exit(f"repeat_key: the server did not apply auto-repeat {wanted} (read back {read_back})")
-        x11.XSync(display, 0)
-        time.sleep(0.01)
+        xlib.remap_spare(display, keysym)
         pressed = True
         xtst.XTestFakeKeyEvent(display, xlib.SPARE_KEYCODE, 1, 0)
         x11.XFlush(display)
@@ -246,14 +246,28 @@ def active_row(height):
     return (ys[0] + ys[-1]) // 2 if ys else None, (ys[-1] if ys else None)
 
 
-def wait_row(height, previous, timeout=5.0, failure="aucune nouvelle ligne active : clic non reçu par la vue d'interface"):
+def wait_until(pred, timeout, msg=None, interval=0.05):
+    """Polls pred() every `interval` s until it returns a truthy value, which is returned.
+
+    At timeout: exits with msg, or returns the last (falsy) value when there is no msg."""
     end = time.monotonic() + timeout
-    while time.monotonic() < end:
+    while True:
+        result = pred()
+        if result:
+            return result
+        if time.monotonic() >= end:
+            if msg:
+                sys.exit(msg)
+            return result
+        time.sleep(interval)
+
+
+def wait_row(height, previous, timeout=5.0, failure="aucune nouvelle ligne active : clic non reçu par la vue d'interface"):
+    def changed():
         center, bottom = active_row(height)
-        if center is not None and center != previous:
-            return center, bottom
-        time.sleep(0.02)
-    sys.exit(failure)
+        return (center, bottom) if center is not None and center != previous else None
+
+    return wait_until(changed, timeout, failure, interval=0.02)
 
 
 def open_tabs(count, height):
@@ -268,12 +282,8 @@ def open_tabs(count, height):
 
 
 def wait_pixel(x, y, color, timeout=5.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if pixel(x, y) == color:
-            return True
-        time.sleep(0.001)  # adds ~1 ms per sample: see docs/knowledge/moteur/vigie-shell-mesures.md
-    return False
+    # interval 1 ms adds ~1 ms per sample: see docs/knowledge/moteur/vigie-shell-mesures.md
+    return bool(wait_until(lambda: pixel(x, y) == color, timeout, interval=0.001))
 
 
 KEYS_OPEN = (125, 140)  # "Clés IA" (one tab), measured on an 800x600 screenshot
@@ -351,16 +361,16 @@ def area_region(args):
 
 def stable_hash(read, give_up=5.0):
     """Two reads 200 ms apart must agree: a region still being painted is not measured."""
-    end = time.monotonic() + give_up
-    digest = read()
-    while True:
+    last = [read()]
+
+    def settled():
         time.sleep(0.2)
         again = read()
-        if again == digest:
-            return digest
-        digest = again
-        if time.monotonic() > end:
-            sys.exit("ai-area: the region keeps changing")
+        agreed = again == last[0]
+        last[0] = again
+        return again if agreed else None
+
+    return wait_until(settled, give_up, "ai-area: the region keeps changing", interval=0)
 
 
 def dark_columns(rect):
@@ -401,7 +411,7 @@ def wheel(x, y, button):
 
 def provider_index(arg):
     """0-based index of the 1-based N of `ai-select N`; exits naming the range otherwise (N = 0 would wrap to the last)."""
-    if not arg.isdigit() or not 1 <= int(arg) <= len(PROVIDERS):
+    if not (arg.isascii() and arg.isdigit()) or not 1 <= int(arg) <= len(PROVIDERS):
         sys.exit(f"ai-select: N must be 1..{len(PROVIDERS)}, got {arg!r}")
     return int(arg) - 1
 
@@ -426,30 +436,22 @@ def expect_line(token, timeout=5.0, since=0, prefix="ai command received: "):
     (log_size() before the click: an older line must not confirm this click). Needs --ready-marker."""
     path = shell_err_path()
     wanted = f"vigie-shell : {prefix}{token}"
-    end = time.monotonic() + timeout
-    while True:
+
+    def seen():
         try:
             with open(path, "rb") as f:
                 f.seek(since)
                 text = f.read().decode(errors="replace")
         except FileNotFoundError:
-            text = ""
-        if any(line == wanted for line in text.splitlines()):
-            return
-        if time.monotonic() > end:
-            sys.exit(f"ai panel: expected shell line not seen within {timeout:g} s: {wanted}")
-        time.sleep(0.05)
+            return False
+        return wanted in text.splitlines()
+
+    wait_until(seen, timeout, f"ai panel: expected shell line not seen within {timeout:g} s: {wanted}")
 
 
 def wait_state(name, timeout=5.0):
     """Polls the named AI panel state; True when reached, False on timeout."""
-    end = time.monotonic() + timeout
-    while True:
-        if AI_STATES[name]():
-            return True
-        if time.monotonic() > end:
-            return False
-        time.sleep(0.05)
+    return bool(wait_until(AI_STATES[name], timeout))
 
 
 def expect_state(name, timeout=5.0):
@@ -487,9 +489,11 @@ def shot(path, width, height):
 def window_geometry():
     """(x, y, width, height) of the shell window in root coordinates, from window_tree.py; retries for VIGIE_WINDOW_WAIT_S seconds (default 10)."""
     import subprocess
-    end = time.monotonic() + float(os.environ.get("VIGIE_WINDOW_WAIT_S", "10"))  # the shell may still be starting
     tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "window_tree.py")
-    while True:
+    err = ""
+
+    def found():
+        nonlocal err
         result = subprocess.run([sys.executable, "-I", tool], capture_output=True, text=True)
         err = result.stderr.strip()
         if result.returncode == 0:
@@ -497,9 +501,13 @@ def window_geometry():
                 parts = line.split()
                 if parts and parts[0] == "1":
                     return tuple(int(p) for p in parts[1:5])
-        if time.monotonic() > end:
-            sys.exit(f"window not found: {err}")
-        time.sleep(0.1)
+        return None
+
+    # the shell may still be starting
+    geometry = wait_until(found, float(os.environ.get("VIGIE_WINDOW_WAIT_S", "10")), interval=0.1)
+    if geometry is None:
+        sys.exit(f"window not found: {err}")
+    return geometry
 
 
 def layout_failure(w, h):
@@ -654,11 +662,7 @@ def main():
             time.sleep(0.03)
             key(0xFF0D)
         elif name == "shift-tab":
-            xlib.save_keycode(display)
-            xtst.XTestFakeKeyEvent(display, SHIFT, 1, 0)
-            key(0xFF09)
-            xtst.XTestFakeKeyEvent(display, SHIFT, 0, 0)
-            x11.XFlush(display)
+            key_with((SHIFT,), 0xFF09)
         elif name == "enter-repeat":
             repeat_key(0xFF0D, 1.0)
         else:
@@ -688,9 +692,7 @@ def main():
             sys.exit("ai-stop-ms: the status line already shows text: no send is streaming")
         click(*AI_STOP)
         t0 = time.monotonic()  # click() ends with XFlush
-        while not region_has(AI_STATUS, dark):
-            if time.monotonic() - t0 > 5.0:
-                sys.exit("ai-stop-ms: the status line shows nothing within 5 s of the click")
+        wait_until(lambda: region_has(AI_STATUS, dark), 5.0, "ai-stop-ms: the status line shows nothing within 5 s of the click", interval=0)
         print(f"{(time.monotonic() - t0) * 1000:.1f}")
         mark_driven()
     elif cmd == "ai-echo-ms":
@@ -707,8 +709,7 @@ def main():
             before = readable_columns()
             key(ord("m"))  # a wide glyph: the caret alone (a thin bar) never adds ECHO_COLUMNS columns
             t0 = time.monotonic()
-            while readable_columns() < before + ECHO_COLUMNS and time.monotonic() - t0 < ECHO_GIVE_UP:
-                time.sleep(0.001)
+            wait_until(lambda: readable_columns() >= before + ECHO_COLUMNS, ECHO_GIVE_UP, interval=0.001)
             print(f"{(time.monotonic() - t0) * 1000:.1f}")  # a key with no echo prints the give-up bound: a lower bound, never under a limit below it
             time.sleep(0.25)
         mark_driven()
