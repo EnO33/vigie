@@ -108,18 +108,25 @@ impl fmt::Debug for SearchQuery {
 ///
 /// The rules decide on the text without its trailing invisible characters (the `url` crate
 /// refuses some of them in a host, which would turn an address into a search); a `Search`
-/// still carries the input as stored, trailing invisibles kept.
+/// still carries the input as stored, trailing invisibles kept. ASCII tab, LF and CR are removed
+/// anywhere before every rule, as `url` does (#796).
 ///
 /// # Errors
 ///
 /// [`AddressError::Empty`], [`AddressError::ForbiddenScheme`], or [`AddressError::Malformed`].
 pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     // #796: judged as url reads it, without the ASCII tab, LF and CR it drops anywhere in the input.
-    let seen: String = input
-        .0
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
+    let seen: Cow<'_, str> = if input.0.contains(['\t', '\n', '\r']) {
+        Cow::Owned(
+            input
+                .0
+                .chars()
+                .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(&input.0)
+    };
     match classify_core(seen.trim_end_matches(edge))? {
         Destination::Search(_) => Ok(search(&input.0)),
         page @ Destination::Page(_) => Ok(page),
@@ -624,17 +631,25 @@ mod tests {
 
     #[test]
     fn search_with_a_tab_keeps_its_original_text() {
-        let input = AddressInput::new("rust\tlifetimes").unwrap();
-        assert_eq!(classify(&input), Ok(search("rust\tlifetimes")));
+        for text in ["rust\tlang", "rust\nlang", "rust\r\nlifetimes"] {
+            let input = AddressInput::new(text).unwrap();
+            assert_eq!(classify(&input), Ok(search(text)), "{text:?}");
+        }
+    }
+
+    /// Issue row 6: the tab-less text is a spaced text, a `Search` on `main` too; same result as without the tab.
+    #[test]
+    fn tab_in_a_spaced_text_equals_the_tab_less_result() {
+        let with = classify(&AddressInput::new("192.168\t.1.1/admin x").unwrap());
+        let without = classify(&AddressInput::new("192.168.1.1/admin x").unwrap());
+        // A `Search` keeps its original text, so compare the kind of result, not the text.
+        assert!(matches!(with, Ok(Destination::Search(_))), "{with:?}");
+        assert!(matches!(without, Ok(Destination::Search(_))), "{without:?}");
     }
 
     #[test]
     fn real_space_inside_a_host_stays_a_search() {
-        for text in [
-            "192.168\t.1.1/admin x",
-            "192.168 .1.1/admin x",
-            "192.168\u{3000}.1.1/admin x",
-        ] {
+        for text in ["192.168 .1.1/admin x", "192.168\u{3000}.1.1/admin x"] {
             assert!(
                 matches!(
                     classify(&AddressInput::new(text).unwrap()),
@@ -1189,9 +1204,10 @@ mod tests {
     /// all-numeric host of three or more labels is followed by `:`, `/`, `?` or `#`.
     /// With no whitespace, a bracketed IPv6 host, a `host:port` whose tail holds a `\` (#633) and a
     /// leading `\` (UNC) on any host, numeric included, are never a search (#591, #640).
-    /// Judged on the text `classify` sees.
+    /// Judged without ASCII tab, LF and CR, as `classify` reads it (#796; own strip, no call to prod).
     fn search_is_not_a_url(q: &str) -> bool {
-        let core = q.trim_end_matches(edge);
+        let stripped: String = q.chars().filter(|c| !"\t\n\r".contains(*c)).collect();
+        let core = stripped.trim_end_matches(edge);
         // Own host-shape and `u@` definitions; only the host split is shared with the classifier.
         let dots = ['.', '\u{3002}', '\u{FF0E}', '\u{FF61}'];
         let numeric = |h: &str| h.split(dots).all(|l| l.bytes().all(|b| b.is_ascii_digit()));
@@ -1258,13 +1274,11 @@ mod tests {
             && !short_decimal
             && matches!(Host::parse(&mapped_host), Ok(Host::Ipv4(_)));
         // #640 decision 2: with whitespace, a run of two or more `/` or `\` with a `\`, then a host segment without whitespace and a separator, is UNC-like.
-        // #794: own strip of tab, LF and CR (url drops them), then the same whitespace test.
-        let seen: String = core.chars().filter(|c| !"\t\n\r".contains(*c)).collect();
-        let lead = seen.trim_start_matches(['/', '\\']);
-        let run = seen
-            .get(..seen.len().saturating_sub(lead.len()))
+        let lead = core.trim_start_matches(['/', '\\']);
+        let run = core
+            .get(..core.len().saturating_sub(lead.len()))
             .unwrap_or_default();
-        let unc_blank = seen.contains(char::is_whitespace)
+        let unc_blank = core.contains(char::is_whitespace)
             && run.chars().count() >= 2
             && run.contains('\\')
             && lead
@@ -1320,6 +1334,14 @@ mod tests {
                 panic!("{text:?} is not a search");
             };
             assert!(search_is_not_a_url(q.as_str()), "{text:?}");
+        }
+    }
+
+    /// #796: the oracle strips tab, LF and CR itself, so a tab cannot switch its host checks off.
+    #[test]
+    fn oracle_sees_a_host_hidden_by_tab_lf_cr() {
+        for text in ["u@10.0.0\t.1", "u@10.0.0\n.1", "u@10.0.0\r.1"] {
+            assert!(!search_is_not_a_url(text), "{text:?}");
         }
     }
 
