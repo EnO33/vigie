@@ -790,6 +790,19 @@ mod tests {
         }
     }
 
+    /// ADR-0007 amendment (#805, after #796): tab, LF and CR are removed before the
+    /// rules, so a password split by them is still refused; other blanks end the authority.
+    #[test]
+    fn credentials_with_tab_lf_cr_are_malformed_table() {
+        let m = AddressError::Malformed;
+        check(vec![
+            ("//u:\tp@x.test", Want::Err(m)),
+            ("//u:\np@x.test", Want::Err(m)),
+            ("//u:\rp@x.test", Want::Err(m)),
+            ("//admin:correct horse@bank.test", Search),
+        ]);
+    }
+
     /// ADR-0007 amendment (#573): rule 7 shares the #564 rule.
     #[test]
     fn numeric_address_with_tail_is_malformed_table() {
