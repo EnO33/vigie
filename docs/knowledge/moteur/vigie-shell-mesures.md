@@ -533,7 +533,7 @@ T[hang] verdict=PASS
 
 #762: not reproduced. With a failing or a never-answering lookup and no `strace`, SIGTERM ends the shell in about 22 ms. The 8 minutes were
 seen only under the broad `strace` injection; whether the injection itself holds the shell was not investigated. Limits: the resolver is
-simulated by the shim, not a real DNS failure; `T[hang]` covers only ureq's detached resolver thread (`recv_timeout`), which cannot block exit by design; `R` rows judge the tab switch by pixels (an active row moves), and a lost click shows as FAIL.
+simulated by the shim, not a real DNS failure; `T[hang]` covers only ureq's detached resolver thread (`recv_timeout`), which cannot block exit by design; `R` rows judge the tab switch by pixels (an active row moves), and a lost click shows as NOT-VERIFIED.
 
 ### 12.2 AI panel: nothing on disk, answers shown as text (story #759)
 

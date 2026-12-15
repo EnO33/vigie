@@ -254,8 +254,8 @@ for bad in garbage '{}' '{"data":[]}'; do (set -euo pipefail; x=$(cov_percent "$
 [ "$(verdict "$(all_one "$(ok_le 100 100)" "$(ok_le '' 250)" "$(ok_le '' 250)")" "$(all_one 1 1 "$(b [ -n '' ])")")" = NOT-VERIFIED ] || fail "L without a frame gap is NOT-VERIFIED"
 [ "$(verdict "$(all_one "$(ok_cov '')" "$(ok_cov '')")" "$(all_one "$(b [ -n '' ])" "$(b [ -n '' ])")")" = NOT-VERIFIED ] || fail "C without a report is NOT-VERIFIED"
 [ "$(verdict "$(ok_lt 250 200)" 0)" = FAIL ] || fail "a measured violation stays FAIL"
-# same <a> <b> : both hashes read and equal (an unread pair proves nothing)
-[ "$(b same a a)" = 1 ] && [ "$(b same a b)" = 0 ] && [ "$(b same '' '')" = 0 ] || fail "same"
+# D with unread hashes (drive failure): ok term holds, reached does not -> NOT-VERIFIED, never FAIL
+[ "$(verdict "$(d_clean 0 0 0 0 '' '')" "$(all_one "$(b [ -n '' ])" "$(b [ -n '' ])")")" = NOT-VERIFIED ] || fail "D with unread hashes is NOT-VERIFIED"
 # robust_verdict: a lost tab-switch click (alive = none) is NOT-VERIFIED, never FAIL nor PASS
 end='vigie-shell : ai send 1 (Ollama) ended: Provider(Rejected)'
 [ "$(robust_verdict "$end" 0 none 'Provider(Rejected)' '' 1 1)" = NOT-VERIFIED ] || fail "lost click must be NOT-VERIFIED"

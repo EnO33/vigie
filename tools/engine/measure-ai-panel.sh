@@ -67,8 +67,6 @@ attempts_ollama() {
 ended_for() { has "$(ended_line "$1")" "($2)"; }
 # changed <a> <b> : both hashes were read and they differ (an unread or equal pair proves nothing).
 changed() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]; }
-# same <a> <b> : both hashes were read and they are equal (an unread pair proves nothing).
-same() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" = "$2" ]; }
 # has <text> <needle> : the text contains the needle (literal).
 has() { [[ $1 == *"$2"* ]]; }
 # b <command…> : 1 when the command succeeds, else 0.
@@ -87,7 +85,7 @@ marker_hits() {
 # disk_hits <marker> : the marker in every place the conversation could land: data, config, HOME and the runtime directory.
 disk_hits() { marker_hits "$1" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" "$XDG_RUNTIME_DIR"; }
 # d_clean <before exit> <after exit> <after restart> <log leak> <hash after restart> <hash of the first open> : 1 when the D row's checks hold.
-d_clean() { [ "$1$2$3$4" = 0000 ] && same "$5" "$6" && echo 1 || echo 0; }
+d_clean() { [ "$1$2$3$4" = 0000 ] && ! changed "$5" "$6" && echo 1 || echo 0; }
 # ollama_reached <ollama connects> <fake requests before the send> <fake requests after it> <end line> : the S[ollama] send itself went
 # through to the fake (a request made earlier does not count) and finished.
 ollama_reached() { all_one "$(b [ "$1" -gt 0 ])" "$(b [ "$3" -gt "$2" ])" "$(b has "$4" "$FINISHED")"; }
