@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-akwrV9YWlw4O4I2TBzb9X8SKN59fcWAQ8lPQ38DKUek='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-xgx4Uq9JxkNplRHRzWWh7YW9Ln7QPMdvECvJJTXq6ac='">
 <title>Vigie</title>
 <style>
   body { margin: 0; display: flex; font: 14px sans-serif; background: #f6f5f4; color: #222; }
@@ -621,6 +621,15 @@ let aiSentNotice = ""; // notice text when the send was posted
 const AI_ENDED = { complete: "Answer complete", stopped: "Answer stopped" };
 // True when the user has not scrolled up (or the panel is hidden, so nothing was read yet).
 const aiAtBottom = () => aiPanel.hidden || aiTurns.scrollHeight - aiTurns.scrollTop - aiTurns.clientHeight <= 4;
+// Follow state kept off the hot path: `aiAppend` must not read layout (a forced layout of the growing answer per
+// chunk froze the page, #802). The scroll event reads it once per frame; content only changes in rAF callbacks
+// and renders, so at that time the layout is the one that was scrolled to.
+let aiStick = true;
+let aiQueued = ""; // chunks received since the last frame
+let aiFrame = 0; // rAF handle of the pending flush
+aiTurns.addEventListener("scroll", () => { aiStick = aiAtBottom(); });
+// Scrolls to the end when following; one place for the render and the frame.
+const aiFollow = () => { if (aiStick) aiTurns.scrollTop = aiTurns.scrollHeight; };
 aiOpenButton.onclick = () => post({ cmd: "ai_open" });
 document.getElementById("ai-close").onclick = () => {
   post({ cmd: "ai_close" });
@@ -673,6 +682,10 @@ const announceShown = () => {
 };
 window.vigie.renderAi = (state) => {
   const stick = aiAtBottom();
+  // The state carries the text: queued chunks are dropped, as the old direct append was replaced by this render.
+  cancelAnimationFrame(aiFrame);
+  aiFrame = 0;
+  aiQueued = "";
   const open = state.open === true;
   const sending = state.sending === true;
   const opening = !aiWasOpen && open;
@@ -752,13 +765,19 @@ window.vigie.renderAi = (state) => {
   // A disabled or hidden control loses the focus: keep it in the panel so Escape still reaches `#ai`.
   if (open && aiPanel.contains(held) && (held.disabled || held.closest("[hidden]") !== null)) aiPrompt.focus();
   // After the status line and keys button: they can shrink `#ai-turns`.
-  if (stick || grew) aiTurns.scrollTop = aiTurns.scrollHeight;
+  aiStick = stick || grew;
+  aiFollow();
 };
 window.vigie.aiAppend = (text) => {
   if (aiTail === null || typeof text !== "string") return;
-  const stick = aiAtBottom();
-  aiTail.appendData(text);
-  if (stick) aiTurns.scrollTop = aiTurns.scrollHeight;
+  aiQueued += text;
+  if (aiFrame !== 0) return;
+  aiFrame = requestAnimationFrame(() => {
+    aiFrame = 0;
+    aiTail.appendData(aiQueued); // renderAi cancels the frame before it replaces `aiTail`
+    aiQueued = "";
+    aiFollow();
+  });
 };
 </script>
 </body>

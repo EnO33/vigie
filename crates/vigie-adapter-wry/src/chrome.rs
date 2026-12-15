@@ -679,8 +679,9 @@ mod tests {
             "aiPrompt.focus()",
             "#ai :focus-visible",
             "const aiAtBottom",
-            "if (stick) aiTurns.scrollTop",
-            "if (stick || grew)",
+            "const aiFollow = () => { if (aiStick) aiTurns.scrollTop",
+            "aiStick = stick || grew;",
+            "aiFollow();\n};",
             "const status = ended ? endText : answer;",
             "if (ended && !open) aiPending = status;",
             "clearTimeout(aiAnnounce);",
@@ -689,6 +690,30 @@ mod tests {
         ] {
             assert!(CHROME_HTML.contains(needle), "{needle}");
         }
+    }
+
+    #[test]
+    fn ai_append_defers_layout_to_the_frame() {
+        // #802: a layout read per chunk (scrollTop, clientHeight) froze the page while an answer
+        // streamed. The follow state comes from the scroll event; `aiAppend` itself touches no
+        // layout, the one scroll write per frame goes through `aiFollow`.
+        let open = "window.vigie.aiAppend = ";
+        let body = CHROME_HTML
+            .find(open)
+            .and_then(|i| CHROME_HTML.get(i..))
+            .and_then(|rest| rest.split("\n};").next())
+            .unwrap_or_default();
+        assert!(body.contains("requestAnimationFrame") && body.contains("aiFollow()"));
+        for layout in [
+            "aiAtBottom",
+            "clientHeight",
+            "scrollHeight",
+            "scrollTop",
+            "getBoundingClientRect",
+        ] {
+            assert!(!body.contains(layout), "{layout}");
+        }
+        assert!(CHROME_HTML.contains("aiTurns.addEventListener(\"scroll\""));
     }
 
     #[test]
