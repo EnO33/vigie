@@ -189,6 +189,16 @@ printf '%s\n' '10 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=in
 printf '%s\n' '10 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0' \
   "${sm_conn/1 sendmsg/10 sendmsg}" "${sm_conn/1 sendmsg/11 sendmsg}" >"$t/inv"
 [ "$(invalid_hits "$t/inv")" = 1 ] || fail "invalid_hits: only the DNS pid counts"
+# two threads of one process share fd 3: the DNS connect in one, the sendmsg in the other
+printf '%s\n' '10 clone3({flags=CLONE_VM|CLONE_THREAD|CLONE_SETTLS, child_tid=0x1}, 88) = 12' \
+  '10 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0' \
+  "${sm_conn/1 sendmsg/12 sendmsg}" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 1 ] || fail "invalid_hits: a thread sends on the fd another thread of its process connected"
+# a fork (no CLONE_THREAD) is another process
+printf '%s\n' '10 clone(child_stack=NULL, flags=CLONE_CHILD_SETTID|SIGCHLD, child_tidptr=0x1) = 12' \
+  '10 connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0' \
+  "${sm_conn/1 sendmsg/12 sendmsg}" >"$t/inv"
+[ "$(invalid_hits "$t/inv")" = 0 ] || fail "invalid_hits: a forked child is not a thread"
 # grep -P missing: have_grep_p fails
 mkdir "$t/nogrep"; printf '#!/bin/sh\nexit 2\n' >"$t/nogrep/grep"; chmod +x "$t/nogrep/grep"
 have_grep_p || fail "have_grep_p with the real grep"

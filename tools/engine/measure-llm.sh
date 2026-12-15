@@ -64,7 +64,7 @@ model = "llama-measure"
 endpoint = "http://127.0.0.1:11434"
 TOML
 }
-STRACE=(strace -f -qq -s 256 -e trace=connect,sendto,sendmsg,sendmmsg)
+STRACE=(strace -f -qq -s 256 -e trace=connect,sendto,sendmsg,sendmmsg,clone,clone3)
 
 # verdict <ok 0|1> <reached 0|1> : a measured violation is FAIL whatever `reached` says; PASS needs the send to have
 # reached what the row is about.

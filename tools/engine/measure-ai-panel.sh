@@ -98,14 +98,17 @@ connect_count() { { grep 'connect(' "$1" | grep -cE 'AF_INET6?'; } || true; }
 # invalid_hits <strace> : connects and sends naming example.invalid, as text or as a DNS query (`\7example\7invalid`). sendmsg counts only
 # on the DNS socket: one named port 53 or an fd connected to port 53 (the resolver sends with sendmsg on a connected socket); the shell's
 # own IPC to its page also uses sendmsg and carries the answer text itself.
-# The fd map is keyed on pid and fd: `strace -f` covers several processes, whose fd numbers overlap.
-# shortcut: a (pid, fd) is never forgotten once connected to port 53; a reused fd could over-count (a FAIL, never a PASS).
+# The fd map is keyed on process and fd: `strace -f` covers several processes, whose fd numbers overlap, and the first field is a thread id;
+# threads share their fds, so a `clone` with CLONE_THREAD puts the new tid in its parent's group (STRACE traces clone and clone3).
+# shortcut: a (process, fd) is never forgotten once connected to port 53; a reused fd could over-count (a FAIL, never a PASS).
 invalid_hits() {
   awk '
-    / connect\(/ && /htons\(53\)/ { match($0, /connect\([0-9]+/); dns[$1 SUBSEP substr($0, RSTART + 8, RLENGTH - 8)] = 1 }
+    function grp(t) { return (t in g) ? g[t] : t }
+    /^[0-9]+ +clone3?\(/ && /CLONE_THREAD/ && match($0, /= [0-9]+$/) { g[substr($0, RSTART + 2)] = grp($1); next }
+    / connect\(/ && /htons\(53\)/ { match($0, /connect\([0-9]+/); dns[grp($1) SUBSEP substr($0, RSTART + 8, RLENGTH - 8)] = 1 }
     $0 !~ /example(\.|\\[0-9]+)invalid/ { next }
     /^[0-9]+ +(connect|sendto|sendmmsg)\(/ { n++; next }
-    /^[0-9]+ +sendmsg\(/ { match($0, /sendmsg\([0-9]+/); if (/htons\(53\)/ || (($1 SUBSEP substr($0, RSTART + 8, RLENGTH - 8)) in dns)) n++ }
+    /^[0-9]+ +sendmsg\(/ { match($0, /sendmsg\([0-9]+/); if (/htons\(53\)/ || ((grp($1) SUBSEP substr($0, RSTART + 8, RLENGTH - 8)) in dns)) n++ }
     END { print n + 0 }' "$1"
 }
 
