@@ -725,7 +725,7 @@ fn run_window(args: &Args) -> ExitCode {
                 keys_gate.reloaded();
                 shown.reset();
                 let refresh_tabs = || refresh_all!(shown, browser, chrome, window);
-                replay_interface(&ai, refresh_tabs, |v| chrome.render_ai(v));
+                replay_interface(&ai, refresh_tabs, |v| chrome.replay_ai(v));
             },
         ) {
             if let Err(error) = result {

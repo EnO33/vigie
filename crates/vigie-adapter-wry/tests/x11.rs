@@ -3335,6 +3335,19 @@ fn ai_rendering(ui: &Ui) -> Result<(), String> {
     ui.chrome.append_ai("llo").map_err(|e| e.to_string())?;
     wait_until("AI text not appended", || {
         Ok(chrome_js(&ui.chrome, turns)? == "\"hello\"")
+    })?;
+    // `replay_ai` reaches the page as well (the shell's rebuild path).
+    let replayed = AiPanelView {
+        turns: vec![TurnView {
+            role: Role::Assistant,
+            text: "again",
+            state: TurnState::Streaming,
+        }],
+        ..view
+    };
+    ui.chrome.replay_ai(&replayed).map_err(|e| e.to_string())?;
+    wait_until("AI panel not replayed", || {
+        Ok(chrome_js(&ui.chrome, turns)? == "\"again\"")
     })
 }
 

@@ -145,36 +145,47 @@ impl State {
     }
 }
 
-struct Loading(RefCell<State>);
+struct Loading {
+    state: RefCell<State>,
+    /// The shell replayed an open panel onto the page being loaded: every later AI script of
+    /// this load is part of that replay and must not move the focus. Cleared when the page loads.
+    replayed_open: Cell<bool>,
+}
 
 impl Default for Loading {
     fn default() -> Self {
-        Self(RefCell::new(State::pending()))
+        Self {
+            state: RefCell::new(State::pending()),
+            replayed_open: Cell::new(false),
+        }
     }
 }
 
 // Pending scripts embed titles and addresses: show the slots only.
 impl std::fmt::Debug for Loading {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &*self.0.borrow() {
+        match &*self.state.borrow() {
             State::Pending { kept, .. } => f
                 .debug_struct("Loading")
                 .field("loaded", &false)
                 .field("pending", &kept.keys().collect::<Vec<_>>())
-                .finish(),
-            State::Loaded => f.debug_struct("Loading").field("loaded", &true).finish(),
+                .finish_non_exhaustive(),
+            State::Loaded => f
+                .debug_struct("Loading")
+                .field("loaded", &true)
+                .finish_non_exhaustive(),
         }
     }
 }
 
 impl Loading {
     fn is_loaded(&self) -> bool {
-        matches!(*self.0.borrow(), State::Loaded)
+        matches!(*self.state.borrow(), State::Loaded)
     }
 
     /// `Some(script)` if the page is loaded and `script` can go out; otherwise keeps it.
     fn submit(&self, slot: Slot, script: String) -> Option<String> {
-        match &mut *self.0.borrow_mut() {
+        match &mut *self.state.borrow_mut() {
             State::Pending { kept, .. } => {
                 kept.insert(slot, script);
                 None
@@ -185,13 +196,14 @@ impl Loading {
 
     /// The page is gone: back to keeping scripts until the next load starts and finishes.
     fn lose(&self) {
-        *self.0.borrow_mut() = State::pending();
+        *self.state.borrow_mut() = State::pending();
+        self.replayed_open.set(false);
     }
 
     /// A new load is requested: a `Loaded` page goes back to keeping scripts; a `Pending` one
     /// keeps what it already holds. Either way, the next `Finished` must follow a new `Started`.
     fn restart(&self) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state.borrow_mut();
         match &mut *state {
             State::Pending { started, .. } => *started = false,
             State::Loaded => *state = State::pending(),
@@ -200,7 +212,7 @@ impl Loading {
 
     /// A load started: the next `finish` is the one of this load. No effect on a `Loaded` page.
     fn start(&self) {
-        if let State::Pending { started, .. } = &mut *self.0.borrow_mut() {
+        if let State::Pending { started, .. } = &mut *self.state.borrow_mut() {
             *started = true;
         }
     }
@@ -209,7 +221,7 @@ impl Loading {
     /// since the last reset; otherwise nothing changes. Each script is sent on its own, so a
     /// throwing script cannot hide the next.
     fn finish(&self) -> Vec<String> {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state.borrow_mut();
         match &mut *state {
             State::Pending {
                 kept,
@@ -217,6 +229,7 @@ impl Loading {
             } => {
                 let kept = std::mem::take(kept);
                 *state = State::Loaded;
+                self.replayed_open.set(false);
                 kept.into_values().collect()
             }
             State::Pending { .. } | State::Loaded => Vec::new(),
@@ -225,11 +238,19 @@ impl Loading {
 }
 
 /// The AI panel script. One encoded before the page has loaded is kept and only reaches a fresh
-/// page (first load or rebuild), so it is marked `rebuilt`: that page must not move the keyboard
-/// focus into the panel (#741 AC4), whichever render the shell sent last. At the first load the
-/// panel is closed, so the mark changes nothing there.
-fn ai_script(loading: &Loading, view: &AiPanelView<'_>) -> Result<String, UiMessageError> {
-    encode_ai(view, !loading.is_loaded())
+/// page (first load or rebuild). `replay`: the shell redraws the panel after a rebuild; if it is
+/// open, that script and every later one of the same load are marked `rebuilt`, so the fresh page
+/// does not move the keyboard focus into the panel (#741 AC4). Any other script, a
+/// `Ctrl+Shift+A` open during a load included, is not marked and focuses the field (#765).
+fn ai_script(
+    loading: &Loading,
+    view: &AiPanelView<'_>,
+    replay: bool,
+) -> Result<String, UiMessageError> {
+    if replay && !loading.is_loaded() {
+        loading.replayed_open.set(view.open);
+    }
+    encode_ai(view, loading.replayed_open.get() && !loading.is_loaded())
 }
 
 /// Whether a web-process death must reach `on_lost`. A `TerminatedByApi` that [`WryChrome::restart`]
@@ -405,7 +426,17 @@ impl WryChrome {
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
     pub fn render_ai(&self, view: &AiPanelView<'_>) -> Result<(), ChromeError> {
-        self.send(Slot::Ai, ai_script(&self.loading, view)?)
+        self.send(Slot::Ai, ai_script(&self.loading, view, false)?)
+    }
+
+    /// Redraws the AI panel on a rebuilt page: like [`WryChrome::render_ai`], but an open panel
+    /// does not take the keyboard focus.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Encode`] or [`ChromeError::Script`].
+    pub fn replay_ai(&self, view: &AiPanelView<'_>) -> Result<(), ChromeError> {
+        self.send(Slot::Ai, ai_script(&self.loading, view, true)?)
     }
 
     /// Appends answer text to the streaming turn. Dropped before the page has loaded: the next
@@ -657,7 +688,8 @@ mod tests {
             "aiAnnounceText = null; aiPending = null; }, 100);",
             "const held = document.activeElement;",
             "aiPanel.contains(held) && (held.disabled",
-            "if (grew || sending !== aiSending || answer !== aiLastNotice) {",
+            "if (grew || sending !== aiSending || (!sending && answer !== aiSentNotice)) {",
+            "aiSentNotice = aiLastNotice;",
             "refocus(aiOpenButton, document.getElementById(keysShown",
             "if (aiSent || text.trim() === \"\") return;",
             "setTimeout(() => { aiSent = false; }, SENT_MS)",
@@ -668,6 +700,14 @@ mod tests {
             assert!(CHROME_HTML.contains(needle), "{needle}");
         }
         assert!(!CHROME_HTML.contains("event.isComposing) return;"));
+        // The status line is written once, behind the equality check, so a reopen never rewrites it.
+        assert_eq!(
+            CHROME_HTML.matches("aiStatus.textContent = text;").count(),
+            1
+        );
+        assert!(
+            CHROME_HTML.contains("if (aiStatus.textContent !== text) aiStatus.textContent = text;")
+        );
     }
 
     #[test]
@@ -954,28 +994,61 @@ mod tests {
         }
     }
 
-    /// #741 AC4: every AI script kept while the interface reloads reaches a fresh page, so it is
-    /// marked rebuilt, the last one included (a stream end or a dock render after the replay).
+    /// #741 AC4: an open panel replayed onto a rebuilt page, and every AI script kept after it
+    /// during the same load, is marked rebuilt (a stream end or a dock render after the replay).
     #[test]
-    fn ai_script_kept_during_a_reload_stays_rebuilt_whatever_render_comes_last() {
+    fn ai_script_kept_after_a_replay_stays_rebuilt_whatever_render_comes_last() {
         let l = loaded();
         l.restart();
-        for _ in 0..2 {
-            let script = ai_script(&l, &open_ai()).expect("encode");
+        for replay in [true, false] {
+            let script = ai_script(&l, &open_ai(), replay).expect("encode");
+            assert!(script.contains("\"rebuilt\":true"), "{script}");
             assert_eq!(l.submit(Slot::Ai, script), None);
         }
+    }
+
+    /// #765: a chord open during a load, first or reload, is not a replay and takes the focus.
+    #[test]
+    fn ai_script_that_is_not_a_replay_is_not_rebuilt_during_a_load() {
+        let first = Loading::default();
+        let reload = loaded();
+        reload.restart();
+        for l in [&first, &reload] {
+            let script = ai_script(l, &open_ai(), false).expect("encode");
+            assert!(script.contains("\"rebuilt\":false"), "{script}");
+        }
+    }
+
+    /// A replay of a closed panel does not mark the later chord open.
+    #[test]
+    fn a_chord_open_after_a_replay_of_a_closed_panel_is_not_rebuilt() {
+        let l = loaded();
+        l.restart();
+        let closed = AiPanelView {
+            open: false,
+            ..open_ai()
+        };
+        ai_script(&l, &closed, true).expect("encode");
+        let script = ai_script(&l, &open_ai(), false).expect("encode");
+        assert!(script.contains("\"rebuilt\":false"), "{script}");
+    }
+
+    /// The crash path: `lose()` then a replay and a reload.
+    #[test]
+    fn a_replay_after_lose_is_rebuilt_and_the_mark_ends_with_the_load() {
+        let l = loaded();
+        l.lose();
+        let script = ai_script(&l, &open_ai(), true).expect("encode");
+        assert!(script.contains("\"rebuilt\":true"), "{script}");
         l.start();
-        let flushed = l.finish();
-        assert_eq!(flushed.len(), 1);
-        assert!(
-            flushed.iter().all(|s| s.contains("\"rebuilt\":true")),
-            "{flushed:?}"
-        );
+        l.finish();
+        let after = ai_script(&l, &open_ai(), false).expect("encode");
+        assert!(after.contains("\"rebuilt\":false"), "{after}");
     }
 
     #[test]
     fn ai_script_on_a_loaded_page_is_not_rebuilt() {
-        let script = ai_script(&loaded(), &open_ai()).expect("encode");
+        let script = ai_script(&loaded(), &open_ai(), false).expect("encode");
         assert!(script.contains("\"rebuilt\":false"), "{script}");
     }
 

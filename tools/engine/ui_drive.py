@@ -25,6 +25,10 @@
   ui_drive.py ai-select N              picks the Nth provider of the panel list (1 Anthropic, 2 OpenAI, 3 Mistral, 4 Ollama): select, Down x N, Return
   ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
   ui_drive.py ai-send                  clicks "Send"
+  ui_drive.py ai-key NAME              enter, escape, tab, enter2 (two Enters), shift-tab, enter-hold (8 key-downs, one release); no click
+  ui_drive.py ai-chord                 Ctrl+Shift+A
+  ui_drive.py ai-wait-panel [SECONDS]  waits for the panel pixels, no click (panel opened by a key or a replay)
+  ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 3 when it stays empty (1 or other: the driver failed)
   ui_drive.py ai-area [address]        prints a hash of the message list (or of the address field); any other argument is refused
                                        ai-*: each checks the pixel state it expects (panel open, a provider selected, ...) and exits non-zero when it is not
   ui_drive.py idle                     attend l'interface, ne fait rien (référence des mesures réseau)
@@ -141,6 +145,36 @@ def clear_field():
     key(ord("a"))
     xtst.XTestFakeKeyEvent(display, CONTROL, 0, 0)
     key(0xFF08)  # BackSpace
+
+
+SHIFT = xlib.x11.XKeysymToKeycode(display, 0xFFE1)  # Shift_L
+
+
+def chord_toggle():
+    """Ctrl+Shift+A, the panel toggle chord, with the pointer over the window (no window manager: the pointer gives the focus)."""
+    xlib.save_keycode(display)
+    xtst.XTestFakeMotionEvent(display, -1, ORIGIN[0] + 600, ORIGIN[1] + 300, 0)
+    xtst.XTestFakeKeyEvent(display, CONTROL, 1, 0)
+    xtst.XTestFakeKeyEvent(display, SHIFT, 1, 0)
+    key(ord("a"))
+    xtst.XTestFakeKeyEvent(display, SHIFT, 0, 0)
+    xtst.XTestFakeKeyEvent(display, CONTROL, 0, 0)
+    x11.XFlush(display)
+
+
+def hold_key(keysym, presses):
+    """Key-down `presses` times 30 ms apart with no release between, then one release: what an X server delivers for a held key."""
+    xlib.save_keycode(display)
+    syms = (ctypes.c_ulong * 1)(keysym)
+    x11.XChangeKeyboardMapping(display, xlib.SPARE_KEYCODE, 1, syms, 1)
+    x11.XSync(display, 0)
+    time.sleep(0.01)
+    for _ in range(presses):
+        xtst.XTestFakeKeyEvent(display, xlib.SPARE_KEYCODE, 1, 0)
+        x11.XFlush(display)
+        time.sleep(0.03)
+    xtst.XTestFakeKeyEvent(display, xlib.SPARE_KEYCODE, 0, 0)
+    x11.XFlush(display)
 
 
 def mark_driven():
@@ -518,9 +552,36 @@ def main():
         mark_driven()
     elif cmd == "ai-key":
         # Keyboard only, no click: shows where the focus is (Enter in the field, Escape, Tab from the field reaches Send).
-        key({"enter": 0xFF0D, "escape": 0xFF1B, "tab": 0xFF09}[sys.argv[2]])
+        # enter2: two Enters 30 ms apart (a double press); enter-hold: Enter down 8 times with no release between, then up (auto-repeat as X delivers it).
+        name = sys.argv[2]
+        if name == "enter2":
+            key(0xFF0D)
+            time.sleep(0.03)
+            key(0xFF0D)
+        elif name == "shift-tab":
+            xlib.save_keycode(display)
+            xtst.XTestFakeKeyEvent(display, SHIFT, 1, 0)
+            key(0xFF09)
+            xtst.XTestFakeKeyEvent(display, SHIFT, 0, 0)
+            x11.XFlush(display)
+        elif name == "enter-hold":
+            hold_key(0xFF0D, 8)
+        else:
+            key({"enter": 0xFF0D, "escape": 0xFF1B, "tab": 0xFF09}[name])
         time.sleep(0.3)
         mark_driven()
+    elif cmd == "ai-wait-panel":
+        expect_state(PANEL_DRAWN, timeout=float(sys.argv[2]) if sys.argv[2:] else 5.0)  # no click: the panel opened by a key or a replay
+        mark_driven()
+    elif cmd == "ai-chord":
+        chord_toggle()  # Ctrl+Shift+A, no wait for the interface: the scenario times it
+        time.sleep(0.3)
+        mark_driven()
+    elif cmd == "ai-keys-text":
+        # Types TEXT with no click, then exits 0 when the field shows it (focus is in the field) and 3 when it stays empty; any other code is a driver failure.
+        type_text(sys.argv[2])
+        time.sleep(0.5)
+        sys.exit(0 if AI_STATES[FIELD_FILLED]() else 3)
     elif cmd == "ai-send":
         expect_state(FIELD_FILLED)
         since = log_size()
