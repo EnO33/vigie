@@ -117,13 +117,7 @@ impl fmt::Debug for SearchQuery {
 pub fn classify(input: &AddressInput) -> Result<Destination, AddressError> {
     // #796: judged as url reads it, without the ASCII tab, LF and CR it drops anywhere in the input.
     let seen: Cow<'_, str> = if input.0.contains(['\t', '\n', '\r']) {
-        Cow::Owned(
-            input
-                .0
-                .chars()
-                .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-                .collect(),
-        )
+        Cow::Owned(input.0.replace(['\t', '\n', '\r'], ""))
     } else {
         Cow::Borrowed(&input.0)
     };
@@ -607,6 +601,11 @@ fn starts_with_letter(label: &str) -> bool {
 #[cfg(test)]
 mod tests {
 
+    use proptest::prelude::*;
+    use url::Url;
+
+    use super::*;
+
     /// #796: every host rule judges the text as url reads it, without ASCII tab, LF and CR.
     #[test]
     fn tab_lf_cr_inside_a_host_do_not_hide_it() {
@@ -639,12 +638,64 @@ mod tests {
 
     /// Issue row 6: the tab-less text is a spaced text, a `Search` on `main` too; same result as without the tab.
     #[test]
-    fn tab_in_a_spaced_text_equals_the_tab_less_result() {
+    fn tab_in_a_spaced_text_is_a_search_like_the_tab_less_text() {
         let with = classify(&AddressInput::new("192.168\t.1.1/admin x").unwrap());
         let without = classify(&AddressInput::new("192.168.1.1/admin x").unwrap());
         // A `Search` keeps its original text, so compare the kind of result, not the text.
         assert!(matches!(with, Ok(Destination::Search(_))), "{with:?}");
         assert!(matches!(without, Ok(Destination::Search(_))), "{without:?}");
+    }
+
+    /// #800: words glued by a removed tab or LF are wanted: the bar judges the text the engine loads.
+    #[test]
+    fn removed_whitespace_glues_words_into_the_host_the_engine_loads() {
+        for (text, want) in [
+            ("see\nexample.com", "https://seeexample.com/"),
+            ("my\tbank.com", "https://mybank.com/"),
+            ("my\rbank.com", "https://mybank.com/"),
+        ] {
+            let got = classify(&AddressInput::new(text).unwrap());
+            assert_eq!(
+                got,
+                Ok(Destination::Page(WebUrl::parse(want).unwrap())),
+                "{text:?}"
+            );
+        }
+        assert!(matches!(run("localhost"), Ok(Destination::Page(_))));
+        assert_eq!(run("local\nhost"), run("localhost"));
+    }
+
+    /// #800: `WebUrl` drops a tab like `classify`, so the whole URL equals the tab-less one.
+    #[test]
+    fn web_url_reads_the_same_url_with_or_without_a_tab() {
+        let with = WebUrl::parse("https://my\tbank.com/").unwrap();
+        let without = WebUrl::parse("https://mybank.com/").unwrap();
+        assert_eq!(with, without);
+    }
+
+    proptest! {
+        // #800: a tab, LF or CR inserted anywhere changes nothing (a `Search` keeps its text: compare the kind).
+        // Shapes follow the #796 cases: scheme or UNC lead, `u@`, fullwidth, hex, IPv6, port, tail with `\`.
+        #[test]
+        fn inserted_tab_lf_cr_change_nothing(
+            host in "(https?://|//|\\\\){0,1}(u@)?([0-9０-９]{1,3}(\\.[0-9０-９]{1,3}){0,3}|0x[0-9a-f]{1,2}(\\.[0-9]{1,3}){1,3}|[a-z_][a-z0-9_]{0,5}(\\.[a-z]{1,3}){0,2}|\\[::1\\])(:[0-9]{1,5})?([/?#\\\\][a-z]{0,4}){0,1}",
+            ins in proptest::collection::vec((proptest::sample::Index::arbitrary(), proptest::sample::select(vec!['\t', '\n', '\r'])), 1..4),
+        ) {
+            let mut dirty = host.clone();
+            for (at, ws) in ins {
+                // Over the char starts, so the insert lands before some char, never past the end (trimmed by `AddressInput::new`).
+                let starts: Vec<usize> = dirty.char_indices().map(|(i, _)| i).collect();
+                let idx = starts.get(at.index(starts.len())).copied().unwrap_or(0);
+                dirty.insert(idx, ws);
+            }
+            let got = run(&dirty);
+            let want = run(&host);
+            let both_search = matches!(
+                (&got, &want),
+                (Ok(Destination::Search(_)), Ok(Destination::Search(_)))
+            );
+            prop_assert!(both_search || got == want, "{:?}: {:?} vs {:?}", dirty, got, want);
+        }
     }
 
     #[test]
@@ -659,10 +710,6 @@ mod tests {
             );
         }
     }
-    use proptest::prelude::*;
-    use url::Url;
-
-    use super::*;
 
     #[test]
     fn destination_debug_hides_the_page_url() {
@@ -1217,7 +1264,8 @@ mod tests {
     /// all-numeric host of three or more labels is followed by `:`, `/`, `?` or `#`.
     /// With no whitespace, a bracketed IPv6 host, a `host:port` whose tail holds a `\` (#633) and a
     /// leading `\` (UNC) on any host, numeric included, are never a search (#591, #640).
-    /// Judged without ASCII tab, LF and CR, as `classify` reads it (#796; own strip, no call to prod).
+    /// Judged without ASCII tab, LF and CR, as `classify` reads it (#796; own strip, no call to prod;
+    /// keep the character set in step with the strip in `classify`).
     fn search_is_not_a_url(q: &str) -> bool {
         let stripped: String = q.chars().filter(|c| !"\t\n\r".contains(*c)).collect();
         let core = stripped.trim_end_matches(edge);
