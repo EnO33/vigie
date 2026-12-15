@@ -130,6 +130,28 @@ exit_ms() {
   echo $(($(now_ms) - t0))
 }
 
+# Performance helpers (story #772). Values are milliseconds, one per argument.
+# median <values…> : the middle value (the mean of the two middle ones for an even count); nothing for no value.
+median() { [ $# -gt 0 ] || return 0; printf '%s\n' "$@" | sort -n | awk '{ v[NR] = $1 } END { print (NR % 2 ? v[(NR + 1) / 2] : (v[NR / 2] + v[NR / 2 + 1]) / 2) }'; }
+# percentile <p> <values…> : nearest rank (the smallest value with at least p % of the values at or below it); nothing for no value.
+percentile() { local p=$1; shift; [ $# -gt 0 ] || return 0; printf '%s\n' "$@" | sort -n | awk -v p="$p" '{ v[NR] = $1 } END { r = int(p * NR / 100); if (r < p * NR / 100) r++; if (r < 1) r = 1; print v[r] }'; }
+# max_of <values…> : the largest value; nothing for no value.
+max_of() { [ $# -gt 0 ] || return 0; printf '%s\n' "$@" | sort -n | tail -1; }
+# max_gap <times…> : the largest difference between two consecutive times in the order given. The caller brackets the capture with its start
+# and end times, so a freeze at either end shows as a gap. Nothing for fewer than two times.
+max_gap() { [ $# -ge 2 ] || return 0; printf '%s\n' "$@" | awk 'NR > 1 && $1 - p > m { m = $1 - p } { p = $1 } END { print m + 0 }'; }
+# le <a> <b> / lt <a> <b> : numeric comparison; false when either side is empty or not a number.
+le() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a ~ /^[0-9.]+$/ && b ~ /^[0-9.]+$/ && a + 0 <= b + 0) }'; }
+lt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a ~ /^[0-9.]+$/ && b ~ /^[0-9.]+$/ && a + 0 < b + 0) }'; }
+# startup_row_verdict <measure-scenarios.sh startup output> : PASS when it states the median is under its threshold, FAIL when over, NOT-VERIFIED without a median line.
+startup_row_verdict() {
+  if grep -qE '^startup_median_ms=[0-9]+ threshold [0-9]+ ms: met$' <<<"$1"; then echo PASS
+  elif grep -qE '^startup_median_ms=[0-9]+ threshold [0-9]+ ms: exceeded$' <<<"$1"; then echo FAIL
+  else echo NOT-VERIFIED; fi
+}
+# cov_percent <cargo llvm-cov --json --summary-only output> <file path> : line coverage percent of that file; nothing when the file is not in the report.
+cov_percent() { jq -r --arg f "$2" '.data[0].files[] | select(.filename == $f) | .summary.lines.percent' <<<"$1" 2>/dev/null; }
+
 is_ready() { grep -qxF VIGIE_SPIKE_READY "$T/$1.out"; }
 # shell_child <pid> : the first child of the pid (nothing, status 1, when it has none).
 shell_child() { pgrep -P "$1" | head -1 | grep .; }
@@ -441,3 +463,48 @@ echo "files_scanned_under_data_config_home=$files outputs_scanned=$(ls "$T"/*.ou
 prompt_lines=$(cat "$T"/*.err | { grep -ac 'ai command received:.*hello' || true; })
 echo "panel_content=NOT-VERIFIED: the page DOM cannot be read from outside; the shell logs only the kind of each AI command; ai_command_lines_holding_the_prompt=$prompt_lines"
 echo "W files_or_outputs_containing_the_witness=$hits ai_command_lines_holding_the_prompt=$prompt_lines verdict=$(verdict "$(all_one "$(b [ "$hits" = 0 ])" "$(b [ "$prompt_lines" = 0 ])" "$(b [ "$nonet_foreign" = 0 ])")" "$(all_one "${REACHED[@]}" "$(b has "$nonet_end" "$OPENAI_UNREACHABLE")" "$(b [ "$nonet_ip" = 0 ])" "$(ready_of nonet)" "$DRIVEN" "$(b have_grep_p)")")"
+
+# P: stop latency (story #772). A fresh shell per sample, fake Ollama `slow` (a chunk every 100 ms, forever); Stop is clicked 1 s into the stream.
+# t0 = XFlush of the click, t1 = the first dark pixel of the status line ("Answer stopped"), both read by ui_drive.py ai-stop-ms.
+STOP_VALUES=()
+echo "=== P: fake Ollama slow; 10 times: new shell, ai-open, ai-select 4, ai-type hello, ai-send, 1 s, ai-stop-ms (limit: median < 200 ms)"
+start_fake r-stop bad 11434 slow
+for i in $(seq 10); do
+  plain_shell "r-stop-$i" A=1
+  if drive_send 4 && sleep 1 && v=$(drive ai-stop-ms); then STOP_VALUES+=("$v"); else echo "P sample $i: drive failed" >&2; fi
+  stop_plain
+done
+kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+stop_median=$(median ${STOP_VALUES[@]+"${STOP_VALUES[@]}"})
+echo "P command=ui_drive.py ai-stop-ms values_ms=${STOP_VALUES[*]:-none} median_ms=${stop_median:-unmeasured} (limit < 200) samples=${#STOP_VALUES[@]}/10 verdict=$(verdict "$(b lt "$stop_median" 200)" "$(b [ "${#STOP_VALUES[@]}" = 10 ])")"
+
+# L: input latency while an answer streams fast (story #772). Fake Ollama `stream-fast`: 500 chunks/s of 8 bytes for 10 s.
+# Method: 1 s into the stream, 8 keys typed in the panel field 250 ms apart; keystroke-to-echo = XFlush of the key to the first read where the
+# field gained >= 12 dark pixels (ui_drive.py ai-echo-ms; a key with no echo within 3 s prints 3000). Then 2 s of wheel scrolling over the
+# message list with the region read every ~2 ms; a frame gap is the time between two reads whose pixels differ, bracketed by the capture start
+# and end (ui_drive.py ai-frame-times). Limits: p95 <= 100 ms, max <= 250 ms, frame gap <= 250 ms. The stream must still run at the end.
+echo "=== L: fake Ollama stream-fast; ai-open, ai-select 4, ai-type hello, ai-send, 1 s, ai-echo-ms 8, ai-frame-times 2"
+start_fake r-fast stream-fast 11434
+plain_shell r-input A=1
+driven=$(b drive_send 4); sleep 1
+mapfile -t echo_ms < <(drive ai-echo-ms 8 2>/dev/null || true)
+mapfile -t frames < <(drive ai-frame-times 2 2>/dev/null || true)
+still_streaming=$(b [ -z "$(ended_line "$T/r-input.err")" ]); fake_reqs=$(fake_hits "$T/r-fast.err")
+stop_plain; kill "$FAKE_PID" 2>/dev/null || true; wait "$FAKE_PID" 2>/dev/null || true
+echo_p95=$(percentile 95 ${echo_ms[@]+"${echo_ms[@]}"}); echo_max=$(max_of ${echo_ms[@]+"${echo_ms[@]}"})
+gap=$(max_gap 0 ${frames[@]+"${frames[@]}"} 2000)
+echo "L command=ui_drive.py ai-echo-ms 8 echo_ms=${echo_ms[*]:-none} p95_ms=${echo_p95:-unmeasured} (limit <= 100) max_ms=${echo_max:-unmeasured} (limit <= 250)"
+echo "L command=ui_drive.py ai-frame-times 2 frame_changes=${#frames[@]} max_frame_gap_ms=${gap:-unmeasured} (limit <= 250) stream_still_running_at_the_end=$still_streaming fake_requests=$fake_reqs"
+echo "L verdict=$(verdict "$(all_one "$(b le "$echo_p95" 100)" "$(b le "$echo_max" 250)" "$(b le "$gap" 250)")" "$(all_one "$(ready_of r-input)" "$driven" "$(b [ "${#echo_ms[@]}" = 8 ])" "$still_streaming" "$(b [ "$fake_reqs" -ge 1 ])")")"
+
+# U: startup, the measurement of measure-scenarios.sh (median of 10, < 1000 ms).
+echo "=== U: tools/engine/measure-scenarios.sh startup"
+startup_out=$("$ROOT/tools/engine/measure-scenarios.sh" startup 2>&1 || true)
+echo "$startup_out" | grep -E '^(env_command|startup_)'
+echo "U verdict=$(startup_row_verdict "$startup_out")"
+
+# C: line coverage of vigie-app ai_panel.rs and layout.rs (VISION.md success metric, >= 80 %).
+echo "=== C: cargo llvm-cov -p vigie-app --json --summary-only"
+cov_json=$(cargo llvm-cov -p vigie-app --json --summary-only 2>/dev/null || true)
+cov_panel=$(cov_percent "$cov_json" "$ROOT/crates/vigie-app/src/ai_panel.rs"); cov_layout=$(cov_percent "$cov_json" "$ROOT/crates/vigie-app/src/layout.rs")
+echo "C ai_panel.rs_lines_percent=${cov_panel:-unmeasured} layout.rs_lines_percent=${cov_layout:-unmeasured} (limit >= 80) verdict=$(verdict "$(all_one "$(b le 80 "$cov_panel")" "$(b le 80 "$cov_layout")")" "$(all_one "$(b [ -n "$cov_panel" ])" "$(b [ -n "$cov_layout" ])")")"

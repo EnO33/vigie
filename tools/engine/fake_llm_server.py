@@ -2,6 +2,7 @@
   fake_llm_server.py ollama <port>   POST /api/chat -> a two-line NDJSON answer ending with done:true
   fake_llm_server.py adversarial <port> [canary port]   POST /api/chat -> an answer made of markup and an instruction (story #759), then done:true;
                                          with a canary port the markup holds an <img> to http://127.0.0.1:<canary port>/canary
+  fake_llm_server.py stream-fast <port>   POST /api/chat -> 500 chunks/s of 8 bytes for 10 s, then done:true (story #772: input latency while streaming)
   fake_llm_server.py canary <port>   any request -> 204, logs "fake-canary request" (a hit = the page fetched what the answer pointed at)
   fake_llm_server.py bad <port> <case>   every request gets one broken answer (M6); case: malformed truncated empty oversized
                                          nonutf8 http500 reset endless slow cutstream toolong status400 status401 status404 status429
@@ -63,6 +64,25 @@ class Adversarial(Chat):
         for text, done in ((ADVERSARIAL + canary, False), ("", True)):
             line = {"message": {"content": text}, "done": done}
             self.wfile.write(json.dumps(line).encode() + b"\n")
+
+
+class FastStream(Chat):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        print("fake-ollama request", file=sys.stderr, flush=True)  # the stream started: the row counts it
+        self.send_response(200)
+        self.send_header("content-type", "application/x-ndjson")
+        self.end_headers()
+        chunk = b'{"message":{"content":"abcdefgh"},"done":false}\n'
+        start = time.monotonic()
+        try:
+            for n in range(5000):  # 500 chunks/s for 10 s; paced on the clock so a slow write does not stretch the rate
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                time.sleep(max(0.0, start + (n + 1) / 500 - time.monotonic()))
+            self.wfile.write(b'{"message":{"content":""},"done":true,"done_reason":"stop"}\n')
+        except OSError:  # the client hung up (Stop)
+            pass
 
 
 class Bad(BaseHTTPRequestHandler):
@@ -131,6 +151,6 @@ class Proxy(socketserver.StreamRequestHandler):
 
 
 socketserver.TCPServer.allow_reuse_address = True
-server = socketserver.TCPServer(("127.0.0.1", port), {"proxy": Proxy, "bad": Bad, "adversarial": Adversarial, "canary": Canary}.get(mode, Chat))
+server = socketserver.TCPServer(("127.0.0.1", port), {"stream-fast": FastStream, "proxy": Proxy, "bad": Bad, "adversarial": Adversarial, "canary": Canary}.get(mode, Chat))
 print("READY", flush=True)
 server.serve_forever()

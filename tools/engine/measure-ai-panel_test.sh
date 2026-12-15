@@ -236,3 +236,14 @@ python3 -I -c 'import sys, urllib.request as r; r.urlopen("http://127.0.0.1:%s/c
 python3 -I -c 'import sys, urllib.request as r; r.urlopen(r.Request("http://127.0.0.1:%s/canary" % sys.argv[1], b"x")); r.urlopen(r.Request("http://127.0.0.1:%s/canary" % sys.argv[1], method="HEAD"))' "$cport"
 [ "$(canary_hits "$t/c.err")" = 3 ] || fail "the canary must log POST and HEAD: $(cat "$t/c.err")"
 echo OK
+# performance helpers (story #772)
+[ "$(median 5 1 3)" = 3 ] && [ "$(median 4 1 3 2)" = 2.5 ] && [ -z "$(median)" ] || fail "median"
+[ "$(percentile 95 $(seq 1 20))" = 19 ] && [ "$(percentile 95 1 2 3 4 5 6 7 8 9 100)" = 100 ] && [ "$(percentile 50 3 1 2)" = 2 ] && [ -z "$(percentile 95)" ] || fail "percentile (nearest rank)"
+[ "$(max_of 3 10 9.5)" = 10 ] && [ -z "$(max_of)" ] || fail "max_of"
+[ "$(max_gap 0 100 200 600 700)" = 400 ] && [ "$(max_gap 0 3000)" = 3000 ] && [ -z "$(max_gap 5)" ] || fail "max_gap sees a freeze, also at the ends"
+[ "$(max_gap 0 10 20 30 40)" = 10 ] || fail "max_gap on a steady capture"
+[ "$(b le 100 100)" = 1 ] && [ "$(b le 100.5 100)" = 0 ] && [ "$(b le '' 100)" = 0 ] && [ "$(b le x 100)" = 0 ] || fail "le"
+[ "$(b lt 199.9 200)" = 1 ] && [ "$(b lt 200 200)" = 0 ] && [ "$(b lt '' 200)" = 0 ] || fail "lt"
+[ "$(startup_row_verdict $'startup_median_ms=281 threshold 1000 ms: met')" = PASS ] && [ "$(startup_row_verdict $'startup_median_ms=1281 threshold 1000 ms: exceeded')" = FAIL ] && [ "$(startup_row_verdict 'boom')" = NOT-VERIFIED ] || fail "startup_row_verdict"
+cov='{"data":[{"files":[{"filename":"/r/a.rs","summary":{"lines":{"percent":99.5}}},{"filename":"/r/b.rs","summary":{"lines":{"percent":40}}}]}]}'
+[ "$(cov_percent "$cov" /r/b.rs)" = 40 ] && [ -z "$(cov_percent "$cov" /r/none.rs)" ] && [ -z "$(cov_percent garbage /r/a.rs)" ] || fail "cov_percent"

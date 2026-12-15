@@ -619,3 +619,36 @@ maximum of 1884 ms on one run: outliers up to about 2 s happen on this machine, 
 slower machines, a loaded CPU, a real X server.
 Adversarial check: the shell and its web processes stopped (`kill -STOP`) before the first paint: the run exits with rc=1 after
 about 36 s (`run 1: interface not painted within 30 s (first load)`), nothing is left running. Every wait is bounded.
+
+### 12.3 AI panel: performance and coverage (story #772)
+
+Rows `P`, `L`, `U` and `C` of `measure-ai-panel.sh`, no `strace`. Provenance as above, base commit `9bd2d39`. Each row prints its command, raw values and PASS, FAIL or NOT-VERIFIED.
+- `P` (stop): a fresh shell per sample (10), fake Ollama `slow` (a chunk every 100 ms, forever), Stop clicked 1 s into the stream. t0 = XFlush of the click,
+  t1 = first dark pixel in the status-line region (305,466 372x20 of the 800x600 window), as `ui_drive.py ai-stop-ms` reads it. Limit: median < 200 ms. NOT-VERIFIED unless 10 samples.
+- `L` (input): fake Ollama `stream-fast` (`fake_llm_server.py stream-fast`: 500 chunks/s of 8 bytes for 10 s, paced on the clock). 1 s into the stream, 8 keys ("m") typed in the panel field 250 ms apart
+  (`ai-echo-ms`); keystroke-to-echo = XFlush of the key to the first read where the field region holds >= 12 more dark pixels (a key with no echo within 3 s prints 3000: a lower bound).
+  Limits: p95 <= 100 ms, max <= 250 ms. Scrolling: `ai-frame-times 2` sends wheel steps over the message list for 2 s and reads its pixels about every 2 ms; the frame gap is the longest time between two
+  reads whose pixels differ, with the capture start and end as bounds (a list that stops repainting shows as one long gap). Limit: gap <= 250 ms. NOT-VERIFIED unless the shell was ready, driven,
+  the stream still running when the capture ended, and 8 echoes read. Limit, stated: 8 keys and not more, so that the capture ends inside the 10 s of the stream; 8 samples make p95 equal to the max.
+- `U`: `tools/engine/measure-scenarios.sh startup` (median of 10, < 1000 ms), its verdict line read back.
+- `C`: `cargo llvm-cov -p vigie-app --json --summary-only`, line coverage of `ai_panel.rs` and `layout.rs`, each >= 80 %.
+
+Raw output of one run:
+
+```
+P command=ui_drive.py ai-stop-ms values_ms=29.4 29.1 24.8 25.7 25.2 29.2 28.7 25.1 25.4 24.8 median_ms=25.55 (limit < 200) samples=10/10 verdict=PASS
+L command=ui_drive.py ai-echo-ms 8 echo_ms=48.3 49.5 49.4 75.3 75.0 183.5 448.0 617.6 p95_ms=617.6 (limit <= 100) max_ms=617.6 (limit <= 250)
+L command=ui_drive.py ai-frame-times 2 frame_changes=27 max_frame_gap_ms=945.5 (limit <= 250) stream_still_running_at_the_end=1 fake_requests=2
+L verdict=FAIL
+env_command=tools/spike-moteur/measure.sh startup --runs 10 -- target/release/vigie-shell --ready-marker http://127.0.0.1:60649/
+startup_median_ms=284
+startup_min_ms=283
+startup_max_ms=395
+startup_median_ms=284 threshold 1000 ms: met
+U verdict=PASS
+C ai_panel.rs_lines_percent=99.71617786187322 layout.rs_lines_percent=100.0 (limit >= 80) verdict=PASS
+```
+
+Finding: with a fast stream the panel gets slower the longer the answer grows. Echo latency rises from about 50 ms on the first keys to 450-3000 ms on the later ones in
+every run (three runs; one run lost the echo of the last key for 3 s, and Stop clicked 6 s into a `stream-fast` send showed no status text within 5 s). The row is FAIL, not a driver artefact:
+the same driver reads 25 ms on `slow`. Not verified: the cause (the page re-rendering the whole answer per chunk is a hypothesis only), and any machine other than the one above.
