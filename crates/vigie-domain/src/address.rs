@@ -652,6 +652,7 @@ mod tests {
         for (text, want) in [
             ("see\nexample.com", "https://seeexample.com/"),
             ("my\tbank.com", "https://mybank.com/"),
+            ("my\rbank.com", "https://mybank.com/"),
         ] {
             let got = classify(&AddressInput::new(text).unwrap());
             assert_eq!(
@@ -660,26 +661,31 @@ mod tests {
                 "{text:?}"
             );
         }
+        assert!(matches!(run("localhost"), Ok(Destination::Page(_))));
         assert_eq!(run("local\nhost"), run("localhost"));
     }
 
+    /// #800: `WebUrl` drops a tab like `classify`, so the whole URL equals the tab-less one.
     #[test]
-    fn web_url_reads_the_same_host_with_or_without_a_tab() {
+    fn web_url_reads_the_same_url_with_or_without_a_tab() {
         let with = WebUrl::parse("https://my\tbank.com/").unwrap();
         let without = WebUrl::parse("https://mybank.com/").unwrap();
-        assert_eq!(with.host(), without.host());
+        assert_eq!(with, without);
     }
 
     proptest! {
         // #800: a tab, LF or CR inserted anywhere changes nothing (a `Search` keeps its text: compare the kind).
+        // Shapes follow the #796 cases: scheme or UNC lead, `u@`, fullwidth, hex, IPv6, port, tail with `\`.
         #[test]
         fn inserted_tab_lf_cr_change_nothing(
-            host in "[a-z0-9]{1,6}(\\.[a-z0-9]{1,6}){0,3}(:[0-9]{1,4})?([/?#][a-z]{0,4})?",
-            ins in proptest::collection::vec((0usize..64, proptest::sample::select(vec!['\t', '\n', '\r'])), 1..4),
+            host in "(https?://|//|\\\\){0,1}(u@)?([0-9０-９]{1,3}(\\.[0-9０-９]{1,3}){0,3}|0x[0-9a-f]{1,2}(\\.[0-9]{1,3}){1,3}|[a-z_][a-z0-9_]{0,5}(\\.[a-z]{1,3}){0,2}|\\[::1\\])(:[0-9]{1,5})?([/?#\\\\][a-z]{0,4}){0,1}",
+            ins in proptest::collection::vec((proptest::sample::Index::arbitrary(), proptest::sample::select(vec!['\t', '\n', '\r'])), 1..4),
         ) {
             let mut dirty = host.clone();
             for (at, ws) in ins {
-                let idx = dirty.floor_char_boundary(at.min(dirty.len()));
+                // Over the char starts, so the insert lands before some char, never past the end (trimmed by `AddressInput::new`).
+                let starts: Vec<usize> = dirty.char_indices().map(|(i, _)| i).collect();
+                let idx = starts.get(at.index(starts.len())).copied().unwrap_or(0);
                 dirty.insert(idx, ws);
             }
             let got = run(&dirty);
@@ -1258,7 +1264,8 @@ mod tests {
     /// all-numeric host of three or more labels is followed by `:`, `/`, `?` or `#`.
     /// With no whitespace, a bracketed IPv6 host, a `host:port` whose tail holds a `\` (#633) and a
     /// leading `\` (UNC) on any host, numeric included, are never a search (#591, #640).
-    /// Judged without ASCII tab, LF and CR, as `classify` reads it (#796; own strip, no call to prod).
+    /// Judged without ASCII tab, LF and CR, as `classify` reads it (#796; own strip, no call to prod;
+    /// keep the character set in step with the strip in `classify`).
     fn search_is_not_a_url(q: &str) -> bool {
         let stripped: String = q.chars().filter(|c| !"\t\n\r".contains(*c)).collect();
         let core = stripped.trim_end_matches(edge);
