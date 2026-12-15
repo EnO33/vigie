@@ -274,12 +274,21 @@ mod tests {
     fn ready_appends_the_text_once() {
         let mut f = Fixture::new(&["a", "b"], false);
         f.step(send("hi"));
-        let ready = f.next();
-        assert!(matches!(ready, AiEvent::Ready(_)));
-        assert_eq!(
-            f.step(ShellEvent::Ai(ready)),
-            AiStep::Append("ab".to_owned())
-        );
+        // The worker posts `Ready` after the first chunk; the second may land before or after
+        // the take, so collect appends until the whole text is in. Each chunk is appended once.
+        let mut appended = String::new();
+        while appended != "ab" {
+            let ready = f.next();
+            assert!(matches!(ready, AiEvent::Ready(_)));
+            let AiStep::Append(text) = f.step(ShellEvent::Ai(ready)) else {
+                panic!("ready appends")
+            };
+            appended.push_str(&text);
+            assert!(
+                "ab".starts_with(&appended),
+                "text appended twice: {appended}"
+            );
+        }
         assert_eq!(f.last_turn().0, "ab");
     }
 
