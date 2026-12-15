@@ -22,6 +22,16 @@ row() {
   [ "$v" = PASS ] || FAILED=1
 }
 
+# replaced_pid <old pids> <new pids> : prints the highest new pid when it was not in the old list (the interface view is built last, so a
+# replaced interface process is the newest); nothing otherwise. comm needs lexical order, so both inputs use a plain sort.
+replaced_pid() {
+  local top fresh
+  top=$(sort -n <<<"$2" | tail -n1)
+  [ -n "$top" ] || return 0
+  fresh=$(comm -13 <(sort <<<"$1") <(sort <<<"$2")) || return 1
+  ! grep -qxF "$top" <<<"$fresh" || echo "$top"
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -100,8 +110,8 @@ web=$(tail -n1 <<<"$webs")
 [ "$ok" = 1 ] && { kill -9 "$web" || ok=0; }
 sleep 1
 rebuilt=0
-# Replaced = a pid that was not in the old list (an empty list or a surviving page-view process is not a replacement).
-fresh=$(comm -13 <(echo "$webs") <(pgrep -P "$shell" -f WebKitWebProcess | sort -n || true) || true)
+# Replaced = the highest pid is new (an empty list or a surviving or first page-view process is not a replacement).
+fresh=$(replaced_pid "$webs" "$(pgrep -P "$shell" -f WebKitWebProcess || true)") || ok=0
 [ "$ok" = 1 ] && [ -n "$fresh" ] && rebuilt=1
 poll 30 drive ai-wait-panel && drawn=1 || drawn=0
 landed=0; rc=0
