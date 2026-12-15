@@ -541,7 +541,8 @@ macro_rules! refresh_all {
 }
 
 /// Tout ce que la boucle d'événements possède.
-/// Field order (window, engine, chrome) is checked by `run_drop_order` in the wry adapter's `tests/x11.rs`.
+/// Any drop order of `window`, `engine` and `chrome` is safe: `run_drop_order` in the wry adapter's
+/// `tests/x11.rs` checks every permutation.
 struct Shell {
     event_loop: EventLoop<ShellEvent>,
     window: Rc<Window>,

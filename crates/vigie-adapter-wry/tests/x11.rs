@@ -1538,44 +1538,41 @@ fn open_chrome(
     Ok((chrome, window, host))
 }
 
-/// The shell exit: the window, then the page engine with a view, then the chrome, dropped in the
-/// order `Shell` declares them. Mirrors the `Shell` field order (see the comment there).
-struct ShellOrder {
-    _window: Rc<Window>,
-    _engine: WryPageEngine,
-    _chrome: WryChrome,
-}
-
+/// Every drop order of window, page engine (one live view) and chrome, with `GLib` ERROR/CRITICAL
+/// fatal: the shell exit drops them as closure captures, so no order may be relied on. A window
+/// dropped first can emit `ViewClosed` for the view during shutdown; the sink ignores it.
 fn run_drop_order(env: &X11Environment) -> Result<(), String> {
-    let event_loop = EventLoop::new();
-    let window = Rc::new(
-        WindowBuilder::new()
-            .build(&event_loop)
-            .map_err(|err| err.to_string())?,
-    );
-    let host = host_of(env, &window)?;
-    let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
-    let chrome = WryChrome::new(
-        env.clone(),
-        host.clone(),
-        area,
-        Rc::new(|_| {}),
-        Rc::new(|| {}),
-    )
-    .map_err(|e| e.to_string())?;
-    let mut engine = WryPageEngine::new(env.clone(), host, Rc::new(|_| {}));
-    let tab = TabStrip::new()
-        .open(url(serve()?, "/")?)
-        .map_err(|e| e.to_string())?;
-    ok(engine.create_view(tab))?;
-    pump(Duration::from_millis(500), || false);
-    let _mask = FatalMask::set(LogLevels::LEVEL_ERROR | LogLevels::LEVEL_CRITICAL);
-    drop(ShellOrder {
-        _window: window,
-        _engine: engine,
-        _chrome: chrome,
-    });
-    pump(Duration::from_millis(500), || false);
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for order in ORDERS {
+        let (chrome, window, host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+        let mut engine = WryPageEngine::new(env.clone(), host, Rc::new(|_| {}));
+        let tab = TabStrip::new()
+            .open(url(serve()?, "/")?)
+            .map_err(|e| e.to_string())?;
+        let before = webviews().len();
+        ok(engine.create_view(tab))?;
+        check(
+            pump(TIMEOUT, || webviews().len() > before),
+            "view missing before the drop",
+        )?;
+        let _mask = FatalMask::set(LogLevels::LEVEL_ERROR | LogLevels::LEVEL_CRITICAL);
+        let (mut window, mut engine, mut chrome) = (Some(window), Some(engine), Some(chrome));
+        for step in order {
+            match step {
+                0 => drop(window.take()),
+                1 => drop(engine.take()),
+                _ => drop(chrome.take()),
+            }
+        }
+        pump(Duration::from_millis(300), || false);
+    }
     Ok(())
 }
 
