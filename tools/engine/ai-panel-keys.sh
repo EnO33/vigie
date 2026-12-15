@@ -68,13 +68,12 @@ keyring_start_unlocked "$PASSWORD" || exit 1
 FAILED=0
 LABEL=
 drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
-is_ready() { grep -qxF VIGIE_SPIKE_READY "$T/$LABEL.out"; }
 # start <label> : a fresh shell; returns when it printed the ready marker (the view exists, the interface page may still be loading).
 start() {
   LABEL=$1
   RUST_BACKTRACE=1 timeout -k 5 120 "$BIN" --ready-marker >"$T/$LABEL.out" 2>"$T/$LABEL.err" &
   SPID=$!
-  poll 30 is_ready || { echo "shell not ready within 30 s: $LABEL" >&2; return 1; }
+  poll 30 is_ready "$LABEL" || { echo "shell not ready within 30 s: $LABEL" >&2; return 1; }
 }
 stop() { pkill -KILL -P "$SPID" 2>/dev/null || true; wait "$SPID" 2>/dev/null || true; }
 python3 -I "$ROOT/tools/engine/fake_llm_server.py" ollama 11434 >"$T/fake.out" 2>"$T/fake.err" &

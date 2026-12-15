@@ -17,7 +17,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/poll.sh"
 # port_hits <strace> <port> : connects to that port (any address).
 port_hits() { { grep 'connect(' "$1" | grep -c "htons($2)"; } || true; }
 # fake_hits <fake stderr> : requests the fake Ollama received.
-fake_hits() { { grep -ac 'fake-ollama request' "$1"; } || true; }
+fake_hits() { log_hits 'fake-ollama request' "$1"; }
 # ended_line <shell stderr> : the last end-of-send line of the panel worker (`vigie-shell : ai send <id> (<Provider>) ended: <category>`).
 ended_line() { { grep -a 'ai send .* ended: ' "$1" | tail -1; } || true; }
 # wait_ended <shell stderr> <seconds> : waits for an end-of-send line; fails when none shows (click lost, send never started).
@@ -83,10 +83,14 @@ have_grep_p() { printf x | LC_ALL=C grep -qP 'x' 2>/dev/null; }
 # (a missing path counts 0). A marker is lower case and digits: the UTF-16LE pattern is the same text with a NUL after each character.
 marker_hits() {
   local m=$1 wide; shift; wide=$(sed 's/./&\\x00/g' <<<"$m")
-  { { grep -raoF -D skip -- "$m" "$@" 2>/dev/null || true; LC_ALL=C grep -raoP -D skip -- "$wide" "$@" 2>/dev/null || true; } | wc -l; }
+  { LC_ALL=C grep -raoP -D skip -- "$m|$wide" "$@" 2>/dev/null || true; } | wc -l
 }
-# disk_hits <marker> : the marker in every place the conversation could land: data, config, HOME and the runtime directory.
-disk_hits() { marker_hits "$1" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" "$XDG_RUNTIME_DIR"; }
+# disk_dirs : one directory per line: every place the conversation could land (data, config, HOME and the runtime directory).
+disk_dirs() { printf '%s\n' "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" "$XDG_RUNTIME_DIR"; }
+# disk_hits <marker> : the marker in those places.
+disk_hits() { local d; mapfile -t d < <(disk_dirs); marker_hits "$1" "${d[@]}"; }
+# disk_files : number of files in those places.
+disk_files() { local d; mapfile -t d < <(disk_dirs); find "${d[@]}" -type f | wc -l; }
 # d_clean <before exit> <after exit> <after restart> <log leak> <hash after restart> <hash of the first open> : 1 when the D row's checks hold.
 d_clean() { [ "$1$2$3$4" = 0000 ] && ! changed "$5" "$6" && echo 1 || echo 0; }
 # ollama_reached <ollama connects> <fake requests before the send> <fake requests after it> <end line> : the S[ollama] send itself went
@@ -96,7 +100,7 @@ ollama_reached() { all_one "$(b [ "$1" -gt 0 ])" "$(b [ "$3" -gt "$2" ])" "$(b h
 # 1 when the A row's checks hold.
 a_clean() { all_one "$(b [ "$1" = 0 ])" "$(b [ "$2" = 0 ])" "$(b [ "$3" = 0 ])" "$(b [ "$4" = "$5" ])" "$6" "$(b [ "$7" = "$8" ])"; }
 # canary_hits <canary stderr> : requests the loopback canary listener received (the adversarial answer holds an <img> to it).
-canary_hits() { { grep -ac 'fake-canary request' "$1"; } || true; }
+canary_hits() { log_hits 'fake-canary request' "$1"; }
 # connect_count <strace> : network connects in the trace (AF_INET, AF_INET6: not AF_UNIX nor netlink).
 connect_count() { { grep 'connect(' "$1" | grep -cE 'AF_INET6?'; } || true; }
 # invalid_hits <strace> : connects and sends naming example.invalid, as text or as a DNS query (`\7example\7invalid`). sendmsg counts only
@@ -122,17 +126,6 @@ panic_count() { local f n=0 c; for f in "$@"; do [ ! -e "$f" ] || { c=$(grep -ac
 end_category() { [[ $1 == *"ended: "* ]] && echo "${1##*ended: }" || true; }
 # category_is <end line> <category> : the line ended on that category (a prefix: `Settings(` matches any settings error) (an empty one never matches).
 category_is() { local c; c=$(end_category "$1"); [ -n "$c" ] && [[ $c == "$2"* ]]; }
-now_ms() { echo $((${EPOCHREALTIME//[.,]/} / 1000)); } # the separator follows the locale
-# exit_ms <pid> <limit ms> : prints the milliseconds until the process is gone; fails when it still runs at the limit.
-exit_ms() {
-  local t0 n; t0=$(now_ms)
-  while kill -0 "$1" 2>/dev/null; do
-    n=$(($(now_ms) - t0))
-    [ "$n" -lt "$2" ] || { echo "$n"; return 1; }
-    sleep 0.02
-  done
-  echo $(($(now_ms) - t0))
-}
 
 # Performance helpers (story #772). Values are milliseconds, one per argument.
 # median <values…> : the middle value (measure-calc.sh stats, two decimals); nothing for no value.
@@ -161,7 +154,6 @@ startup_row_verdict() {
 # cov_percent <cargo llvm-cov --json --summary-only output> <file path> : line coverage percent of that file; nothing when the file is not in the report.
 cov_percent() { jq -r --arg f "$2" '.data[0].files[] | select(.filename == $f) | .summary.lines.percent' <<<"$1" 2>/dev/null || true; }
 
-is_ready() { grep -qxF VIGIE_SPIKE_READY "$T/$1.out"; }
 # shell_child <pid> : the first child of the pid (nothing, status 1, when it has none).
 shell_child() { pgrep -P "$1" | head -1 | grep .; }
 # shell_pid <pid> : the shell under `timeout`, whether <pid> is `timeout` itself or its parent (strace); nothing, status 1, when not found.
@@ -414,9 +406,8 @@ MARK="vigiemarker$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" # lower case onl
 # close_clean : closes the window of the current $SPID shell as a user does and waits for the exit (up to 5 s).
 close_clean() {
   python3 -I "$ROOT/tools/engine/close_window.py" || echo "close_window failed" >&2
-  poll 5 gone "$SHELL_PID"
+  exit_ms "$SHELL_PID" 5000 >/dev/null
 }
-gone() { ! kill -0 "$1" 2>/dev/null; }
 echo "=== D/A: fake Ollama in adversarial mode; ai-open, ai-select 4, ai-type <marker>, ai-send, answer shown; scan; close_window.py; scan; new shell, ai-open"
 start_fake canary canary 18492
 CANARY_PID=$FAKE_PID
@@ -459,7 +450,7 @@ drive shot "$T/fresh.png" || true
 stop_shell
 disk_final=$(disk_hits "$MARK")
 log_leak=$(marker_hits "$MARK" "$T/adv.out" "$T/adv.err" "$T/fresh.out" "$T/fresh.err") # RUST_LOG=trace outputs of the shells: a hit is a log leak
-echo "D marker_length=${#MARK} (value not printed) files_scanned=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" "$XDG_RUNTIME_DIR" -type f | wc -l) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final log_leak_in_shell_outputs=$log_leak clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
+echo "D marker_length=${#MARK} (value not printed) files_scanned=$(disk_files) occurrences_before_exit=$disk_before occurrences_after_exit=$disk_after occurrences_after_restart=$disk_final log_leak_in_shell_outputs=$log_leak clean_exit=$exit_ok marker_in_request_to_fake=$typed_reached"
 echo "D message_area_hash_first_open=$base_hash message_area_hash_after_answer=$adv_hash message_area_hash_after_restart=$fresh_hash screenshot=$T/fresh.png"
 echo "D verdict=$(verdict "$(d_clean "$disk_before" "$disk_after" "$disk_final" "$log_leak" "$fresh_hash" "$base_hash")" "$(all_one "$(ready_of adv)" "$(ready_of fresh)" "$(b [ -n "$adv_pid" ])" "$adv_driven" "$(b has "$adv_end" "$FINISHED")" "$exit_ok" "$(b [ "$typed_reached" -ge 1 ])" "$(b changed "$base_hash" "$adv_hash")" "$(b [ -n "$base_hash" ])" "$(b [ -n "$fresh_hash" ])" "$(b have_grep_p)")")"
 
@@ -475,8 +466,8 @@ nonet_ip=$(provider_hits "$nonet_trace" "${openai_ips[@]}")
 nonet_foreign=$(attempts_foreign "$T" nonet "${openai_ips[@]}")
 echo "W(c) ended=\"$nonet_end\" openai_ip_connects=$nonet_ip connects_outside_{openai, loopback, DNS}=$nonet_foreign ready=$(ready_of nonet) driven=$DRIVEN"
 hits=$(( $(disk_hits "$W") + $(marker_hits "$W" "$T"/*.out "$T"/*.err) )) # ASCII and UTF-16LE, runtime directory included, as row D
-files=$(find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$HOME" -type f | wc -l)
-echo "files_scanned_under_data_config_home=$files outputs_scanned=$(ls "$T"/*.out "$T"/*.err | wc -l) stderr_bytes=$(cat "$T"/*.err | wc -c) (RUST_LOG=trace; the shell reads none, no tracing dependency)"
+files=$(disk_files)
+echo "files_scanned_under_data_config_home_runtime=$files outputs_scanned=$(ls "$T"/*.out "$T"/*.err | wc -l) stderr_bytes=$(cat "$T"/*.err | wc -c) (RUST_LOG=trace; the shell reads none, no tracing dependency)"
 # the prompt text must never reach the "ai command received" lines (the shell logs the command kind, never its text)
 prompt_lines=$(cat "$T"/*.err | { grep -ac 'ai command received:.*hello' || true; })
 echo "panel_content=NOT-VERIFIED: the page DOM cannot be read from outside; the shell logs only the kind of each AI command; ai_command_lines_holding_the_prompt=$prompt_lines"

@@ -54,8 +54,7 @@ history_net_verdict rien "$base" >/dev/null && fail "net : code 1 si illisible"
 [ "$(mode_verdict 644 600)" = "mode=644 attendu=600 non tenu" ] || fail "mode ko"
 mode_verdict 644 600 >/dev/null && fail "mode : code 1"
 
-# poll <command…> : retry for at most 10 s until the command succeeds (no fixed sleep for fixtures).
-poll() { local i; for i in $(seq 100); do "$@" && return 0; sleep 0.1; done; return 1; }
+source ./poll.sh
 fixtures=()
 # Kill every fixture process, even when a check fails first.
 trap 'kill "${fixtures[@]}" 2>/dev/null' EXIT
@@ -63,7 +62,7 @@ sleep 30 & child=$!; fixtures+=("$child")
 bash -c 'sleep 30 & wait' & parent=$!; fixtures+=("$parent")
 # Register on every poll attempt, so a failing poll still leaves the inner sleep killed.
 two_descendants() { fixtures+=($(descendants "$parent")); [ "$(descendants "$parent" | wc -l)" -eq 2 ]; }
-poll two_descendants || fail "descendants fixture not ready"
+poll 10 two_descendants || fail "descendants fixture not ready"
 solo=$(rss_tree_kb "$child")
 tree=$(rss_tree_kb "$parent")
 [ "$solo" -gt 0 ] || fail "RSS d'un processus"
@@ -76,7 +75,7 @@ sleep 30 & live=$!; fixtures+=("$live")
 proc_alive "$live" || fail "proc_alive : live process"
 bash -c 'sleep 0.1 & echo $! ; exec sleep 5' >"$zfile" & zparent=$!; fixtures+=("$zparent")
 zombie_state() { [ -s "$zfile" ] && [ "$(awk '/^State:/ { print $2 }' /proc/"$(cat "$zfile")"/status 2>/dev/null)" = Z ]; }
-poll zombie_state || fail "fixture : no zombie"
+poll 10 zombie_state || fail "fixture : no zombie"
 zombie=$(cat "$zfile"); rm -f "$zfile"
 proc_alive "$zombie" && fail "proc_alive : zombie counted alive"
 proc_alive 999999999 && fail "proc_alive : absent pid"
