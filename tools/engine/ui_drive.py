@@ -26,7 +26,7 @@
   ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
   ui_drive.py ai-send                  clicks "Send"
   ui_drive.py ai-stop-ms               while a send streams: clicks "Stop", prints the ms until the status line shows text (t0 = XFlush of the click)
-  ui_drive.py ai-echo-ms N             clicks the message field, types N keys 250 ms apart, prints the ms of each keystroke to its echo (new dark pixels)
+  ui_drive.py ai-echo-ms N             clicks the message field, types N keys 250 ms apart, prints the ms of each keystroke to its echo (new columns with dark pixels)
   ui_drive.py ai-frame-times SECONDS   scrolls the message list with the wheel for SECONDS and prints the ms (from the start) at which its pixels changed
   ui_drive.py ai-key NAME              enter, escape, tab, enter2 (two Enters), shift-tab, enter-hold (8 key-downs, one release); no click
   ui_drive.py ai-chord                 Ctrl+Shift+A
@@ -264,7 +264,7 @@ AI_CLOSE = (621, 9, 56, 26)  # "Close" button of the panel: dark text pixels onl
 AI_STATUS = (305, 466, 372, 20)  # status line above the field: empty while sending, "Answer stopped" (dark text) after Stop (story #772)
 AI_STOP = (490, 570)
 ECHO_GIVE_UP = 3.0
-ECHO_PIXELS = 12  # new dark pixels that count as an echo (measured: a glyph adds more, the blinking caret fewer)
+ECHO_COLUMNS = 4  # new pixel columns holding a dark pixel that count as an echo: the caret is a thin bar (1-2 columns, assumed, not measured), the glyph "m" spans more
 AI_FIELD = (320, 494, 340, 44)  # message field, past the caret column: dark text pixels once something is typed
 
 
@@ -317,27 +317,30 @@ def stable_hash(read, give_up=5.0):
             sys.exit("ai-area: the region keeps changing")
 
 
-def dark_count(rect):
-    """Number of dark pixels of the window rectangle (x, y, w, h), -1 when it cannot be read."""
+def dark_columns(rect):
+    """Number of pixel columns of the window rectangle (x, y, w, h) that hold a dark pixel, -1 when it cannot be read."""
     x, y, w, h = rect
     image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
     if not image:
         return -1
     try:
         img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
-        return sum(dark(color_at(img, i, j)) for j in range(img.height) for i in range(img.width))
+        return sum(any(dark(color_at(img, i, j)) for j in range(img.height)) for i in range(img.width))
     finally:
         x11.XDestroyImage(image)
 
 
-def region_hash(rect):
+def region_bytes(rect):
+    """Raw pixels of the window rectangle (x, y, w, h) with the undefined 4th byte of each 32-bit pixel zeroed; None when unreadable."""
     x, y, w, h = rect
     image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
     if not image:
         return None
     try:
         img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
-        return hashlib.sha256(ctypes.string_at(img.data, img.bytes_per_line * img.height)).digest()
+        raw = bytearray(ctypes.string_at(img.data, img.bytes_per_line * img.height))
+        raw[3::4] = bytes(len(raw[3::4]))
+        return bytes(raw)
     finally:
         x11.XDestroyImage(image)
 
@@ -643,25 +646,25 @@ def main():
         click(*AI_PROMPT)
         time.sleep(0.3)
         for _ in range(count):
-            before = dark_count(AI_FIELD)
-            key(ord("m"))  # a wide glyph: the caret alone (a thin bar) never reaches the threshold
+            before = dark_columns(AI_FIELD)
+            key(ord("m"))  # a wide glyph: the caret alone (a thin bar) never adds ECHO_COLUMNS columns
             t0 = time.monotonic()
-            while dark_count(AI_FIELD) < before + ECHO_PIXELS and time.monotonic() - t0 < ECHO_GIVE_UP:
-                pass
+            while dark_columns(AI_FIELD) < before + ECHO_COLUMNS and time.monotonic() - t0 < ECHO_GIVE_UP:
+                time.sleep(0.001)
             print(f"{(time.monotonic() - t0) * 1000:.1f}")  # a key with no echo prints the give-up bound: a lower bound, never under a limit below it
             time.sleep(0.25)
         mark_driven()
     elif cmd == "ai-frame-times":
         start = time.monotonic()
         end = start + float(sys.argv[2])
-        last, step = region_hash(AI_MESSAGES), 0
+        last, step = region_bytes(AI_MESSAGES), 0
         if last is None:
             sys.exit("ai-frame-times: cannot read the window pixels")
         while time.monotonic() < end:
             if step % 20 == 0:  # a wheel step every ~20 captures
                 wheel(AI_MESSAGES[0] + 50, AI_MESSAGES[1] + 50, 5 if (step // 20) % 2 == 0 else 4)
             step += 1
-            now = region_hash(AI_MESSAGES)
+            now = region_bytes(AI_MESSAGES)
             if now != last:
                 last = now
                 print(f"{(time.monotonic() - start) * 1000:.1f}")
@@ -673,16 +676,10 @@ def main():
         x, y, w, h = area_region(sys.argv[2:])
 
         def area_hash():
-            image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
-            if not image:
+            raw = region_bytes((x, y, w, h))
+            if raw is None:
                 sys.exit("ai-area: cannot read the window pixels")
-            try:
-                img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
-                raw = bytearray(ctypes.string_at(img.data, img.bytes_per_line * img.height))
-                raw[3::4] = bytes(len(raw[3::4]))  # the 4th byte of a 32-bit pixel is undefined: keep it out of the hash
-                return hashlib.sha256(raw).hexdigest()[:16]
-            finally:
-                x11.XDestroyImage(image)
+            return hashlib.sha256(raw).hexdigest()[:16]
 
         print(stable_hash(area_hash))
     elif cmd == "alive":

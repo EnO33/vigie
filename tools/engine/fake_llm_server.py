@@ -69,7 +69,6 @@ class Adversarial(Chat):
 class FastStream(Chat):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("content-length", 0)))
-        print("fake-ollama request", file=sys.stderr, flush=True)  # the stream started: the row counts it
         self.send_response(200)
         self.send_header("content-type", "application/x-ndjson")
         self.end_headers()

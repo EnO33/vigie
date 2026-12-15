@@ -624,14 +624,14 @@ about 36 s (`run 1: interface not painted within 30 s (first load)`), nothing is
 
 Rows `P`, `L`, `U` and `C` of `measure-ai-panel.sh`, no `strace`. Provenance as above, base commit `9bd2d39`. Each row prints its command, raw values and PASS, FAIL or NOT-VERIFIED.
 - `P` (stop): a fresh shell per sample (10), fake Ollama `slow` (a chunk every 100 ms, forever), Stop clicked 1 s into the stream. t0 = XFlush of the click,
-  t1 = first dark pixel in the status-line region (305,466 372x20 of the 800x600 window), as `ui_drive.py ai-stop-ms` reads it. Limit: median < 200 ms. NOT-VERIFIED unless 10 samples.
-- `L` (input): fake Ollama `stream-fast` (`fake_llm_server.py stream-fast`: 500 chunks/s of 8 bytes for 10 s, paced on the clock). 1 s into the stream, 8 keys ("m") typed in the panel field 250 ms apart
-  (`ai-echo-ms`); keystroke-to-echo = XFlush of the key to the first read where the field region holds >= 12 more dark pixels (a key with no echo within 3 s prints 3000: a lower bound).
+  t1 = first dark pixel in the status-line region (305,466 372x20 of the 800x600 window), as `ui_drive.py ai-stop-ms` reads it. Limit: median < 200 ms. NOT-VERIFIED unless 10 samples (no sample: no median, NOT-VERIFIED, never FAIL).
+- `L` (input): fake Ollama `stream-fast` (`fake_llm_server.py stream-fast`: 500 chunks/s of 8 bytes for 10 s, paced on the clock). 1 s into the stream, 8 keys ("m") typed in the panel field (each followed by a 250 ms pause after its echo)
+  (`ai-echo-ms`); keystroke-to-echo = XFlush of the key to the first read where the field region holds >= 4 more pixel columns with a dark pixel (a key with no echo within 3 s prints 3000: a lower bound). The caret is a thin bar, assumed 1-2 columns wide (not measured), so it cannot reach 4; the region is read with a 1 ms sleep between reads.
   Limits: p95 <= 100 ms, max <= 250 ms. Scrolling: `ai-frame-times 2` sends wheel steps over the message list for 2 s and reads its pixels about every 2 ms; the frame gap is the longest time between two
-  reads whose pixels differ, with the capture start and end as bounds (a list that stops repainting shows as one long gap). Limit: gap <= 250 ms. NOT-VERIFIED unless the shell was ready, driven,
-  the stream still running when the capture ended, and 8 echoes read. Limit, stated: 8 keys and not more, so that the capture ends inside the 10 s of the stream; 8 samples make p95 equal to the max.
+  reads whose masked pixels differ (the undefined 4th byte of each pixel is zeroed, as in `ai-area`), with the capture start and end as bounds (a list that stops repainting shows as one long gap). Limit: gap <= 250 ms. NOT-VERIFIED unless the shell was ready, driven,
+  the stream still running when the capture ended, and 8 echoes read; a driver that cannot read the pixels leaves the value empty and the row NOT-VERIFIED. An empty value is never a FAIL. Limit, stated: 8 keys and not more, so that the capture ends inside the 10 s of the stream; 8 samples make p95 equal to the max.
 - `U`: `tools/engine/measure-scenarios.sh startup` (median of 10, < 1000 ms), its verdict line read back.
-- `C`: `cargo llvm-cov -p vigie-app --json --summary-only`, line coverage of `ai_panel.rs` and `layout.rs`, each >= 80 %.
+- `C`: `cargo llvm-cov -p vigie-app --json --summary-only` (run with the real `HOME`, the row's `HOME` is a temporary directory; its stderr is printed on failure, and no report means NOT-VERIFIED), line coverage of `ai_panel.rs` and `layout.rs`, each >= 80 %.
 
 Raw output of one run:
 
@@ -650,5 +650,4 @@ C ai_panel.rs_lines_percent=99.71617786187322 layout.rs_lines_percent=100.0 (lim
 ```
 
 Finding: with a fast stream the panel gets slower the longer the answer grows. Echo latency rises from about 50 ms on the first keys to 450-3000 ms on the later ones in
-every run (three runs; one run lost the echo of the last key for 3 s, and Stop clicked 6 s into a `stream-fast` send showed no status text within 5 s). The row is FAIL, not a driver artefact:
-the same driver reads 25 ms on `slow`. Not verified: the cause (the page re-rendering the whole answer per chunk is a hypothesis only), and any machine other than the one above.
+every run (three runs; one run lost the echo of the last key for 3 s, and Stop clicked 6 s into a `stream-fast` send showed no status text within 5 s). The row is FAIL. Follow-up: #802. The raw output above comes from the first detector (pixel count, before it was made caret-proof). Not verified: that this is not a driver artefact (the 25 ms on `slow` comes from `ai-stop-ms`, another command; `ai-echo-ms` was not run on `slow`), the cause (the page re-rendering the whole answer per chunk is a hypothesis only), and any machine other than the one above.

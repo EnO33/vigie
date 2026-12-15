@@ -235,9 +235,8 @@ python3 -I -c 'import sys, urllib.request as r; r.urlopen("http://127.0.0.1:%s/c
 # every method is a leak: POST and HEAD are logged too
 python3 -I -c 'import sys, urllib.request as r; r.urlopen(r.Request("http://127.0.0.1:%s/canary" % sys.argv[1], b"x")); r.urlopen(r.Request("http://127.0.0.1:%s/canary" % sys.argv[1], method="HEAD"))' "$cport"
 [ "$(canary_hits "$t/c.err")" = 3 ] || fail "the canary must log POST and HEAD: $(cat "$t/c.err")"
-echo OK
 # performance helpers (story #772)
-[ "$(median 5 1 3)" = 3 ] && [ "$(median 4 1 3 2)" = 2.5 ] && [ -z "$(median)" ] || fail "median"
+[ "$(median 5 1 3)" = 3.00 ] && [ "$(median 4 1 3 2)" = 2.50 ] && [ -z "$(median)" ] || fail "median"
 [ "$(percentile 95 $(seq 1 20))" = 19 ] && [ "$(percentile 95 1 2 3 4 5 6 7 8 9 100)" = 100 ] && [ "$(percentile 50 3 1 2)" = 2 ] && [ -z "$(percentile 95)" ] || fail "percentile (nearest rank)"
 [ "$(max_of 3 10 9.5)" = 10 ] && [ -z "$(max_of)" ] || fail "max_of"
 [ "$(max_gap 0 100 200 600 700)" = 400 ] && [ "$(max_gap 0 3000)" = 3000 ] && [ -z "$(max_gap 5)" ] || fail "max_gap sees a freeze, also at the ends"
@@ -247,3 +246,10 @@ echo OK
 [ "$(startup_row_verdict $'startup_median_ms=281 threshold 1000 ms: met')" = PASS ] && [ "$(startup_row_verdict $'startup_median_ms=1281 threshold 1000 ms: exceeded')" = FAIL ] && [ "$(startup_row_verdict 'boom')" = NOT-VERIFIED ] || fail "startup_row_verdict"
 cov='{"data":[{"files":[{"filename":"/r/a.rs","summary":{"lines":{"percent":99.5}}},{"filename":"/r/b.rs","summary":{"lines":{"percent":40}}}]}]}'
 [ "$(cov_percent "$cov" /r/b.rs)" = 40 ] && [ -z "$(cov_percent "$cov" /r/none.rs)" ] && [ -z "$(cov_percent garbage /r/a.rs)" ] || fail "cov_percent"
+# an empty value is no violation, so the row is NOT-VERIFIED and never FAIL (P: no sample, L: no frame read, C: no coverage report)
+[ "$(ok_lt '' 200)" = 1 ] && [ "$(ok_lt 200 200)" = 0 ] && [ "$(ok_le '' 100)" = 1 ] && [ "$(ok_le 100.5 100)" = 0 ] && [ "$(ok_cov '')" = 1 ] && [ "$(ok_cov 40)" = 0 ] && [ "$(ok_cov 80)" = 1 ] || fail "ok_lt / ok_le / ok_cov"
+[ "$(verdict "$(ok_lt '' 200)" "$(b [ 0 = 10 ])")" = NOT-VERIFIED ] || fail "P without a sample is NOT-VERIFIED"
+[ "$(verdict "$(all_one "$(ok_le 100 100)" "$(ok_le '' 250)" "$(ok_le '' 250)")" "$(all_one 1 1 "$(b [ -n '' ])")")" = NOT-VERIFIED ] || fail "L without a frame gap is NOT-VERIFIED"
+[ "$(verdict "$(all_one "$(ok_cov '')" "$(ok_cov '')")" "$(all_one "$(b [ -n '' ])" "$(b [ -n '' ])")")" = NOT-VERIFIED ] || fail "C without a report is NOT-VERIFIED"
+[ "$(verdict "$(ok_lt 250 200)" 0)" = FAIL ] || fail "a measured violation stays FAIL"
+echo OK
