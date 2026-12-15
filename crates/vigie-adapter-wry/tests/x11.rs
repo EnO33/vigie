@@ -1538,6 +1538,44 @@ fn open_chrome(
     Ok((chrome, window, host))
 }
 
+/// Every drop order of window, page engine (one live view) and chrome, with `GLib` ERROR/CRITICAL
+/// fatal: the shell exit drops them as closure captures, so no order may be relied on. A window
+/// dropped first can emit `ViewClosed` for the view during shutdown; the sink ignores it.
+fn run_drop_order(env: &X11Environment) -> Result<(), String> {
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for order in ORDERS {
+        let (chrome, window, host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+        let mut engine = WryPageEngine::new(env.clone(), host, Rc::new(|_| {}));
+        let tab = TabStrip::new()
+            .open(url(serve()?, "/")?)
+            .map_err(|e| e.to_string())?;
+        let before = webviews().len();
+        ok(engine.create_view(tab))?;
+        check(
+            pump(TIMEOUT, || webviews().len() > before),
+            "view missing before the drop",
+        )?;
+        let _mask = FatalMask::set(LogLevels::LEVEL_ERROR | LogLevels::LEVEL_CRITICAL);
+        let (mut window, mut engine, mut chrome) = (Some(window), Some(engine), Some(chrome));
+        for step in order {
+            match step {
+                0 => drop(window.take()),
+                1 => drop(engine.take()),
+                _ => drop(chrome.take()),
+            }
+        }
+        pump(Duration::from_millis(300), || false);
+    }
+    Ok(())
+}
+
 /// Interface seule, affichée 10 s : à lancer sous `strace -f -e trace=connect` (0 `connect` `AF_INET*`).
 fn run_chrome_idle(env: X11Environment) -> Result<(), String> {
     let (chrome, _window, _host) = open_chrome(env, Rc::new(|_| {}), Rc::new(|| {}))?;
@@ -4189,6 +4227,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_history_query_recovery(&env))
             .and_then(|()| run_chrome_history_query_keeps_typing(&env))
             .and_then(|()| run_chrome_drop_disconnects(&env))
+            .and_then(|()| run_drop_order(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))
             .and_then(|()| run_chrome_double_restart_reload(&env))
