@@ -127,12 +127,6 @@ pub enum PageAreaError {
     /// Largeur ou hauteur nulle.
     #[error("zone vide")]
     Empty,
-    /// Trop étroite pour laisser de la place aux pages à côté de la barre.
-    #[error("fenêtre trop étroite : {width} px")]
-    TooNarrow {
-        /// Largeur fournie.
-        width: u32,
-    },
 }
 
 /// Pas dans l'historique. Le rechargement n'en est pas un : voir [`PageEngine::reload`].
