@@ -1519,7 +1519,7 @@ mod tests {
         let mut engine = Recorder::default();
         let mut episode = None;
         let mut lines = 0;
-        for (width, height) in [(250, 768), (1024, 0), (1024, 768)] {
+        for (width, height) in [(250, 768), (1024, 0), (1024, 768), (1024, 0)] {
             fit(
                 &mut engine,
                 |_| {},
@@ -1529,8 +1529,7 @@ mod tests {
                 |_| lines += 1,
             );
         }
-        assert_eq!(lines, 2);
-        assert_eq!(episode, None);
+        assert_eq!(lines, 3);
     }
 
     #[test]

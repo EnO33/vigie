@@ -34,7 +34,7 @@ pub enum LayoutError {
         /// Width provided.
         width: u32,
     },
-    /// The height is zero.
+    /// The computed area is invalid (see [`PageAreaError`]).
     #[error(transparent)]
     Area(#[from] PageAreaError),
 }
@@ -61,8 +61,9 @@ const OPEN_CHROME_WIDTH: u32 = CHROME_WIDTH + AI_PANEL_WIDTH; // overflow = comp
 ///
 /// # Errors
 ///
-/// [`LayoutError::Area`] if the height is zero,
-/// [`LayoutError::TooNarrow`] if the width does not exceed [`CHROME_WIDTH`].
+/// [`LayoutError::Area`] if the computed area is invalid (see [`PageAreaError`]),
+/// [`LayoutError::TooNarrow`] if the window does not leave [`MIN_PAGES_WIDTH`] px beside the
+/// chrome.
 pub fn layout(width: u32, height: u32, panel: PanelState) -> Result<Layout, LayoutError> {
     let max_chrome = width
         .checked_sub(MIN_PAGES_WIDTH)
