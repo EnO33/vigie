@@ -238,8 +238,9 @@ Facts, read in the crate sources (architect decision on #306):
   strace lines). Startup, RSS and real-page traffic on wry 0.58.2 are not re-measured (ADR-0004
   next stories).
 - wry 0.58.2 `set_visible(true)` calls `queue_resize()` itself (`wry-0.58.2/src/webkitgtk/mod.rs`
-  l. 1052-1055). #581 removed the `queue_resize()` from `ViewHost::place` (`view_host.rs:31-38`)
-  and relies on this. Check it again on each wry upgrade.
+  l. 1052-1055). #581 removed the `queue_resize()` from `ViewHost::place`
+  (`crates/vigie-adapter-wry/src/view_host.rs`) and relies on this. Check it again on each wry
+  upgrade.
 - Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; the `use` at the top of `engine.rs`
   imports it from `gtk::glib::prelude`.
 - Since #581 the engine reaches its views only through `live_views()` (`engine.rs`), which
@@ -261,7 +262,8 @@ Facts:
   for hyperlink auditing, l. 277-282 for DNS prefetch). WebKitGTK logs "deprecated and does nothing"
   at runtime (#79).
 - **Hyperlink auditing: no effect.** With `set_enable_hyperlink_auditing(false)` applied before the
-  first load (`crates/vigie-adapter-wry/src/engine.rs`, where the settings are built), a click on `<a ping="/pinged">` still
+  first load (`crates/vigie-adapter-wry/src/engine.rs`, `fn build_view`), a click on
+  `<a ping="/pinged">` still
   sends `POST /pinged` to the address the page chose, with the `Ping-From` and `Ping-To` headers. The
   `x11` target asserts that the ping **is** received (`fn hardening` in
   `crates/vigie-adapter-wry/tests/x11.rs`), so a WebKitGTK change that stops it turns the test red.
@@ -334,8 +336,9 @@ Facts (checked 2026-12-09):
 - `View::drop` disconnects `web-process-terminated` before the view is destroyed
   (`impl Drop for View` in `engine.rs`). `load-changed`, `notify::uri`, `notify::is-loading`, `notify::title`
   and the new-window handler stay connected while `destroy()` runs.
-- The shell's page sink only queues an event on the tao event loop (`EventLoopProxy::send_event`,
-  `crates/vigie-shell/src/main.rs` l. 184-186). No handler runs `Browser` code synchronously.
+- The shell's page sink only queues an event on the tao event loop (the `page_proxy.send_event`
+  closure passed to the engine in `crates/vigie-shell/src/main.rs`, an `EventLoopProxy::send_event`). No handler runs `Browser` code
+  synchronously.
 - No handler touches `views`. The closures only borrow their own `RefCell<UrlTracker>`, and
   `View::drop` holds no borrow on it.
 - `Browser::on_page_event` ignores any event for a tab it does not know (`crates/vigie-app/src/browse.rs`
@@ -365,6 +368,6 @@ Decision:
    `postMessage` reaches nothing in the host; no story is opened.
 
 Consequences: the uniform mapping is now the documented behaviour, no code change. The French comment
-"La raison … n'est pas remontée" (`engine.rs`, above `connect_web_process_terminated`) can be updated by the next story that touches
+"La raison … n'est pas remontée" (`engine.rs`) can be updated by the next story that touches
 that file. The `x11.rs` comment "la valeur attendue relève de l'architecte (#49, critère 3)" was
 removed by #826.
