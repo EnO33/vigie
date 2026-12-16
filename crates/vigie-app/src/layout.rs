@@ -25,6 +25,20 @@ pub const AI_PANEL_MIN_WIDTH: u32 = 200;
 /// Narrowest the pages may get, in pixels.
 pub const MIN_PAGES_WIDTH: u32 = 1;
 
+/// Why a window cannot be laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LayoutError {
+    /// The window does not leave at least [`MIN_PAGES_WIDTH`] px of pages beside the chrome.
+    #[error("window too narrow: {width} px")]
+    TooNarrow {
+        /// Width provided.
+        width: u32,
+    },
+    /// The height is zero.
+    #[error(transparent)]
+    Area(#[from] PageAreaError),
+}
+
 /// Whether the AI panel is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelState {
@@ -47,13 +61,13 @@ const OPEN_CHROME_WIDTH: u32 = CHROME_WIDTH + AI_PANEL_WIDTH; // overflow = comp
 ///
 /// # Errors
 ///
-/// [`PageAreaError::Empty`] if the height is zero,
-/// [`PageAreaError::TooNarrow`] if the width does not exceed [`CHROME_WIDTH`].
-pub fn layout(width: u32, height: u32, panel: PanelState) -> Result<Layout, PageAreaError> {
+/// [`LayoutError::Area`] if the height is zero,
+/// [`LayoutError::TooNarrow`] if the width does not exceed [`CHROME_WIDTH`].
+pub fn layout(width: u32, height: u32, panel: PanelState) -> Result<Layout, LayoutError> {
     let max_chrome = width
         .checked_sub(MIN_PAGES_WIDTH)
         .filter(|w| *w >= CHROME_WIDTH)
-        .ok_or(PageAreaError::TooNarrow { width })?;
+        .ok_or(LayoutError::TooNarrow { width })?;
     let open_chrome = OPEN_CHROME_WIDTH.min(max_chrome);
     let fits = open_chrome.saturating_sub(CHROME_WIDTH) >= AI_PANEL_MIN_WIDTH;
     let (chrome_width, panel) = if panel == PanelState::Open && fits {
@@ -63,7 +77,7 @@ pub fn layout(width: u32, height: u32, panel: PanelState) -> Result<Layout, Page
     };
     let pages_width = width
         .checked_sub(chrome_width)
-        .ok_or(PageAreaError::TooNarrow { width })?;
+        .ok_or(LayoutError::TooNarrow { width })?;
     Ok(Layout {
         chrome: PageArea::new(0, 0, chrome_width, height)?,
         pages: PageArea::new(chrome_width, 0, pages_width, height)?,
@@ -139,7 +153,7 @@ mod tests {
             for w in [0, 1, 10, 299, 300] {
                 assert_eq!(
                     layout(w, 768, panel),
-                    Err(PageAreaError::TooNarrow { width: w })
+                    Err(LayoutError::TooNarrow { width: w })
                 );
             }
         }
@@ -148,7 +162,10 @@ mod tests {
     #[test]
     fn empty_height_is_refused() {
         for panel in [PanelState::Closed, PanelState::Open] {
-            assert_eq!(layout(1024, 0, panel), Err(PageAreaError::Empty));
+            assert_eq!(
+                layout(1024, 0, panel),
+                Err(LayoutError::Area(PageAreaError::Empty))
+            );
         }
     }
 

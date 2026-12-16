@@ -35,8 +35,8 @@ use vigie_adapter_wry::{
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::keys_view::KeysView;
-use vigie_app::layout::{PanelState, layout};
-use vigie_app::ports::{PageArea, PageAreaError, PageEngine, PageEngineError, Settings};
+use vigie_app::layout::{LayoutError, PanelState, layout};
+use vigie_app::ports::{PageArea, PageEngine, PageEngineError, Settings};
 use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
@@ -73,7 +73,7 @@ enum ShellError {
     #[error(transparent)]
     Chrome(#[from] ChromeError),
     #[error("mise en page : {0}")]
-    Layout(#[from] PageAreaError),
+    Layout(#[from] LayoutError),
     #[error(transparent)]
     Signals(#[from] SignalsError),
     /// The interface view died more often than the rebuild budget allows (ADR-0012).
@@ -125,7 +125,7 @@ fn fit(
     set_chrome: impl FnOnce(PageArea),
     size: PhysicalSize<u32>,
     state: PanelState,
-    episode: &mut Option<Discriminant<PageAreaError>>,
+    episode: &mut Option<Discriminant<LayoutError>>,
     mut report: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<PanelState> {
     match layout(size.width, size.height, state) {
@@ -154,7 +154,7 @@ fn on_resize(
     set_chrome: impl FnOnce(PageArea),
     size: PhysicalSize<u32>,
     state: PanelState,
-    episode: &mut Option<Discriminant<PageAreaError>>,
+    episode: &mut Option<Discriminant<LayoutError>>,
 ) -> Option<PanelState> {
     fit(engine, set_chrome, size, state, episode, report)
 }
@@ -428,7 +428,7 @@ fn apply_event(
 struct Surface<'a, E, C, R, F, G> {
     engine: &'a mut E,
     size: PhysicalSize<u32>,
-    episode: &'a mut Option<Discriminant<PageAreaError>>,
+    episode: &'a mut Option<Discriminant<LayoutError>>,
     set_chrome: C,
     render: R,
     /// Gives the keyboard focus back to the page view.
@@ -1512,6 +1512,25 @@ mod tests {
             );
         }
         assert_eq!(lines, 2);
+    }
+
+    #[test]
+    fn episode_resets_after_a_valid_size_between_two_kinds() {
+        let mut engine = Recorder::default();
+        let mut episode = None;
+        let mut lines = 0;
+        for (width, height) in [(250, 768), (1024, 0), (1024, 768)] {
+            fit(
+                &mut engine,
+                |_| {},
+                PhysicalSize::new(width, height),
+                PanelState::Closed,
+                &mut episode,
+                |_| lines += 1,
+            );
+        }
+        assert_eq!(lines, 2);
+        assert_eq!(episode, None);
     }
 
     #[test]

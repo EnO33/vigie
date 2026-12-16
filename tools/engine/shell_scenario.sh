@@ -131,7 +131,7 @@ run() {
         done
         # Window too narrow: logged, process alive (views are checked again after widening).
         python3 -I "$here/resize_window.py" "Vigie page locale" 200 600 || rc=1
-        poll 5 grep -q "fenêtre trop étroite" "$err" || rc=1
+        poll 5 grep -q "window too narrow" "$err" || rc=1
         # The window itself is 200 px wide now, so pixels cannot show the views: widen it again.
         python3 -I "$here/resize_window.py" "Vigie page locale" 800 600 || rc=1
         has_layout 800 600 || rc=1
