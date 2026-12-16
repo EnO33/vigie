@@ -50,6 +50,27 @@ finally:
                          ctypes.byref(fmt), ctypes.byref(items), ctypes.byref(after), ctypes.byref(data))
     assert kind.value == 0, "the fake Openbox left _NET_SUPPORTING_WM_CHECK on the root window"
 PY
+  # 'state' (#832): no window gives vigie=none and exit 0; a Vigie-titled window gives its own fields.
+  out=$(python3 -I ./wm_probe.py state); rc=$?
+  [ "$rc" -eq 0 ] && grep -q ' vigie=none ' <<<"$out" && grep -qE '^focus=[0-9]+ ' <<<"$out" || fail "'state' without a window: rc=$rc, '$out'"
+  python3 -I -B - "$PWD" <<'PY' || fail "'state' must describe the Vigie window"
+import re, subprocess, sys, ctypes
+sys.path.insert(0, sys.argv[1])
+import xlib
+x = xlib.x11
+x.XDestroyWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+d = xlib.open_display()
+w = xlib.create_window(d, x.XDefaultRootWindow(d), 10, 20, 50, 50)
+try:
+    x.XStoreName(d, w, b"in=x|f=false")
+    x.XMapWindow(d, w); x.XSync(d, 0)
+    r = subprocess.run([sys.executable, "-I", "./wm_probe.py", "state"], capture_output=True, text=True)
+    assert r.returncode == 0, r
+    assert f"vigie={w} origin=10,20 " in r.stdout and r.stdout.strip().endswith("title=in=x|f=false"), r.stdout
+    assert re.search(r"^focus=\d+ .* pointer=\d+,\d+ ", r.stdout), r.stdout
+finally:
+    x.XDestroyWindow(d, w); x.XSync(d, 0)
+PY
   # The fake Openbox left nothing behind: a later case must see a bare display.
   # A Vigie-titled window mapped with no window manager: 'active' must reach its comparison and answer exactly 1.
   python3 -I -B - "$PWD" <<'PY' &
