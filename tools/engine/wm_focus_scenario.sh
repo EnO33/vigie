@@ -14,6 +14,8 @@ fi
 self=$(readlink -f "$0")
 cd "$(dirname "$0")/../.."
 source tools/engine/measure-shell.sh
+source tools/engine/poll.sh
+quiet_poll() { poll "$@" >/dev/null 2>&1; }
 here=$(pwd)/tools/engine
 probe() { python3 -I "$here/wm_probe.py" "$@"; }
 xin() { python3 -I "$here/xtest_input.py" "$@"; }
@@ -32,16 +34,12 @@ THEFT_PAGE="${PROBE_PAGE%</script>}"';setInterval(()=>{window.focus();document.q
 # A failure is also recorded in a file: case bodies run in a subshell, where `rc` is not visible.
 fail() { echo "FAIL [$case_name]: $*" >&2; rc=1; : >"$tmp/failed.$case_name"; }
 
-# poll CMD...: the command succeeds within POLL_TRIES (default 50) attempts. Each takes 0.1 s plus the command's own time,
-# so the bound is POLL_TRIES x (0.1 s + that time): about 60 s for http_up (timeout=1, 50 x 1.1 s) when it hangs.
-poll() { local i; for i in $(seq "${POLL_TRIES:-50}"); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
-
 start_shell_process() { # PAGE (file name under $site)
   local page=$1
-  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>>"$tmp/err.$case_name" &
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>"$tmp/err.$case_name" &
   shell_pid=$!
-  poll grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
-  poll probe title || { fail "no Vigie window with a probe title"; return 1; }
+  quiet_poll 5 grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
+  quiet_poll 5 probe title || { fail "no Vigie window with a probe title"; return 1; }
 }
 set_regions() { # from ox, oy: every click point and probed region is window-relative
   BAR_X=$((ox + 150)) BAR_Y=$((oy + 24))
@@ -62,12 +60,12 @@ start_shell() { # PAGE (file name under $site)
   local page=$1
   start_shell_process "$page" || return 1
   # A window manager that failed to start must not give a false green.
-  poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
+  quiet_poll 5 probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
   origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
   set_regions
   read -r keys_x keys_y < <(python3 -I "$here/ui_drive.py" keys-open-xy) || { fail "cannot read the AI-keys tab position"; return 1; }
   # Interface view drawn: the URL is painted in the bar (see bar_drawn).
-  poll bar_drawn || { fail "the interface view was never drawn (no URL in the bar, or still changing)"; return 1; }
+  quiet_poll 30 bar_drawn || { fail "the interface view was never drawn (no URL in the bar, or still changing)"; return 1; }
 }
 stop_shell() { kill "$shell_pid" 2>/dev/null || true; wait "$shell_pid" 2>/dev/null || true; }
 
@@ -78,11 +76,11 @@ settle() { sleep 0.7; }  # the probe page republishes its title every 100 ms
 title_starts() { probe title | grep -q "^in=$1|"; }
 expect_input() { # VALUE: the page <input> holds exactly VALUE
   settle
-  poll title_starts "$1" || fail "page input should hold '$1', title is '$(probe title)'"
+  quiet_poll 5 title_starts "$1" || fail "page input should hold '$1', title is '$(probe title)'"
 }
 page_focus() { probe title | grep -q "|f=$1$"; }  # true|false
 # await_focus true|false: the page reports that document.hasFocus() state within the poll bound.
-await_focus() { poll page_focus "$1" || { fail "the page did not report focus=$1: '$(probe title)'"; return 1; }; }
+await_focus() { quiet_poll 5 page_focus "$1" || { fail "the page did not report focus=$1: '$(probe title)'"; return 1; }; }
 # digests REGION: distinct pixel digests of the region over ~1 s (the caret blinks, so one sample is not enough).
 # A failing probe or an empty set is an error: two empty sets must never compare equal.
 digests() { local out; out=$(probe hash "$@" --samples 8 --interval 0.12 | sort) && [ -n "$out" ] || return 1; echo "$out"; }
@@ -115,7 +113,7 @@ open_keys() { # "Clés IA": the keys view must replace the page and show its inp
   BLANK_HASH=$(probe hash "$BLANK_X" "$BLANK_Y" 100 12) && [ -n "$BLANK_HASH" ] || { fail "pixel probe failed"; return 1; }
   click "$((ox + keys_x))" "$((oy + keys_y))" 0.05
   await_change "$before" "the AI-keys view did not open" $region || return 1
-  poll keys_view || { fail "the region changed but it is not the enabled AI-keys view (a locked keychain disables the input)"; return 1; }
+  quiet_poll 5 keys_view || { fail "the region changed but it is not the enabled AI-keys view (a locked keychain disables the input)"; return 1; }
 }
 
 # The body runs in a subshell under set -e: a failing command ends this case only, never the whole run.
@@ -237,7 +235,7 @@ run() {
   port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$site" >/dev/null 2>"$tmp/http.log" &
   srv=$!
-  poll http_up || fail "the HTTP server never answered"
+  quiet_poll 5 http_up || fail "the HTTP server never answered"
   # The AI-keys fields are disabled without a keychain service: a private one, unlocked with a throwaway password.
   # Computed upper bound, not measured: 200 x (0.1 s + two busctl calls of at most 2 s each) = 820 s. With a hung
   # keyring service only get-property waits (the bus answers NameHasOwner), so about 420 s.
@@ -248,7 +246,7 @@ run() {
   openbox >"$tmp/openbox.log" 2>&1 &
   wm=$!
   # 'wm' also waits for openbox's startup input focus: a window mapped before it never becomes active (#342).
-  poll probe wm || fail "openbox did not take over the display"
+  quiet_poll 5 probe wm || fail "openbox did not take over the display (no Openbox _NET_SUPPORTING_WM_CHECK window, or the input focus is not on that check window yet)"
   if ! compgen -G "$tmp/failed.*" >/dev/null; then
     run_case bar-click-then-type    probe.html c_bar_types
     run_case page-input-focus       probe.html c_input_then_type

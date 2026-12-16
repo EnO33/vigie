@@ -1,7 +1,9 @@
 """Reads what a window manager and the X server show about the Vigie window (libX11 via ctypes).
 
   wm_probe.py wm                 exit 0 if the root window names a running Openbox (_NET_SUPPORTING_WM_CHECK) and
-                                 the X input focus is a window (not None/PointerRoot): Openbox has finished starting
+                                 the X input focus is that check window: Openbox has finished starting.
+                                 Only meaningful before the first client maps (the focus leaves the check window
+                                 once Openbox focuses a client).
   wm_probe.py active             exit 0 if _NET_ACTIVE_WINDOW on the root is the Vigie window
   wm_probe.py title              prints the title of the Vigie window (its page's title)
   wm_probe.py origin             prints "X Y": root coordinates of the Vigie window's client area
@@ -41,7 +43,7 @@ root = x11.XDefaultRootWindow(display)
 
 
 def prop(window, name):
-    """Raw bytes of a property (32-bit items come back as 8-byte longs), or None."""
+    """Raw bytes of a property (32-bit items come back as C longs, `c_ulong`), or None."""
     kind, fmt = ctypes.c_ulong(), ctypes.c_int()
     items, after = ctypes.c_ulong(), ctypes.c_ulong()
     data = ctypes.POINTER(ctypes.c_ubyte)()
@@ -49,7 +51,7 @@ def prop(window, name):
     if x11.XGetWindowProperty(display, window, atom, 0, 1024, 0, 0, ctypes.byref(kind), ctypes.byref(fmt),
                               ctypes.byref(items), ctypes.byref(after), ctypes.byref(data)) != 0 or not data:
         return None
-    size = items.value * (8 if fmt.value == 32 else fmt.value // 8)
+    size = items.value * (ctypes.sizeof(ctypes.c_ulong) if fmt.value == 32 else fmt.value // 8)
     raw = bytes(data[:size])
     x11.XFree(data)
     return raw or None
@@ -57,7 +59,7 @@ def prop(window, name):
 
 def first_window(name):
     raw = prop(root, name)
-    return int.from_bytes(raw[:8], sys.byteorder) if raw else None
+    return int.from_bytes(raw[:ctypes.sizeof(ctypes.c_ulong)], sys.byteorder) if raw else None
 
 
 def find_vigie():
@@ -70,10 +72,11 @@ def main():
         check = first_window(b"_NET_SUPPORTING_WM_CHECK")
         name = prop(check, b"_NET_WM_NAME") if check else None
         # Openbox moves the focus off PointerRoot late in its startup; a window mapped before that never gets
-        # FocusIn, so _NET_ACTIVE_WINDOW stays unset (#342). X sets None=0, PointerRoot=1.
+        # FocusIn, so _NET_ACTIVE_WINDOW stays unset (#342). Openbox then focuses its own check window: a stray client's
+        # focus must not pass.
         focus, revert = ctypes.c_ulong(), ctypes.c_int()
         x11.XGetInputFocus(display, ctypes.byref(focus), ctypes.byref(revert))
-        sys.exit(0 if name and name.startswith(b"Openbox") and focus.value > 1 else 1)
+        sys.exit(0 if name and name.startswith(b"Openbox") and focus.value == check else 1)
     if cmd == "hash":
         samples, interval = 1, 0.0
         rest = sys.argv[6:]

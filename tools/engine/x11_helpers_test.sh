@@ -12,12 +12,8 @@ import xlib
 x = xlib.x11
 d = xlib.open_display()
 root = x.XDefaultRootWindow(d)
-x.XCreateSimpleWindow.restype = ctypes.c_ulong
-x.XCreateSimpleWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_int] * 2 + [ctypes.c_uint] * 3 + [ctypes.c_ulong] * 2
-x.XStoreName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_char_p]
-x.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-top = x.XCreateSimpleWindow(d, root, 10, 10, 50, 50, 0, 0, 0xFF0000)
-child = x.XCreateSimpleWindow(d, top, 0, 0, 5, 5, 0, 0, 0x00FF00)
+top = xlib.create_window(d, root, 10, 10, 50, 50, 0xFF0000)
+child = xlib.create_window(d, top, 0, 0, 5, 5, 0x00FF00)
 x.XStoreName(d, top, b"helper test")
 x.XMapWindow(d, child); x.XMapWindow(d, top); x.XSync(d, 0)
 
