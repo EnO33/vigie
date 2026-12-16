@@ -27,20 +27,18 @@ XML
   exit $?
 fi
 
+# Sourcing this moves to the repo root and sets strict mode; it gives serve_dir (server + wait, with a failure branch).
+source "$ROOT/tools/engine/shell_scenario.sh"
 TMP="$(mktemp -d)"
-SERVER=""
-trap '[ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null || true; rm -rf "$TMP"' EXIT
-# Empty XDG profile: never the developer's history or config.
+SRV_PID=""
+trap '[ -z "$SRV_PID" ] || kill "$SRV_PID" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+# Empty XDG profile: never the developer's history or config. X11 only: the numbers are read under Xvfb.
 mkdir "$TMP/site" "$TMP/data" "$TMP/config" "$TMP/cache" "$TMP/state"
-export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
+export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state" GDK_BACKEND=x11
+unset WAYLAND_DISPLAY
 printf '<!doctype html><title>red</title><body style="margin:0;background:#ff0000">' >"$TMP/site/index.html"
-PORT="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-python3 -I -m http.server "$PORT" --bind 127.0.0.1 --directory "$TMP/site" >/dev/null 2>&1 &
-SERVER=$!
-for _ in $(seq 50); do
-  python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1)' "http://127.0.0.1:$PORT/" 2>/dev/null && break
-  sleep 0.1
-done
+serve_dir "$TMP/site" "fixture server" || die "fixture server did not start"
+PORT="$SRV_PORT"
 
 status=0
 measure() { # <label> <cmd…>
@@ -49,14 +47,13 @@ measure() { # <label> <cmd…>
   # The measured programs' own stderr (GTK/WebKit warnings) goes to a file, shown only on failure.
   s="$("$M" startup --runs 10 -- "$@" 2>"$TMP/err")" || { cat "$TMP/err" >&2; die "$label: startup measurement failed"; }
   m="$("$M" memory --settle 3 -- "$@" 2>"$TMP/err")" || { cat "$TMP/err" >&2; die "$label: memory measurement failed"; }
-  echo "$s" | sed -n 's/^\(startup_[a-z]*_ms\)=/'"$label"' \1=/p'
-  echo "$m" | sed -n 's/^memory_rss_mb=/'"$label"' memory_rss_mb=/p'
+  sed -n "s/^\(startup_\|memory_\)/$label &/p" <<<"$s"$'\n'"$m"
+  ENV_LINES="$(grep '^env_' <<<"$m" || true)"
   local med; med="$(sed -n 's/^startup_median_ms=//p' <<<"$s")"
   [[ $med =~ ^[0-9]+$ ]] || die "$label: no startup median"
   [ "$med" -lt 1000 ] || { echo "$label: startup median ${med} ms >= 1000 ms" >&2; status=1; }
 }
 measure prototype "$PROTO" --page "$TMP/site/index.html" --effects ""
 measure vigie-shell "$SHELL_BIN" --ready-marker "http://127.0.0.1:$PORT/"
-echo "env_uname=$(uname -srm)"; echo "env_nproc=$(nproc)"
-echo "env_memtotal_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
+echo "$ENV_LINES"
 exit "$status"

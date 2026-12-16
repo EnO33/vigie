@@ -12,7 +12,9 @@ parse_txt() {
     NR == 1 { n = split($0, h, ","); max = h[4] + 0; next }
     /^[0-9]+,[0-9]+: *\(/ {
       s = $0; sub(/^[^(]*\(/, "", s); sub(/\).*$/, "", s)
-      if (split(s, c, ",") < 3 || max <= 0) exit 1
+      n = split(s, c, ",")
+      # A 4th value of 0 is transparent: import found no pixel there (point off screen).
+      if (n < 3 || max <= 0 || (n >= 4 && c[4] + 0 == 0)) exit 1
       printf "%s,%s #%02X%02X%02X\n", x, y,
         int(c[1] * 255 / max + 0.5), int(c[2] * 255 / max + 0.5), int(c[3] * 255 / max + 0.5)
       found = 1

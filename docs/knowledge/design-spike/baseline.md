@@ -1,7 +1,7 @@
 # Design spike (epic #856) — prototype of today's layout and baseline
 
 Story #858. Throwaway prototype, never merged: branch `spike/m3-design`, SHA **`822cdf51756c5b1265b298ca4f11a6e7187cfdf7`**
-(`spike/m3/`, `Cargo.lock` committed, built with `cargo build --release --locked`). Scripts: `tools/design-spike/` on `main` at `cc570178fbea22c6268eb350fecaad7a3c1be514` plus this PR.
+(`spike/m3/`, `Cargo.lock` committed, built with `cargo build --release --locked`). Scripts: `tools/design-spike/` (added by this PR, on top of `main` at `cc570178fbea22c6268eb350fecaad7a3c1be514`).
 
 ## Machine and conditions
 
@@ -34,6 +34,8 @@ tools/design-spike/baseline.sh /workspace/target/m3/release/spike-m3 /workspace/
 prototype    startup_median_ms=294  startup_min_ms=270  startup_max_ms=361  memory_rss_mb=663
 vigie-shell  startup_median_ms=272  startup_min_ms=271  startup_max_ms=295  memory_rss_mb=690
 ```
+
+Not like-for-like: the prototype loads a local file (`with_html`), vigie-shell loads a page over HTTP from a local server.
 
 10 runs each through `tools/spike-moteur/measure.sh startup --runs 10`; RSS through `measure.sh memory --settle 3` (sum over the session: the shell and its WebKit processes). The prototype loads a local red page, `vigie-shell` runs `--ready-marker http://127.0.0.1:<port>/` on a local fixture, with an empty XDG profile. Both medians are < 1 s: criterion met. Variation between runs is of the order of tens of ms (prototype max 361 ms): compare later figures with that margin.
 
