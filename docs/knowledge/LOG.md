@@ -2,6 +2,13 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-16 — Design spike C5, bundled font in the chrome (#862, epic #856)
+
+- Chrome font through `@font-face` with a base64 `data:` URL in the `with_html` content: loaded, pixels equal a reference render of the same
+  font (Inter, OFL 1.1), 0 `AF_INET`/`AF_INET6` connects in 30 s under `strace -f` (positive control seen). A custom protocol also works but breaks
+  ADR-0006; `file://` does not load from `with_html` content. Missing or corrupt file: system fallback, text drawn. RSS about +15 to +19 MB, startup unchanged.
+  Prototype on the unmerged branch `spike/m3-font`. Details: `design-spike/c5-font.md`.
+
 ## 2026-12-16 — Design spike baseline (#858, epic #856)
 
 - Prototype of today's layout (one `gtk::Fixed`, 300 px chrome view + page view, wry 0.58.2 / tao 0.38.0, WebKitGTK 2.54.3) on
