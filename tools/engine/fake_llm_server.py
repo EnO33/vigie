@@ -3,6 +3,7 @@
   fake_llm_server.py adversarial <port> [canary port]   POST /api/chat -> an answer made of markup and an instruction (story #759), then done:true;
                                          with a canary port the markup holds an <img> to http://127.0.0.1:<canary port>/canary
   fake_llm_server.py stream-fast <port>   POST /api/chat -> 500 chunks/s of 8 bytes for 10 s, then done:true (story #772: input latency while streaming)
+  fake_llm_server.py chunks200 <port>   POST /api/chat -> 200 chunks of "abcdefgh " 10 ms apart, then done:true (story #721: AT-SPI events while streaming)
   fake_llm_server.py canary <port>   any request -> 204, logs "fake-canary request" (a hit = the page fetched what the answer pointed at)
   fake_llm_server.py bad <port> <case>   every request gets one broken answer (M6); case: malformed truncated empty oversized
                                          nonutf8 status500 reset endless slow cutstream toolong status400 status401 status404 status429
@@ -84,6 +85,22 @@ class FastStream(Chat):
             pass
 
 
+class Chunks200(Chat):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.send_response(200)
+        self.send_header("content-type", "application/x-ndjson")
+        self.end_headers()
+        try:
+            for _ in range(200):
+                self.wfile.write(b'{"message":{"content":"abcdefgh "},"done":false}\n')
+                self.wfile.flush()
+                time.sleep(0.01)
+            self.wfile.write(b'{"message":{"content":""},"done":true,"done_reason":"stop"}\n')
+        except OSError:  # the client hung up
+            pass
+
+
 class Bad(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("content-length", 0)))
@@ -150,6 +167,6 @@ class Proxy(socketserver.StreamRequestHandler):
 
 
 socketserver.TCPServer.allow_reuse_address = True
-server = socketserver.TCPServer(("127.0.0.1", port), {"stream-fast": FastStream, "proxy": Proxy, "bad": Bad, "adversarial": Adversarial, "canary": Canary}.get(mode, Chat))
+server = socketserver.TCPServer(("127.0.0.1", port), {"stream-fast": FastStream, "chunks200": Chunks200, "proxy": Proxy, "bad": Bad, "adversarial": Adversarial, "canary": Canary}.get(mode, Chat))
 print("READY", flush=True)
 server.serve_forever()

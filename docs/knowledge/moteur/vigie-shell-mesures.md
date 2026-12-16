@@ -654,3 +654,22 @@ C ai_panel.rs_lines_percent=99.71617786187322 layout.rs_lines_percent=100.0 (lim
 
 Finding: with a fast stream the panel gets slower the longer the answer grows. Echo latency rises from about 50 ms on the first keys to 450-3000 ms on the later ones in
 every run (three runs; one run lost the echo of the last key for 3 s, and Stop clicked 6 s into a `stream-fast` send showed no status text within 5 s). The row is FAIL. Follow-up: #802. The raw output above comes from the first detector (pixel count, before it was made caret-proof). Not verified: that this is not a driver artefact (the 25 ms on `slow` comes from `ai-stop-ms`, another command; `ai-echo-ms` was not run on `slow`), the cause (the page re-rendering the whole answer per chunk is a hypothesis only), and any machine other than the one above.
+
+### 12.4 AI panel: assistive technology (story #721)
+
+`tools/engine/ai-panel-atspi.sh` (listener and tree reader: `atspi_ai_panel.py`, python3-pyatspi), real WebKitGTK under Xvfb with an accessibility bus (`dbus-run-session`), release build of base commit `8a2ee8b`. Fake provider `fake_llm_server.py chunks200`: 200 chunks of 9 bytes, 10 ms apart. The listener registers `object:text-changed`, `object:property-change`, `object:children-changed`, `object:state-changed`, `object:announcement` before the send. Events are filed by source: `status` (inside the `status bar` of the panel), `stream` (the `Conversation` node or a descendant), `other`.
+
+Raw output (same on 2 runs; one run of the script per row):
+
+```
+S1 driven=1 send_ended=1 status_line_events=0 (want <= 2) stream_events=13 stream_text_changed=0 chunks=200 status_text_after="Answer complete" busy_state_seen=1 per_chunk_announcements=no verdict=PASS
+   stream: children-changed:add 7, children-changed:remove 2, state-changed:defunct 4 (TOTAL of the run 65, the rest is `other`: focus, enabled, sensitive, selected of the controls)
+S2 controls: provider=combo box "Provider", conversation=panel "Conversation", field=entry "Message", Send/Stop/New conversation/Open AI keys=button, controls_found=7 missing=0 verdict=PASS
+S3 driven=1 status_line_events=0 (want <= 2) stream_events=13 status_text_after="Answer stopped" verdict=PASS
+```
+
+Findings:
+- Streaming does not produce per-chunk events: 200 chunks gave 0 `text-changed` events and 13 events in the whole conversation container (the turn list is rebuilt by each render, not per chunk). The streaming list item carries the `busy` state (`busy_state_seen=1`, from `aria-busy`). Not measured: the same send without `aria-busy`, so what `aria-busy` suppresses is unknown; the count with it is 0 per-chunk events.
+- The status line produced 0 events in S1 and S3 although its text changed (`Answer complete`, `Answer stopped`, read from the tree afterwards). So a listener on these event types does not see the live-region update on this WebKitGTK: the "<= 2 per send" limit holds, but only vacuously, and whether Orca announces the line once is **not verified** (no screen reader was run; `object:announcement` registered without error but no such event arrived).
+- The conversation is a `panel` named `Conversation` (a `list` role is not exposed for the `<ul tabindex>`), its turns are `list item`; the panel itself is a `landmark` named `AI`. `Open AI keys` is in the tree once a provider without a key is selected (hidden before).
+- No per-chunk announcement: no follow-up story opened.
