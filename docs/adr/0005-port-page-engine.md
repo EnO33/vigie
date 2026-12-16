@@ -169,8 +169,7 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
   for a run without a display: a mutant in the GTK glue (e.g. body of the view-building function → `()`)
   is killed by no test without `DISPLAY` → `MISSED`, red gates (reproduced: throwaway crate, one
   untested function, cargo-mutants 27.1.0 → `1 missed`, `exit=2`). There is no `.cargo/mutants.toml`
-  and `.cargo/` is protected. The strategy was a `type:chore` `area:factory` issue for the board to exclude the adapter's
-  glue from mutation or run this step under `xvfb-run`; the board chose `xvfb-run` in #52. The alternative
+  and `.cargo/` is protected. The strategy was a `type:chore` `area:factory` issue for the board (#52, outcome above). The alternative
   `#[mutants::skip]` would have required adding the `mutants` crate (allowlist, `check-versions`) and was not
   chosen. The adapter's stories were blocked by #52, since resolved (historical).
 - Tests that require GTK have no `HasWindowHandle` parent: gtk 0.18.2 does not implement it,
@@ -196,9 +195,9 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
   crate, with `clippy ... -- -D warnings` (`step "lints"` of `run_gates` in `factory/gates.sh`):
   wry/gtk's transitive duplicates (reviewer's list: bitflags, syn, thiserror, proc-macro-crate,
   toml_edit, toml_datetime, winnow, jni-sys, windows-sys; 10 errors, not replayed by the author)
-  turned the `lints` gate red when the adapter arrived. Historical: this needed board issue #53
-  and blocked the adapter's stories (with #52); both are closed. The current state is
-  `allowed-duplicate-crates` in `clippy.toml`, added in PR #63.
+  would have turned the `lints` gate red once the adapter arrived (a forecast of board issue #53, not
+  replayed). PR #63 added `allowed-duplicate-crates` to `clippy.toml` before the adapter crate landed
+  (PR #64). Historical: #53 blocked the adapter's stories (with #52); both are closed.
 - The domain gains `PageTitle`, and a tab can be empty (`Tab::url() -> Option<&WebUrl>`).
 - `cargo deny` passes today (F10); if an update of the advisory database reports
   RUSTSEC-2024-0429, lifting it goes through the board (`deny.toml` is protected).
