@@ -27,7 +27,7 @@ Sources read in `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/
 | F8 | Navigation available on `WebView`: `load_url`, `reload`, `go_back`, `go_forward` (l. 2216-2232). | `wry-0.57.3/src/lib.rs` |
 | F9 | `tao::EventLoop::new()` panics without a display (`expect("Failed to initialize gtk backend!")`) and requires the main thread (`assert_is_main_thread`). `gtk::init()` calls `gtk_init_check` and returns `Err` instead of exiting; it panics if called from a second thread. `build_as_child` returns `X11DisplayNotFound` without a GDK display, but `unwrap`s the downcast to `X11Display`. | `tao-0.37.3/src/platform_impl/linux/event_loop.rs` l. 212-226; `gtk-0.18.2/src/rt.rs` l. 110-140; `wry-0.57.3/src/webkitgtk/mod.rs` l. 157-158 |
 | F10 | `cargo deny --offline check` (cargo-deny 0.22.0, local advisory database `c5279d0` of 2026-11-27, the repository's `deny.toml`) on wry 0.57.3 + tao 0.37.3 + webkit2gtk 2.0.2 + gtk 0.18.2: `advisories ok, bans ok, licenses ok, sources ok`. Yet the database contains RUSTSEC-2024-0415 (gtk, "unmaintained") and RUSTSEC-2024-0429 (glib < 0.20, "unsound"); RUSTSEC-2024-0415 carries `withdrawn = "2026-08-14"` (`advisory-db-3157b0e258782691/crates/gtk/RUSTSEC-2024-0415.md`), which explains its absence; RUSTSEC-2024-0429 only targets `glib::VariantStrIter::*` (`[affected.functions]`). Why cargo-deny does not report 0429: **not verified**. | command run in a throwaway project |
-| F11 | The gates run `cargo test --workspace` without a display, then every `tools/**/*_test.sh` (`git ls-files -- 'tools/*_test.sh'` finds `tools/spike-moteur/measure_test.sh`); the image contains `xvfb-run` and `strace`. The required line coverage (80 %) covers the whole workspace except `xtask`. | `factory/gates.sh` l. 19, 86-95, 107-113; `docker/agent.Dockerfile` l. 26-36 |
+| F11 | The gates run `cargo test --workspace` without a display, then every `tools/**/*_test.sh` (`git ls-files -- 'tools/*_test.sh'` finds `tools/spike-moteur/measure_test.sh`); the image contains `xvfb-run` and `strace`. The required line coverage (80 %) covers the whole workspace except `xtask`. | `factory/gates.sh` (`run_tool_tests`, steps `"tests"`, `"tools"` and `"coverage"` of `run_gates`); `docker/agent.Dockerfile` l. 26-36 |
 
 ## Decision
 
@@ -162,8 +162,12 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
 - Every decision (allowed schemes, translation of callbacks into `PageEvent`, answer to new
   windows, title cleaning) is a pure function of the adapter, tested by `cargo test` without a
   display. The wry/GTK glue stays thin to keep the 80 % coverage (F11).
-- **Mutation.** The gates run `cargo mutants --in-diff … --workspace` without a display (`factory/gates.sh`
-  l. 9, 56-63, 115): a mutant in the GTK glue (e.g. body of the view-building function → `()`)
+- **Mutation.** The gates run `cargo mutants --in-diff … --workspace` (`run_mutants_on_diff` in
+  `factory/gates.sh`). When this was written it ran without a display; the board then chose to run
+  it under `xvfb-run` with `VIGIE_REQUIRE_X11=1` (#52), and `run_mutants_on_diff` now falls back to
+  a run without a display, with a warning, only when `xvfb-run` is missing. Historical reasoning,
+  for a run without a display: a mutant in the GTK glue (e.g. body of the view-building
+  function → `()`)
   is killed by no test without `DISPLAY` → `MISSED`, red gates (reproduced: throwaway crate, one
   untested function, cargo-mutants 27.1.0 → `1 missed`, `exit=2`). There is no `.cargo/mutants.toml`
   and `.cargo/` is protected. Strategy: a `type:chore` `area:factory` issue for the board to exclude the adapter's
@@ -190,7 +194,8 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
 
 - `vigie-app` depends on `vigie-domain` (allowed, ADR-0001); the dependency allowlist does not change.
 - **Lints.** `multiple_crate_versions = "warn"` (`Cargo.toml` l. 39), inherited by every crate, with
-  `clippy ... -- -D warnings` (`factory/gates.sh` l. 107): wry/gtk's transitive duplicates
+  `clippy ... -- -D warnings` (`step "lints"` of `run_gates` in `factory/gates.sh`): wry/gtk's
+  transitive duplicates
   (reviewer's list: bitflags, syn, thiserror, proc-macro-crate, toml_edit, toml_datetime, winnow,
   jni-sys, windows-sys; 10 errors, not replayed by the author) turn the `lints` gate red as soon as
   the adapter arrives. It needs `allowed-duplicate-crates` (`clippy.toml`, protected) or a
@@ -336,14 +341,15 @@ Facts (checked 2026-12-09):
 - `View::drop` disconnects `web-process-terminated` before the view is destroyed
   (`impl Drop for View` in `engine.rs`). `load-changed`, `notify::uri`, `notify::is-loading`, `notify::title`
   and the new-window handler stay connected while `destroy()` runs.
-- The shell's page sink only queues an event on the tao event loop (the `page_proxy.send_event`
-  closure passed to the engine in `crates/vigie-shell/src/main.rs`, an
-  `EventLoopProxy::send_event`). No handler runs `Browser` code synchronously.
+- The shell's page sink only queues an event on the tao event loop. The closure the engine
+  receives is the `Rc` closure in `crates/vigie-shell/src/main.rs` that calls `forward` with
+  `|e| page_proxy.send_event(e)`. When the send fails, `forward` calls `report` synchronously;
+  `report` only writes a line to stderr. No handler runs `Browser` code synchronously.
 - No handler touches `views`. The closures only borrow their own `RefCell<UrlTracker>`, and
   `View::drop` holds no borrow on it.
-- `Browser::on_page_event` ignores any event for a tab it does not know (`crates/vigie-app/src/browse.rs`
-  l. 389-391). `TabId` comes from a counter that is never reused (`crates/vigie-domain/src/tab.rs`
-  l. 231-233).
+- `Browser::on_page_event` ignores any event for a tab it does not know (its `require` guard,
+  in `crates/vigie-app/src/browse.rs`). `TabId` comes from a counter that is never reused
+  (`checked_add` in `TabStrip::push`, `crates/vigie-domain/src/tab.rs`).
 - What WebKit actually emits during `destroy()` is **not verified**.
 
 Decision:
