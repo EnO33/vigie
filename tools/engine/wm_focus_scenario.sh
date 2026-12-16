@@ -32,7 +32,7 @@ addEventListener("keydown",e=>{if(e.key.length===1){log+=e.key;r()}});setInterva
 THEFT_PAGE="${PROBE_PAGE%</script>}"';setInterval(()=>{window.focus();document.querySelector("input").focus()},50)</script>'
 
 # A failure is also recorded in a file: case bodies run in a subshell, where `rc` is not visible.
-# The state line is the evidence a flake leaves behind (#832); `state` always exits 0 and the `|| true` keeps it so.
+# The state line is the evidence a flake leaves behind (#832); `state` exits 0 once the display opens; the `|| true` covers the rest.
 fail() { echo "FAIL [$case_name]: $*" >&2
   echo "state: $(probe state 2>&1 || true) origin_at_start=${origin_at_start:-?}" >&2
   rc=1; : >"$tmp/failed.$case_name"; }
@@ -61,6 +61,7 @@ set_regions() { # from ox, oy: every click point and probed region is window-rel
 }
 start_shell() { # PAGE (file name under $site)
   local page=$1
+  origin_at_start=  # this case's origin, never the previous case's
   start_shell_process "$page" || return 1
   # A window manager that failed to start must not give a false green.
   quiet_poll 5 probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }

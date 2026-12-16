@@ -60,6 +60,16 @@ class XImage(ctypes.Structure):
                 ("bits_per_pixel", ctypes.c_int)]
 
 
+# Kept at module level: Xlib holds the pointer after `ignore_x_errors` returns.
+_ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda _display, _event: 0)
+x11.XSetErrorHandler.restype = ctypes.c_void_p
+
+
+def ignore_x_errors():
+    """A window gone mid-read raises an X error; the default handler would exit the process."""
+    x11.XSetErrorHandler(_ERROR_HANDLER)
+
+
 def open_display(exit_code=1):
     """The default display, or one stderr line and `sys.exit(exit_code)` when DISPLAY is unusable."""
     display = x11.XOpenDisplay(None)

@@ -71,6 +71,17 @@ try:
 finally:
     x.XDestroyWindow(d, w); x.XSync(d, 0)
 PY
+  # AC 4: a Vigie window that vanished between lookup and read gives origin=? and exit 0, not origin=0,0.
+  out=$(python3 -I -B - "$PWD" <<'PY'
+import runpy, sys
+sys.path.insert(0, sys.argv[1])
+import xlib
+xlib.find_window = lambda display, matches: (0x3fffff0, "in=x|f=false")
+sys.argv = ["wm_probe.py", "state"]
+runpy.run_path("./wm_probe.py", run_name="__main__")
+PY
+  ); rc=$?
+  [ "$rc" -eq 0 ] && grep -q ' origin=? ' <<<"$out" || fail "'state' with a dead window id should give origin=? and exit 0 (rc=$rc, '$out')"
   # The fake Openbox left nothing behind: a later case must see a bare display.
   # A Vigie-titled window mapped with no window manager: 'active' must reach its comparison and answer exactly 1.
   python3 -I -B - "$PWD" <<'PY' &
