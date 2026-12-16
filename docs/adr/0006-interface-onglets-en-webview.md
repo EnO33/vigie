@@ -1,7 +1,7 @@
 # ADR-0006 — Interface view (tab bar) and the interface ↔ core protocol
 
 - Status: proposed (accepted by the board on merge)
-- Amended by: ADR-0007, #100
+- Amended by: ADR-0007, #100, #835
 - Date: 2026-11-30
 - Epic: #84. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0004 (chrome in a
   webview, option A), ADR-0005 (`PageEngine` port).
@@ -53,7 +53,7 @@ fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError>;
 - A view is born **hidden**: the use case decides which one to show. The use case hides the
   previously active view **before** showing the new one (epic criterion).
 - The window geometry is computed in `vigie-app` by a pure function
-  `layout(window: (u32, u32)) -> Result<Layout, PageAreaError>`: a `CHROME_WIDTH = 300` px bar on
+  `layout(width, height, panel) -> Result<Layout, LayoutError>` (amended, #835): a `CHROME_WIDTH = 300` px bar on
   the left, pages on the rest. A window that is too narrow (≤ 300 px) is a typed error, not a
   panic; the x = 313 offset and the black view at 150 px (ADR-0004) are established by the
   research story before the layout compensates for them.
@@ -143,3 +143,11 @@ loads (#692): one at build time, plus one per `rearm()` (ADR-0012, one per `load
 takes one off, whatever its URI, so a refusal consumes an admission. Admissions left by a load that never reaches `decide-policy` stay open until a navigation
 consumes them; they can only admit `about:blank`, which can only empty the view.
 Any navigation other than `about:blank` is refused; a script's `about:blank` can only empty the view.
+
+## Amendment (#835): `layout` signature
+
+§3 describes the first shape of `layout`. Since #834 it is
+`layout(width: u32, height: u32, panel: PanelState) -> Result<Layout, LayoutError>`.
+`LayoutError` has `TooNarrow` (the window leaves fewer than `MIN_PAGES_WIDTH` px beside the
+chrome) and `Area` (wraps the `PageAreaError` of `PageArea::new`); `PageAreaError` no longer
+carries `TooNarrow`.
