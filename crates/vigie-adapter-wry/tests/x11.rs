@@ -938,12 +938,12 @@ fn hardening(fx: &mut Fx) -> Result<(), String> {
         "isolation : ipc ou messageHandlers présent",
     )?;
     // Hyperlink auditing: `set_enable_hyperlink_auditing(false)` has no effect (WebKitGTK 2.54.3),
-    // so the `<a ping>` request goes out. This is an accepted known limit: the test asserts the ping
-    // IS received. See ADR-0005 Amendment 2 (#79).
+    // so the `<a ping>` request goes out when the fixture fires a scripted `element.click()` (not a
+    // user gesture). This is an accepted known limit: the test asserts the ping IS received. See ADR-0005 Amendment 2 (#79).
     ok(engine.load(t, &url(*port, "/ping")?))?;
     check(
         pump(TIMEOUT, || PINGED.load(Ordering::SeqCst)),
-        "ping not received: observed behaviour changed, revise ADR-0005 Amendment 2 (#79)",
+        "ping not received: observed behaviour changed, or WebKit drops pings from scripted clicks; check with a real gesture before revising ADR-0005 Amendment 2 (#79)",
     )?;
     // Nouvelles fenêtres : signalées, refusées, aucune vue créée.
     events.borrow_mut().clear();
