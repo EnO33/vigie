@@ -263,8 +263,8 @@ Facts:
 - **Hyperlink auditing: no effect.** With `set_enable_hyperlink_auditing(false)` applied before the
   first load (`crates/vigie-adapter-wry/src/engine.rs` l. 221), a click on `<a ping="/pinged">` still
   sends `POST /pinged` to the address the page chose, with the `Ping-From` and `Ping-To` headers. The
-  `x11` target asserts that the ping **is** received (`crates/vigie-adapter-wry/tests/x11.rs`
-  l. 791-797), so a WebKitGTK change that stops it turns the test red.
+  `x11` target asserts that the ping **is** received (`fn hardening` in
+  `crates/vigie-adapter-wry/tests/x11.rs`), so a WebKitGTK change that stops it turns the test red.
 - The click in that test is a scripted `element.click()`, not a user gesture: a page script can
   fire a ping too, and the x11 fixture pings without any user click. Whether WebKit also sends the
   ping for a real user gesture is not what that test shows.
@@ -365,6 +365,6 @@ Decision:
    `postMessage` reaches nothing in the host; no story is opened.
 
 Consequences: the uniform mapping is now the documented behaviour, no code change. The French comment
-"La raison … n'est pas remontée" (`engine.rs` l. 268) and the `x11.rs` comment "la valeur attendue
-relève de l'architecte (#49, critère 3)" (l. 849, settled by Amendment 2) can be updated by the next
-story that touches those files.
+"La raison … n'est pas remontée" (`engine.rs` l. 268) can be updated by the next story that touches
+that file. The `x11.rs` comment "la valeur attendue relève de l'architecte (#49, critère 3)" was
+removed by #826.
