@@ -937,12 +937,13 @@ fn hardening(fx: &mut Fx) -> Result<(), String> {
         }),
         "isolation : ipc ou messageHandlers présent",
     )?;
-    // Hyperlink auditing : `set_enable_hyperlink_auditing(false)` est sans effet (WebKitGTK 2.54.3),
-    // le `ping` part. Valeur observée fixée ici ; la valeur attendue relève de l'architecte (#49, critère 3).
+    // Hyperlink auditing: `set_enable_hyperlink_auditing(false)` has no effect (WebKitGTK 2.54.3),
+    // so the `<a ping>` request goes out. This is an accepted known limit: the test asserts the ping
+    // IS received. See ADR-0005 Amendment 2 (#79).
     ok(engine.load(t, &url(*port, "/ping")?))?;
     check(
         pump(TIMEOUT, || PINGED.load(Ordering::SeqCst)),
-        "ping non reçu : le comportement observé a changé, réviser #49 critère 3",
+        "ping not received: observed behaviour changed, revise ADR-0005 Amendment 2 (#79)",
     )?;
     // Nouvelles fenêtres : signalées, refusées, aucune vue créée.
     events.borrow_mut().clear();
@@ -1082,8 +1083,9 @@ fn settings_before_load(fx: &mut Fx) -> Result<(), String> {
     let wv = webviews().into_iter().next().ok_or("view not found")?;
     check(wv.settings().is_some(), "pas de réglages")?;
     private_view(&wv, "page view")?;
-    // WebKitGTK 2.54.3 : DNS prefetching et hyperlink auditing sont dépréciés, leurs getters ne
-    // prouvent rien. Effet réel non vérifié, critère 3 de #49 à amender.
+    // WebKitGTK 2.54.3: DNS prefetching and hyperlink auditing are deprecated, so their getters prove
+    // nothing. Hyperlink auditing has no effect; DNS prefetch is still not verified.
+    // See ADR-0005 Amendment 2 (#79).
     ok(fx.engine.close_view(t))
 }
 
