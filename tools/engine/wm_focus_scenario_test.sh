@@ -13,32 +13,39 @@ static_cases() {
   python3 -I ./wm_probe.py wm && fail "'wm' passed without a window manager"
   python3 -I ./wm_probe.py active && fail "'active' passed without a Vigie window"
   # A fake Openbox (name on the check window) while the input focus is still PointerRoot: 'wm' must refuse (#342);
-  # once the focus is on a window it must pass. The focus None case cannot be set from here without a real WM: not covered.
-  python3 -I -B - "$PWD" <<'PY' || fail "'wm' must wait for the WM's startup input focus (#342)"
+  # focus on a stray client window must refuse too; only the focus on the check window passes. The focus None case
+  # cannot be set from here without a real WM: not covered. The root property is removed on exit, pass or fail:
+  # the Xvfb is shared with the later cases.
+  python3 -I -B - "$PWD" <<'PY' || fail "'wm' must wait for the focus on the WM's check window (#342)"
 import ctypes, subprocess, sys
 sys.path.insert(0, sys.argv[1])
 import xlib
 x = xlib.x11
 d = xlib.open_display()
-U, V, I = ctypes.c_ulong, ctypes.c_void_p, ctypes.c_int
-x.XCreateSimpleWindow.restype = U
-x.XCreateSimpleWindow.argtypes = [V, U, I, I, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, U, U]
-x.XChangeProperty.argtypes = [V, U, U, U, I, I, ctypes.c_char_p, I]
-x.XMapWindow.argtypes = [V, U]
-x.XSetInputFocus.argtypes = [V, U, I, U]
+U = ctypes.c_ulong
 root = x.XDefaultRootWindow(d)
-w = x.XCreateSimpleWindow(d, root, 0, 0, 10, 10, 0, 0, 0)
 atom = lambda n: x.XInternAtom(d, n, 0)
-x.XChangeProperty(d, root, atom(b"_NET_SUPPORTING_WM_CHECK"), 33, 32, 0, ctypes.string_at(ctypes.byref(U(w)), 8), 1)
-x.XChangeProperty(d, w, atom(b"_NET_WM_NAME"), atom(b"UTF8_STRING"), 8, 0, b"Openbox", 7)
-x.XSync(d, 0)
+check, stray = xlib.create_window(d, root, 0, 0, 10, 10), xlib.create_window(d, root, 20, 0, 10, 10)
 run = lambda: subprocess.run([sys.executable, "-I", "./wm_probe.py", "wm"]).returncode
-assert run() == 1, "wm passed with focus PointerRoot"
-x.XMapWindow(d, w)
-x.XSetInputFocus(d, w, 1, 0)
-x.XSync(d, 0)
-assert run() == 0, "wm refused with the focus on a window"
+try:
+    x.XChangeProperty(d, root, atom(b"_NET_SUPPORTING_WM_CHECK"), 33, 32, 0, ctypes.string_at(ctypes.byref(U(check)), ctypes.sizeof(U)), 1)
+    x.XChangeProperty(d, check, atom(b"_NET_WM_NAME"), atom(b"UTF8_STRING"), 8, 0, b"Openbox", 7)
+    x.XSync(d, 0)
+    assert run() == 1, "wm passed with focus PointerRoot"
+    x.XMapWindow(d, stray)
+    x.XSetInputFocus(d, stray, 1, 0)
+    x.XSync(d, 0)
+    assert run() == 1, "wm passed with the focus on a stray client window"
+    x.XMapWindow(d, check)
+    x.XSetInputFocus(d, check, 1, 0)
+    x.XSync(d, 0)
+    assert run() == 0, "wm refused with the focus on the check window"
+finally:
+    x.XDeleteProperty(d, root, atom(b"_NET_SUPPORTING_WM_CHECK"))
+    x.XSync(d, 0)
 PY
+  # The fake Openbox left nothing behind: a later case must see a bare display.
+  python3 -I ./wm_probe.py wm && fail "'wm' passed after the fake Openbox was removed"
   # A Vigie-titled window mapped with no window manager: 'active' must reach its comparison and answer exactly 1.
   python3 -I -B - "$PWD" <<'PY' &
 import ctypes, sys, time
@@ -46,11 +53,7 @@ sys.path.insert(0, sys.argv[1])
 import xlib
 x = xlib.x11
 d = xlib.open_display()
-x.XCreateSimpleWindow.restype = ctypes.c_ulong
-x.XCreateSimpleWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_int] * 2 + [ctypes.c_uint] * 3 + [ctypes.c_ulong] * 2
-x.XStoreName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_char_p]
-x.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-w = x.XCreateSimpleWindow(d, x.XDefaultRootWindow(d), 10, 10, 50, 50, 0, 0, 0)
+w = xlib.create_window(d, x.XDefaultRootWindow(d), 10, 10, 50, 50)
 x.XStoreName(d, w, b"in=|f=false")
 x.XMapWindow(d, w); x.XSync(d, 0)
 time.sleep(30)
@@ -79,7 +82,7 @@ case $out in *"openbox not found"*) ;; *) fail "unclear message without openbox:
 stub=$(mktemp -d) || fail "mktemp failed"; trap 'rm -rf "$stub"' EXIT
 printf '#!/bin/sh\nexec sleep 60\n' >"$stub/openbox"; chmod +x "$stub/openbox"
 out=$(PATH="$stub:$PATH" xvfb-run -a dbus-run-session -- ./wm_focus_scenario.sh --inner 2>&1) && fail "scenario passed with a window manager stub"
-case $out in *"openbox did not take over the display"*) ;; *) fail "unclear message with a stub window manager: $out" ;; esac
+case $out in *"openbox did not take over the display"*"PointerRoot/None"*) ;; *) fail "unclear message with a stub window manager: $out" ;; esac
 
 xvfb-run -a bash "$self" --static || exit 1
 

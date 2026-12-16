@@ -30,6 +30,13 @@ x11.XQueryTree.argtypes = [
     ctypes.POINTER(ctypes.c_uint),
 ]
 x11.XFree.argtypes = [_VOID]
+x11.XCreateSimpleWindow.restype = _ULONG
+x11.XCreateSimpleWindow.argtypes = [_VOID, _ULONG] + [ctypes.c_int] * 2 + [ctypes.c_uint] * 3 + [_ULONG] * 2
+x11.XStoreName.argtypes = [_VOID, _ULONG, ctypes.c_char_p]
+x11.XMapWindow.argtypes = [_VOID, _ULONG]
+x11.XChangeProperty.argtypes = [_VOID, _ULONG, _ULONG, _ULONG, ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+x11.XDeleteProperty.argtypes = [_VOID, _ULONG, _ULONG]
+x11.XSetInputFocus.argtypes = [_VOID, _ULONG, ctypes.c_int, _ULONG]
 x11.XSync.argtypes = [_VOID, ctypes.c_int]
 x11.XFlush.argtypes = [_VOID]
 x11.XGetImage.restype = _VOID
@@ -60,6 +67,11 @@ def open_display(exit_code=1):
         print("cannot open the X display (is DISPLAY set and the server running?)", file=sys.stderr)
         sys.exit(exit_code)
     return display
+
+
+def create_window(display, parent, x, y, width, height, background=0):
+    """A new, unmapped, borderless child window of `parent` (test fixtures)."""
+    return x11.XCreateSimpleWindow(display, parent, x, y, width, height, 0, 0, background)
 
 
 def title_of(display, window):
