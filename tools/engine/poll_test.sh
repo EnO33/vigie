@@ -46,6 +46,7 @@ printf 'x fake.hit\nfake.hit\nfakeXhit\n' >"$t/log"
 # any other verdict but PASS sets FAILED.
 FAILED=0
 [ "$(row X 1 1 d)" = "X d verdict=PASS" ] || fail "row PASS"
+row X 1 1 d >/dev/null
 [ "$FAILED" = 0 ] || fail "a PASS row must not set FAILED"
 [ "$(row X 1 0 d)" = "X d verdict=NOT-VERIFIED" ] || fail "row NOT-VERIFIED: an unreached row is never PASS"
 [ "$(row X 0 1 d)" = "X d verdict=FAIL" ] && [ "$(row X 0 0 d)" = "X d verdict=FAIL" ] || fail "row FAIL whatever reached says"
@@ -53,6 +54,7 @@ row X 1 0 d >/dev/null
 [ "$FAILED" = 1 ] || fail "a row that is not PASS sets FAILED"
 FAILED=0
 [[ $(row X 1 2 d) == "X d verdict=NO-EVENT"* ]] || fail "row NO-EVENT: reached=2 with the check holding"
+row X 1 2 d >/dev/null
 [ "$FAILED" = 0 ] || fail "a NO-EVENT row must not set FAILED"
 [[ $(row X 0 2 d) == "X d verdict=FAIL" ]] || fail "row FAIL: a violated check is never NO-EVENT"
 row X 0 2 d >/dev/null

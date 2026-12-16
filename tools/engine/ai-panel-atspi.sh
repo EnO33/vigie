@@ -83,7 +83,7 @@ text=$(atspi status) || text="STATUS "
 status=$(events_of "$out" status); stream=$(events_of "$out" stream); stream_text=$(events_of "$out" stream text-changed)
 busy=$(awk '$1 == "BUSY" { print $2 }' <<<"$out")
 echo "$out" | sed 's/^/  /'
-row S1 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$(reach "$before" "$text" "$status" "$out" "$([ "$ok" = 1 ] && [ "$done_" = 1 ] && echo 1 || echo 0)")" "driven=$ok send_ended=$done_ status_line_events=$status status_children_added=$(events_of "$out" status children-changed:add) (want <= 2; 0 with a changed text is NO-EVENT: the engine sends none) stream_events=$stream stream_text_changed=$stream_text chunks=200 status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" busy_state_seen=${busy:-unknown} per_chunk_announcements=$(announced "$stream_text" "$out" "$ok")"
+row S1 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$(reach "$before" "$text" "$status" "$out" "$([ "$ok" = 1 ] && [ "$done_" = 1 ] && echo 1 || echo 0)")" "driven=$ok send_ended=$done_ status_line_events=$status status_children_added=$(events_of "$out" status children-changed:add) (want <= 2; 0 with a changed text is NO-EVENT: the engine sends none) stream_events=$stream stream_text_changed=$stream_text chunks=200 status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" busy_state_seen=${busy:-unknown} per_chunk_announcements=$(announced "$stream_text" "$out" "$([ "$ok" = 1 ] && [ "$done_" = 1 ] && echo 1 || echo 0)")"
 stop
 
 echo "=== S2: every control has a role and a name"

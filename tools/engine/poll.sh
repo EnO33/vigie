@@ -42,7 +42,7 @@ row() {
   local v=PASS
   if [ "$2" != 1 ]; then v=FAIL; elif [ "$3" = 2 ]; then v="NO-EVENT (engine: WebKitGTK sends no AT-SPI event for DOM text changes)"; elif [ "$3" != 1 ]; then v=NOT-VERIFIED; fi
   echo "$1 $4 verdict=$v"
-  [ "$v" = PASS ] || { [ "$2" = 1 ] && [ "$3" = 2 ]; } || FAILED=1
+  case $v in PASS|NO-EVENT*) ;; *) FAILED=1 ;; esac
 }
 
 # ended_line <shell stderr> : the last end-of-send line of the panel worker (`vigie-shell : ai send <id> (<Provider>) ended: <category>`).
