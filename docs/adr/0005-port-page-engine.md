@@ -132,7 +132,7 @@ and a unit test checks a configuration struct of the adapter (`WebViewBuilder.at
 - `window.close()`: wry always sets `connect_close(|webview| unsafe { webview.destroy() })`
   (`webkitgtk/mod.rs` l. 478 in wry 0.58.2), with no option. A hostile page would destroy the view without an event and the app
   would believe the tab is alive. The adapter therefore hooks `destroy` on
-  `webview()` (`watch_destroy`, `engine.rs:298`). It adds no `connect_close` handler (not verified:
+  `webview()` (`watch_destroy` in `engine.rs`). It adds no `connect_close` handler (not verified:
   the assumption is that wry's own `connect_close` already destroys the view, so ours would add nothing).
   The handler sets `alive = false` and emits `ViewClosed`; it never touches `views`. `live_views()`
   drops the dead view at the next engine call; any later command on that `TabId`
@@ -240,10 +240,10 @@ Facts, read in the crate sources (architect decision on #306):
 - wry 0.58.2 `set_visible(true)` calls `queue_resize()` itself (`wry-0.58.2/src/webkitgtk/mod.rs`
   l. 1052-1055). #581 removed the `queue_resize()` from `ViewHost::place` (`view_host.rs:31-38`)
   and relies on this. Check it again on each wry upgrade.
-- Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; `engine.rs:7`
+- Code change: glib 0.22 no longer re-exports `ObjectExt` at the root of `glib`; the `use` at the top of `engine.rs`
   imports it from `gtk::glib::prelude`.
-- Since #581 the engine reaches its views only through `live_views()` (`engine.rs:312`), which
-  prunes destroyed views; `host_closing` (`engine.rs:129`) stays.
+- Since #581 the engine reaches its views only through `live_views()` (`engine.rs`), which
+  prunes destroyed views; `host_closing` (field of `View`) stays.
 - `Cargo.lock` holds `system-deps` at 7.0.8 and 9.0.1. 7.0.8 comes from `soup3-sys`, a `webkit2gtk` 3 dependency
   (direct and through wry 0.58; `cargo tree -i system-deps@7.0.8`; re-check it on upgrade): ignore the `cargo deny`
   duplicate warning.
@@ -261,7 +261,7 @@ Facts:
   for hyperlink auditing, l. 277-282 for DNS prefetch). WebKitGTK logs "deprecated and does nothing"
   at runtime (#79).
 - **Hyperlink auditing: no effect.** With `set_enable_hyperlink_auditing(false)` applied before the
-  first load (`crates/vigie-adapter-wry/src/engine.rs` l. 221), a click on `<a ping="/pinged">` still
+  first load (`crates/vigie-adapter-wry/src/engine.rs`, where the settings are built), a click on `<a ping="/pinged">` still
   sends `POST /pinged` to the address the page chose, with the `Ping-From` and `Ping-To` headers. The
   `x11` target asserts that the ping **is** received (`fn hardening` in
   `crates/vigie-adapter-wry/tests/x11.rs`), so a WebKitGTK change that stops it turns the test red.
@@ -323,7 +323,7 @@ here.
 ## Amendment 3 (2026-12-09): termination reasons and handlers during `destroy` (#78)
 
 Decision 5 says `TerminatedByApi` "emits nothing: to be confirmed in the story". The code emits
-`RendererLost` for every reason (`crates/vigie-adapter-wry/src/engine.rs` l. 268-276). #78 also asks
+`RendererLost` for every reason (`crates/vigie-adapter-wry/src/engine.rs`, the `connect_web_process_terminated` closure). #78 also asks
 whether the other handlers must be disconnected before the view is destroyed.
 
 Facts (checked 2026-12-09):
@@ -332,7 +332,7 @@ Facts (checked 2026-12-09):
   (`webkit2gtk-3.0.0/src/auto/web_view.rs` l. 2051-2054). Nothing calls it: `grep -rn
   terminate_web_process` finds no match in `crates/`, `tools/` or `wry-0.58.2/src`.
 - `View::drop` disconnects `web-process-terminated` before the view is destroyed
-  (`engine.rs` l. 133-139). `load-changed`, `notify::uri`, `notify::is-loading`, `notify::title`
+  (`impl Drop for View` in `engine.rs`). `load-changed`, `notify::uri`, `notify::is-loading`, `notify::title`
   and the new-window handler stay connected while `destroy()` runs.
 - The shell's page sink only queues an event on the tao event loop (`EventLoopProxy::send_event`,
   `crates/vigie-shell/src/main.rs` l. 184-186). No handler runs `Browser` code synchronously.
@@ -356,7 +356,7 @@ Decision:
    the tab is removed and is ignored. An event emitted during a page close (`window.close()`)
    is applied before or after `ViewClosed`: before, it updates a tab about to be removed; after,
    it is ignored. On that path the handlers are already gone when the engine next runs, so
-   they cannot be disconnected anyway (`alive`, `engine.rs` l. 125-127). The invariant to keep:
+   they cannot be disconnected anyway (`View::alive` in `engine.rs`). The invariant to keep:
    **no page-view handler touches `views` or calls `Browser` synchronously.** A story that breaks it
    (a synchronous sink, a handler that edits `views`) must disconnect every handler in
    `View::drop` first.
@@ -365,6 +365,6 @@ Decision:
    `postMessage` reaches nothing in the host; no story is opened.
 
 Consequences: the uniform mapping is now the documented behaviour, no code change. The French comment
-"La raison … n'est pas remontée" (`engine.rs` l. 268) can be updated by the next story that touches
+"La raison … n'est pas remontée" (`engine.rs`, above `connect_web_process_terminated`) can be updated by the next story that touches
 that file. The `x11.rs` comment "la valeur attendue relève de l'architecte (#49, critère 3)" was
 removed by #826.
