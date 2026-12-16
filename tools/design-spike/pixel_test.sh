@@ -20,6 +20,9 @@ parse_txt 5000 5000 <<<"$off" 2>/dev/null && fail "off-screen pixel accepted"
 # Rounding: 32896/65535*255 = 127.9981..., must give 80 (128).
 mid=$'# ImageMagick pixel enumeration: 1,1,0,65535,srgb\n0,0: (32896,32896,32896)  #808080  gray'
 [ "$(parse_txt 1 2 <<<"$mid")" = "1,2 #808080" ] || fail "rounding"
+# Recorded: `pixel.sh 320 5` on a 320x200 Xvfb: import ignores the crop and dumps the whole root.
+edge=$'# ImageMagick pixel enumeration: 320,200,0,65535,srgb\n0,0: (0,0,0)  #000000  black\n1,0: (0,0,0)  #000000  black'
+parse_txt 320 5 <<<"$edge" 2>/dev/null && fail "full-screen dump accepted"
 parse_txt 1 2 <<<"garbage" 2>/dev/null && fail "garbage accepted"
 
 for args in "" "1" "1 2 3" "a 2" "1 -2" "1 2.5"; do

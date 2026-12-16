@@ -9,7 +9,8 @@ die() { echo "pixel.sh: $*" >&2; exit 2; }
 # The header's 4th field is the channel maximum (65535 on a Q16 build, 255 on Q8).
 parse_txt() {
   awk -v x="$1" -v y="$2" '
-    NR == 1 { n = split($0, h, ","); max = h[4] + 0; next }
+    # import ignores a crop that starts on the screen edge and dumps the whole root: accept 1x1 only.
+    NR == 1 { n = split($0, h, ","); max = h[4] + 0; if ($0 !~ /enumeration: 1,1,/) exit 1; next }
     /^[0-9]+,[0-9]+: *\(/ {
       s = $0; sub(/^[^(]*\(/, "", s); sub(/\).*$/, "", s)
       n = split(s, c, ",")
@@ -17,7 +18,7 @@ parse_txt() {
       if (n < 3 || max <= 0 || (n >= 4 && c[4] + 0 == 0)) exit 1
       printf "%s,%s #%02X%02X%02X\n", x, y,
         int(c[1] * 255 / max + 0.5), int(c[2] * 255 / max + 0.5), int(c[3] * 255 / max + 0.5)
-      found = 1
+      found = 1; exit 0
     }
     END { exit found ? 0 : 1 }'
 }
@@ -31,4 +32,4 @@ usage() { echo "usage: pixel.sh X Y   (non-negative integers)" >&2; exit 2; }
 command -v import >/dev/null || die "import (ImageMagick) not found"
 [ -n "${DISPLAY:-}" ] || die "DISPLAY not set"
 raw="$(import -window root -crop "1x1+$1+$2" txt:-)" || die "cannot read the X server at $DISPLAY"
-parse_txt "$1" "$2" <<<"$raw" || die "unreadable import output: $raw"
+parse_txt "$1" "$2" <<<"$raw" || die "unreadable import output: $(head -n1 <<<"$raw")"
