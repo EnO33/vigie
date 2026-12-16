@@ -570,3 +570,9 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
 
 - `tools/screenshots/{capture,publish}.sh`: window capture under Xvfb, publication to the orphan branch `screenshots`.
   Procedure and guards: `design-spike/screenshots.md`.
+
+## 2026-12-16 — Design spike C1/C2, card and background (#860)
+
+- Prototype branch `spike/m3-card` at `c6b96a37ce4541d53f8d1a34b0d8de44be2b0f7b`. Rounded page view: GTK CSS `border-radius` and a cairo clip in the
+  parent's `draw` do not clip a WebKitGTK 2.54.3 view; `ensure_native()` + `shape_combine_region` (X11 Shape) does. No RGBA visual or compositor needed.
+- Tint/gradient: `draw` handler of the parent `gtk::Fixed`. Startup 293 ms and RSS ~655 MB with or without effects (noise). Details: `design-spike/c1-c2-card.md`.
