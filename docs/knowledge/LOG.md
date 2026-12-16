@@ -565,3 +565,8 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
   0 connections to a proxy, 0 network connections with no key). Remote sends reached the real hosts (`InvalidKey`); Ollama is a fake.
   Details: `moteur/vigie-shell-mesures.md` §11. Remaining rows (M3, M5-M8) in a second PR.
 - `vigie-adapter-llm` ignores `HTTPS_PROXY` by design, so the M4 proxy never sees a connection.
+
+## 2026-12-16 — Screenshot procedure for PRs (#859)
+
+- `tools/screenshots/{capture,publish}.sh`: window capture under Xvfb, publication to the orphan branch `screenshots`.
+  Procedure and guards: `design-spike/screenshots.md`.
