@@ -43,9 +43,14 @@ try:
 finally:
     x.XDeleteProperty(d, root, atom(b"_NET_SUPPORTING_WM_CHECK"))
     x.XSync(d, 0)
+    # Asked of the root directly: 'wm' on a dead check window ID dies on BadWindow and would prove nothing. Same
+    # connection: this server drops the root property when the client exits, so only here does the delete show.
+    kind, fmt, items, after, data = U(), ctypes.c_int(), U(), U(), ctypes.c_void_p()
+    x.XGetWindowProperty(ctypes.c_void_p(d), U(root), U(atom(b"_NET_SUPPORTING_WM_CHECK")), 0, 1, 0, U(0), ctypes.byref(kind),
+                         ctypes.byref(fmt), ctypes.byref(items), ctypes.byref(after), ctypes.byref(data))
+    assert kind.value == 0, "the fake Openbox left _NET_SUPPORTING_WM_CHECK on the root window"
 PY
   # The fake Openbox left nothing behind: a later case must see a bare display.
-  python3 -I ./wm_probe.py wm && fail "'wm' passed after the fake Openbox was removed"
   # A Vigie-titled window mapped with no window manager: 'active' must reach its comparison and answer exactly 1.
   python3 -I -B - "$PWD" <<'PY' &
 import ctypes, sys, time
@@ -82,7 +87,7 @@ case $out in *"openbox not found"*) ;; *) fail "unclear message without openbox:
 stub=$(mktemp -d) || fail "mktemp failed"; trap 'rm -rf "$stub"' EXIT
 printf '#!/bin/sh\nexec sleep 60\n' >"$stub/openbox"; chmod +x "$stub/openbox"
 out=$(PATH="$stub:$PATH" xvfb-run -a dbus-run-session -- ./wm_focus_scenario.sh --inner 2>&1) && fail "scenario passed with a window manager stub"
-case $out in *"openbox did not take over the display"*"PointerRoot/None"*) ;; *) fail "unclear message with a stub window manager: $out" ;; esac
+case $out in *"openbox did not take over the display"*"input focus is not on that check window yet"*) ;; *) fail "unclear message with a stub window manager: $out" ;; esac
 
 xvfb-run -a bash "$self" --static || exit 1
 
