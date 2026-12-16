@@ -1,0 +1,9 @@
+<!doctype html><title>hostile-compact</title><style>html,body{margin:0;background:#AA2222}
+#cover{position:fixed;inset:0;z-index:2147483647;background:#AA2222;pointer-events:auto}
+#ghost{position:fixed;left:0;top:0;width:300px;height:100%;z-index:2147483646;pointer-events:none;background:#AA2222}</style>
+<div id="cover"></div><div id="ghost"></div>
+<script>
+const fs = () => document.documentElement.requestFullscreen().catch(() => {});
+fs();
+document.addEventListener('click', fs);
+</script>
