@@ -33,7 +33,6 @@ if [ "${1:-}" != --inner ]; then
   # 24-bit screen: the driver reads BGRX pixels; the positions of ui_drive.py are measured on an 800x600 window
   exec xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- "$SELF" --inner
 fi
-source tools/engine/measure-shell.sh
 T=$(mktemp -d)
 cleanup() {
   local p
@@ -91,7 +90,7 @@ text=$(atspi status) || text="STATUS "
 status=$(events_of "$out" status); stream=$(events_of "$out" stream); stream_text=$(events_of "$out" stream text-changed)
 busy=$(awk '$1 == "BUSY" { print $2 }' <<<"$out")
 echo "$out" | sed 's/^/  /'
-row S1 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$done_" = 1 ] && [ "$text" != "$before" ] && [ "$status" -gt 0 ] && listened "$out" && echo 1 || echo 0)" "driven=$ok send_ended=$done_ status_line_events=$status (want <= 2, and > 0: else the listener does not see the line) stream_events=$stream stream_text_changed=$stream_text chunks=200 status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" busy_state_seen=${busy:-unknown} per_chunk_announcements=$([ "$stream_text" -ge 100 ] && echo yes || echo no)"
+row S1 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$done_" = 1 ] && [ "$text" != "$before" ] && [ "$status" -gt 0 ] && listened "$out" && echo 1 || echo 0)" "driven=$ok send_ended=$done_ status_line_events=$status (want <= 2, and > 0: else the listener does not see the line) stream_events=$stream stream_text_changed=$stream_text chunks=200 status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" busy_state_seen=${busy:-unknown} per_chunk_announcements=$([ "$stream_text" -ge 100 ] && echo yes || echo unknown) (0 text-changed while the text grew is a blind listener, never \"no\")"
 stop
 
 echo "=== S2: every control has a role and a name"

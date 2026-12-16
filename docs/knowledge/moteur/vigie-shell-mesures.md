@@ -662,14 +662,14 @@ every run (three runs; one run lost the echo of the last key for 3 s, and Stop c
 Raw output (same on 2 runs; one run of the script per row; the listener files an event whose node vanished before it could be placed under `vanished`):
 
 ```
-S1 driven=1 send_ended=1 status_line_events=0 (want <= 2, and > 0: else the listener does not see the line) stream_events=13 stream_text_changed=0 chunks=200 status_text_before="" status_text_after="Answer complete" busy_state_seen=1 per_chunk_announcements=no verdict=NOT-VERIFIED
+S1 driven=1 send_ended=1 status_line_events=0 (want <= 2, and > 0: else the listener does not see the line) stream_events=13 stream_text_changed=0 chunks=200 status_text_before="" status_text_after="Answer complete" busy_state_seen=1 per_chunk_announcements=unknown (0 text-changed while the text grew is a blind listener, never "no") verdict=NOT-VERIFIED
    stream: children-changed:add 7, children-changed:remove 2, state-changed:defunct 4; vanished: children-changed:remove 1, state-changed:defunct 19; TOTAL 78
 S2 driven=1 controls_found=7 (want 7) missing=0 (want 0) controls_before_keys_button=6 verdict=PASS
 S3 driven=1 status_line_events=0 (want <= 2, and > 0: else the listener does not see the line) stream_events=13 status_text_before="" status_text_after="Answer stopped" (want "Answer stopped") verdict=NOT-VERIFIED
    same events as S1; TOTAL 82
 ```
 
-`other` is mostly `children-changed:add` from the tree being built when the listener registers (document, landmark `AI`, controls, before the send), plus focus, enabled, sensitive and selected states of the controls.
+`other` (one run): children-changed add 8, remove 8, defunct 10, enabled 4, focused 4, selected 6, sensitive 4, text-changed:delete 1; part of the adds come from the tree being built when the listener registers (document, landmark `AI`, controls, before the send).
 
 Comparison without `aria-busy` (2 runs each, same script, same fake provider): scratch build of the same commit with the line `if (turn.state === "streaming") item.setAttribute("aria-busy", "true");` of `chrome.html` removed and the CSP script hash recomputed (without the new hash the page does not draw; the change is not committed). Command: `BIN=<scratch build> tools/engine/ai-panel-atspi.sh`.
 
@@ -682,7 +682,8 @@ Comparison without `aria-busy` (2 runs each, same script, same fake provider): s
 | status line events | 0 | 0 |
 
 Findings:
-- Streaming does not produce per-chunk events: 200 chunks gave 0 `text-changed` events and 13 events in the whole conversation container. The same counts without `aria-busy`: it suppresses none of these events here. `aria-busy` only sets the `busy` state on the streaming item. So the few rebuilds (the turn list is rebuilt by each render, `aiTurns.replaceChildren()`, yet AT-SPI sees only 2 `Conversation` rebuilds in 200 chunks) come from render coalescing in the shell or batching in WebKitGTK; which one is **not verified** (not separated).
+- Chunks do not go through `renderAi` / `aiTurns.replaceChildren()`: `vigie.aiAppend` queues the text and calls `aiTail.appendData(aiQueued)` once per animation frame (`chrome.html`, `window.vigie.aiAppend`). The 2 `Conversation` rebuilds seen are the expected ones (streaming turn at the start, finished turn at the end). The 13 events (and the 20 `vanished`) come from these rebuilds; 13 is a lower bound for the container.
+- Per-chunk text events: **not verified**. The streamed text grew through `appendData` and the listener saw 0 `text-changed` in the stream: the same blindness as the status line (text changed, 0 events), not proof of "no per-chunk events". The `aria-busy` comparison stays valid for what it measured (children-changed and defunct counts identical, `busy` state 1 vs 0); it is not conclusive for text events.
 - The status line produced 0 events in S1 and S3 although its text changed (`""` to `Answer complete` / `Answer stopped`, read from the tree before and after). The listener does not see the live-region update on this WebKitGTK, so "<= 2 events per send" is **not verified** (S1 and S3 are NOT-VERIFIED, not PASS), and so is whether Orca announces the line once (no screen reader was run; `object:announcement` registered without error but no such event arrived). Measuring it needs an event that is seen, or an Orca run.
 - The conversation is a `panel` named `Conversation` (a `list` role is not exposed for the `<ul tabindex>`), its turns are `list item`; the panel itself is a `landmark` named `AI`. `Open AI keys` is in the tree once a provider without a key is selected (hidden before).
-- No per-chunk announcement found: no follow-up story for that. Possible a11y finding, outside this story: if WebKitGTK sends no AT-SPI event for `role="status"`, Orca may never read the answer state; it needs an Orca run (not done).
+- Whether the stream or the status line is announced is open (no event seen, no screen reader run); it is tied to the Orca follow-up. Possible a11y finding, outside this story: if WebKitGTK sends no AT-SPI event for `role="status"`, Orca may never read the answer state; it needs an Orca run (not done).
