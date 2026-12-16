@@ -3,7 +3,7 @@
   atspi_ai_panel.py status               prints `STATUS <text>`: the text of the status line of the panel in the tree (what a reader could fetch)
   atspi_ai_panel.py listen <seconds>     prints LISTENING once registered, then after <seconds> one `EVENTS <where> <type> <n>` line per
                                          kind of event, `BUSY <0|1>` (state `busy` seen on the streaming list item) and `TOTAL <n>`
-<where> is `status` (the status line of the panel), `stream` (inside the conversation list), `other` (anything else)."""
+<where> is `status` (the status line of the panel), `stream` (inside the conversation list), `vanished` (the node was gone before it could be placed), `other` (anything else)."""
 import os
 import sys
 import threading
@@ -53,8 +53,7 @@ def ancestors(node):
     return out
 
 
-def where(source):
-    chain = ancestors(source)
+def where(chain):
     if any(n.name == "Conversation" for n in chain):  # inclusive: the container itself is the source of its children-changed
         return "stream"
     # inclusive: the text of a live region is a child of the `status bar` node
@@ -91,15 +90,20 @@ def listen(seconds):
     busy = [0]
 
     def on_event(event):
+        kind = event.type.major + ":" + event.type.minor
         try:
-            place = where(event.source)
-            counts[(place, event.type.major + ":" + event.type.minor)] += 1
-            if os.environ.get("ATSPI_DEBUG"):
-                print("DEBUG", place, event.type, event.source.getRoleName(), repr(event.source.name), repr(event.any_data)[:40], file=sys.stderr)
-            if place == "stream" and any(n.getState().contains(pyatspi.STATE_BUSY) for n in ancestors(event.source)):
-                busy[0] = 1
-        except Exception:  # a node that vanished while the walk ran: counted as other
-            counts[("other", event.type.major)] += 1
+            chain = ancestors(event.source)  # one walk over D-Bus per event
+            place = where(chain)
+            is_busy = place == "stream" and any(n.getState().contains(pyatspi.STATE_BUSY) for n in chain)
+            detail = (event.source.getRoleName(), event.source.name) if os.environ.get("ATSPI_DEBUG") else None
+        except Exception:  # a node that vanished while the walk ran (e.g. the conversation rebuild): its own place, counted once
+            counts[("vanished", kind)] += 1
+            return
+        counts[(place, kind)] += 1
+        if is_busy:
+            busy[0] = 1
+        if detail:
+            print("DEBUG", place, event.type, *detail, repr(event.any_data)[:40], file=sys.stderr)
 
     for kind in EVENTS:
         pyatspi.Registry.registerEventListener(on_event, kind)
