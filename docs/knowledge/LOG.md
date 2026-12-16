@@ -576,3 +576,9 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
 - Prototype branch `spike/m3-card` at `c6b96a37ce4541d53f8d1a34b0d8de44be2b0f7b`. Rounded page view: GTK CSS `border-radius` and a cairo clip in the
   parent's `draw` do not clip a WebKitGTK 2.54.3 view; `ensure_native()` + `shape_combine_region` (X11 Shape) does. No RGBA visual or compositor needed.
 - Tint/gradient: `draw` handler of the parent `gtk::Fixed`. Startup 293 ms and RSS ~655 MB with or without effects (noise). Details: `design-spike/c1-c2-card.md`.
+
+## 2026-12-16 — Design spike C3, compact mode (#861)
+
+- Prototype branch `spike/m3-compact` at `b9e9ce8a9a2514b314f21c65d108cf7901876c41`. Chrome over the page: one `gtk::Fixed`, chrome re-added to the container on show (on wry 0.58.2 `set_visible(true)` alone does
+  not raise a view that is below), 24/24 keystrokes reach the clicked view under openbox, a hostile page cannot cover the chrome. A `gtk::Overlay` works only with `pass_through = true` (otherwise page clicks are lost).
+- No startup/RSS cost vs #858. Details and what is not verified (Wayland, compositor, `Layout` host): `design-spike/c3-compact.md`.
