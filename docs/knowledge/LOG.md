@@ -2,6 +2,12 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-16 — Design spike baseline (#858, epic #856)
+
+- Prototype of today's layout (one `gtk::Fixed`, 300 px chrome view + page view, wry 0.58.2 / tao 0.38.0, WebKitGTK 2.54.3) on
+  the unmerged branch `spike/m3-design`. Startup median 294 ms (prototype) vs 272 ms (`vigie-shell`), RSS 663 vs 690 MB, both under
+  Xvfb. Pixels read from the X server by `tools/design-spike/pixel.sh`. Details: `design-spike/baseline.md`.
+
 ## 2026-12-11 — LLM measurements, part 2 (#243)
 
 - Release `c628176`: witness key in 0 outputs/files (3 real 401s, fake Ollama success, DNS failure); 8 broken-stream cases end
