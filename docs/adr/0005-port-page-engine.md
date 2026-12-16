@@ -337,8 +337,8 @@ Facts (checked 2026-12-09):
   (`impl Drop for View` in `engine.rs`). `load-changed`, `notify::uri`, `notify::is-loading`, `notify::title`
   and the new-window handler stay connected while `destroy()` runs.
 - The shell's page sink only queues an event on the tao event loop (the `page_proxy.send_event`
-  closure passed to the engine in `crates/vigie-shell/src/main.rs`, an `EventLoopProxy::send_event`). No handler runs `Browser` code
-  synchronously.
+  closure passed to the engine in `crates/vigie-shell/src/main.rs`, an
+  `EventLoopProxy::send_event`). No handler runs `Browser` code synchronously.
 - No handler touches `views`. The closures only borrow their own `RefCell<UrlTracker>`, and
   `View::drop` holds no borrow on it.
 - `Browser::on_page_event` ignores any event for a tab it does not know (`crates/vigie-app/src/browse.rs`
