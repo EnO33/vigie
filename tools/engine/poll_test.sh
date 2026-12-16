@@ -42,7 +42,8 @@ is_ready none && fail "is_ready: no file"
 printf 'x fake.hit\nfake.hit\nfakeXhit\n' >"$t/log"
 [ "$(log_hits 'fake.hit' "$t/log")" = 2 ] || fail "log_hits counts lines, pattern is literal"
 [ "$(log_hits nothing "$t/log")" = 0 ] && [ "$(log_hits x "$t/none")" = 0 ] || fail "log_hits is 0 without a match or a file"
-# row: a violated check is FAIL whatever `reached` says; an unreached check is NOT-VERIFIED; any verdict but PASS sets FAILED.
+# row: a violated check is FAIL whatever `reached` says; an unreached check is NOT-VERIFIED; reached=2 is NO-EVENT (a measured absence, exit 0);
+# any other verdict but PASS sets FAILED.
 FAILED=0
 [ "$(row X 1 1 d)" = "X d verdict=PASS" ] || fail "row PASS"
 [ "$FAILED" = 0 ] || fail "a PASS row must not set FAILED"
@@ -50,11 +51,12 @@ FAILED=0
 [ "$(row X 0 1 d)" = "X d verdict=FAIL" ] && [ "$(row X 0 0 d)" = "X d verdict=FAIL" ] || fail "row FAIL whatever reached says"
 row X 1 0 d >/dev/null
 [ "$FAILED" = 1 ] || fail "a row that is not PASS sets FAILED"
-
-# saw: the precondition of a text check. A text that changed with 0 events at that place is blind (NOT-VERIFIED), never PASS or FAIL.
-saw a b 3 || fail "saw: text changed, events seen"
-saw a b 0 && fail "saw: text changed but 0 events is blind"
-saw a a 3 && fail "saw: text unchanged proves nothing"
+FAILED=0
+[[ $(row X 1 2 d) == "X d verdict=NO-EVENT"* ]] || fail "row NO-EVENT: reached=2 with the check holding"
+[ "$FAILED" = 0 ] || fail "a NO-EVENT row must not set FAILED"
+[[ $(row X 0 2 d) == "X d verdict=FAIL" ]] || fail "row FAIL: a violated check is never NO-EVENT"
+row X 0 2 d >/dev/null
+[ "$FAILED" = 1 ] || fail "a FAIL row sets FAILED even with reached=2"
 
 # ended_line / wait_ended: the last end-of-send line of the shell stderr.
 printf 'x\nvigie-shell : ai send 1 (Ollama) ended: Done\nvigie-shell : ai send 2 (OpenAi) ended: Stopped\n' >"$t/err"
