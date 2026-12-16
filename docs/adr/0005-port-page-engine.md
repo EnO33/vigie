@@ -27,7 +27,7 @@ Sources read in `/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/
 | F8 | Navigation available on `WebView`: `load_url`, `reload`, `go_back`, `go_forward` (l. 2216-2232). | `wry-0.57.3/src/lib.rs` |
 | F9 | `tao::EventLoop::new()` panics without a display (`expect("Failed to initialize gtk backend!")`) and requires the main thread (`assert_is_main_thread`). `gtk::init()` calls `gtk_init_check` and returns `Err` instead of exiting; it panics if called from a second thread. `build_as_child` returns `X11DisplayNotFound` without a GDK display, but `unwrap`s the downcast to `X11Display`. | `tao-0.37.3/src/platform_impl/linux/event_loop.rs` l. 212-226; `gtk-0.18.2/src/rt.rs` l. 110-140; `wry-0.57.3/src/webkitgtk/mod.rs` l. 157-158 |
 | F10 | `cargo deny --offline check` (cargo-deny 0.22.0, local advisory database `c5279d0` of 2026-11-27, the repository's `deny.toml`) on wry 0.57.3 + tao 0.37.3 + webkit2gtk 2.0.2 + gtk 0.18.2: `advisories ok, bans ok, licenses ok, sources ok`. Yet the database contains RUSTSEC-2024-0415 (gtk, "unmaintained") and RUSTSEC-2024-0429 (glib < 0.20, "unsound"); RUSTSEC-2024-0415 carries `withdrawn = "2026-08-14"` (`advisory-db-3157b0e258782691/crates/gtk/RUSTSEC-2024-0415.md`), which explains its absence; RUSTSEC-2024-0429 only targets `glib::VariantStrIter::*` (`[affected.functions]`). Why cargo-deny does not report 0429: **not verified**. | command run in a throwaway project |
-| F11 | The gates run `cargo test --workspace` without a display, then every `tools/**/*_test.sh` (`git ls-files -- 'tools/*_test.sh'` finds `tools/spike-moteur/measure_test.sh`); the image contains `xvfb-run` and `strace`. The required line coverage (80 %) covers the whole workspace except `xtask`. | `factory/gates.sh` (`run_tool_tests`, steps `"tests"`, `"tools"` and `"coverage"` of `run_gates`); the `apt-get install` line of `docker/agent.Dockerfile` (`xvfb`, `xauth`, `strace`) |
+| F11 | The gates run `cargo test --workspace` without a display, then every `tools/**/*_test.sh` (`git ls-files -- 'tools/*_test.sh'` finds `tools/spike-moteur/measure_test.sh`); the image contains `xvfb-run` and `strace`. The required line coverage (80 %) covers the whole workspace except `xtask`. | `factory/gates.sh` (`run_tool_tests`, steps `"tests"`, `"tools"` and `"coverage"` of `run_gates`); the `apt-get install` of `docker/agent.Dockerfile` that lists `xvfb xauth strace` |
 
 ## Decision
 
@@ -164,15 +164,14 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
   display. The wry/GTK glue stays thin to keep the 80 % coverage (F11).
 - **Mutation.** The gates run `cargo mutants --in-diff … --workspace` (`run_mutants_on_diff` in
   `factory/gates.sh`). When this was written it ran without a display; the board then chose to run
-  it under `xvfb-run` with `VIGIE_REQUIRE_X11=1` (#52, PR #67), and `run_mutants_on_diff` now falls back to
+  it under `xvfb-run` with `VIGIE_REQUIRE_X11=1` (#52; PR #63 for `xvfb-run`, PR #72 for `VIGIE_REQUIRE_X11=1`, motivated by PR #67), and `run_mutants_on_diff` now falls back to
   a run without a display, with a warning, only when `xvfb-run` is missing. Historical reasoning,
   for a run without a display: a mutant in the GTK glue (e.g. body of the view-building function → `()`)
   is killed by no test without `DISPLAY` → `MISSED`, red gates (reproduced: throwaway crate, one
   untested function, cargo-mutants 27.1.0 → `1 missed`, `exit=2`). There is no `.cargo/mutants.toml`
-  and `.cargo/` is protected. Strategy: a `type:chore` `area:factory` issue for the board to exclude the adapter's
-  glue from mutation or run this step under `xvfb-run`; the alternative
-  `#[mutants::skip]` requires adding the `mutants` crate (allowlist, `check-versions`) and is not
-  chosen without the board's agreement. The adapter's stories were blocked by #52, since resolved (historical).
+  and `.cargo/` is protected. The strategy was a `type:chore` `area:factory` issue for the board (#52, outcome above). The alternative
+  `#[mutants::skip]` would have required adding the `mutants` crate (allowlist, `check-versions`) and was not
+  chosen. The adapter's stories were blocked by #52, since resolved (historical).
 - Tests that require GTK have no `HasWindowHandle` parent: gtk 0.18.2 does not implement it,
   `WindowHandle::borrow_raw` is `unsafe` (raw-window-handle 0.6.2 `borrowed.rs` l. 247) and
   `unsafe_code = "forbid"`. The story chooses `tao` as a dev-dependency of the adapter or
@@ -196,9 +195,9 @@ that allows building a `WryPageEngine`: the check cannot be forgotten.
   crate, with `clippy ... -- -D warnings` (`step "lints"` of `run_gates` in `factory/gates.sh`):
   wry/gtk's transitive duplicates (reviewer's list: bitflags, syn, thiserror, proc-macro-crate,
   toml_edit, toml_datetime, winnow, jni-sys, windows-sys; 10 errors, not replayed by the author)
-  would turn the `lints` gate red once the adapter arrives. Historical: this needed board issue #53
-  and blocked the adapter's stories (with #52); both are closed. The current state is
-  `allowed-duplicate-crates` in `clippy.toml`.
+  would have turned the `lints` gate red once the adapter arrived (a forecast of board issue #53, not
+  replayed). PR #63 added `allowed-duplicate-crates` to `clippy.toml` before the adapter crate landed
+  (PR #64). Historical: #53 blocked the adapter's stories (with #52); both are closed.
 - The domain gains `PageTitle`, and a tab can be empty (`Tab::url() -> Option<&WebUrl>`).
 - `cargo deny` passes today (F10); if an update of the advisory database reports
   RUSTSEC-2024-0429, lifting it goes through the board (`deny.toml` is protected).
