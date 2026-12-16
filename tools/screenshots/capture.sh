@@ -8,5 +8,5 @@ die() { echo "capture.sh: $*" >&2; exit 2; }
 [ -n "${DISPLAY:-}" ] || die "DISPLAY not set"
 command -v import >/dev/null || die "import (ImageMagick) not found"
 here="$(dirname "$0")"
-id="$(python3 -I "$here/window_id.py" "$1")" || die "no window with a title containing '$1' on $DISPLAY"
+id="$(python3 -I "$here/window_id.py" "$1")" || { [ $? -eq 1 ] && die "no window with a title containing '$1' on $DISPLAY"; die "no usable display: $DISPLAY"; }
 import -window "$id" "PNG:$2" || die "import failed for window $id"

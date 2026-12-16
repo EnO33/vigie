@@ -26,7 +26,7 @@ time.sleep(30)
 PY
 cat >"$T/run.sh" <<SH
 python3 -I "$T/win.py" & pid=\$!
-sleep 1
+for _ in \$(seq 50); do python3 -I "$PWD/window_id.py" "Vigie fix" >/dev/null 2>&1 && break; sleep 0.1; done
 ./capture.sh "Vigie fix" "$T/out.png"; code=\$?
 ./capture.sh "no such title" "$T/none.png" 2>/dev/null; none=\$?
 kill \$pid

@@ -6,8 +6,9 @@ and never based on `main`. One directory per PR: `pr-<N>/<name>.png`.
 
 ## Procedure
 
-1. Start the shell on a **fixture page** under Xvfb, with a throwaway profile:
-   `export VIGIE_DATA_DIR="$(mktemp -d)"` then `xvfb-run -a -s "-screen 0 1280x800x24" bash -c '<start vigie-shell; wait for VIGIE_SPIKE_READY; capture>'`.
+1. Start the shell on a **fixture page** under Xvfb, with a throwaway profile
+   (the shell reads `XDG_DATA_HOME` and `XDG_CONFIG_HOME`; `VIGIE_DATA_DIR` is not read):
+   `export XDG_DATA_HOME="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)"` then `xvfb-run -a -s "-screen 0 1280x800x24" bash -c '<start vigie-shell; wait for VIGIE_SPIKE_READY; capture>'`.
 2. Capture: `tools/screenshots/capture.sh "Vigie" /tmp/home.png`
    (exit 2 without `DISPLAY` or without a matching window). Check: `identify /tmp/home.png`.
 3. Open the PR first (the number is needed), then publish:
@@ -27,7 +28,9 @@ so your checkout is untouched; it never force-pushes. Override the target with
   docs.github.com "About large files on GitHub"; limits of raw.githubusercontent.com and of the image
   proxy: not verified).
 - A file that is not a PNG (magic bytes).
-- `VIGIE_DATA_DIR` or `XDG_DATA_HOME` set outside a temporary directory (a real profile).
+- `XDG_DATA_HOME` or `XDG_CONFIG_HOME` unset, relative, or outside a temporary directory (a real
+  profile: the app ignores relative values and falls back to `~/.local/share` / `~/.config`).
+- A file name with characters outside letters, digits, `.`, `_`, `-`, or two files with the same name.
 
 ## Privacy rules
 
