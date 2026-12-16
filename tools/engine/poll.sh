@@ -35,3 +35,38 @@ is_ready() { grep -qxF VIGIE_SPIKE_READY "$T/$1.out" 2>/dev/null; }
 
 # log_hits <pattern> <file>: lines of the file matching the fixed pattern (0 for a missing file).
 log_hits() { local n; n=$(grep -acF -- "$1" "$2" 2>/dev/null || true); echo "${n:-0}"; }
+
+# row <name> <ok 0|1> <reached 0|1> <detail> : prints the verdict; a violated check is FAIL whatever `reached` says.
+row() {
+  local v=PASS
+  if [ "$2" != 1 ]; then v=FAIL; elif [ "$3" != 1 ]; then v=NOT-VERIFIED; fi
+  echo "$1 $4 verdict=$v"
+  [ "$v" = PASS ] || FAILED=1
+}
+
+# saw <text before> <text after> <events> : precondition of a text check. The text changed and the listener saw events at that place;
+# a changed text with 0 events is a blind listener: the row is NOT-VERIFIED, never PASS or FAIL.
+saw() { [ "$1" != "$2" ] && [ "$3" -gt 0 ]; }
+
+# ended_line <shell stderr> : the last end-of-send line of the panel worker (`vigie-shell : ai send <id> (<Provider>) ended: <category>`).
+ended_line() { { grep -a 'ai send .* ended: ' "$1" 2>/dev/null | tail -1; } || true; }
+# wait_ended <shell stderr> <seconds> : waits for an end-of-send line; fails when none shows (click lost, send never started).
+wait_ended() { poll "$2" ended_seen "$1"; }
+ended_seen() { [ -n "$(ended_line "$1")" ]; }
+
+# temp_home : fresh HOME and XDG dirs under $T (the caller owns $T and its cleanup).
+temp_home() {
+  mkdir -p "$T"/{home,data,config,run}; chmod 700 "$T/run"
+  export HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_RUNTIME_DIR="$T/run"
+}
+
+# drive <ui_drive.py args> : needs $ROOT, $T and $LABEL (the shell's stderr file is $T/$LABEL.err).
+drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
+# start <label> : a fresh shell; returns when it printed the ready marker. Needs $BIN, $T; sets LABEL and SPID.
+start() {
+  LABEL=$1
+  RUST_BACKTRACE=1 timeout -k 5 120 "$BIN" --ready-marker >"$T/$LABEL.out" 2>"$T/$LABEL.err" &
+  SPID=$!
+  poll 30 is_ready "$LABEL" || { echo "shell not ready within 30 s: $LABEL" >&2; return 1; }
+}
+stop() { pkill -KILL -P "$SPID" 2>/dev/null || true; wait "$SPID" 2>/dev/null || true; }

@@ -18,11 +18,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/poll.sh"
 port_hits() { { grep 'connect(' "$1" | grep -c "htons($2)"; } || true; }
 # fake_hits <fake stderr> : requests the fake Ollama received.
 fake_hits() { log_hits 'fake-ollama request' "$1"; }
-# ended_line <shell stderr> : the last end-of-send line of the panel worker (`vigie-shell : ai send <id> (<Provider>) ended: <category>`).
-ended_line() { { grep -a 'ai send .* ended: ' "$1" | tail -1; } || true; }
-# wait_ended <shell stderr> <seconds> : waits for an end-of-send line; fails when none shows (click lost, send never started).
-wait_ended() { poll "$2" ended_seen "$1"; }
-ended_seen() { [ -n "$(ended_line "$1")" ]; }
 # try_twice <label> [strace options…] -- <attempt…> : runs the attempt; when it fails, says so, runs `restart_shell <label> [strace options…]` (a fresh
 # shell: the panel state of a failed drive is unknown) and runs the attempt once more. Fails when the second attempt fails: the caller says NOT-VERIFIED.
 try_twice() {
@@ -243,7 +238,6 @@ mkdir -p "$XDG_CONFIG_HOME/vigie"
 write_config
 keyring_start_unlocked "$PASSWORD" || exit 1
 PROVIDERS=(anthropic openai mistral ollama) # the order of the panel's list: `ai-select N` is the Nth
-drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
 drive_idle() { drive ai-open && drive ai-select 1; }
 drive_send() { drive ai-open && drive ai-select "$1" && drive ai-type hello && drive ai-send; }
 # restart_shell <label> [strace options…] : a fresh shell for the label, the files of the failed first attempt set aside.

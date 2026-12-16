@@ -12,13 +12,6 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/poll.sh"
 
 # events_of <listener output> <where> [<type prefix>] : number of events counted at <where> (status|stream|other), whose type starts with the prefix.
 events_of() { awk -v w="$2" -v p="${3:-}" '$1 == "EVENTS" && $2 == w && (p == "" || index($3, p) == 1) { n += $4 } END { print n + 0 }' <<<"$1"; }
-# row <name> <ok 0|1> <reached 0|1> <detail> : prints the verdict; a violated check is FAIL whatever `reached` says.
-row() {
-  local v=PASS
-  if [ "$2" != 1 ]; then v=FAIL; elif [ "$3" != 1 ]; then v=NOT-VERIFIED; fi
-  echo "$1 $4 verdict=$v"
-  [ "$v" = PASS ] || FAILED=1
-}
 # listened <listener output> : the listener ran to its end (it prints TOTAL last) and saw something.
 listened() { awk '$1 == "TOTAL" && $2 > 0 { ok = 1 } END { exit !ok }' <<<"$1"; }
 
@@ -40,8 +33,7 @@ cleanup() {
   rm -rf "$T"
 }
 trap cleanup EXIT
-mkdir -p "$T"/{home,data,config,run}; chmod 700 "$T/run"
-export HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_RUNTIME_DIR="$T/run"
+temp_home
 mkdir -p "$XDG_CONFIG_HOME/vigie"
 cat >"$XDG_CONFIG_HOME/vigie/config.toml" <<'TOML'
 [ai.ollama]
@@ -50,15 +42,7 @@ endpoint = "http://127.0.0.1:11434"
 TOML
 FAILED=0
 LABEL=
-drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
 atspi() { python3 -I "$ROOT/tools/engine/atspi_ai_panel.py" "$@"; }
-start() {
-  LABEL=$1
-  RUST_BACKTRACE=1 timeout -k 5 120 "$BIN" --ready-marker >"$T/$LABEL.out" 2>"$T/$LABEL.err" &
-  SPID=$!
-  poll 30 is_ready "$LABEL" || { echo "shell not ready within 30 s: $LABEL" >&2; return 1; }
-}
-stop() { pkill -KILL -P "$SPID" 2>/dev/null || true; wait "$SPID" 2>/dev/null || true; }
 # listen_during <seconds> <cmd...> : starts the listener, runs the command once it is registered, prints the listener output then `DRIVEN <0|1>`.
 listen_during() {
   local secs=$1; shift
@@ -72,11 +56,10 @@ listen_during() {
   cat "$T/listen.out"
   echo "DRIVEN $driven"
 }
-python3 -I "$ROOT/tools/engine/fake_llm_server.py" chunks200 11434 >"$T/fake.out" 2>"$T/fake.err" &
+python3 -I "$ROOT/tools/engine/fake_llm_server.py" stream-fast 11434 200 0.01 "abcdefgh " >"$T/fake.out" 2>"$T/fake.err" &
 poll 10 grep -q READY "$T/fake.out" || { echo "fake provider not ready: $(cat "$T/fake.err")" >&2; exit 1; }
 python3 -I "$ROOT/tools/engine/fake_llm_server.py" bad 11435 slow >"$T/slow.out" 2>"$T/slow.err" &
 poll 10 grep -q READY "$T/slow.out" || { echo "slow fake provider not ready: $(cat "$T/slow.err")" >&2; exit 1; }
-ended() { grep -aq "^vigie-shell : ai send 1 (Ollama) ended: Done" "$T/$LABEL.err"; }
 
 echo "=== S1: 200 chunks streamed, events of the status line"
 start s1
@@ -85,12 +68,12 @@ drive ai-open && drive ai-select 4 && drive ai-type hello || ok=0
 before=$(atspi status) || before="STATUS "
 out=$(listen_during 6 drive ai-send) || ok=0
 [ "$(awk '$1 == "DRIVEN" { print $2 }' <<<"$out")" = 1 ] || ok=0
-poll 5 ended && done_=1 || done_=0
+wait_ended "$T/$LABEL.err" 5 && done_=1 || done_=0
 text=$(atspi status) || text="STATUS "
 status=$(events_of "$out" status); stream=$(events_of "$out" stream); stream_text=$(events_of "$out" stream text-changed)
 busy=$(awk '$1 == "BUSY" { print $2 }' <<<"$out")
 echo "$out" | sed 's/^/  /'
-row S1 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$done_" = 1 ] && [ "$text" != "$before" ] && [ "$status" -gt 0 ] && listened "$out" && echo 1 || echo 0)" "driven=$ok send_ended=$done_ status_line_events=$status (want <= 2, and > 0: else the listener does not see the line) stream_events=$stream stream_text_changed=$stream_text chunks=200 status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" busy_state_seen=${busy:-unknown} per_chunk_announcements=$([ "$stream_text" -ge 100 ] && echo yes || echo unknown) (0 text-changed while the text grew is a blind listener, never \"no\")"
+row S1 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$done_" = 1 ] && saw "$before" "$text" "$status" && listened "$out" && echo 1 || echo 0)" "driven=$ok send_ended=$done_ status_line_events=$status (want <= 2, and > 0: else the listener does not see the line) stream_events=$stream stream_text_changed=$stream_text chunks=200 status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" busy_state_seen=${busy:-unknown} per_chunk_announcements=$([ "$stream_text" -ge 100 ] && echo yes || echo unknown) (0 text-changed while the text grew is a blind listener, never \"no\")"
 stop
 
 echo "=== S2: every control has a role and a name"
@@ -120,7 +103,7 @@ out=$(listen_during 6 stop_after) || ok=0
 text=$(atspi status) || text="STATUS "
 status=$(events_of "$out" status); stream=$(events_of "$out" stream)
 echo "$out" | sed 's/^/  /'
-row S3 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$text" = "STATUS Answer stopped" ] && [ "$text" != "$before" ] && [ "$status" -gt 0 ] && listened "$out" && echo 1 || echo 0)" "driven=$ok status_line_events=$status (want <= 2, and > 0: else the listener does not see the line) stream_events=$stream status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" (want \"Answer stopped\")"
+row S3 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$text" = "STATUS Answer stopped" ] && saw "$before" "$text" "$status" && listened "$out" && echo 1 || echo 0)" "driven=$ok status_line_events=$status (want <= 2, and > 0: else the listener does not see the line) stream_events=$stream status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" (want \"Answer stopped\")"
 stop
 
 exit "$FAILED"

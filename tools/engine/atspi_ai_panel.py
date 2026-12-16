@@ -62,11 +62,15 @@ def where(chain):
     return "other"
 
 
-def tree():
-    panel = [n for n in nodes(application()) if n.name == "AI" and n.getRoleName() == "landmark"]
-    if not panel:
+def panel():
+    found = [n for n in nodes(application()) if n.name == "AI" and n.getRoleName() == "landmark"]
+    if not found:
         sys.exit("atspi: the AI panel is not in the tree (open it first)")
-    found = {(n.getRoleName(), n.name) for n in nodes(panel[0])}
+    return found[0]
+
+
+def tree():
+    found = {(n.getRoleName(), n.name) for n in nodes(panel())}
     for label, role, name in CONTROLS:
         if (role, name) in found:
             print(f"CONTROL {label} {role} {name}")
@@ -75,7 +79,7 @@ def tree():
 
 
 def status():
-    bars = [b for p in nodes(application()) if p.name == "AI" and p.getRoleName() == "landmark" for b in nodes(p) if b.getRoleName() == "status bar"]
+    bars = [b for b in nodes(panel()) if b.getRoleName() == "status bar"]
     texts = []
     for node in (n for bar in bars for n in nodes(bar)):
         try:
@@ -94,7 +98,7 @@ def listen(seconds):
         try:
             chain = ancestors(event.source)  # one walk over D-Bus per event
             place = where(chain)
-            is_busy = place == "stream" and any(n.getState().contains(pyatspi.STATE_BUSY) for n in chain)
+            is_busy = place == "stream" and any(n.getState().contains(pyatspi.STATE_BUSY) for n in chain if n.getRoleName() == "list item")
             detail = (event.source.getRoleName(), event.source.name) if os.environ.get("ATSPI_DEBUG") else None
         except Exception:  # a node that vanished while the walk ran (e.g. the conversation rebuild): its own place, counted once
             counts[("vanished", kind)] += 1

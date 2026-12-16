@@ -13,10 +13,4 @@ out=$(printf 'LISTENING\nEVENTS status text-changed:insert 2\nEVENTS status prop
 listened "$out" || fail "listened sees a finished listener"
 listened "LISTENING" && fail "a listener that did not finish is not listened"
 listened "$(printf 'TOTAL 0\n')" && fail "a listener that saw nothing is not listened"
-FAILED=0
-[ "$(row X 1 1 d)" = "X d verdict=PASS" ] || fail "row PASS"
-[ "$(row X 1 0 d)" = "X d verdict=NOT-VERIFIED" ] || fail "row NOT-VERIFIED"
-[ "$(row X 0 0 d)" = "X d verdict=FAIL" ] || fail "row FAIL whatever reached says"
-row X 1 0 d >/dev/null
-[ "$FAILED" = 1 ] || fail "a row that is not PASS sets FAILED"
 echo ok
