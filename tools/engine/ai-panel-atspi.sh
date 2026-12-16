@@ -15,6 +15,13 @@ events_of() { awk -v w="$2" -v p="${3:-}" '$1 == "EVENTS" && $2 == w && (p == ""
 # listened <listener output> : the listener ran to its end (it prints TOTAL last) and saw something.
 listened() { awk '$1 == "TOTAL" && $2 > 0 { ok = 1 } END { exit !ok }' <<<"$1"; }
 
+# reach <text before> <text after> <events> <listener output> <precondition 0|1> : 1 events seen, 2 the text changed and the listener ran but saw 0 events (NO-EVENT), 0 otherwise.
+reach() {
+  if [ "$5" != 1 ] || ! listened "$4" || [ "$1" = "$2" ]; then echo 0
+  elif [ "$3" -gt 0 ]; then echo 1
+  else echo 2; fi
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -73,7 +80,7 @@ text=$(atspi status) || text="STATUS "
 status=$(events_of "$out" status); stream=$(events_of "$out" stream); stream_text=$(events_of "$out" stream text-changed)
 busy=$(awk '$1 == "BUSY" { print $2 }' <<<"$out")
 echo "$out" | sed 's/^/  /'
-row S1 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$done_" = 1 ] && saw "$before" "$text" "$status" && listened "$out" && echo 1 || echo 0)" "driven=$ok send_ended=$done_ status_line_events=$status (want <= 2, and > 0: else the listener does not see the line) stream_events=$stream stream_text_changed=$stream_text chunks=200 status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" busy_state_seen=${busy:-unknown} per_chunk_announcements=$([ "$stream_text" -ge 100 ] && echo yes || echo unknown) (0 text-changed while the text grew is a blind listener, never \"no\")"
+row S1 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$(reach "$before" "$text" "$status" "$out" "$([ "$ok" = 1 ] && [ "$done_" = 1 ] && echo 1 || echo 0)")" "driven=$ok send_ended=$done_ status_line_events=$status status_children_added=$(events_of "$out" status children-changed:add) (want <= 2; 0 with a changed text is NO-EVENT: the engine sends none) stream_events=$stream stream_text_changed=$stream_text chunks=200 status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" busy_state_seen=${busy:-unknown} per_chunk_announcements=$([ "$stream_text" -ge 100 ] && echo yes || echo no-event)"
 stop
 
 echo "=== S2: every control has a role and a name"
@@ -103,7 +110,7 @@ out=$(listen_during 6 stop_after) || ok=0
 text=$(atspi status) || text="STATUS "
 status=$(events_of "$out" status); stream=$(events_of "$out" stream)
 echo "$out" | sed 's/^/  /'
-row S3 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$text" = "STATUS Answer stopped" ] && saw "$before" "$text" "$status" && listened "$out" && echo 1 || echo 0)" "driven=$ok status_line_events=$status (want <= 2, and > 0: else the listener does not see the line) stream_events=$stream status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" (want \"Answer stopped\")"
+row S3 "$([ "$status" -le 2 ] && echo 1 || echo 0)" "$(reach "$before" "$text" "$status" "$out" "$([ "$ok" = 1 ] && [ "$text" = "STATUS Answer stopped" ] && echo 1 || echo 0)")" "driven=$ok status_line_events=$status status_children_added=$(events_of "$out" status children-changed:add) (want <= 2; 0 with a changed text is NO-EVENT: the engine sends none) stream_events=$stream status_text_before=\"${before#STATUS }\" status_text_after=\"${text#STATUS }\" (want \"Answer stopped\")"
 stop
 
 exit "$FAILED"

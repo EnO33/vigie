@@ -13,4 +13,6 @@ out=$(printf 'LISTENING\nEVENTS status text-changed:insert 2\nEVENTS status prop
 listened "$out" || fail "listened sees a finished listener"
 listened "LISTENING" && fail "a listener that did not finish is not listened"
 listened "$(printf 'TOTAL 0\n')" && fail "a listener that saw nothing is not listened"
+[ "$(reach a b 0 "$out" 1)" = 2 ] || fail "reach: changed text, 0 events is NO-EVENT"
+[ "$(reach a b 3 "$out" 1)" = 1 ] && [ "$(reach a a 0 "$out" 1)" = 0 ] && [ "$(reach a b 0 LISTENING 1)" = 0 ] && [ "$(reach a b 0 "$out" 0)" = 0 ] || fail "reach: other cases"
 echo ok
