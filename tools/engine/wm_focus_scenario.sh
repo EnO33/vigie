@@ -38,7 +38,7 @@ poll() { local i; for i in $(seq "${POLL_TRIES:-50}"); do "$@" >/dev/null 2>&1 &
 
 start_shell_process() { # PAGE (file name under $site)
   local page=$1
-  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>>"$tmp/err.$case_name" &  # appended: a retry keeps the first attempt's stderr
+  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>>"$tmp/err.$case_name" &
   shell_pid=$!
   poll grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
   poll probe title || { fail "no Vigie window with a probe title"; return 1; }
@@ -62,13 +62,7 @@ start_shell() { # PAGE (file name under $site)
   local page=$1
   start_shell_process "$page" || return 1
   # A window manager that failed to start must not give a false green.
-  # Under CPU load openbox sometimes never activates the first window it sees (_NET_ACTIVE_WINDOW stays
-  # unset for 20 s; reproduced on main too, not root-caused). A second window then gets focus, so remap once.
-  if ! POLL_TRIES=100 poll probe active; then
-    echo "retry [$case_name]: openbox did not activate the first window, restarting the shell" >&2
-    stop_shell; start_shell_process "$page" || return 1
-    POLL_TRIES=100 poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
-  fi
+  poll probe active || { fail "openbox does not report the Vigie window as active (_NET_ACTIVE_WINDOW)"; return 1; }
   origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
   set_regions
   read -r keys_x keys_y < <(python3 -I "$here/ui_drive.py" keys-open-xy) || { fail "cannot read the AI-keys tab position"; return 1; }
@@ -253,6 +247,7 @@ run() {
   keyring_start_unlocked throwaway-password 200 || fail "the keychain service did not unlock"
   openbox >"$tmp/openbox.log" 2>&1 &
   wm=$!
+  # 'wm' also waits for openbox's startup input focus: a window mapped before it never becomes active (#342).
   poll probe wm || fail "openbox did not take over the display"
   if ! compgen -G "$tmp/failed.*" >/dev/null; then
     run_case bar-click-then-type    probe.html c_bar_types

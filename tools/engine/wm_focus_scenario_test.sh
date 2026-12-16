@@ -12,6 +12,33 @@ static_cases() {
   # Guards without a window manager (bare Xvfb, no Vigie window): both must refuse, never pass.
   python3 -I ./wm_probe.py wm && fail "'wm' passed without a window manager"
   python3 -I ./wm_probe.py active && fail "'active' passed without a Vigie window"
+  # A fake Openbox (name on the check window) while the input focus is still PointerRoot: 'wm' must refuse (#342);
+  # once the focus is on a window it must pass. The focus None case cannot be set from here without a real WM: not covered.
+  python3 -I -B - "$PWD" <<'PY' || fail "'wm' must wait for the WM's startup input focus (#342)"
+import ctypes, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import xlib
+x = xlib.x11
+d = xlib.open_display()
+U, V, I = ctypes.c_ulong, ctypes.c_void_p, ctypes.c_int
+x.XCreateSimpleWindow.restype = U
+x.XCreateSimpleWindow.argtypes = [V, U, I, I, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, U, U]
+x.XChangeProperty.argtypes = [V, U, U, U, I, I, ctypes.c_char_p, I]
+x.XMapWindow.argtypes = [V, U]
+x.XSetInputFocus.argtypes = [V, U, I, U]
+root = x.XDefaultRootWindow(d)
+w = x.XCreateSimpleWindow(d, root, 0, 0, 10, 10, 0, 0, 0)
+atom = lambda n: x.XInternAtom(d, n, 0)
+x.XChangeProperty(d, root, atom(b"_NET_SUPPORTING_WM_CHECK"), 33, 32, 0, ctypes.string_at(ctypes.byref(U(w)), 8), 1)
+x.XChangeProperty(d, w, atom(b"_NET_WM_NAME"), atom(b"UTF8_STRING"), 8, 0, b"Openbox", 7)
+x.XSync(d, 0)
+run = lambda: subprocess.run([sys.executable, "-I", "./wm_probe.py", "wm"]).returncode
+assert run() == 1, "wm passed with focus PointerRoot"
+x.XMapWindow(d, w)
+x.XSetInputFocus(d, w, 1, 0)
+x.XSync(d, 0)
+assert run() == 0, "wm refused with the focus on a window"
+PY
   # A Vigie-titled window mapped with no window manager: 'active' must reach its comparison and answer exactly 1.
   python3 -I -B - "$PWD" <<'PY' &
 import ctypes, sys, time
