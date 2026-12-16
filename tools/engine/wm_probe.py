@@ -5,6 +5,9 @@
                                  Only meaningful before the first client maps (the focus leaves the check window
                                  once Openbox focuses a client).
   wm_probe.py active             exit 0 if _NET_ACTIVE_WINDOW on the root is the Vigie window
+  wm_probe.py state              prints one line of key=value pairs (focus active vigie origin pointer title) for
+                                 failure reports; exits 0 once the display opens, a field it cannot read is "?",
+                                 no Vigie window or no active window is "none"
   wm_probe.py title              prints the title of the Vigie window (its page's title)
   wm_probe.py origin             prints "X Y": root coordinates of the Vigie window's client area
   wm_probe.py resize W H         resizes the Vigie window's client area to W x H pixels
@@ -36,6 +39,11 @@ x11.XTranslateCoordinates.argtypes = [
     ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
     ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
 ]
+x11.XQueryPointer.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+    ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+    ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint),
+]
 
 
 display = xlib.open_display()
@@ -66,17 +74,68 @@ def find_vigie():
     return xlib.find_window(display, lambda title: title.startswith("in="))
 
 
+def input_focus():
+    window, revert = ctypes.c_ulong(), ctypes.c_int()
+    x11.XGetInputFocus(display, ctypes.byref(window), ctypes.byref(revert))
+    return window.value
+
+
+def origin_of(window):
+    """Root coordinates of the window's client area as (x, y), or None when the window is gone."""
+    x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+    if not x11.XTranslateCoordinates(display, window, root, 0, 0, ctypes.byref(x), ctypes.byref(y), ctypes.byref(child)):
+        return None
+    return x.value, y.value
+
+
+def state_line():
+    """One diagnostic line; a field that cannot be read is "?" (it runs on failure paths and must not fail itself)."""
+    xlib.ignore_x_errors()
+
+    def field(read):
+        try:
+            return str(read())
+        except Exception:  # a diagnostic never becomes a second failure
+            return "?"
+
+    def pointer():
+        ignored, rx, ry = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
+        wx, wy, mask = ctypes.c_int(), ctypes.c_int(), ctypes.c_uint()
+        if not x11.XQueryPointer(display, root, ctypes.byref(ignored), ctypes.byref(ignored), ctypes.byref(rx),
+                                 ctypes.byref(ry), ctypes.byref(wx), ctypes.byref(wy), ctypes.byref(mask)):
+            return "?"
+        return f"{rx.value},{ry.value}"
+
+    def origin(window):
+        where = origin_of(window)
+        return "?" if where is None else f"{where[0]},{where[1]}"
+
+    def active():
+        window = first_window(b"_NET_ACTIVE_WINDOW")
+        return "none" if window is None else window
+
+    found = find_vigie()
+    if found:
+        window, title = found
+        vigie, where, name = str(window), field(lambda: origin(window)), title
+    else:
+        vigie = where = name = "none"
+    return (f"focus={field(input_focus)} active={field(active)} vigie={vigie} "
+            f"origin={where} pointer={field(pointer)} title={name}")
+
+
 def main():
     cmd = sys.argv[1]
+    if cmd == "state":
+        print(state_line())
+        return
     if cmd == "wm":
         check = first_window(b"_NET_SUPPORTING_WM_CHECK")
         name = prop(check, b"_NET_WM_NAME") if check else None
         # Openbox moves the focus off PointerRoot late in its startup; a window mapped before that never gets
         # FocusIn, so _NET_ACTIVE_WINDOW stays unset (#342). Openbox then focuses its own check window: a stray client's
         # focus must not pass.
-        focus, revert = ctypes.c_ulong(), ctypes.c_int()
-        x11.XGetInputFocus(display, ctypes.byref(focus), ctypes.byref(revert))
-        sys.exit(0 if name and name.startswith(b"Openbox") and focus.value == check else 1)
+        sys.exit(0 if name and name.startswith(b"Openbox") and input_focus() == check else 1)
     if cmd == "hash":
         samples, interval = 1, 0.0
         rest = sys.argv[6:]
@@ -120,9 +179,10 @@ def main():
     elif cmd == "active":
         sys.exit(0 if first_window(b"_NET_ACTIVE_WINDOW") == window else 1)
     elif cmd == "origin":
-        x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
-        x11.XTranslateCoordinates(display, window, root, 0, 0, ctypes.byref(x), ctypes.byref(y), ctypes.byref(child))
-        print(x.value, y.value)
+        where = origin_of(window)
+        if where is None:
+            sys.exit(1)
+        print(*where)
     elif cmd == "resize":
         try:
             width, height = int(sys.argv[2]), int(sys.argv[3])

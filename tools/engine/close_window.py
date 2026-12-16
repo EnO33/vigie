@@ -21,13 +21,10 @@ except (ImportError, OSError) as error:  # libX11 or libXtst missing: a setup fa
 
 x11 = xlib.x11
 x11.XGetWMProtocols.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
-x11.XSetErrorHandler.restype = ctypes.c_void_p
 x11.XSendEvent.restype = ctypes.c_int
 x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
 
 TITLE = "Vigie"
-# A window destroyed mid-walk raises BadWindow; the default handler would exit the process.
-ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda _display, _event: 0)
 
 
 class ClientMessage(ctypes.Structure):
@@ -62,7 +59,7 @@ def accepts_delete(display, window, delete):
 
 def main():
     display = xlib.open_display(exit_code=2)
-    x11.XSetErrorHandler(ERROR_HANDLER)
+    xlib.ignore_x_errors()  # a window destroyed mid-walk raises BadWindow
     protocols = x11.XInternAtom(display, b"WM_PROTOCOLS", 0)
     delete = x11.XInternAtom(display, b"WM_DELETE_WINDOW", 0)
     target = next(
