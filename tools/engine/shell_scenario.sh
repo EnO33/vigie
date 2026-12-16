@@ -47,9 +47,9 @@ wait_exit() {
   return 1
 }
 
-# stop PID CASE [SECONDS]: asks the shell to end, then reaps it within a deadline (default
+# stop_case PID CASE [SECONDS]: asks the shell to end, then reaps it within a deadline (default
 # STOP_SECONDS or 10). Fails if it had to be killed; its exit code does not matter.
-stop() {
+stop_case() {
   kill "$1" 2>/dev/null || true
   wait_exit "$1" "$2" "${3:-${STOP_SECONDS:-10}}"
 }
@@ -144,7 +144,7 @@ run() {
     cat "$err" >&2
   fi
   kill "$SRV_PID" 2>/dev/null || true
-  stop "$shell_pid" "page scenario" || rc=1
+  stop_case "$shell_pid" "page scenario" || rc=1
   rm -rf "$site" "$out" "$err"
   return "$rc"
 }
@@ -169,7 +169,7 @@ config_case() {
     fi
   fi
   [ "$rc" -eq 0 ] || { echo "config scenario ($mode) failed" >&2; cat "$err" >&2; }
-  stop "$pid" "config scenario ($mode)" || rc=1
+  stop_case "$pid" "config scenario ($mode)" || rc=1
   rm -rf "$cfg" "$out" "$err"
   return "$rc"
 }
@@ -202,7 +202,7 @@ open(sys.argv[2], "wb").write(c.recv(1))' "$port" "$hello" &
   fi
   kill "$lis" 2>/dev/null || true
   wait "$lis" 2>/dev/null || true
-  stop "$pid" "typed address scenario" || rc=1
+  stop_case "$pid" "typed address scenario" || rc=1
   rm -f "$out" "$hello"
   return "$rc"
 }
@@ -227,7 +227,7 @@ history_case() {
     # The visit is recorded once the page title shows: wait for it, then check the shell is alive.
     poll 10 python3 -I "$here/find_window_title.py" Historique || { echo "history scenario ($mode): page never loaded" >&2; ok=0; }
     kill -0 "$pid" 2>/dev/null || { echo "history scenario ($mode): shell crashed after the marker" >&2; ok=0; }
-    stop "$pid" "history scenario ($mode)" || ok=0
+    stop_case "$pid" "history scenario ($mode)" || ok=0
     if [ "$ok" -eq 1 ]; then
       if [ "$mode" = on ]; then
         [ -f "$db" ] && grep -aqF "127.0.0.1:$port" "$db" && rc=0
@@ -237,7 +237,7 @@ history_case() {
     fi
     [ "$rc" -eq 0 ] || echo "history scenario ($mode) failed" >&2
   else
-    stop "$pid" "history scenario ($mode)" || true
+    stop_case "$pid" "history scenario ($mode)" || true
   fi
   kill "$SRV_PID" 2>/dev/null || true
   rm -rf "$data" "$cfg" "$site" "$out"
@@ -258,7 +258,7 @@ signal_case() {
       if [ "$WAIT_CODE" -eq 0 ]; then rc=0; else echo "signal $sig: exit code $WAIT_CODE, expected 0" >&2; fi
     fi
   else
-    stop "$pid" "signal $sig" || true
+    stop_case "$pid" "signal $sig" || true
   fi
   rm -f "$out"
   return "$rc"
@@ -283,13 +283,13 @@ close_case() {
     if ! poll 5 close_try || [ "$CLOSE_RC" -ne 0 ]; then
       if [ "$CLOSE_RC" -eq 2 ]; then echo "close scenario: setup failure (close_window.py exit 2, see its stderr)" >&2
       else echo "close scenario: no Vigie window to send WM_DELETE_WINDOW to" >&2; fi
-      stop "$pid" "close scenario" 2 || true
+      stop_case "$pid" "close scenario" 2 || true
     # Close request ignored: wait_exit fails and kills, we do not trust the exit code of our own kill.
     elif wait_exit "$pid" "close scenario" 5; then
       if [ "$WAIT_CODE" -eq 0 ]; then rc=0; else echo "close scenario: exit code $WAIT_CODE, expected 0" >&2; fi
     fi
   else
-    stop "$pid" "close scenario" || true
+    stop_case "$pid" "close scenario" || true
   fi
   rm -f "$out"
   return "$rc"
@@ -406,7 +406,7 @@ hung_try() {
   kill -0 "$pid" 2>/dev/null || { echo "hung interface scenario: shell died" >&2; rc=1; }
   # Every frozen process is released (it may have been reparented if the shell died), then the shell ends.
   [ "${#frozen[@]}" -eq 0 ] || kill -CONT "${frozen[@]}" 2>/dev/null || true
-  stop "$pid" "hung interface scenario" || rc=1
+  stop_case "$pid" "hung interface scenario" || rc=1
   return "$rc"
 }
 

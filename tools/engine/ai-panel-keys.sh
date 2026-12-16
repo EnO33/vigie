@@ -16,13 +16,6 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/poll.sh"
 
 # lines <file> <token> : number of `ai command received: <token>` lines of the shell stderr.
 lines() { local n; n=$(grep -ac "^vigie-shell : ai command received: $2\$" "$1" 2>/dev/null || true); echo "${n:-0}"; }
-# row <name> <ok 0|1> <reached 0|1> <detail> : prints the verdict; a violated check is FAIL whatever `reached` says.
-row() {
-  local v=PASS
-  if [ "$2" != 1 ]; then v=FAIL; elif [ "$3" != 1 ]; then v=NOT-VERIFIED; fi
-  echo "$1 $4 verdict=$v"
-  [ "$v" = PASS ] || FAILED=1
-}
 
 # replaced_pid <old pids> <new pids> : prints the highest new pid when it was not in the old list; nothing otherwise.
 # Known limit: a page-view process that starts in the window also has a fresh highest pid and counts as a replacement
@@ -56,8 +49,7 @@ cleanup() {
   rm -rf "$T"
 }
 trap cleanup EXIT
-mkdir -p "$T"/{home,data,config,run}; chmod 700 "$T/run"
-export HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_RUNTIME_DIR="$T/run"
+temp_home
 mkdir -p "$XDG_CONFIG_HOME/vigie"
 cat >"$XDG_CONFIG_HOME/vigie/config.toml" <<'TOML'
 [ai.ollama]
@@ -67,15 +59,6 @@ TOML
 keyring_start_unlocked "$PASSWORD" || exit 1
 FAILED=0
 LABEL=
-drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
-# start <label> : a fresh shell; returns when it printed the ready marker (the view exists, the interface page may still be loading).
-start() {
-  LABEL=$1
-  RUST_BACKTRACE=1 timeout -k 5 120 "$BIN" --ready-marker >"$T/$LABEL.out" 2>"$T/$LABEL.err" &
-  SPID=$!
-  poll 30 is_ready "$LABEL" || { echo "shell not ready within 30 s: $LABEL" >&2; return 1; }
-}
-stop() { pkill -KILL -P "$SPID" 2>/dev/null || true; wait "$SPID" 2>/dev/null || true; }
 python3 -I "$ROOT/tools/engine/fake_llm_server.py" ollama 11434 >"$T/fake.out" 2>"$T/fake.err" &
 poll 10 grep -q READY "$T/fake.out" || { echo "fake Ollama not ready: $(cat "$T/fake.err")" >&2; exit 1; }
 

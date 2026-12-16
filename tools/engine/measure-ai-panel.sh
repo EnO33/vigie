@@ -18,11 +18,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/poll.sh"
 port_hits() { { grep 'connect(' "$1" | grep -c "htons($2)"; } || true; }
 # fake_hits <fake stderr> : requests the fake Ollama received.
 fake_hits() { log_hits 'fake-ollama request' "$1"; }
-# ended_line <shell stderr> : the last end-of-send line of the panel worker (`vigie-shell : ai send <id> (<Provider>) ended: <category>`).
-ended_line() { { grep -a 'ai send .* ended: ' "$1" | tail -1; } || true; }
-# wait_ended <shell stderr> <seconds> : waits for an end-of-send line; fails when none shows (click lost, send never started).
-wait_ended() { poll "$2" ended_seen "$1"; }
-ended_seen() { [ -n "$(ended_line "$1")" ]; }
 # try_twice <label> [strace options…] -- <attempt…> : runs the attempt; when it fails, says so, runs `restart_shell <label> [strace options…]` (a fresh
 # shell: the panel state of a failed drive is unknown) and runs the attempt once more. Fails when the second attempt fails: the caller says NOT-VERIFIED.
 try_twice() {
@@ -122,10 +117,6 @@ invalid_hits() {
 
 # panic_count <stderr>... : lines announcing a panic over all the files (a missing file counts 0).
 panic_count() { local f n=0 c; for f in "$@"; do [ ! -e "$f" ] || { c=$(grep -ac 'panicked' "$f" || true); n=$((n + c)); }; done; echo "$n"; }
-# end_category <end line> : the category after `ended: ` (empty without one).
-end_category() { [[ $1 == *"ended: "* ]] && echo "${1##*ended: }" || true; }
-# category_is <end line> <category> : the line ended on that category (a prefix: `Settings(` matches any settings error) (an empty one never matches).
-category_is() { local c; c=$(end_category "$1"); [ -n "$c" ] && [[ $c == "$2"* ]]; }
 
 # Performance helpers (story #772). Values are milliseconds, one per argument.
 # median <values…> : the middle value (measure-calc.sh stats, two decimals); nothing for no value.
@@ -243,7 +234,6 @@ mkdir -p "$XDG_CONFIG_HOME/vigie"
 write_config
 keyring_start_unlocked "$PASSWORD" || exit 1
 PROVIDERS=(anthropic openai mistral ollama) # the order of the panel's list: `ai-select N` is the Nth
-drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
 drive_idle() { drive ai-open && drive ai-select 1; }
 drive_send() { drive ai-open && drive ai-select "$1" && drive ai-type hello && drive ai-send; }
 # restart_shell <label> [strace options…] : a fresh shell for the label, the files of the failed first attempt set aside.

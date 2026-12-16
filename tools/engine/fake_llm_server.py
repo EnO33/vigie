@@ -2,8 +2,9 @@
   fake_llm_server.py ollama <port>   POST /api/chat -> a two-line NDJSON answer ending with done:true
   fake_llm_server.py adversarial <port> [canary port]   POST /api/chat -> an answer made of markup and an instruction (story #759), then done:true;
                                          with a canary port the markup holds an <img> to http://127.0.0.1:<canary port>/canary
-  fake_llm_server.py stream-fast <port>   POST /api/chat -> 500 chunks/s of 8 bytes for 10 s, then done:true (story #772: input latency while streaming)
-  fake_llm_server.py chunks200 <port>   POST /api/chat -> 200 chunks of "abcdefgh " 10 ms apart, then done:true (story #721: AT-SPI events while streaming)
+  fake_llm_server.py stream-fast <port> [count interval_s text]   POST /api/chat -> <count> chunks of <text> every <interval_s> seconds (paced on
+                                         time.monotonic()), then done:true. Default: 5000 chunks of "abcdefgh" 2 ms apart = 500/s for 10 s (story #772: input
+                                         latency while streaming); 200 0.01 "abcdefgh " is story #721 (AT-SPI events while streaming)
   fake_llm_server.py canary <port>   any request -> 204, logs "fake-canary request" (a hit = the page fetched what the answer pointed at)
   fake_llm_server.py bad <port> <case>   every request gets one broken answer (M6); case: malformed truncated empty oversized
                                          nonutf8 status500 reset endless slow cutstream toolong status400 status401 status404 status429
@@ -20,6 +21,11 @@ import time
 from http.server import BaseHTTPRequestHandler
 
 mode, port = sys.argv[1], int(sys.argv[2])
+# stream-fast: all of `count interval_s text` or none (partial args would silently fall back to the default)
+if mode == "stream-fast":
+    if len(sys.argv) not in (3, 6):
+        sys.exit("stream-fast <port> [count interval_s text]: give all three or none")
+    FAST = (int(sys.argv[3]), float(sys.argv[4]), sys.argv[5]) if len(sys.argv) == 6 else (5000, 0.002, "abcdefgh")
 
 
 class Chat(BaseHTTPRequestHandler):
@@ -68,36 +74,23 @@ class Adversarial(Chat):
 
 
 class FastStream(Chat):
+    """stream-fast <port> [count interval_s text]: paced on the clock so a slow write does not stretch the rate."""
+
     def do_POST(self):
         self.rfile.read(int(self.headers.get("content-length", 0)))
         self.send_response(200)
         self.send_header("content-type", "application/x-ndjson")
         self.end_headers()
-        chunk = b'{"message":{"content":"abcdefgh"},"done":false}\n'
+        count, interval, text = FAST
+        chunk = json.dumps({"message": {"content": text}, "done": False}, separators=(",", ":")).encode() + b"\n"
         start = time.monotonic()
         try:
-            for n in range(5000):  # 500 chunks/s for 10 s; paced on the clock so a slow write does not stretch the rate
+            for n in range(count):
                 self.wfile.write(chunk)
                 self.wfile.flush()
-                time.sleep(max(0.0, start + (n + 1) / 500 - time.monotonic()))
+                time.sleep(max(0.0, start + (n + 1) * interval - time.monotonic()))
             self.wfile.write(b'{"message":{"content":""},"done":true,"done_reason":"stop"}\n')
         except OSError:  # the client hung up (Stop)
-            pass
-
-
-class Chunks200(Chat):
-    def do_POST(self):
-        self.rfile.read(int(self.headers.get("content-length", 0)))
-        self.send_response(200)
-        self.send_header("content-type", "application/x-ndjson")
-        self.end_headers()
-        try:
-            for _ in range(200):
-                self.wfile.write(b'{"message":{"content":"abcdefgh "},"done":false}\n')
-                self.wfile.flush()
-                time.sleep(0.01)
-            self.wfile.write(b'{"message":{"content":""},"done":true,"done_reason":"stop"}\n')
-        except OSError:  # the client hung up
             pass
 
 
@@ -167,6 +160,6 @@ class Proxy(socketserver.StreamRequestHandler):
 
 
 socketserver.TCPServer.allow_reuse_address = True
-server = socketserver.TCPServer(("127.0.0.1", port), {"stream-fast": FastStream, "chunks200": Chunks200, "proxy": Proxy, "bad": Bad, "adversarial": Adversarial, "canary": Canary}.get(mode, Chat))
+server = socketserver.TCPServer(("127.0.0.1", port), {"stream-fast": FastStream, "proxy": Proxy, "bad": Bad, "adversarial": Adversarial, "canary": Canary}.get(mode, Chat))
 print("READY", flush=True)
 server.serve_forever()
