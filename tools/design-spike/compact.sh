@@ -52,7 +52,7 @@ stop() { [ -z "$PID" ] || { kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/
 trap 'stop; [ -z "$WM" ] || kill "$WM" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" GDK_BACKEND=x11
 unset WAYLAND_DISPLAY
-status=0 PT=0 CF=0 RS=show
+status=0 PT=0 CF=1 RS=readd   # defaults = chosen mechanism (a): chrome built before the page (starts below it), raised by remove + put
 D="$ROOT/tools/design-spike"
 xin() { python3 -I "$ROOT/tools/engine/xtest_input.py" "$@"; }
 xd() { python3 -I "$D/xdrive.py" "$@"; }
@@ -89,7 +89,7 @@ await() {
   done
   return 1
 }
-# expect_after <label> <x> <y> <hex>: await 3 s, reports "delay N ms" (includes one `import` read, ~100 ms).
+# expect_after <label> <x> <y> <hex>: await 3 s, reports "delay N ms" (includes one `import` read, ~50 ms).
 expect_after() {
   local ms
   if ms="$(await "$2" "$3" "$4" 3000)"; then ok "$1: #$4 after $ms ms (pixel read included)"; else bad "$1: never #$4 within 3 s (now #$(pix "$2" "$3"))"; fi
@@ -104,7 +104,7 @@ hover_and_shortcut() { # $1 mechanism
   echo "== [$1 pt=$PT] hover and shortcut on the plain page"
   launch compact "$1"
   check "start: chrome hidden, page full width" 150 400 "$PAGE"
-  check "start: page under the chrome strip, right side" 900 400 "$PAGE"
+  check "start: page, right of the chrome strip" 900 400 "$PAGE"
   xd move 1 400; expect_after "pointer at x=1 shows the chrome" 150 400 "$CHROME"
   alloc_report
   shot "$1-pt$PT-hover-shown"
@@ -139,18 +139,22 @@ hostile() { # $1 mechanism
   shot "$1-hostile"
 }
 
-# The chrome is built BEFORE the page, so it starts below it: only a raise can bring it to the front.
+# The chrome is built BEFORE the page, so it starts below it (page views are created after the chrome in the product).
 # "show" (hide at creation, then set_visible(true)) is a measurement, not a criterion; "readd" (remove + put) must work.
+# Every transition is asserted through the prototype's "VIGIE_SPIKE_CHROME shown" line, so a lost chord is not read as "did not raise".
+shown_count() { count_lines 'VIGIE_SPIKE_CHROME shown' "$TMP/out"; }
 raise_on_show() {
-  echo "== [fixed] chrome built first (below the page), shown by the shortcut"
+  echo "== [fixed] chrome built first (below the page): does set_visible(true) alone raise it?"
   CF=1 RS=show launch compact fixed
   check "chrome below the page: page colour at 150,400" 150 400 "$PAGE"
-  chord; sleep 1
-  if near "$(pix 150 400)" "$CHROME" "$TOL"; then echo "info set_visible(true) alone raised the chrome"; else echo "info set_visible(true) alone did NOT raise the chrome (150,400 #$(pix 150 400))"; fi
+  chord; quiet_poll 5 test "$(shown_count)" -eq 1 && ok "first show: transition reported" || bad "first show: no transition line"
+  sleep 1; echo "info first show of a view hidden at creation, set_visible(true) only: 150,400 #$(pix 150 400) (chrome #$CHROME, page #$PAGE)"
+  # interface.md section 5 sequence: the view was visible, hidden, shown again, while the page is visible.
+  chord; sleep 0.5; chord; quiet_poll 5 test "$(shown_count)" -eq 2 && ok "second show: transition reported" || bad "second show: no transition line"
+  sleep 1; echo "info show, hide, show again, set_visible(true) only: 150,400 #$(pix 150 400)"
   CF=1 RS=readd launch compact fixed
   chord; expect_after "remove + put raises the chrome" 150 400 "$CHROME"
   chord; chord; expect_after "hide + show again: still on top" 150 400 "$CHROME"
-  CF=0 RS=show
 }
 
 resize_shown() { # $1 mechanism
@@ -171,21 +175,23 @@ for spec in fixed:0 overlay:0 overlay:1; do
   hover_and_shortcut "$m"; rapid "$m"; hostile "$m"; resize_shown "$m"
 done
 PT=0
+quiet_poll() { poll "$@" >/dev/null 2>&1; }
 raise_on_show
 echo "== overlay-box: first attempt, the chrome view sits in a gtk::Box that is the overlay child (kept for the notes)"
 resize_shown overlay-box
 
 # ---- focus under openbox ------------------------------------------------------------------------------------------
 probe() { python3 -I "$ROOT/tools/engine/wm_probe.py" "$@"; }
-quiet_poll() { poll "$@" >/dev/null 2>&1; }
 # wait_input <CHROME|PAGE> <value>: the last reported value of that view's field is exactly <value> (polled, 5 s).
-wait_input() { quiet_poll 5 test "$(last_input "$1" "$TMP/out")" = "$2"; }
+input_is() { [ "$(last_input "$1" "$TMP/out")" = "$2" ]; }
+wait_input() { quiet_poll 5 input_is "$1" "$2"; }
 
 focus() { # $1 mechanism
   echo "== [$1 pt=$PT] focus under openbox: type in the chrome field, then in the page field, 4 rounds"
   launch compact "$1"
+  local ox oy
   quiet_poll 10 xd origin spike-m3 || { bad "window not found under openbox"; return; }
-  local ox oy; read -r ox oy < <(xd origin spike-m3)
+  read -r ox oy < <(xd origin spike-m3) || { bad "window origin lost"; return; }
   sleep 1
   xin click $((ox + 800)) $((oy + 400)); sleep 0.5   # activates the window; nothing typed
   local round exp_c="" exp_p="" lost=0
@@ -208,4 +214,21 @@ openbox >"$TMP/openbox.log" 2>&1 &
 WM=$!
 quiet_poll 5 probe wm || die "openbox did not take over the display"
 focus fixed; PT=0 focus overlay; PT=1 focus overlay
+
+# The page's fullscreen request only has an effect with a window manager: replay the hostile page here with the chosen mechanism.
+hostile_wm() {
+  echo "== [fixed] hostile page under openbox: fullscreen request resizes the toplevel"
+  launch hostile-compact fixed
+  quiet_poll 10 xd origin spike-m3 || { bad "window not found under openbox"; return; }
+  local ox oy; read -r ox oy < <(xd origin spike-m3) || { bad "window origin lost"; return; }
+  chord; sleep 1; check "chrome shown over the hostile page" $((ox + 150)) $((oy + 400)) "$CHROME"
+  xin click $((ox + 800)) $((oy + 400)); sleep 2   # user gesture: requestFullscreen()
+  read -r ox oy < <(xd origin spike-m3) || { bad "window origin lost"; return; }
+  echo "info client area origin after the request: $ox $oy"
+  check "after fullscreen: chrome still on top" $((ox + 150)) $((oy + 400)) "$CHROME"
+  echo "info after fullscreen, below the chrome's old height (150,900): #$(pix $((ox + 150)) $((oy + 900))) (chrome #$CHROME, hostile page #$HOSTILE)"
+  shot fixed-hostile-openbox
+  stop
+}
+hostile_wm
 exit "$status"

@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import xlib
 
 x11, xtst = xlib.x11, xlib.xtst
+xlib.ignore_x_errors()  # a window can vanish during the walk (BadWindow)
 x11.XGetGeometry.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_void_p] * 7
 x11.XTranslateCoordinates.argtypes = [
     ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
@@ -23,8 +24,9 @@ x11.XTranslateCoordinates.argtypes = [
 def area(display, window):
     root, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
     w, h, border, depth = (ctypes.c_uint() for _ in range(4))
-    x11.XGetGeometry(display, window, ctypes.byref(root), ctypes.byref(x), ctypes.byref(y),
-                     ctypes.byref(w), ctypes.byref(h), ctypes.byref(border), ctypes.byref(depth))
+    if not x11.XGetGeometry(display, window, ctypes.byref(root), ctypes.byref(x), ctypes.byref(y),
+                     ctypes.byref(w), ctypes.byref(h), ctypes.byref(border), ctypes.byref(depth)):
+        return 0
     return w.value * h.value
 
 

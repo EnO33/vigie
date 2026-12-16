@@ -579,6 +579,5 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
 
 ## 2026-12-16 — Design spike C3, compact mode (#861)
 
-- Prototype branch `spike/m3-compact` at `b9e9ce8a9a2514b314f21c65d108cf7901876c41`. Chrome over the page: one `gtk::Fixed`, chrome re-added to the container on show (on wry 0.58.2 `set_visible(true)` alone does
-  not raise a view that is below), 24/24 keystrokes reach the clicked view under openbox, a hostile page cannot cover the chrome. A `gtk::Overlay` works only with `pass_through = true` (otherwise page clicks are lost).
+- Prototype branch `spike/m3-compact` at `b9e9ce8a9a2514b314f21c65d108cf7901876c41`. Chrome over the page: one `gtk::Fixed`, chrome re-added to the container on show (on wry 0.58.2, with the chrome built below the page, `set_visible(true)` alone did not raise it, on a first show and on show-hide-show; §5 measured the opposite on 0.57.3, cause not established), 24/24 keystrokes reach the clicked view under openbox, a hostile page cannot cover the chrome. A `gtk::Overlay` works only with `pass_through = true` (otherwise page clicks are lost).
 - No startup/RSS cost vs #858. Details and what is not verified (Wayland, compositor, `Layout` host): `design-spike/c3-compact.md`.
