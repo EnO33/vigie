@@ -654,3 +654,36 @@ C ai_panel.rs_lines_percent=99.71617786187322 layout.rs_lines_percent=100.0 (lim
 
 Finding: with a fast stream the panel gets slower the longer the answer grows. Echo latency rises from about 50 ms on the first keys to 450-3000 ms on the later ones in
 every run (three runs; one run lost the echo of the last key for 3 s, and Stop clicked 6 s into a `stream-fast` send showed no status text within 5 s). The row is FAIL. Follow-up: #802. The raw output above comes from the first detector (pixel count, before it was made caret-proof). Not verified: that this is not a driver artefact (the 25 ms on `slow` comes from `ai-stop-ms`, another command; `ai-echo-ms` was not run on `slow`), the cause (the page re-rendering the whole answer per chunk is a hypothesis only), and any machine other than the one above.
+
+### 12.4 AI panel: assistive technology (story #721)
+
+`tools/engine/ai-panel-atspi.sh` (listener and tree reader: `atspi_ai_panel.py`, python3-pyatspi), real WebKitGTK under Xvfb with an accessibility bus (`dbus-run-session`), release build of base commit `8a2ee8b`. Fake provider `fake_llm_server.py chunks200`: 200 chunks of 9 bytes, 10 ms apart. The listener registers `object:text-changed`, `object:property-change`, `object:children-changed`, `object:state-changed`, `object:announcement` before the send. Events are filed by source: `status` (inside the `status bar` of the panel), `stream` (the `Conversation` node or a descendant), `other`.
+
+Raw output (same on 2 runs; one run of the script per row; the listener files an event whose node vanished before it could be placed under `vanished`):
+
+```
+S1 driven=1 send_ended=1 status_line_events=0 (want <= 2, and > 0: else the listener does not see the line) stream_events=13 stream_text_changed=0 chunks=200 status_text_before="" status_text_after="Answer complete" busy_state_seen=1 per_chunk_announcements=unknown (0 text-changed while the text grew is a blind listener, never "no") verdict=NOT-VERIFIED
+   stream: children-changed:add 7, children-changed:remove 2, state-changed:defunct 4; vanished: children-changed:remove 1, state-changed:defunct 19; TOTAL 78
+S2 driven=1 controls_found=7 (want 7) missing=0 (want 0) controls_before_keys_button=6 verdict=PASS
+S3 driven=1 status_line_events=0 (want <= 2, and > 0: else the listener does not see the line) stream_events=13 status_text_before="" status_text_after="Answer stopped" (want "Answer stopped") verdict=NOT-VERIFIED
+   same events as S1; TOTAL 82
+```
+
+`other` (one run): children-changed add 8, remove 8, defunct 10, enabled 4, focused 4, selected 6, sensitive 4, text-changed:delete 1; part of the adds come from the tree being built when the listener registers (document, landmark `AI`, controls, before the send).
+
+Comparison without `aria-busy` (2 runs each, same script, same fake provider): scratch build of the same commit with the line `if (turn.state === "streaming") item.setAttribute("aria-busy", "true");` of `chrome.html` removed and the CSP script hash recomputed (without the new hash the page does not draw; the change is not committed). Command: `BIN=<scratch build> tools/engine/ai-panel-atspi.sh`.
+
+| S1 | with `aria-busy` | without |
+|---|---|---|
+| stream events | 13 (add 7, remove 2, defunct 4) | 13 (add 7, remove 2, defunct 4) |
+| `text-changed` in the stream | 0 | 0 |
+| vanished | 20 | 20 |
+| `busy` state seen | 1 | 0 |
+| status line events | 0 | 0 |
+
+Findings:
+- Chunks do not go through `renderAi` / `aiTurns.replaceChildren()`: `vigie.aiAppend` queues the text and calls `aiTail.appendData(aiQueued)` once per animation frame (`chrome.html`, `window.vigie.aiAppend`). The 2 `Conversation` rebuilds seen are the expected ones (streaming turn at the start, finished turn at the end). The 13 events (and the 20 `vanished`) come from these rebuilds; 13 is a lower bound for the container.
+- Per-chunk text events: **not verified**. The streamed text grew through `appendData` and the listener saw 0 `text-changed` in the stream: the same blindness as the status line (text changed, 0 events), not proof of "no per-chunk events". The `aria-busy` comparison stays valid for what it measured (children-changed and defunct counts identical, `busy` state 1 vs 0); it is not conclusive for text events.
+- The status line produced 0 events in S1 and S3 although its text changed (`""` to `Answer complete` / `Answer stopped`, read from the tree before and after). The listener does not see the live-region update on this WebKitGTK, so "<= 2 events per send" is **not verified** (S1 and S3 are NOT-VERIFIED, not PASS), and so is whether Orca announces the line once (no screen reader was run; `object:announcement` registered without error but no such event arrived). Measuring it needs an event that is seen, or an Orca run.
+- The conversation is a `panel` named `Conversation` (a `list` role is not exposed for the `<ul tabindex>`), its turns are `list item`; the panel itself is a `landmark` named `AI`. `Open AI keys` is in the tree once a provider without a key is selected (hidden before).
+- Whether the stream or the status line is announced is open (no event seen, no screen reader run); it is tied to the Orca follow-up. Possible a11y finding, outside this story: if WebKitGTK sends no AT-SPI event for `role="status"`, Orca may never read the answer state; it needs an Orca run (not done).
