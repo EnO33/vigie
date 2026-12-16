@@ -70,3 +70,8 @@ start() {
   poll 30 is_ready "$LABEL" || { echo "shell not ready within 30 s: $LABEL" >&2; return 1; }
 }
 stop() { pkill -KILL -P "$SPID" 2>/dev/null || true; wait "$SPID" 2>/dev/null || true; }
+
+# end_category <end line> : the category after `ended: ` (empty without one).
+end_category() { [[ $1 == *"ended: "* ]] && echo "${1##*ended: }" || true; }
+# category_is <end line> <category> : the line ended on that category (a prefix: `Settings(` matches any settings error) (an empty one never matches).
+category_is() { local c; c=$(end_category "$1"); [ -n "$c" ] && [[ $c == "$2"* ]]; }

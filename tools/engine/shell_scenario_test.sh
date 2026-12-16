@@ -38,7 +38,7 @@ bash -c 'trap "" TERM INT HUP; while :; do sleep 0.1; done' &
 pid=$!; sleep 0.3
 start=$SECONDS
 dead=$pid
-rc=0; stop "$pid" "stop case" 1 2>"$tmp/err" || rc=$?; pid=""
+rc=0; stop_case "$pid" "stop case" 1 2>"$tmp/err" || rc=$?; pid=""
 [ "$rc" -ne 0 ] || fail "stop accepted a process that ignores TERM"
 elapsed_under 5
 grep -q "stop case" "$tmp/err" || fail "stop did not name the case"
@@ -46,7 +46,7 @@ if kill -0 "$dead" 2>/dev/null; then fail "stop left the process alive"; fi
 # ...and a process that obeys it succeeds, whatever its exit code.
 sleep 30 &
 pid=$!; sleep 0.3
-rc=0; stop "$pid" "stop case" 5 || rc=$?; pid=""
+rc=0; stop_case "$pid" "stop case" 5 || rc=$?; pid=""
 [ "$rc" -eq 0 ] || fail "stop failed on a process that obeys TERM"
 
 # A process that ends keeps its exit code.

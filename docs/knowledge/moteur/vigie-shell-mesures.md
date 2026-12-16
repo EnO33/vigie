@@ -657,7 +657,7 @@ every run (three runs; one run lost the echo of the last key for 3 s, and Stop c
 
 ### 12.4 AI panel: assistive technology (story #721)
 
-`tools/engine/ai-panel-atspi.sh` (listener and tree reader: `atspi_ai_panel.py`, python3-pyatspi), real WebKitGTK under Xvfb with an accessibility bus (`dbus-run-session`), release build of base commit `8a2ee8b`. Fake provider `fake_llm_server.py chunks200`: 200 chunks of 9 bytes, 10 ms apart. The listener registers `object:text-changed`, `object:property-change`, `object:children-changed`, `object:state-changed`, `object:announcement` before the send. Events are filed by source: `status` (inside the `status bar` of the panel), `stream` (the `Conversation` node or a descendant), `other`.
+`tools/engine/ai-panel-atspi.sh` (listener and tree reader: `atspi_ai_panel.py`, python3-pyatspi), real WebKitGTK under Xvfb with an accessibility bus (`dbus-run-session`), release build of base commit `8a2ee8b`. Fake provider `fake_llm_server.py stream-fast 11434 200 0.01 "abcdefgh "` (mode `chunks200` at the time, renamed in #848): 200 chunks of 9 bytes, 10 ms apart. The listener registers `object:text-changed`, `object:property-change`, `object:children-changed`, `object:state-changed`, `object:announcement` before the send. Events are filed by source: `status` (inside the `status bar` of the panel), `stream` (the `Conversation` node or a descendant), `other`.
 
 Raw output (same on 2 runs; one run of the script per row; the listener files an event whose node vanished before it could be placed under `vanished`):
 

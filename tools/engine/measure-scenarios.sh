@@ -25,7 +25,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 source tools/engine/measure-calc.sh
 source tools/engine/measure-shell.sh # provenance (returns before running anything)
-source tools/engine/shell_scenario.sh # poll, wait_ready PID OUT CASE, stop, ... (returns before running anything)
+source tools/engine/shell_scenario.sh # poll, wait_ready PID OUT CASE, stop_case, ... (returns before running anything)
 BIN="$ROOT/target/release/vigie-shell"
 TMP=""
 
@@ -299,7 +299,7 @@ case "$1" in
       reload+=("$(($(now_ms) - t0))")
       [ "$ROW" = "$fresh" ] || { echo "run $run: after the reload the row is $ROW, expected the first-load row $fresh" >&2; exit 1; }
       # One kill per shell: MAX_REBUILDS bounds a shell's rebuilds, so runs stay independent.
-      stop "$shell" "run $run" || { echo "run $run: shell did not end on TERM" >&2; exit 1; }
+      stop_case "$shell" "run $run" || { echo "run $run: shell did not end on TERM" >&2; exit 1; }
     done
     for kind in first reload; do
       eval "vals=(\"\${${kind}[@]}\")"

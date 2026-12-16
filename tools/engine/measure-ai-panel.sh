@@ -117,10 +117,6 @@ invalid_hits() {
 
 # panic_count <stderr>... : lines announcing a panic over all the files (a missing file counts 0).
 panic_count() { local f n=0 c; for f in "$@"; do [ ! -e "$f" ] || { c=$(grep -ac 'panicked' "$f" || true); n=$((n + c)); }; done; echo "$n"; }
-# end_category <end line> : the category after `ended: ` (empty without one).
-end_category() { [[ $1 == *"ended: "* ]] && echo "${1##*ended: }" || true; }
-# category_is <end line> <category> : the line ended on that category (a prefix: `Settings(` matches any settings error) (an empty one never matches).
-category_is() { local c; c=$(end_category "$1"); [ -n "$c" ] && [[ $c == "$2"* ]]; }
 
 # Performance helpers (story #772). Values are milliseconds, one per argument.
 # median <values…> : the middle value (measure-calc.sh stats, two decimals); nothing for no value.

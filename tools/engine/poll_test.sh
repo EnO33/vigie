@@ -62,4 +62,8 @@ printf 'x\nvigie-shell : ai send 1 (Ollama) ended: Done\nvigie-shell : ai send 2
 [ -z "$(ended_line "$t/none")" ] || fail "ended_line: no file"
 wait_ended "$t/err" 1 || fail "wait_ended sees the line"
 wait_ended "$t/none" 1 && fail "wait_ended must fail when no send ended"
+# category_is: only the named category counts; another one or no end line never matches.
+category_is "$(ended_line "$t/err")" Stopped || fail "category_is Stopped"
+category_is "$(ended_line "$t/err")" Done && fail "category_is: Stopped is not Done"
+category_is "" Done && fail "category_is: no end line never matches"
 echo "poll_test: ok"

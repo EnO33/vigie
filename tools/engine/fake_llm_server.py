@@ -21,6 +21,11 @@ import time
 from http.server import BaseHTTPRequestHandler
 
 mode, port = sys.argv[1], int(sys.argv[2])
+# stream-fast: all of `count interval_s text` or none (partial args would silently fall back to the default)
+if mode == "stream-fast":
+    if len(sys.argv) not in (3, 6):
+        sys.exit("stream-fast <port> [count interval_s text]: give all three or none")
+    FAST = (int(sys.argv[3]), float(sys.argv[4]), sys.argv[5]) if len(sys.argv) == 6 else (5000, 0.002, "abcdefgh")
 
 
 class Chat(BaseHTTPRequestHandler):
@@ -76,8 +81,8 @@ class FastStream(Chat):
         self.send_response(200)
         self.send_header("content-type", "application/x-ndjson")
         self.end_headers()
-        count, interval, text = (int(sys.argv[3]), float(sys.argv[4]), sys.argv[5]) if len(sys.argv) > 5 else (5000, 0.002, "abcdefgh")
-        chunk = json.dumps({"message": {"content": text}, "done": False}).encode() + b"\n"
+        count, interval, text = FAST
+        chunk = json.dumps({"message": {"content": text}, "done": False}, separators=(",", ":")).encode() + b"\n"
         start = time.monotonic()
         try:
             for n in range(count):

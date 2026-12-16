@@ -68,7 +68,7 @@ drive ai-open && drive ai-select 4 && drive ai-type hello || ok=0
 before=$(atspi status) || before="STATUS "
 out=$(listen_during 6 drive ai-send) || ok=0
 [ "$(awk '$1 == "DRIVEN" { print $2 }' <<<"$out")" = 1 ] || ok=0
-wait_ended "$T/$LABEL.err" 5 && done_=1 || done_=0
+wait_ended "$T/$LABEL.err" 5 && category_is "$(ended_line "$T/$LABEL.err")" Done && done_=1 || done_=0
 text=$(atspi status) || text="STATUS "
 status=$(events_of "$out" status); stream=$(events_of "$out" stream); stream_text=$(events_of "$out" stream text-changed)
 busy=$(awk '$1 == "BUSY" { print $2 }' <<<"$out")
