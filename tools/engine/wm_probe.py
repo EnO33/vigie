@@ -1,6 +1,7 @@
 """Reads what a window manager and the X server show about the Vigie window (libX11 via ctypes).
 
-  wm_probe.py wm                 exit 0 if the root window names a running Openbox (_NET_SUPPORTING_WM_CHECK)
+  wm_probe.py wm                 exit 0 if the root window names a running Openbox (_NET_SUPPORTING_WM_CHECK) and
+                                 the X input focus is a window (not None/PointerRoot): Openbox has finished starting
   wm_probe.py active             exit 0 if _NET_ACTIVE_WINDOW on the root is the Vigie window
   wm_probe.py title              prints the title of the Vigie window (its page's title)
   wm_probe.py origin             prints "X Y": root coordinates of the Vigie window's client area
@@ -27,6 +28,7 @@ x11.XGetWindowProperty.argtypes = [
     ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
     ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte)),
 ]
+x11.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)]
 x11.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ctypes.c_uint]
 x11.XTranslateCoordinates.argtypes = [
     ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
@@ -67,7 +69,11 @@ def main():
     if cmd == "wm":
         check = first_window(b"_NET_SUPPORTING_WM_CHECK")
         name = prop(check, b"_NET_WM_NAME") if check else None
-        sys.exit(0 if name and name.startswith(b"Openbox") else 1)
+        # Openbox moves the focus off PointerRoot late in its startup; a window mapped before that never gets
+        # FocusIn, so _NET_ACTIVE_WINDOW stays unset (#342). X sets None=0, PointerRoot=1.
+        focus, revert = ctypes.c_ulong(), ctypes.c_int()
+        x11.XGetInputFocus(display, ctypes.byref(focus), ctypes.byref(revert))
+        sys.exit(0 if name and name.startswith(b"Openbox") and focus.value > 1 else 1)
     if cmd == "hash":
         samples, interval = 1, 0.0
         rest = sys.argv[6:]
