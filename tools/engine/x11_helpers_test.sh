@@ -22,6 +22,17 @@ assert xlib.children(d, child) == []
 assert xlib.find_window(d, lambda t: t == "helper test") == (top, "helper test")
 assert xlib.find_window(d, lambda t: t == "absent") is None
 
+for first, second in ((10, 300), (300, 10)):  # either creation order: the large window wins
+    a = xlib.create_window(d, root, 0, 0, first, first, 0)
+    b = xlib.create_window(d, root, 0, 0, second, second, 0)
+    for w in (a, b):
+        x.XStoreName(d, w, b"leader")
+    x.XSync(d, 0)
+    assert xlib.toplevel_window(d, lambda t: t == "leader")[0] == (a if first > second else b)
+    x.XDestroyWindow(d, a); x.XDestroyWindow(d, b)
+assert xlib.toplevel_window(d, lambda t: t == "leader") is None
+assert xlib.toplevel_window(d, lambda t: t == "absent") is None
+
 # every children array from XQueryTree is freed
 frees = []
 real = x.XFree

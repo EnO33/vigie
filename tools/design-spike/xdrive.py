@@ -30,11 +30,11 @@ def main():
     if len(args) == 2 and args[0] == "origin":
         display = xlib.open_display()
         root = x11.XDefaultRootWindow(display)
-        found = [w for w in xlib.descendants(display, root) if xlib.title_of(display, w) == args[1]]
-        if not found:
+        found = xlib.toplevel_window(display, lambda title: title == args[1])
+        if found is None:
             return 1
         x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
-        x11.XTranslateCoordinates(display, max(found, key=lambda w: xlib.area(display, w)), root, 0, 0,
+        x11.XTranslateCoordinates(display, found[0], root, 0, 0,
                                   ctypes.byref(x), ctypes.byref(y), ctypes.byref(child))
         print(x.value, y.value)
         return 0

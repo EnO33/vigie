@@ -62,7 +62,15 @@ class XImage(ctypes.Structure):
 
 
 # Kept at module level: Xlib holds the pointer after `ignore_x_errors` returns.
-_ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda _display, _event: 0)
+x_error_count = [0]  # errors seen since `ignore_x_errors`, so a caller can tell that a request failed
+
+
+def _count_error(_display, _event):
+    x_error_count[0] += 1
+    return 0
+
+
+_ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(_count_error)
 x11.XSetErrorHandler.restype = ctypes.c_void_p
 
 
@@ -132,6 +140,18 @@ def find_window(display, matches):
         if title is not None and matches(title):
             return window, title
     return None
+
+
+def toplevel_window(display, matches):
+    """The window whose title satisfies `matches(title)`, as `(window, title)`, or None.
+
+    GTK also creates a 10x10 leader window with the app's title: the largest match wins, and a match
+    of area 0 (window gone) never does. Not verified: whether the leader is always unmapped.
+    """
+    found = [(area(display, w), w, t) for w in descendants(display, x11.XDefaultRootWindow(display))
+             if (t := title_of(display, w)) is not None and matches(t)]
+    best = max(found, default=None, key=lambda f: f[0])
+    return (best[1], best[2]) if best and best[0] > 0 else None
 
 
 def get_image(display, x, y, width, height):

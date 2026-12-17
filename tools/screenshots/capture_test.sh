@@ -18,6 +18,8 @@ import sys, time
 sys.path.insert(0, "$PWD/../engine")
 import xlib
 d = xlib.open_display()
+leader = xlib.create_window(d, xlib.x11.XDefaultRootWindow(d), 0, 0, 10, 10, 0)  # GTK-like 10x10 leader, created first
+xlib.x11.XStoreName(d, leader, b"Vigie fixture")
 w = xlib.create_window(d, xlib.x11.XDefaultRootWindow(d), 10, 10, 300, 200, 0xFF0000)
 xlib.x11.XStoreName(d, w, b"Vigie fixture")
 xlib.x11.XMapWindow(d, w)

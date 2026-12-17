@@ -32,10 +32,20 @@ assert run("dup", 640, 480) == 0
 assert size(large) == 640 * 480, size(large)
 assert size(small) == 100, size(small)
 
+big = make("rev", 300, 200)  # created first: an implementation taking the last match picks the leader
+tiny = make("rev", 10, 10)
+assert run("rev", 400, 300) == 0
+assert size(big) == 400 * 300, size(big)
+assert size(tiny) == 100, size(tiny)
+
 only = make("solo", 50, 50)
 assert run("solo", 120, 80) == 0
 assert size(only) == 120 * 80
 assert run("absent", 10, 10) == 1
+assert run("solo", 0, 80) == 2
+assert run("solo", "x", 80) == 2
+assert run("solo", 70000, 80) == 2
+assert size(only) == 120 * 80
 PY
 }
 if [ "${1:-}" = --cases ]; then cases; exit 0; fi
