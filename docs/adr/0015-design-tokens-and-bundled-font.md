@@ -39,7 +39,7 @@ whether it loads WOFF2 from a `data:` URL; the size of the subsets.
 
 - Module `vigie_app::design`, with no dependency and no CSS or GTK type:
   - value newtypes `Rgb { r: u8, g: u8, b: u8 }` (opaque: no alpha), `Px(u32)`, `Millis(u32)`,
-    `FontWeight(u16)`, with `const fn` constructors;
+    `FontWeight(u16)`, with `const fn` constructors (see the Amendment (#906) section);
   - one `pub const TOKENS: Tokens` holding today's values (colour, typography, spacing, radius,
     elevation, motion). The sidebar width token is `Px(layout::CHROME_WIDTH)`:
     `layout::CHROME_WIDTH` stays a bare `u32` (it is used in arithmetic in `layout.rs`), `TOKENS` wraps
@@ -175,3 +175,18 @@ parts of §2 and of "Consequences" they contradict.
      not reach the user, and the linker drops it from the `vigie-shell` binary anyway.
    The first story that ships a binary distribution (package, archive, installer) must ship this
    file next to the binary, or display it in the product. That story does not exist yet.
+
+## Amendment (#906)
+
+The rule "a newtype is built only through a fallible constructor" exists so that an existing value is
+always valid. It is applied by type:
+
+- `Rgb`, `Px`, `Millis`, `Em` keep an infallible `const fn` constructor: every value of the inner type
+  is valid, so a fallible one would have no error case.
+- `FontWeight` has no `new`. Its only constructor is `FontWeight::checked::<W>()`, which asserts
+  `1 <= W <= 1000` in an inline `const` block: an invalid weight is a compile error, with no runtime
+  panic path. No runtime `TryFrom<u16>` until something parses a weight from input.
+- `Requirement::minimum` returns a `ContrastRatio`, and `ContrastError::TooLow` holds `ContrastRatio`
+  values. The error message is unchanged.
+- The `scalar!` macro is removed: `Px`, `Millis` and `FontWeight` are explicit structs. `css_unit!`
+  stays, since it only generates `Display` impls.

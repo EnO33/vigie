@@ -45,43 +45,81 @@ impl fmt::Display for Rgb {
     }
 }
 
-macro_rules! scalar {
-    ($(#[$doc:meta])* $name:ident, $inner:ty) => {
-        $(#[$doc])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name($inner);
+/// A length in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Px(u32);
 
-        impl $name {
-            /// Wraps the raw value.
-            #[must_use]
-            pub const fn new(value: $inner) -> Self {
-                Self(value)
-            }
+impl Px {
+    /// Wraps the raw value; every `u32` is a valid length.
+    #[must_use]
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
 
-            /// The raw value.
-            #[must_use]
-            pub const fn get(self) -> $inner {
-                self.0
-            }
-        }
-    };
+    /// The raw value.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
 }
 
-scalar!(
-    /// A length in CSS pixels.
-    Px,
-    u32
-);
-scalar!(
-    /// A duration in milliseconds.
-    Millis,
-    u32
-);
-scalar!(
-    /// A CSS font weight.
-    FontWeight,
-    u16
-);
+/// A duration in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Millis(u32);
+
+impl Millis {
+    /// Wraps the raw value; every `u32` is a valid duration.
+    #[must_use]
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    /// The raw value.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// A CSS font weight, from 1 to 1000.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FontWeight(u16);
+
+impl FontWeight {
+    /// Builds a weight, checked when the call is compiled.
+    ///
+    /// ```
+    /// # use vigie_app::design::FontWeight;
+    /// assert_eq!(FontWeight::checked::<1>().get(), 1);
+    /// assert_eq!(FontWeight::checked::<1000>().get(), 1000);
+    /// ```
+    ///
+    /// ```compile_fail
+    /// # use vigie_app::design::FontWeight;
+    /// let _ = FontWeight::checked::<0>();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// # use vigie_app::design::FontWeight;
+    /// let _ = FontWeight::checked::<1001>();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// # use vigie_app::design::FontWeight;
+    /// let _ = FontWeight::checked::<65535>();
+    /// ```
+    #[must_use]
+    pub const fn checked<const W: u16>() -> Self {
+        const { assert!(W >= 1 && W <= 1000, "CSS font-weight is 1 to 1000") };
+        Self(W)
+    }
+
+    /// The raw value.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
 
 macro_rules! css_unit {
     ($name:ident, $suffix:literal) => {
@@ -235,8 +273,8 @@ pub const TOKENS: Tokens = Tokens {
     font_size_base: Px::new(14),
     font_size_small: Px::new(13),
     font_size_xsmall: Px::new(12),
-    font_weight_regular: FontWeight::new(400),
-    font_weight_bold: FontWeight::new(700),
+    font_weight_regular: FontWeight::checked::<400>(),
+    font_weight_bold: FontWeight::checked::<700>(),
     status_line: Em::tenths(12),
     prompt_min_height: Em::tenths(40),
     space_1: Px::new(2),
@@ -327,7 +365,7 @@ pub const CONTRAST_PAIRS: &[ContrastPair] = &[
     non_text_pair("border on sidebar-bg", TOKENS.border, TOKENS.sidebar_bg),
 ];
 
-/// A WCAG contrast ratio, between 1 and 21; only built by [`contrast_ratio`].
+/// A WCAG contrast ratio, between 1 and 21; only built by [`contrast_ratio`] and [`Requirement::minimum`].
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct ContrastRatio(f64);
 
@@ -353,10 +391,10 @@ pub enum Requirement {
 impl Requirement {
     /// Minimum contrast ratio.
     #[must_use]
-    pub const fn minimum(self) -> f64 {
+    pub const fn minimum(self) -> ContrastRatio {
         match self {
-            Self::NormalText => 4.5,
-            Self::LargeText | Self::NonText => 3.0,
+            Self::NormalText => ContrastRatio(4.5),
+            Self::LargeText | Self::NonText => ContrastRatio(3.0),
         }
     }
 }
@@ -399,14 +437,14 @@ fn floor_2dp(ratio: f64) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum ContrastError {
     /// Ratio under the minimum.
-    #[error("{name}: contrast {:.2}:1 below {minimum}:1", floor_2dp(*.ratio))]
+    #[error("{name}: contrast {:.2}:1 below {}:1", floor_2dp(.ratio.get()), .minimum.get())]
     TooLow {
         /// Name of the failing pair.
         name: &'static str,
         /// Ratio reached.
-        ratio: f64,
+        ratio: ContrastRatio,
         /// Ratio required.
-        minimum: f64,
+        minimum: ContrastRatio,
     },
 }
 
@@ -430,7 +468,7 @@ impl ContrastPair {
     /// # Errors
     /// [`ContrastError::TooLow`] when the ratio is under the requirement's minimum.
     pub fn check(&self) -> Result<(), ContrastError> {
-        let ratio = contrast_ratio(self.foreground, self.background).get();
+        let ratio = contrast_ratio(self.foreground, self.background);
         let minimum = self.requirement.minimum();
         if ratio >= minimum {
             Ok(())
@@ -504,8 +542,8 @@ mod tests {
                 minimum,
             }) => {
                 assert_eq!(name, "p");
-                assert!(ratio < 4.5);
-                assert!((minimum - 4.5).abs() < f64::EPSILON);
+                assert!(ratio.get() < 4.5);
+                assert!((minimum.get() - 4.5).abs() < f64::EPSILON);
             }
             Ok(()) => panic!("expected TooLow"),
         }
@@ -562,7 +600,7 @@ mod tests {
     fn scalars_round_trip() {
         assert_eq!(Px::new(3).get(), 3);
         assert_eq!(Millis::new(150).get(), 150);
-        assert_eq!(FontWeight::new(600).get(), 600);
+        assert_eq!(FontWeight::checked::<600>().get(), 600);
     }
 
     #[test]
