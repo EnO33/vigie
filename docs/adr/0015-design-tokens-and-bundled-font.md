@@ -5,6 +5,7 @@
 - Epic: #886 (roadmap item 10, design system). Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed
   errors), ADR-0006 (chrome through `with_html`, CSP), ADR-0014 (C5 bundled font, "Lives in").
   Amends: ADR-0006 §4 (the CSP gains `font-src data:`; the chrome document is composed at start).
+  Amended: §2 by the #894 amendment below (base64 at start, licence distribution).
 
 ## Context
 
@@ -140,8 +141,37 @@ The `#802` issue reference in a script comment is not a colour.
 ## Consequences
 
 - `vigie-app` gains `design.rs`, pure and dependency-free (`cargo xtask arch` unchanged).
-- `vigie-adapter-wry` gains a composed chrome document, a committed `@font-face` file (`base64` stays a dev-dependency), a font
+- `vigie-adapter-wry` gains a composed chrome document, `base64` as a normal dependency (amendment #894), a font
   asset of the size the research story measures, and the `font-src data:` CSP entry.
 - The interface looks the same except the font; each PR that changes the look links before and after
   screenshots (ADR-0014 "Screenshots").
 - Themes (item 11) become new `Tokens` values plus their contrast pairs; no CSS literal to edit.
+
+## Amendment (#894)
+
+Decisions from the review of PR #904, settled by the architect on 2026-12-17. They replace the
+parts of §2 and of "Consequences" they contradict.
+
+1. **Fonts are base64-encoded at start, not precomputed.** The adapter embeds the two WOFF2 files
+   with `include_bytes!` and encodes them once, in the `LazyLock` that composes the chrome document.
+   No committed `@font-face` CSS file: it would be a 76 KB generated artifact that a second tool
+   must keep in step with the WOFF2 files. Cost: one encode of about 57 KB of bytes per process,
+   and `base64` becomes a normal dependency of `vigie-adapter-wry`.
+   - `base64` is declared in the root `[workspace.dependencies]` with
+     `default-features = false, features = ["std"]`. Fact: in `base64-0.23.1/src/lib.rs` (l. 254,
+     281-285) the default feature `simd-unsafe` is "the only source of `unsafe`", and without it the
+     crate is `forbid(unsafe_code)`; `engine::general_purpose::STANDARD` is not behind that feature
+     (`src/engine/general_purpose/mod.rs`, l. 436), and `Engine::encode` needs only `alloc`, which
+     `std` enables (`src/engine/mod.rs`, l. 146). Encoding 57 KB once does not need SIMD.
+   - The SHA-256 test decodes the two `data:` payloads of the composed document (not the raw
+     `include_bytes!`) and compares them with `PROVENANCE.md`, as §2 asked.
+2. **Where the OFL text lives.** Vigie is distributed as source only today: there is no binary
+   package, installer or "About" page. OFL 1.1 condition 2 allows the licence "as stand-alone text
+   files" (F2). So:
+   - `crates/vigie-adapter-wry/assets/fonts/Inter-LICENSE.txt` (upstream `LICENSE.txt`, byte for
+     byte) is that stand-alone file, and the font subsets keep name records 0 to 6, 13 and 14;
+   - the README's "License" section names the bundled font, its licence and that file;
+   - no `include_str!` of the licence and no Rust function returning it: an unused function does
+     not reach the user, and the linker drops it from the `vigie-shell` binary anyway.
+   The first story that ships a binary distribution (package, archive, installer) must ship this
+   file next to the binary, or display it in the product. That story does not exist yet.
