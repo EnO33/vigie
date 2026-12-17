@@ -1,0 +1,164 @@
+# ADR-0016 — Themes: appearance model, switching without restart, storage, window surface
+
+- Status: proposed (accepted by the board on merge)
+- Date: 2026-12-17
+- Epic: #927 (roadmap item 11, themes). Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors),
+  ADR-0006 (chrome through `with_html`, CSP), ADR-0011 (one `gtk::Layout`), ADR-0012 (interface view
+  recovery), ADR-0014 (C1 card, C2 tint/gradient), ADR-0015 (tokens, contrast check, amendments
+  #895 and #921).
+
+## Context
+
+Epic #927 asks for a theme choice (System, Light, Dark, High contrast, one tinted theme), a curated
+accent, a floating page card, a tinted or gradient window background, a 3:1 active-tab indicator,
+all stored locally and applied without a restart. WCAG 2.2 AA must hold in every theme × accent,
+and the high-contrast theme reaches AAA text (7:1). The PO left six facts to the architect. This ADR
+settles the four that can be decided from the code and the sources; the two that need a
+measurement (OS colour scheme, card shrink) go to research stories that amend this ADR.
+
+Order from `VISION.md`: privacy > hostile web > secrets > robustness > performance > replaceability.
+
+## Facts verified at the source (2026-12-17)
+
+| # | Fact | Proof |
+|---|---|---|
+| G1 | The `Settings` port is read-only by contract ("Vigie never writes it"); `config.toml` is the user's file. | `crates/vigie-app/src/ports/settings.rs`, trait docs |
+| G2 | `toml 1.2.3` is built with its default features `parse`, `display` and `serde`, so `toml::to_string` is available to `vigie-adapter-config` with no new dependency or feature. | `cargo tree -e features -i toml` |
+| G3 | The chrome document paints an opaque `background: var(--sidebar-bg)` on `body`, and the chrome view covers the chrome area only (`layout::layout`). Chrome text is therefore never drawn over the window background. | `crates/vigie-adapter-wry/assets/chrome.html` (`body` rule); `crates/vigie-app/src/layout.rs` |
+| G4 | The product's host is a `gtk::Layout` (`ViewHost`), which calls `set_size_request` on each view itself in `place`. The C1/C2 spike measured a `gtk::Fixed`. | `crates/vigie-adapter-wry/src/view_host.rs`; ADR-0014 "Interaction with ADR-0011" |
+| G5 | `gdk 0.19.0` has `Window::ensure_native` and `Window::shape_combine_region`; `gtk 0.19.0` `Settings` has `gtk_theme_name()` and `connect_gtk_theme_name_notify`, and `is_gtk_application_prefer_dark_theme()`. | `gdk-0.19.0/src/auto/window.rs`; `gtk-0.19.0/src/auto/settings.rs` |
+| G6 | `zbus 5.19.0` is already in `Cargo.lock`, pulled by `secret-service 5.2.0` and `zbus-secret-service-keyring-store 1.0.1`; it has a `blocking-api` feature. The newest `zbus` is 6.7.0, published 2026-12-17 (under 7 days); the newest eligible is 6.6.0 (2026-11-30), MIT, MSRV 1.89. | `cargo tree -i zbus`; `zbus-5.19.0/Cargo.toml`; `cargo info zbus`; crates.io API |
+| G7 | `ashpd 0.14.3` (MIT, MSRV 1.89, published 2026-11-21) depends on `zbus ^6.0.0`: adopting it puts a second `zbus` major in the tree while the keyring stays on `secret-service` 5 (#509). | `ashpd-0.14.3/Cargo.toml`; `cargo info ashpd` |
+| G8 | The derived contrast test of ADR-0015 #895 already builds every foreground × background pair of the stylesheet; it reads the colours from `TOKENS`. | `crates/vigie-adapter-wry/src/tokens_css.rs` tests |
+
+**Not verified** (research stories below): how the OS light/dark preference is read on X11 and
+whether a change is seen while running (#927 fact 2); why the card cannot shrink and whether it does
+on a `gtk::Layout` (fact 4); whether a `draw` handler on a `gtk::Layout` paints under its children as
+on a `Fixed`.
+
+## Decision
+
+### 1. Appearance model: closed enums in `vigie-app`
+
+New module `vigie_app::appearance`, pure, no dependency:
+
+- `Theme` = `Light | Dark | HighContrast | Sage` (the tinted theme: a light, green-grey palette of
+  our own; no value or name from Zen Browser).
+- `ColorScheme` = `Light | Dark` (what the OS prefers). `ThemeChoice` = `System | Fixed(Theme)`;
+  `ThemeChoice::resolve(ColorScheme) -> Theme` maps `System` to `Light` or `Dark`.
+- `Accent` = a closed list of five: `Blue` (today's `#0b57d0`), `Teal`, `Violet`, `Magenta`,
+  `Orange`. Each accent has **one colour per theme**, so it can reach 3:1 on dark and light
+  surfaces alike.
+- `BackdropStyle` = `Tint | Gradient`. `Appearance { theme: ThemeChoice, accent: Accent, backdrop:
+  BackdropStyle, card: bool }`, default `System`, `Blue`, `Tint`, `card: true`.
+- Each enum has a stable lowercase `name()` and a `parse(&str)` that fails with
+  `AppearanceParseError` (`UnknownTheme`, `UnknownAccent`, `UnknownBackdrop`), carrying no part of
+  the input. These names are the storage format and the chrome protocol tokens.
+
+A free colour picker is rejected by PO decision 2: only a closed set can be proved by a test.
+
+### 2. Tokens per theme × accent; the contrast check runs over the cross product
+
+- `pub const fn tokens(theme: Theme, accent: Accent) -> Tokens`. `TOKENS` stays, equal to
+  `tokens(Light, Blue)`, so today's look does not change.
+- `Tokens` gains `accent` (replaces `focus`: focus ring, active-tab indicator), `control`
+  (the face of buttons, inputs, selects and textareas, so no control is left to the user agent:
+  in Dark, a user-agent face would be light under light text), and `indicator_width`, `card_margin`,
+  `card_radius` (`Px`).
+- `Requirement` gains `EnhancedText` (7:1, SC 1.4.6). `pub fn contrast_pairs(theme, accent) ->
+  Vec<ContrastPair>` declares the pairs for one combination; in `HighContrast` every `NormalText`
+  pair is `EnhancedText`. The pair `accent on sidebar-bg` (`NonText`) is the declared active-tab
+  indicator pair. The §3 exception for user-agent button faces disappears with `control`.
+- The derived test of ADR-0015 #895 (G8) runs for **every** `Theme × Accent` (4 × 5 = 20
+  combinations, a few thousand ratio computations: well under a second). A deliberately failing
+  `Tokens` value proves once that the check can fail.
+
+### 3. Switching without a restart: class blocks in the composed document
+
+- The adapter renders the non-colour tokens in `:root { … }` (unchanged) and the colour tokens of
+  **every** combination in `:root.theme-<theme>.accent-<accent> { … }` blocks, plus today's colours
+  in the plain `:root` so the first frame is Light + Blue until the first message. About 20 blocks of
+  10 declarations: a few KB in a document that already holds the font.
+- The script gains `window.vigie.setAppearance({theme, accent})`, which replaces the
+  `theme-*`/`accent-*` classes on `document.documentElement`, after checking each name against a
+  fixed list in the script (an unknown name is ignored). Appearance changes by toggling classes
+  only (ADR-0015 §4, #921 point 4). The script's `sha256` in the CSP is updated, as for any script
+  change; the CSP policy itself is unchanged.
+- The shell sends `setAppearance` with the resolved theme in the same batch as the first render, and
+  again after each reload (ADR-0012 recovery) and each change.
+
+Rejected:
+
+- **Recompose and reload the document** (`load_html`) on each change: loses the chrome's live state
+  (typed address, open panels) and relies on the recovery replay for a user action; slower and
+  visible as a flash. The class switch keeps one document and one CSP.
+- **CSS `prefers-color-scheme`**: covers only light/dark, not four themes and an accent, and how
+  WebKitGTK maps it from GTK is not verified.
+
+### 4. Storage: a separate file owned by Vigie
+
+- `$XDG_CONFIG_HOME/vigie/appearance.toml` (same base rule as `config_path`), written only by Vigie,
+  only when the user changes a setting in the interface. `config.toml` stays read-only (G1) and
+  holds no appearance key: one source per value.
+- Port `AppearanceStore` in `vigie-app` (`load() -> Result<Option<Appearance>,
+  AppearanceStoreError>`, `save(&Appearance) -> Result<(), AppearanceStoreError>`), adapter
+  `TomlAppearanceStore` in `vigie-adapter-config` (G2: no new dependency).
+- Read with the guards of `TomlSettings` (regular file, bounded size, `fstat`); 4 KiB limit.
+  Unknown key or unknown value: the **whole** file is `Malformed` and the default `Appearance` is
+  used. The file is not rewritten on load; it is overwritten only by the user's next choice.
+- Write: a temporary file in the same directory, created exclusively with mode `0600`, written,
+  `fsync`ed, then `rename`d over the target. A crash leaves the old file or the new one, never half.
+- `AppearanceStoreError` = `Unreadable | TooLarge | Malformed | Unwritable`, no path, no content.
+
+Rejected: writing `config.toml` (it is the user's file; keeping comments needs `toml_edit`, a new
+dependency, and a bug there destroys the user's text); the history database (history can be disabled,
+and its recovery rules, ADR-0008, are not a preference's); the keychain (not a secret).
+
+### 5. Window surface: values through a port; gradient never under chrome text
+
+- Port `WindowSurface` in `vigie-app`: `paint(WindowBackground)` and `set_card(Card)`.
+  `WindowBackground { start: Rgb, end: Option<Rgb> }`, from `window_background(theme, accent,
+  backdrop)`; `Card = Square | Rounded(Px)`. Implemented by `ViewHost` in `vigie-adapter-wry`: a
+  `draw` handler on the host for the background, the C1 native window + X11 Shape for the corners.
+  No GTK type crosses the port (ADR-0014 C2).
+- The card **margin** is layout: `layout::layout` takes the margin and insets the page area; the
+  window background shows through it. Card off = margin 0, square.
+- If the Shape step fails (no X11 Shape, `ensure_native` returns `false`), the adapter shows a
+  square card with the same margin and reports a typed `WindowSurfaceError::ShapeUnavailable` once;
+  nothing panics (PO decision 5).
+- **Gradient classification** (ADR-0015 #921 point 6): the gradient is painted by GTK, outside the
+  chrome CSS. The chrome document is opaque over its whole area (G3), so no chrome text is drawn on
+  the window background and the background has no contrast pair. The chrome CSS keeps **no**
+  gradient: the #921 rule (an image in `background` fails) stays as it is, and the CSP is not widened.
+  Grain stays out (epic "Out of scope").
+
+### 6. Following the OS colour scheme: port now, mechanism by measurement
+
+- Port `ColorSchemeSource` in `vigie-app`: `current() -> Result<ColorScheme, ColorSchemeError>`;
+  changes reach the shell as an event on its existing loop. On any error the resolved scheme is
+  `Light` and the error is reported once (epic acceptance criterion).
+- The mechanism is chosen by the research story, against these criteria, in this order: no network
+  (local D-Bus or X settings only, 0 `AF_INET`/`AF_INET6` under `strace`); does not block startup
+  (bounded wait); sees a change while running; testable without a desktop (Xvfb, private bus);
+  no second `zbus` major (G6, G7). Candidates: the XDG portal `org.freedesktop.appearance
+  color-scheme` through `zbus` 5 already in the tree; the GTK `Settings` (G5); `ashpd` (G7, last).
+  The research story records the choice as an amendment to this section.
+
+### 7. Card shrink: measured before the card ships rounded
+
+The card ships rounded only if the research story shows, on the product's `gtk::Layout` (G4), that the
+window grows **and shrinks** with the corners kept, that a hostile page (`z-index: 2147483647`,
+fullscreen request) cannot paint the corners, margin or chrome with the card on, and that the shape
+survives an interface view recovery (ADR-0012) and a tab switch. Otherwise the card ships
+`Card::Square` with the margin (PO decision 5), and the board sees it in the weekly report.
+
+## Consequences
+
+- `vigie-app` gains `appearance.rs`, three ports (`AppearanceStore`, `WindowSurface`,
+  `ColorSchemeSource`) with fakes, and per-theme tokens; `cargo xtask arch` unchanged.
+- `vigie-adapter-config` gains a writer, its first; the read guards are shared, not copied.
+- `vigie-adapter-wry` gains the class blocks, `setAppearance`, the token-faced controls, the
+  appearance section of the chrome and the window surface on `ViewHost`.
+- The CSP policy text is unchanged (only the script hash moves). No new crate is decided here; the
+  OS-scheme research may add one, through an amendment with `cargo info` proof.
+- Each PR that changes the look links Xvfb screenshots of each theme (ADR-0014 "Screenshots").
