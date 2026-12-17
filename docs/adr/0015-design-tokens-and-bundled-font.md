@@ -6,7 +6,7 @@
   errors), ADR-0006 (chrome through `with_html`, CSP), ADR-0014 (C5 bundled font, "Lives in").
   Amends: ADR-0006 §4 (the CSP gains `font-src data:`; the chrome document is composed at start).
   Amended: §2 by the #894 amendment below (base64 at start, licence distribution); §1 by #906;
-  §3 and §4 by #895 (contrast pairs derived from the CSS, `em` and `!important`).
+  §2, §3 and §4 by #895 (contrast pairs derived from the CSS, `em` and `!important`).
 
 ## Context
 
@@ -71,10 +71,11 @@ Rejected:
   and Bold (700)**: the UI uses `font-weight: bold` (active tab, provider name), and without a bold
   face WebKit would synthesise one, which changes the look the epic keeps.
 - Subset with fonttools (F3) to fixed ranges: Basic Latin, Latin-1 Supplement, Latin Extended-A,
-  General Punctuation, `€` (U+20AC), `™` (U+2122) and `⚠` (U+26A0, the error mark `chrome.html` draws
-  with `mark.textContent`). This covers every UI string today (accented
-  French, `…`, `⚠`; the ranges also cover `«`, `»` and `’`) and European page titles; whether Inter 4.1 has a U+26A0 glyph is
-  **not verified**, so it is on the research story's checklist (a missing glyph falls back per glyph, which is acceptable for this mark); any other character falls back per glyph to the
+  General Punctuation, `€` (U+20AC), `™` (U+2122) and `⚠` (U+26A0, the error mark `chrome.html`
+  draws with `mark.textContent`). This covers every UI string today (accented French, `…`, `⚠`;
+  the ranges also cover `«`, `»` and `’`) and European page titles; whether Inter 4.1 has a U+26A0
+  glyph is **not verified**, so it is on the research story's checklist (a missing glyph falls back
+  per glyph, which is acceptable for this mark); any other character falls back per glyph to the
   stack below. The subset keeps the name table records 0, 13 and 14 (copyright, licence description, licence URL);
   the story must set this through the tool's name-ID options so that the other records (1 to 6, family
   and style names) are not dropped, and the tool's defaults are **not verified**. Name ID 13 is a
@@ -101,7 +102,8 @@ of #886). For reference, the two upstream WOFF2 files are 285,580 bytes before b
 
 ### 3. Contrast check: declared pairs, WCAG 2.2 formula, in `cargo test`
 
-- `vigie_app::design` declares each pair the UI really draws, with its requirement:
+- `vigie_app::design` declares each pair the UI draws (plus the cross-product pairs of the #895
+  amendment), with its requirement:
   `NormalText` (4.5), `LargeText` (3.0), `NonText` (3.0, focus ring and input border, SC 1.4.11).
   Today's set is the F6 list. Colours are opaque, so nothing needs compositing; an alpha token would
   first need an amendment that composites it over its background.
@@ -124,10 +126,7 @@ at-rule preludes are not values; `#address` is not a colour) may contain only:
 
 - `var(--…)`, and `calc()` whose operands are `var()`, unitless numbers or `%`;
 - `0`, unitless numbers (`flex: 1`, `font-weight` through a token), `%`, `vh`;
-- `em` for line-relative sizes (`min-height: 1.2em`, `4em`): a length relative to the inherited font
-  size is a ratio of the type scale, not an absolute value, and no token type can express it without
-  the same literal. It is allowed **only** on `min-height`/`min-width`/`line-height`, which is how
-  today's CSS uses it (`chrome.html` lines 18, 25, 36, 51, 52), so the layout stays identical;
+- ~~`em` for line-relative sizes~~: withdrawn, see Amendment (#895) point 2;
 - a closed keyword set (`none`, `auto`, `solid`, `bold`, `normal`, `inherit`, `transparent`,
   `currentColor`, `sans-serif`, and the other layout keywords the story lists), which excludes colour
   names (`white`, `red`, …).
@@ -200,22 +199,30 @@ replace the parts of §3 and §4 they contradict.
 1. **Contrast pairs are derived from the CSS, as a cross product.** The declared list (§3) is
    written by hand, so the CSS could draw a pair the list does not hold. A raw-asset test in
    `vigie-adapter-wry` closes that gap. Inside the `<style>` block of `chrome.html`:
-   - a **foreground** is a colour token (a `TokenValue::Colour` entry of `TOKENS`) in a `var()` of
-     `color` (requirement `NormalText`), or of `outline`, `outline-color`, `border` or a `border-*`
-     property (requirement `NonText`);
    - a **background** is a colour token in a `var()` of `background` or `background-color`;
+   - a **foreground** is any other colour token in a `var()`, in any property. In `color` it needs
+     `NormalText`; in every other property (`outline*`, `border*`, `box-shadow`, `caret-color`,
+     `text-decoration-color`, `fill`, `stroke`, …) it needs `NonText`. When one token sits in several
+     properties, the **strictest** requirement wins;
+   - a colour token in any other `background-*` property (for example a gradient in
+     `background-image`) is neither: the test **fails** until an amendment classifies it;
    - **every** foreground must have a declared pair against **every** background of the
      stylesheet, whatever the rule. The declared pair's `Requirement::minimum` must be at least the
-     one its property needs (a `NormalText` pair also covers `NonText`).
+     strictest one the token's properties need (a `NormalText` pair also covers `NonText`).
 
    Why the cross product: most rules set `color` without `background` and inherit the background
    from an ancestor (`#notice`, `#keys-banner` and `#ai-status` draw `--danger` on the inherited
    `--sidebar-bg`). A same-rule check misses them. A per-selector background map would need a model
    of the DOM and the cascade in a test, and it drifts as soon as the markup changes. The cross
-   product over-approximates: it never misses a drawn pair, and it needs no model. The cost is a
+   product over-approximates: it never misses a pair **between two tokens**, and it needs no model.
+   It does not see colours that are not tokens: the §3 duty on `button.entry .addr` over the
+   user-agent button face stays. The cost is a
    few declared pairs that the UI may not draw. Today that is two pairs, and both pass:
    `text-muted` on `user-turn` (`#4a4a4a` on `#e8eefc`, 7.62:1) and `border` on `user-turn`
    (`#6b6b6b` on `#e8eefc`, 4.58:1). Adding them does not change the look.
+
+   The #895 implementation removes `every_foreground_colour_is_in_a_pair` (`design.rs`), whose
+   hard-coded background list the derived check replaces.
 
    Out of scope: background against background, for example the active tab (`--surface` on
    `--sidebar-bg`, 1.09:1). The PO's decision on #886 covers it, and item 11 adds a 3:1 state
@@ -223,7 +230,7 @@ replace the parts of §3 and §4 they contradict.
    provably never drawn, it first adds a reasoned exclusion through an amendment to this ADR.
 2. **No `em` in the raw asset.** Since #900 every `em` value is an `Em` token (`status-line`,
    `prompt-min-height`), so the §4 bullet that allows `em` on `min-height`/`min-width`/`line-height`
-   is withdrawn. A `<number>em` in a declaration value fails the allow-list. The bullet's claim
-   about today's usage, and its line numbers, no longer hold.
+   is withdrawn. A `<number>em` in a declaration value fails the allow-list (once #903 lands; the
+   current scanner is still a deny-list).
 3. **`!important` is allowed.** `[hidden] { display: none !important; }` stays. `!important`
    joins the closed set of §4. It is a priority marker, not a value.
