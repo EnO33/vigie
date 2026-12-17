@@ -2,7 +2,7 @@
 
   xdrive.py move X Y          moves the pointer to (X, Y) of the root, no click
   xdrive.py origin TITLE      prints "X Y": root coordinates of the client area of the largest window titled TITLE
-Exit 0 done, 1 window not found, 2 usage.
+Exit 0 done, 1 window not found or gone, 2 usage.
 """
 
 import ctypes
@@ -34,8 +34,13 @@ def main():
         if found is None:
             return 1
         x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
-        x11.XTranslateCoordinates(display, found[0], root, 0, 0,
-                                  ctypes.byref(x), ctypes.byref(y), ctypes.byref(child))
+        errors = xlib.x_error_count
+        translated = x11.XTranslateCoordinates(display, found[0], root, 0, 0,
+                                               ctypes.byref(x), ctypes.byref(y), ctypes.byref(child))
+        x11.XSync(display, 0)
+        if not translated or xlib.x_error_count != errors:
+            print(f"xdrive: window {args[1]!r} is gone", file=sys.stderr)
+            return 1
         print(x.value, y.value)
         return 0
     print(__doc__, file=sys.stderr)

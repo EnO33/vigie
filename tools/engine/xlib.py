@@ -35,6 +35,7 @@ x11.XCreateSimpleWindow.restype = _ULONG
 x11.XCreateSimpleWindow.argtypes = [_VOID, _ULONG] + [ctypes.c_int] * 2 + [ctypes.c_uint] * 3 + [_ULONG] * 2
 x11.XStoreName.argtypes = [_VOID, _ULONG, ctypes.c_char_p]
 x11.XMapWindow.argtypes = [_VOID, _ULONG]
+x11.XDestroyWindow.argtypes = [_VOID, _ULONG]
 x11.XChangeProperty.argtypes = [_VOID, _ULONG, _ULONG, _ULONG, ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
 x11.XDeleteProperty.argtypes = [_VOID, _ULONG, _ULONG]
 x11.XSetInputFocus.argtypes = [_VOID, _ULONG, ctypes.c_int, _ULONG]
@@ -53,6 +54,34 @@ xtst.XTestFakeButtonEvent.argtypes = [_VOID, ctypes.c_uint, ctypes.c_int, _ULONG
 xtst.XTestFakeKeyEvent.argtypes = [_VOID, ctypes.c_uint, ctypes.c_int, _ULONG]
 
 
+class Attributes(ctypes.Structure):
+    """XWindowAttributes."""
+
+    _fields_ = [(n, ctypes.c_int) for n in ("x", "y", "width", "height", "border_width", "depth")] + [
+        ("visual", ctypes.c_void_p),
+        ("root", ctypes.c_ulong),
+        ("klass", ctypes.c_int),
+        ("bit_gravity", ctypes.c_int),
+        ("win_gravity", ctypes.c_int),
+        ("backing_store", ctypes.c_int),
+        ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong),
+        ("save_under", ctypes.c_int),
+        ("colormap", ctypes.c_ulong),
+        ("map_installed", ctypes.c_int),
+        ("map_state", ctypes.c_int),
+        ("all_event_masks", ctypes.c_long),
+        ("your_event_mask", ctypes.c_long),
+        ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int),
+        ("screen", ctypes.c_void_p),
+    ]
+
+
+IS_VIEWABLE = 2
+x11.XGetWindowAttributes.argtypes = [_VOID, _ULONG, ctypes.POINTER(Attributes)]
+
+
 class XImage(ctypes.Structure):
     _fields_ = [("width", ctypes.c_int), ("height", ctypes.c_int), ("xoffset", ctypes.c_int),
                 ("format", ctypes.c_int), ("data", ctypes.POINTER(ctypes.c_ubyte)),
@@ -61,11 +90,12 @@ class XImage(ctypes.Structure):
                 ("bits_per_pixel", ctypes.c_int)]
 
 
-x_error_count = [0]  # errors seen by the handler (never reset), so a caller can tell that a request failed
+x_error_count = 0  # errors seen by the handler (never reset); callers read `xlib.x_error_count` before and after a request
 
 
 def _count_error(_display, _event):
-    x_error_count[0] += 1
+    global x_error_count
+    x_error_count += 1
     return 0
 
 
@@ -75,7 +105,9 @@ x11.XSetErrorHandler.restype = ctypes.c_void_p
 
 
 def ignore_x_errors():
-    """A window gone mid-read raises an X error; the default handler would exit the process."""
+    """A window gone mid-read raises an X error; the default handler would exit the process.
+
+    The handler counts the errors in `x_error_count`: compare it before and after a request to see that it failed."""
     x11.XSetErrorHandler(_ERROR_HANDLER)
 
 
@@ -133,23 +165,32 @@ def descendants(display, window):
         yield from descendants(display, kid)
 
 
-def find_window(display, matches):
-    """First descendant of the root whose title satisfies `matches(title)`, as `(window, title)`, or None."""
+def titled(display):
+    """Every titled descendant of the root, as `(window, title)`."""
     for window in descendants(display, x11.XDefaultRootWindow(display)):
         title = title_of(display, window)
-        if title is not None and matches(title):
-            return window, title
-    return None
+        if title is not None:
+            yield window, title
+
+
+def find_window(display, matches):
+    """First descendant of the root whose title satisfies `matches(title)`, as `(window, title)`, or None."""
+    return next(((w, t) for w, t in titled(display) if matches(t)), None)
+
+
+def is_viewable(display, window):
+    """True when the window and all its ancestors are mapped (False too when it is gone)."""
+    attrs = Attributes()
+    return bool(x11.XGetWindowAttributes(display, window, ctypes.byref(attrs))) and attrs.map_state == IS_VIEWABLE
 
 
 def toplevel_window(display, matches):
     """The window whose title satisfies `matches(title)`, as `(window, title)`, or None.
 
-    GTK also creates a 10x10 leader window with the app's title: the largest match wins, and a match
-    of area 0 (window gone) never does. Not verified: whether the leader is always unmapped.
+    GTK also creates a 10x10 leader window with the app's title, which stays unmapped: only viewable matches
+    count, the largest wins, and a match of area 0 (window gone) never does.
     """
-    found = [(area(display, w), w, t) for w in descendants(display, x11.XDefaultRootWindow(display))
-             if (t := title_of(display, w)) is not None and matches(t)]
+    found = [(area(display, w), w, t) for w, t in titled(display) if matches(t) and is_viewable(display, w)]
     best = max(found, default=None, key=lambda f: f[0])
     return (best[1], best[2]) if best and best[0] > 0 else None
 
