@@ -40,12 +40,15 @@ unexpected_fails() {
        /^FAIL/ && m != "overlay pt=0" && m !~ /^overlay-box/' "$1"
 }
 
+# exit_ok <what> <exit code>: dies "<what> (exit N)" when a script exited above 1 (could not run); exit 1 (checks failed) passes.
+exit_ok() { [ "$2" -le 1 ] || die "$1 (exit $2)"; }
+
 # capture_png <name> <file>: screenshot of the window 'spike-m3' into <file>; dies naming the failure (exit code or size).
 # A PNG from an earlier run is deleted first, so it can never pass the size check.
 capture_png() {
   local code=0 got
   rm -f "$2"
-  "$CAPTURE" spike-m3 "$2" 2>/dev/null || code=$?
+  "$ALL_CAPTURE" spike-m3 "$2" || code=$?
   [ "$code" -eq 0 ] || die "$1: capture.sh failed (exit $code)"
   got="$(identify -format '%wx%h' "$2" 2>/dev/null)" || got="unreadable image"
   [ "$got" = "${WIDTH}x${HEIGHT}" ] || die "$1: screenshot is $got, expected ${WIDTH}x${HEIGHT}"
@@ -53,11 +56,11 @@ capture_png() {
 
 # card_verdict <exit code of card.sh>: dies when card.sh could not run (anything above 1); returns 1 when its checks failed.
 card_verdict() {
-  [ "$1" -le 1 ] || die "card.sh could not run (exit $1)"
+  exit_ok "card.sh could not run" "$1"
   [ "$1" -eq 0 ] || { echo "card.sh failed" >&2; return 1; }
 }
 
-# check_median <label> <ms>: prints the median and returns 1 when it is 1 s or more.
+# check_median <label> <ms>: prints only on failure (a message on stderr) and returns 1 when it is 1 s or more.
 check_median() {
   [ "$2" -lt 1000 ] || { echo "$1 startup median ${2} ms >= 1000 ms" >&2; return 1; }
 }
@@ -68,8 +71,8 @@ check_median() {
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 D="$ROOT/tools/design-spike"
-M="$ROOT/tools/spike-moteur/measure.sh"
-CAPTURE="${CAPTURE:-$ROOT/tools/screenshots/capture.sh}"
+M="${ALL_MEASURE:-$ROOT/tools/spike-moteur/measure.sh}"
+ALL_CAPTURE="${ALL_CAPTURE:-$ROOT/tools/screenshots/capture.sh}"
 source "$ROOT/tools/engine/poll.sh"
 
 [ $# -ge 3 ] && [ $# -le 4 ] || die "usage: all.sh <prototype-binary> <vigie-shell-binary> <font-file> [output-dir]"
@@ -84,7 +87,7 @@ if [ "${ALL_INNER:-}" != 1 ]; then
   # Part A: baseline.sh measures the prototype with no effect and vigie-shell (it opens its own Xvfb); then this script, under Xvfb.
   echo "== baseline.sh: no effect and vigie-shell"
   BASE="$("$D/baseline.sh" "$PROTO" "$SHELL_BIN")" || status=$?
-  [ "$status" -le 1 ] || die "baseline.sh failed (exit $status)"
+  exit_ok "baseline.sh failed" "$status"
   echo "$BASE"
   CONF="$(mktemp)"; trap 'rm -f "$CONF"' EXIT
   cat >"$CONF" <<'XML'
@@ -93,7 +96,7 @@ if [ "${ALL_INNER:-}" != 1 ]; then
 XML
   ALL_INNER=1 BASE_OUT="$BASE" xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session --config-file="$CONF" -- \
     "$0" "$PROTO" "$SHELL_BIN" "$FONT" "$OUT" || status=$?
-  [ "$status" -le 1 ] || die "measurement run failed (exit $status)"
+  exit_ok "measurement run failed" "$status"
   # Part B: the scripts of #860 and #861 on the combined binary (each opens its own Xvfb).
   SHIM="$(mktemp -d)"; trap 'rm -f "$CONF"; rm -rf "$SHIM"' EXIT
 
@@ -108,7 +111,7 @@ XML
     echo "== compact.sh (C3, hostile page) on the prototype with the effects of $v-shim added"
     code=0; "$D/compact.sh" "$SHIM/$v-shim" "$OUT/compact-$v" >"$OUT/compact-$v.log" 2>&1 || code=$?
     cat "$OUT/compact-$v.log"
-    [ "$code" -le 1 ] || die "compact.sh ($v) could not run (exit $code)"
+    exit_ok "compact.sh ($v) could not run" "$code"
     unexpected="$(unexpected_fails "$OUT/compact-$v.log")"
     [ -z "$unexpected" ] || { echo "$v: unexpected failures:" >&2; echo "$unexpected" >&2; status=1; }
   done
