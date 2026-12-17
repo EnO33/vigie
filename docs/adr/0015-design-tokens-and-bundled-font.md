@@ -5,7 +5,8 @@
 - Epic: #886 (roadmap item 10, design system). Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed
   errors), ADR-0006 (chrome through `with_html`, CSP), ADR-0014 (C5 bundled font, "Lives in").
   Amends: ADR-0006 §4 (the CSP gains `font-src data:`; the chrome document is composed at start).
-  Amended: §2 by the #894 amendment below (base64 at start, licence distribution).
+  Amended: §2 by the #894 amendment below (base64 at start, licence distribution); §1 by #906;
+  §3 and §4 by #895 (contrast pairs derived from the CSS, `em` and `!important`).
 
 ## Context
 
@@ -72,7 +73,7 @@ Rejected:
 - Subset with fonttools (F3) to fixed ranges: Basic Latin, Latin-1 Supplement, Latin Extended-A,
   General Punctuation, `€` (U+20AC), `™` (U+2122) and `⚠` (U+26A0, the error mark `chrome.html` draws
   with `mark.textContent`). This covers every UI string today (accented
-  French, `«`, `»`, `’`, `…`, `⚠`) and European page titles; whether Inter 4.1 has a U+26A0 glyph is
+  French, `…`, `⚠`; the ranges also cover `«`, `»` and `’`) and European page titles; whether Inter 4.1 has a U+26A0 glyph is
   **not verified**, so it is on the research story's checklist (a missing glyph falls back per glyph, which is acceptable for this mark); any other character falls back per glyph to the
   stack below. The subset keeps the name table records 0, 13 and 14 (copyright, licence description, licence URL);
   the story must set this through the tool's name-ID options so that the other records (1 to 6, family
@@ -190,3 +191,39 @@ always valid. It is applied by type:
   values. The error message is unchanged.
 - The `scalar!` macro is removed: `Px`, `Millis` and `FontWeight` are explicit structs. `css_unit!`
   stays, since it only generates `Display` impls.
+
+## Amendment (#895)
+
+Decisions from the follow-ups of the ADR-0015 review, settled by the architect on 2026-12-17. They
+replace the parts of §3 and §4 they contradict.
+
+1. **Contrast pairs are derived from the CSS, as a cross product.** The declared list (§3) is
+   written by hand, so the CSS could draw a pair the list does not hold. A raw-asset test in
+   `vigie-adapter-wry` closes that gap. Inside the `<style>` block of `chrome.html`:
+   - a **foreground** is a colour token (a `TokenValue::Colour` entry of `TOKENS`) in a `var()` of
+     `color` (requirement `NormalText`), or of `outline`, `outline-color`, `border` or a `border-*`
+     property (requirement `NonText`);
+   - a **background** is a colour token in a `var()` of `background` or `background-color`;
+   - **every** foreground must have a declared pair against **every** background of the
+     stylesheet, whatever the rule. The declared pair's `Requirement::minimum` must be at least the
+     one its property needs (a `NormalText` pair also covers `NonText`).
+
+   Why the cross product: most rules set `color` without `background` and inherit the background
+   from an ancestor (`#notice`, `#keys-banner` and `#ai-status` draw `--danger` on the inherited
+   `--sidebar-bg`). A same-rule check misses them. A per-selector background map would need a model
+   of the DOM and the cascade in a test, and it drifts as soon as the markup changes. The cross
+   product over-approximates: it never misses a drawn pair, and it needs no model. The cost is a
+   few declared pairs that the UI may not draw. Today that is two pairs, and both pass:
+   `text-muted` on `user-turn` (`#4a4a4a` on `#e8eefc`, 7.62:1) and `border` on `user-turn`
+   (`#6b6b6b` on `#e8eefc`, 4.58:1). Adding them does not change the look.
+
+   Out of scope: background against background, for example the active tab (`--surface` on
+   `--sidebar-bg`, 1.09:1). The PO's decision on #886 covers it, and item 11 adds a 3:1 state
+   indicator. There is no exclusion list today. If a theme needs to exclude a pair that is
+   provably never drawn, it first adds a reasoned exclusion through an amendment to this ADR.
+2. **No `em` in the raw asset.** Since #900 every `em` value is an `Em` token (`status-line`,
+   `prompt-min-height`), so the §4 bullet that allows `em` on `min-height`/`min-width`/`line-height`
+   is withdrawn. A `<number>em` in a declaration value fails the allow-list. The bullet's claim
+   about today's usage, and its line numbers, no longer hold.
+3. **`!important` is allowed.** `[hidden] { display: none !important; }` stays. `!important`
+   joins the closed set of §4. It is a priority marker, not a value.

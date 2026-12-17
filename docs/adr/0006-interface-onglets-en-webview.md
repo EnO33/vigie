@@ -1,7 +1,7 @@
 # ADR-0006 — Interface view (tab bar) and the interface ↔ core protocol
 
 - Status: proposed (accepted by the board on merge)
-- Amended by: ADR-0007, #100, #835
+- Amended by: ADR-0007, #100, #835, ADR-0015
 - Date: 2026-11-30
 - Epic: #84. Prerequisites: ADR-0001 (hexagon), ADR-0002 (typed errors), ADR-0004 (chrome in a
   webview, option A), ADR-0005 (`PageEngine` port).
