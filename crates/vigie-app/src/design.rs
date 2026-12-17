@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::layout::CHROME_WIDTH;
+
 /// Opaque sRGB colour, no alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rgb {
@@ -80,6 +82,246 @@ scalar!(
     FontWeight,
     u16
 );
+
+macro_rules! css_unit {
+    ($name:ident, $suffix:literal) => {
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, concat!("{}", $suffix), self.0)
+            }
+        }
+    };
+}
+css_unit!(Px, "px");
+css_unit!(Millis, "ms");
+css_unit!(FontWeight, "");
+
+/// A length in tenths of an `em`, so `Em::tenths(12)` is `1.2em`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Em(u32);
+
+impl Em {
+    /// Wraps a length in tenths of an `em`.
+    #[must_use]
+    pub const fn tenths(value: u32) -> Self {
+        Self(value)
+    }
+}
+
+impl fmt::Display for Em {
+    /// `1.2em`, or `4em` when the tenth is zero.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.0 / 10, self.0 % 10) {
+            (whole, 0) => write!(f, "{whole}em"),
+            (whole, tenth) => write!(f, "{whole}.{tenth}em"),
+        }
+    }
+}
+
+/// The CSS text of one design token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenValue {
+    /// A colour.
+    Colour(Rgb),
+    /// A length in pixels.
+    Px(Px),
+    /// A length in `em`.
+    Em(Em),
+    /// A duration.
+    Millis(Millis),
+    /// A font weight.
+    Weight(FontWeight),
+    /// A CSS keyword such as `sans-serif`, `none` or `ease-out`.
+    Keyword(&'static str),
+}
+
+impl fmt::Display for TokenValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Colour(v) => v.fmt(f),
+            Self::Px(v) => v.fmt(f),
+            Self::Em(v) => v.fmt(f),
+            Self::Millis(v) => v.fmt(f),
+            Self::Weight(v) => v.fmt(f),
+            Self::Keyword(v) => f.write_str(v),
+        }
+    }
+}
+
+/// Every design token, with today's values (read from `chrome.html`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tokens {
+    // Colour.
+    /// `--sidebar-bg`.
+    pub sidebar_bg: Rgb,
+    /// `--surface`.
+    pub surface: Rgb,
+    /// `--text`.
+    pub text: Rgb,
+    /// `--text-muted`.
+    pub text_muted: Rgb,
+    /// `--danger`.
+    pub danger: Rgb,
+    /// `--border`.
+    pub border: Rgb,
+    /// `--focus`.
+    pub focus: Rgb,
+    /// `--user-turn`.
+    pub user_turn: Rgb,
+    // Typography.
+    /// `--font-family-fallback`.
+    pub font_family_fallback: &'static str,
+    /// `--font-size-base`.
+    pub font_size_base: Px,
+    /// `--font-size-small`.
+    pub font_size_small: Px,
+    /// `--font-size-xsmall`.
+    pub font_size_xsmall: Px,
+    /// `--font-weight-regular`.
+    pub font_weight_regular: FontWeight,
+    /// `--font-weight-bold`.
+    pub font_weight_bold: FontWeight,
+    /// `--status-line`.
+    pub status_line: Em,
+    /// `--prompt-min-height`.
+    pub prompt_min_height: Em,
+    // Spacing.
+    /// `--space-1`.
+    pub space_1: Px,
+    /// `--space-2`.
+    pub space_2: Px,
+    /// `--space-3`.
+    pub space_3: Px,
+    /// `--space-4`.
+    pub space_4: Px,
+    /// `--border-width`.
+    pub border_width: Px,
+    /// `--focus-ring-width`.
+    pub focus_ring_width: Px,
+    /// `--focus-ring-offset`.
+    pub focus_ring_offset: Px,
+    // Radius.
+    /// `--radius-control`.
+    pub radius_control: Px,
+    // Layout.
+    /// `--sidebar-width`.
+    pub sidebar_width: Px,
+    // Elevation.
+    /// `--elevation-flat`.
+    pub elevation_flat: &'static str,
+    // Motion (ADR-0014 C4), used by nothing yet.
+    /// `--duration-fade`.
+    pub duration_fade: Millis,
+    /// `--duration-slide`.
+    pub duration_slide: Millis,
+    /// `--easing-standard`.
+    pub easing_standard: &'static str,
+}
+
+/// The design tokens.
+pub const TOKENS: Tokens = Tokens {
+    sidebar_bg: Rgb::new(0xf6, 0xf5, 0xf4),
+    surface: Rgb::new(0xff, 0xff, 0xff),
+    text: Rgb::new(0x22, 0x22, 0x22),
+    text_muted: Rgb::new(0x4a, 0x4a, 0x4a),
+    danger: Rgb::new(0x8a, 0x1c, 0x1c),
+    border: Rgb::new(0x6b, 0x6b, 0x6b),
+    focus: Rgb::new(0x0b, 0x57, 0xd0),
+    user_turn: Rgb::new(0xe8, 0xee, 0xfc),
+    font_family_fallback: "sans-serif",
+    font_size_base: Px::new(14),
+    font_size_small: Px::new(13),
+    font_size_xsmall: Px::new(12),
+    font_weight_regular: FontWeight::new(400),
+    font_weight_bold: FontWeight::new(700),
+    status_line: Em::tenths(12),
+    prompt_min_height: Em::tenths(40),
+    space_1: Px::new(2),
+    space_2: Px::new(4),
+    space_3: Px::new(6),
+    space_4: Px::new(8),
+    border_width: Px::new(1),
+    focus_ring_width: Px::new(2),
+    focus_ring_offset: Px::new(1),
+    radius_control: Px::new(4),
+    sidebar_width: Px::new(CHROME_WIDTH),
+    elevation_flat: "none",
+    duration_fade: Millis::new(150),
+    duration_slide: Millis::new(200),
+    easing_standard: "ease-out",
+};
+
+impl Tokens {
+    /// Every token as (CSS name without `--`, value), for the adapter to emit.
+    #[must_use]
+    pub const fn entries(&self) -> [(&'static str, TokenValue); 29] {
+        use TokenValue::{Colour, Em, Keyword, Millis, Px, Weight};
+        [
+            ("sidebar-bg", Colour(self.sidebar_bg)),
+            ("surface", Colour(self.surface)),
+            ("text", Colour(self.text)),
+            ("text-muted", Colour(self.text_muted)),
+            ("danger", Colour(self.danger)),
+            ("border", Colour(self.border)),
+            ("focus", Colour(self.focus)),
+            ("user-turn", Colour(self.user_turn)),
+            ("font-family-fallback", Keyword(self.font_family_fallback)),
+            ("font-size-base", Px(self.font_size_base)),
+            ("font-size-small", Px(self.font_size_small)),
+            ("font-size-xsmall", Px(self.font_size_xsmall)),
+            ("font-weight-regular", Weight(self.font_weight_regular)),
+            ("font-weight-bold", Weight(self.font_weight_bold)),
+            ("status-line", Em(self.status_line)),
+            ("prompt-min-height", Em(self.prompt_min_height)),
+            ("space-1", Px(self.space_1)),
+            ("space-2", Px(self.space_2)),
+            ("space-3", Px(self.space_3)),
+            ("space-4", Px(self.space_4)),
+            ("border-width", Px(self.border_width)),
+            ("focus-ring-width", Px(self.focus_ring_width)),
+            ("focus-ring-offset", Px(self.focus_ring_offset)),
+            ("radius-control", Px(self.radius_control)),
+            ("sidebar-width", Px(self.sidebar_width)),
+            ("elevation-flat", Keyword(self.elevation_flat)),
+            ("duration-fade", Millis(self.duration_fade)),
+            ("duration-slide", Millis(self.duration_slide)),
+            ("easing-standard", Keyword(self.easing_standard)),
+        ]
+    }
+}
+
+const fn text_pair(name: &'static str, fg: Rgb, bg: Rgb) -> ContrastPair {
+    ContrastPair::new(name, fg, bg, Requirement::NormalText)
+}
+
+const fn non_text_pair(name: &'static str, fg: Rgb, bg: Rgb) -> ContrastPair {
+    ContrastPair::new(name, fg, bg, Requirement::NonText)
+}
+
+/// Foreground/background pairs the interface draws.
+///
+/// Not declared, on purpose (ADR-0015 §3): disabled controls (inactive, SC 1.4.3);
+/// user-agent buttons (SC 1.4.11 exception); active-tab background against the sidebar
+/// (1.09:1, the state is carried by the bold weight).
+pub const CONTRAST_PAIRS: &[ContrastPair] = &[
+    text_pair("text on sidebar-bg", TOKENS.text, TOKENS.sidebar_bg),
+    text_pair("text on surface", TOKENS.text, TOKENS.surface),
+    text_pair("text on user-turn", TOKENS.text, TOKENS.user_turn),
+    text_pair("danger on sidebar-bg", TOKENS.danger, TOKENS.sidebar_bg),
+    text_pair("danger on surface", TOKENS.danger, TOKENS.surface),
+    text_pair("danger on user-turn", TOKENS.danger, TOKENS.user_turn),
+    text_pair("text-muted on surface", TOKENS.text_muted, TOKENS.surface),
+    text_pair(
+        "text-muted on sidebar-bg",
+        TOKENS.text_muted,
+        TOKENS.sidebar_bg,
+    ),
+    non_text_pair("focus on sidebar-bg", TOKENS.focus, TOKENS.sidebar_bg),
+    non_text_pair("focus on surface", TOKENS.focus, TOKENS.surface),
+    non_text_pair("focus on user-turn", TOKENS.focus, TOKENS.user_turn),
+    non_text_pair("border on surface", TOKENS.border, TOKENS.surface),
+    non_text_pair("border on sidebar-bg", TOKENS.border, TOKENS.sidebar_bg),
+];
 
 /// A WCAG contrast ratio, between 1 and 21; only built by [`contrast_ratio`].
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -307,6 +549,73 @@ mod tests {
         assert_eq!(Px::new(3).get(), 3);
         assert_eq!(Millis::new(150).get(), 150);
         assert_eq!(FontWeight::new(600).get(), 600);
+    }
+
+    #[test]
+    fn all_declared_pairs_pass() {
+        for pair in CONTRAST_PAIRS {
+            assert_eq!(pair.check(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn sidebar_width_is_chrome_width() {
+        assert_eq!(TOKENS.sidebar_width, Px::new(CHROME_WIDTH));
+    }
+
+    fn valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }
+
+    #[test]
+    fn token_names_are_unique_kebab_case() {
+        let entries = TOKENS.entries();
+        for (i, (name, _)) in entries.iter().enumerate() {
+            assert!(valid_name(name), "{name}");
+            assert!(entries.iter().skip(i + 1).all(|(other, _)| other != name));
+        }
+    }
+
+    #[test]
+    fn name_check_rejects_bad_names() {
+        for bad in ["", "Text", "a b", "a;b", "a_b"] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_foreground_colour_is_in_a_pair() {
+        let backgrounds = ["sidebar-bg", "surface", "user-turn"];
+        for (name, value) in TOKENS.entries() {
+            if let TokenValue::Colour(c) = value {
+                let used = CONTRAST_PAIRS.iter().any(|p| {
+                    p.foreground == c || (backgrounds.contains(&name) && p.background == c)
+                });
+                assert!(used, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn values_display_as_css() {
+        let css = |n: &str| {
+            TOKENS
+                .entries()
+                .iter()
+                .find(|(name, _)| *name == n)
+                .map(|(_, v)| v.to_string())
+        };
+        assert_eq!(css("sidebar-bg").as_deref(), Some("#f6f5f4"));
+        assert_eq!(css("font-size-base").as_deref(), Some("14px"));
+        assert_eq!(css("duration-fade").as_deref(), Some("150ms"));
+        assert_eq!(css("font-weight-bold").as_deref(), Some("700"));
+        assert_eq!(css("status-line").as_deref(), Some("1.2em"));
+        assert_eq!(css("prompt-min-height").as_deref(), Some("4em"));
+        assert_eq!(css("elevation-flat").as_deref(), Some("none"));
+        assert_eq!(css("sidebar-width").as_deref(), Some("300px"));
     }
 
     proptest::proptest! {
