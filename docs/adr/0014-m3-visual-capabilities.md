@@ -3,7 +3,8 @@
 - Status: proposed (accepted by the board on merge)
 - Date: 2026-12-17
 - Epic: #856 (M3 design spike). Story: #865. Prerequisites: ADR-0001 (hexagon), ADR-0004,
-  ADR-0006 (interface view through `with_html`), ADR-0011 (one `gtk::Layout`, focus, amendment 1).
+  ADR-0006 (interface view through `with_html`). Amends: ADR-0011 (one `gtk::Layout`, focus,
+  amendment 1; see "Interaction with ADR-0011").
 
 ## Context
 
@@ -38,7 +39,7 @@ Paths are relative to `docs/knowledge/design-spike/`; "l." is the line in that f
 | **C1** | **feasible at a cost** | page view's `GdkWindow` made native (`ensure_native`), then cut with the X11 Shape extension (`shape_combine_region`); margin = the view's bounds | startup 293 ms vs 293 ms, RSS 653 vs 659 MB: no measurable cost. Costs: X11 only, 1-bit edge (no anti-aliasing), shape re-applied after each size allocation | `c1-c2-card.md` l. 12, 15, 93-94 |
 | **C2** | **feasible** | the parent container's `draw` handler paints a colour or a cairo linear gradient under the children | `card,tint` 293 ms / 656 MB, `card,gradient` 288 ms / 654 MB: none | `c1-c2-card.md` l. 13, 95-96 |
 | **C3** | **feasible** | chrome and page views in one container; the chrome is raised by removing and re-adding it, then placed. A `gtk::Overlay` works only with `pass_through = true` and was not chosen | startup 271 ms, RSS 656 MB vs 293 ms / 671 MB for the baseline run: none. Show delay 52 ms (shortcut), 164 ms (hover), upper bounds, one 50 ms pixel read included | `c3-compact.md` l. 11-29, 110-130 |
-| **C4** | **feasible** | GTK-side: tick callback on the container moves the chrome (slide, 200 ms); widget opacity for the tab fade (150 ms). CSS `transform`/`opacity` in a transparent chrome view also works, not chosen | 240 of 240 frame intervals at 16.67 ms (software clock). Method W: +29 MB RSS | `c4-motion.md` l. 15-32, 53-54, 62, 112 |
+| **C4** | **feasible** | GTK-side: tick callback on the container moves the chrome (slide, 200 ms); widget opacity for the tab fade (150 ms). CSS `transform`/`opacity` in a transparent chrome view also works, not chosen | 0 of 240 intervals over 16.7 ms, each direction (software clock). Method W: +29 MB RSS | `c4-motion.md` l. 15-32, 53-54, 62, 112 |
 | **C5** | **feasible** | `@font-face` with a base64 `data:` URL in the chrome HTML, loaded with `with_html` | +15 to +19 MB RSS, no startup change; HTML grows to about 414 KB | `c5-font.md` l. 105-106, 110, 114 |
 
 ### C1 — rounded card
@@ -66,15 +67,16 @@ l. 73). With `tint` and `gradient` together the gradient wins (l. 83). Lives in
 ### C3 — compact mode
 
 The decisive facts, all `c3-compact.md`: 24 of 24 keystrokes reached the clicked view under
-openbox (l. 21); the chrome stays above a hostile page with `z-index: 2147483647` and a fullscreen
+openbox (l. 20-21); the chrome stays above a hostile page with `z-index: 2147483647` and a fullscreen
 request (l. 55-73); a resize while shown is followed (l. 119). Two traps found:
 
 - On wry 0.58.2, `set_visible(true)` alone did not raise a chrome built below the page; remove and
   re-add did (l. 33-53). Page views are created after the chrome, so they start above it.
-- `gtk::Overlay` with `pass_through = false` loses page clicks and keystrokes (l. 21).
+- `gtk::Overlay` with `pass_through = false` loses page clicks (l. 20) and keystrokes (l. 21).
 
-Fallback with reduced motion or no hover support: shortcut only; the chrome stays reachable from the
-keyboard. Lives in `vigie-adapter-wry` (`ViewHost`: show chrome over page; pointer hover polling at
+Fallback with no hover support: shortcut only; the chrome stays reachable from the keyboard.
+Reduced motion does not touch hover: the chrome is shown at once (see C4) and hover reveal is kept
+(measured working, 164 ms, l. 114). Lives in `vigie-adapter-wry` (`ViewHost`: show chrome over page; pointer hover polling at
 16 ms, l. 104-108); `vigie-app` holds a state (hidden / shown, by hover or by shortcut) and a port
 event, no GTK type (l. 134-138).
 
@@ -83,7 +85,7 @@ event, no GTK type (l. 134-138).
 `c4-motion.md`: method G, 20 slides in and out, `median 16.67, p95 16.67, 0 over 16.7 ms` (l. 53-54);
 method W `102 over 16.7 ms` partly from the 1 ms resolution of `requestAnimationFrame` timestamps (l. 22, 28-30).
 With reduced motion the final state is applied at once, 0 intermediate frames (l. 80). The tab-switch
-fade works on a page view (l. 43). **Not verified**: 60 fps on real hardware (l. 11-13).
+fade works on a page view (l. 44). **Not verified**: 60 fps on real hardware (l. 11-13).
 
 - Fallback, reduced motion: no animation, final state at once. Source of the flag: the GTK setting
   `gtk-enable-animations` (the chrome's `prefers-reduced-motion` followed it in the prototype; WebKit's
@@ -99,14 +101,14 @@ file falls back to the CSS fallback font with text still drawn (l. 65-70). It is
 keeps ADR-0006 (a custom protocol would break "never `with_custom_protocol`, never `with_url`",
 l. 15-25). Fallback: the product's own CSS font stack. Lives in the chrome HTML and the adapter that builds it; nothing in `vigie-app`.
 Provenance: the prototype used the Inter file vendored in `cosmic-text 0.15.0`, not verified identical to
-upstream; the shipping story must take it from upstream, record URL, version, SHA-256 and ship the OFL licence (l. 31-36, 117-122).
+upstream; the shipping story must take it from upstream, record URL, version, SHA-256 and ship the OFL licence (l. 31-38, 117-122).
 
 ## Constraint: the chrome is always above the page
 
 PO decision 2 of the epic. Proof (#861, `c3-compact.md` l. 55-73): the chrome is a sibling GTK widget
 above the page widget, so page `z-index` is inside the page's own view and cannot cover it; with a hostile page
 (`z-index 2147483647`, `requestFullscreen()` on load and click) the pixel at 150,400 stayed `#336699`, and the click
-reached the chrome. Conditions: it must be re-raised by removing and re-adding on every show (above); it was
+reached the chrome. Conditions: it must be re-raised by removing and re-adding on every show (see C3); it was
 measured on a `gtk::Fixed`, not the product's `gtk::Layout` (not verified). The size of the chrome after a fullscreen
 request is **not verified** (l. 69-73). Every M3 story that adds a view or an overlay keeps this rule and its hostile-page test.
 
@@ -115,7 +117,7 @@ request is **not verified** (l. 69-73). Every M3 story that adds a view or an ov
 **Kept, with one amendment.** One toplevel and one container for all views is what makes the focus work: 24 of 24
 keystrokes reached the clicked view with the chrome shown and hidden, under openbox
 (`c3-compact.md` l. 88-102), and again with motion on (`c4-motion.md` l. 93-100).
-Amendment: stacking is part of the host's contract. The adapter raises the chrome by re-adding it. Open points,
+Amendment: stacking is part of the host's contract. The adapter raises the chrome by re-adding it (C3). Open points,
 all **not verified**: the re-add on a `gtk::Layout` (the prototype used a `Fixed`, whose minimum size is the very
 reason for ADR-0011 amendment 1, and which probably explains the "cannot shrink" limit of C1, cause not established);
 a `gtk::Overlay` is not adopted. Not superseded.
@@ -125,7 +127,8 @@ a `gtk::Overlay` is not adopted. Not superseded.
 All effects together (`card,tint,compact,motion,font`): startup median 277 ms (< 1 s), RSS 660 MB, against 283 ms / 675 MB for
 the same prototype with no effect (`combined.md` l. 34-35). The memory drop is **not** a saving (l. 42-44).
 **Motion with compact breaks three checks of the chosen mechanism** (rapid shortcut presses, transition count,
-chrome height after resize; `combined.md` l. 56-63, cause **not verified**, tick callback suspected). The story that ships
+chrome height after resize; `combined.md` l. 56-63, cause **not verified**, tick callback suspected). The resize check is
+known to be flaky; the other two come from one run, whether they are flaky is **not verified**. The story that ships
 C3 and C4 must keep the chrome's visible state and size in step with the page and test it. `tabs` (tab-switch fade) with card, tint and font is not combined
 (l. 82).
 
@@ -134,28 +137,29 @@ C3 and C4 must keep the chrome's visible state and size in step with the page an
 - **Wayland**: everything above is X11. The Shape extension of C1, stacking, overlay, hover polling on Wayland: unknown
   (`c1-c2-card.md` l. 15; `c3-compact.md` l. 142). Not verified.
 - **Windows and macOS**: nothing measured. The prototype uses GTK, X11 Shape and WebKitGTK, which exist on neither. Not verified.
-- A compositing manager, HiDPI, real hardware, GPU paths, a transparent window, anti-aliased card corners (`combined.md` l. 82).
+- A compositing manager, HiDPI, real hardware, GPU paths, (`combined.md` l. 82); a transparent window and anti-aliased card corners (`c1-c2-card.md` l. 43, 109).
 - Other window managers than openbox; IME and non-QWERTY layouts (`c3-compact.md` l. 140-148).
 
 ## Inputs for the next epics (`docs/ROADMAP.md` items 10 to 14)
 
 | Item | Decision | Deciding measurement |
 |---|---|---|
-| 10 Design system (tokens, bundled fonts) | **Stays as written.** Fonts are inlined in the chrome HTML (a Latin subset is probably needed: 414 KB unsubset, subset size not measured). | C5 mechanism 1, 0 connections, `c5-font.md` l. 76, 114 |
+| 10 Design system (tokens, bundled fonts) | **Stays, with a note on the radius token**: C1 gives a 1-bit-edged radius on X11 only, or a square card (degraded option below). Fonts are inlined in the chrome HTML (a Latin subset is probably needed: 414 KB unsubset, subset size not measured). | C1 `c1-c2-card.md` l. 12, 77-80; C5 mechanism 1, 0 connections, `c5-font.md` l. 76, 114 |
 | 11 Themes (OS light/dark, four themes, accent, gradient with grain, no restart) | **Reduced**: tint and gradient stay; **grain is dropped from the story until measured** (not verified); following the OS light/dark setting is not measured. | C2, `c1-c2-card.md` l. 13, 95-96 |
 | 12 Compact mode (sidebar hidden, hover or shortcut, density) | **Stays**, hover and shortcut both measured; density is only a layout value. Must include the re-add and a hostile-page test, and cover motion + compact. | C3, `c3-compact.md` l. 21, 110-130; `combined.md` l. 56-63 |
 | 13 Pinned essentials (icon grid in the sidebar) | **Stays as written**: chrome HTML content, no new capability. Not spiked, **not verified**. | none; unaffected by C1-C5 |
-| 14 Motion ("transform and opacity only", 60 fps measured, reduced motion) | **Reduced**: the sidebar slide and tab fade are GTK moves and widget opacity, not CSS `transform`; "60 fps measured" can only be shown on real hardware (not verified), not on Xvfb. Reduced motion is honoured through `gtk-enable-animations`. | C4, `c4-motion.md` l. 11-13, 53-54, 68-73 |
+| 14 Motion ("transform and opacity only", 60 fps measured, reduced motion) | **Reduced**: the sidebar slide and tab fade are GTK moves and widget opacity, not CSS `transform`; "60 fps measured" can only be shown on real hardware (not verified), not on Xvfb. Reduced motion is honoured through `gtk-enable-animations` (OS path not verified). | C4, `c4-motion.md` l. 11-13, 53-54, 68-73 |
 
 Roadmap item 9 (this spike) is done by this ADR. Milestone acceptance "startup stays under 1 s" holds with
 every effect (277 ms). C1 degraded option, if the board dislikes the 1-bit corners or the shrink limit: a square card with a margin
-(items 11 and 12 then ship without the radius).
+(item 10 then ships the radius token as 0, and the card story ships square). The story that ships the floating card
+is not named in `docs/ROADMAP.md` items 10 to 14: the board must assign it (item 12 owns the compact layout only).
 
 ## Screenshots
 
 M3 interface PRs show each theme with the procedure in `docs/knowledge/design-spike/screenshots.md`
 (`tools/screenshots/capture.sh`, then `tools/screenshots/publish.sh <pr>` to the orphan `screenshots` branch).
-Known problem: `capture.sh` picked a 0 px window in the spike runs (#874, open; `combined.md` l. 74).
+Known problem: `capture.sh` picked a 0 px window in the spike runs (#874, fixed by #877; the spike runs predate it, `combined.md` l. 74-75).
 
 ## Consequences
 
