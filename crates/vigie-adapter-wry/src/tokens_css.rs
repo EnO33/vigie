@@ -57,6 +57,7 @@ pub(crate) fn class_blocks() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chrome::CHROME_HTML;
     use vigie_app::appearance::{Accent, Theme};
     use vigie_app::design::{
         ContrastPair, Px, Requirement, Rgb, TOKENS, TokenValue, contrast_pairs, text_requirement,
@@ -90,7 +91,7 @@ mod tests {
     #[test]
     fn controls_take_their_face_from_the_control_token() {
         const TAGS: [&str; 4] = ["button", "input", "select", "textarea"];
-        let body = CHROME.split("</style>").last().unwrap_or_default();
+        let body = CHROME_HTML.split("</style>").last().unwrap_or_default();
         let ids: Vec<&str> = body
             .split('<')
             .filter(|t| TAGS.iter().any(|tag| t.starts_with(tag)))
@@ -103,7 +104,7 @@ mod tests {
                 TAGS.contains(&name) || ids.iter().any(|id| name == format!("#{id}"))
             })
         };
-        let rules = style_rules(CHROME);
+        let rules = style_rules(CHROME_HTML);
         let mut faces = 0;
         for (selector, decls) in rules.iter().filter(|(s, _)| targets(s)) {
             for (p, v) in decls.iter().filter(|(p, _)| p.starts_with("background")) {
@@ -250,8 +251,10 @@ mod tests {
     /// removed.
     fn style_rules(html: &str) -> Vec<(String, Vec<(String, String)>)> {
         let mut out = Vec::new();
-        for element in html.split("<style>").skip(1) {
-            let body = element.split("</style>").next().unwrap_or_default();
+        for element in html.split("<style").skip(1) {
+            // Skip the tag's attributes, if any.
+            let body = element.split_once('>').map_or("", |(_, b)| b);
+            let body = body.split("</style>").next().unwrap_or_default();
             let mut segments = body.split("/*");
             let mut css = segments.next().unwrap_or_default().to_owned();
             for segment in segments {
@@ -276,70 +279,198 @@ mod tests {
         style_rules(html).into_iter().flat_map(|(_, d)| d).collect()
     }
 
-    fn has_unit(value: &str) -> bool {
-        value
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
-            .any(|t| {
-                let unit = t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
-                unit.len() < t.len() && ["px", "em", "rem"].contains(&unit)
-            })
+    /// Closed keyword list, built from the declarations of `chrome.html`. No colour name.
+    const KEYWORDS: &[&str] = &[
+        "none",
+        "auto",
+        "solid",
+        "bold",
+        "normal",
+        "inherit",
+        "transparent",
+        "currentcolor",
+        "sans-serif",
+        "flex",
+        "column",
+        "border-box",
+        "pointer",
+        "vertical",
+        "block",
+        "center",
+        "ellipsis",
+        "flex-end",
+        "flex-start",
+        "hidden",
+        "left",
+        "not-allowed",
+        "nowrap",
+        "pre-wrap",
+        "stretch",
+        "wrap",
+        "anywhere",
+    ];
+
+    fn is_number(t: &str) -> bool {
+        !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '.')
     }
 
-    /// Declarations that carry a literal instead of a `var(--…)` token.
+    /// `0`, a unitless number, `N%`, `Nvh`.
+    fn is_plain_amount(t: &str) -> bool {
+        is_number(
+            t.strip_suffix("vh")
+                .or_else(|| t.strip_suffix('%'))
+                .unwrap_or(t),
+        )
+    }
+
+    fn words(value: &str) -> impl Iterator<Item = &str> {
+        value
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|t| !t.is_empty())
+    }
+
+    /// Whether `value` is made only of what ADR-0015 §4 allows.
+    fn value_allowed(value: &str) -> bool {
+        let lower = value.to_ascii_lowercase();
+        // `var(--name)` is always fine; a name never holds a literal.
+        let mut rest = String::new();
+        let mut tail = lower.as_str();
+        while let Some((head, after)) = tail.split_once("var(--") {
+            rest.push_str(head);
+            rest.push(' ');
+            match after.split_once(')') {
+                Some((name, more))
+                    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
+                {
+                    tail = more;
+                }
+                _ => return false,
+            }
+        }
+        rest.push_str(tail);
+        // `calc()` operands: numbers, `%`, operators. Nothing else (no keyword, no unit).
+        while let Some((head, after)) = rest.split_once("calc(") {
+            let Some((inner, more)) = after.split_once(')') else {
+                return false;
+            };
+            let ok = words(inner).all(|t| matches!(t, "+" | "-" | "*" | "/") || is_plain_amount(t))
+                && !inner.contains("vh");
+            if !ok {
+                return false;
+            }
+            rest = format!("{head} {more}");
+        }
+        words(&rest).all(|t| t == "!important" || is_plain_amount(t) || KEYWORDS.contains(&t))
+    }
+
+    /// Declarations whose value is not on the allow-list; `font` only accepts `inherit`.
     fn literal_declarations(html: &str) -> Vec<String> {
         style_declarations(html)
             .into_iter()
             .filter(|(p, v)| {
-                let l = v.to_ascii_lowercase();
-                let hex = l.split('#').skip(1).any(|t| {
-                    let n = t.chars().take_while(char::is_ascii_hexdigit).count();
-                    matches!(n, 3 | 4 | 6 | 8)
-                });
-                p == "font"
-                    || hex
-                    || ["rgb(", "rgba(", "hsl(", "hsla("]
-                        .iter()
-                        .any(|f| l.contains(f))
-                    || has_unit(&l)
+                if p == "font" {
+                    v != "inherit"
+                } else {
+                    !value_allowed(v)
+                }
             })
             .map(|(p, v)| format!("{p}: {v}"))
             .collect()
     }
 
+    /// Inline and script styles in the raw asset: markup `style=`, script style writes.
+    fn style_escapes(html: &str) -> Vec<&'static str> {
+        let (markup, script) = html.split_once("<script").unwrap_or((html, ""));
+        let mut found = Vec::new();
+        if markup.contains("style=") {
+            found.push("style=");
+        }
+        for needle in [".style.", "setAttribute(\"style\"", "cssText"] {
+            if script.contains(needle) {
+                found.push(needle);
+            }
+        }
+        found
+    }
+
     #[test]
     fn scanner_flags_literals() {
-        for (css, bad) in [
-            ("color: #222", "color: #222"),
-            ("color: #FFF", "color: #FFF"),
-            ("padding: 4px", "padding: 4px"),
-            ("a: 1; b: 4px", "b: 4px"),
-            ("padding: 4px !important", "padding: 4px !important"),
-            ("width: calc(100% - 8px)", "width: calc(100% - 8px)"),
-            ("margin: 1.2em", "margin: 1.2em"),
-            ("color: rgba(0,0,0,.5)", "color: rgba(0,0,0,.5)"),
-            ("font: inherit", "font: inherit"),
+        for css in [
+            "color: #222",
+            "color: #FFF",
+            "padding: 4px",
+            "padding: 4px !important",
+            "width: calc(100% - 8px)",
+            "width: calc(100% - auto)",
+            "margin: 1.2em",
+            "margin: 1rem",
+            "color: rgba(0,0,0,.5)",
+            "color: red",
+            "color: Red",
+            "color: oklch(0.5 0.1 20)",
+            "color: hwb(0 0% 0%)",
+            "color: color-mix(in srgb, red, blue)",
+            "margin: 12pt",
+            "width: 2ch",
+            "transition: opacity 150ms",
+            "font: 12px a",
+            "font: bold sans-serif",
         ] {
             let html = format!("<style>p {{ {css} }}</style>");
-            assert_eq!(literal_declarations(&html), vec![bad.to_owned()], "{css}");
+            assert_eq!(literal_declarations(&html), vec![css.to_owned()], "{css}");
         }
     }
 
     #[test]
+    fn scanner_flags_literals_in_a_style_tag_with_attributes() {
+        let html = "<style media=\"all\">p { color: red }</style>";
+        assert_eq!(literal_declarations(html), vec!["color: red".to_owned()]);
+    }
+
+    #[test]
+    fn scanner_flags_style_escapes() {
+        assert_eq!(style_escapes("<p style=\"color:red\"></p>"), vec!["style="]);
+        assert_eq!(
+            style_escapes("<p></p><script>el.style.color='red'</script>"),
+            vec![".style."]
+        );
+        assert_eq!(
+            style_escapes("<script>el.setAttribute(\"style\", x)</script>"),
+            vec!["setAttribute(\"style\""]
+        );
+        assert_eq!(
+            style_escapes("<script>el.cssText = x</script>"),
+            vec!["cssText"]
+        );
+        assert_eq!(
+            style_escapes("<p></p><script>el.className = x</script>"),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
     fn scanner_ignores_selectors_scripts_and_tokens() {
-        let html = "<style>/* #222 */ #address, #add, #ai-head { color: var(--text); flex: 1; opacity: 0.6; height: 100vh; width: 100%; margin: 0; padding: calc(100% - 2 * var(--space-2)) }</style>\n<script>// #802 4px\nconst a = { color: '#222' };</script>";
+        let html = "<style>/* #222 */ #address, #add, #ai-head { color: var(--text); flex: 1; opacity: 0.6; height: 100vh; width: 100%; margin: 0; font: inherit; border: var(--w) solid var(--b) !important; padding: calc(100% - 2 * var(--space-2)) }</style>\n<script>// #802 4px\nconst a = { color: '#222' };</script>";
         assert_eq!(literal_declarations(html), Vec::<String>::new());
     }
 
-    const CHROME: &str = include_str!("../assets/chrome.html");
-
     #[test]
     fn chrome_style_has_no_literals() {
-        assert_eq!(literal_declarations(CHROME), Vec::<String>::new());
+        assert!(
+            style_declarations(CHROME_HTML).len() > 50,
+            "scanner saw too few declarations"
+        );
+        assert_eq!(literal_declarations(CHROME_HTML), Vec::<String>::new());
+    }
+
+    #[test]
+    fn chrome_has_no_inline_or_script_styles() {
+        assert_eq!(style_escapes(CHROME_HTML), Vec::<&str>::new());
     }
 
     #[test]
     fn chrome_active_row_draws_the_accent_indicator() {
-        let bar = style_declarations(CHROME).into_iter().any(|(p, v)| {
+        let bar = style_declarations(CHROME_HTML).into_iter().any(|(p, v)| {
             p == "box-shadow" && v.contains("var(--indicator-width)") && v.contains("var(--accent)")
         });
         assert!(bar);
@@ -347,7 +478,7 @@ mod tests {
 
     #[test]
     fn chrome_rows_leave_room_for_the_indicator() {
-        let room = style_declarations(CHROME)
+        let room = style_declarations(CHROME_HTML)
             .into_iter()
             .any(|(p, v)| p == "padding-left" && v.contains("var(--indicator-width)"));
         assert!(room);
@@ -357,7 +488,7 @@ mod tests {
     fn every_var_in_chrome_is_a_token() {
         let known: Vec<&str> = TOKENS.entries().iter().map(|(n, _)| *n).collect();
         let mut used = 0;
-        for part in CHROME.split("var(--").skip(1) {
+        for part in CHROME_HTML.split("var(--").skip(1) {
             let name: String = part
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
@@ -557,7 +688,7 @@ mod tests {
             for accent in Accent::ALL {
                 let t = tokens(*theme, *accent);
                 let (fg, bg, failures) = pair_failures(
-                    CHROME,
+                    CHROME_HTML,
                     &t,
                     text_requirement(*theme),
                     &contrast_pairs(*theme, *accent),

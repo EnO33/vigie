@@ -48,7 +48,7 @@ type Sink = Rc<dyn Fn(Result<UiCommand, UiMessageError>)>;
 pub type OnLost = Rc<dyn Fn()>;
 
 /// Le document de l'interface (HTML, CSS, JS) ; sa CSP admet son seul script, par empreinte.
-const CHROME_HTML: &str = include_str!("../assets/chrome.html");
+pub(crate) const CHROME_HTML: &str = include_str!("../assets/chrome.html");
 
 /// The bundled Inter faces (Latin subset, WOFF2), provenance in `assets/fonts/PROVENANCE.md`.
 const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.subset.woff2");
