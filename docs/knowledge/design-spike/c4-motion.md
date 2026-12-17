@@ -19,7 +19,7 @@ screen pixels sampled at a fixed rate was **not done**: only the final pixels ar
 | | (G) move the chrome widget from a tick callback | (W) CSS `transform` + `opacity` in a transparent chrome view |
 |---|---|---|
 | Works | yes: 20 in + 20 out, final pixel right every time | yes: same |
-| Frame interval (slide, 20 in + 20 out, 200 ms) | median 16.67 ms, p95 16.67 ms, 0 over 16.7 ms, 0 over 33 ms | median 16.00 ms, p95 17.00 ms, 93 over 16.7 ms, 3 over 33 ms |
+| Frame interval (slide, 20 in + 20 out, 200 ms) | median 16.67 ms, p95 16.67 ms, 0 over 16.7 ms, 0 over 33 ms | median 16.00 ms, p95 17.00 ms, 102 over 16.7 ms, 3 over 33 ms |
 | Frames per slide | 13 | 13 to 14 |
 | Reads `prefers-reduced-motion` | not in the page: decided by GTK (`gtk-enable-animations`) | in the page: `matchMedia` |
 | Needs a transparent chrome over the page | no | yes (worked here: see below) |
@@ -39,7 +39,7 @@ painting and it holds the +29 MB. Click behaviour of the transparent strip while
 - (W): the chrome view (`with_transparent(true)`, `with_html` with a transparent body) stays at its final bounds, always visible; `evaluate_script("slide(true|false)")`
   runs a `requestAnimationFrame` loop of 200 ms that sets `transform: translateX(…)` and `opacity` on a 300 px panel, then posts the timestamps through `window.ipc.postMessage`
   (`with_ipc_handler`, `wry-0.58.2/src/lib.rs` l. 1178), which the prototype prints on stdout. **A transparent chrome view over the page is feasible here**: with the panel out the
-  pixel at 150,400 is the page's `#22AA44` (`motion.sh`: "start: chrome out" and every "out" round).
+  pixels at x=2 and x=297 (y=400) are the page's `#22AA44` (`motion.sh`: "start: chrome out" and every "out" round).
 - Tab switch: two full-size page views in one `Fixed`; the incoming view is re-added (top), its widget opacity (`WidgetExt::set_opacity`) animated 0 → 1 over 150 ms by the same engine, then the outgoing view is hidden.
   The page view **can** fade: the final pixel is the new tab's colour. `--effects motion` alone selects this scenario (the story's wording); `--effects tabs` is accepted too.
 - Intervals are taken inside each animation and pooled over the 20 runs (`frame_stats` in `motion.sh`, tested by `motion_test.sh`: series, even count, thresholds, single frame, no frame, empty input exit 1).
@@ -49,21 +49,21 @@ painting and it holds the +29 MB. Click behaviour of the transparent strip while
 
 ```
 == [g] sidebar slide in and out, 20 times (compact,motion)
-ok   20 in + 20 out: final pixel was the chrome after each in, the page after each out
+ok   20 in + 20 out: both edges (x=2, x=297) were the chrome after each in, the page after each out
 stat G in : frames=260 intervals=240 median=16.67 p95=16.67 over16.7=0 over33=0
 stat G out: frames=260 intervals=240 median=16.67 p95=16.67 over16.7=0 over33=0
 == [w] sidebar slide in and out, 20 times (compact,motion)
-ok   20 in + 20 out: final pixel was the chrome after each in, the page after each out
-stat W in : frames=276 intervals=256 median=16.00 p95=17.00 over16.7=48 over33=3
-stat W out: frames=280 intervals=260 median=16.00 p95=17.00 over16.7=45 over33=0
+ok   20 in + 20 out: both edges (x=2, x=297) were the chrome after each in, the page after each out
+stat W in : frames=276 intervals=256 median=16.00 p95=17.00 over16.7=52 over33=3
+stat W out: frames=280 intervals=260 median=16.00 p95=17.00 over16.7=50 over33=0
 == [G] tab switch fade 150 ms, 20 times (--effects motion)
 ok   20 switches to B and 20 back: final pixel was #8844CC, then #22AA44
 stat G tab-b: frames=200 intervals=180 median=16.67 p95=16.67 over16.7=0 over33=0
 stat G tab-a: frames=200 intervals=180 median=16.67 p95=16.67 over16.7=0 over33=0
 ```
 
-Final position by pixels: "chrome fully in" = `#336699` at 150,400, "fully out" = `#22AA44`, read from the X server after every one of the 40 transitions
-(the per-round `ok` lines are in the full output). Intermediate positions were not sampled. The 3 (W) frames over 33 ms: which slides they belong to, and why, was not investigated. The (G) figures were the same in the runs made (a regular software timer, not a measured display).
+Final position by pixels: "chrome fully in" = `#336699` at both x=2 and x=297 (y=400, the two edges of the 300 px chrome), "fully out" = `#22AA44` at both, read from the X server
+after every one of the 40 transitions (the summary `ok` line is printed only when all 80 reads pass; a single pixel in the middle would not tell half in from fully in). Intermediate positions were not sampled. The 3 (W) frames over 33 ms: which slides they belong to, and why, was not investigated. The (G) figures were the same in the runs made (a regular software timer, not a measured display).
 
 ## `prefers-reduced-motion`
 
@@ -75,11 +75,13 @@ Setting it from outside the process (XSETTINGS / a settings daemon, `GTK_*` envi
 ```
 ok   [G] matchMedia('(prefers-reduced-motion: reduce)').matches = false with --reduced-motion 0
 stat [G] reduced=0 slide in: frames=13 intervals=12 median=16.67 p95=16.67 over16.7=0 over33=0
+ok   [G] no-preference: animated
 ok   [G] matchMedia('(prefers-reduced-motion: reduce)').matches = true with --reduced-motion 1
 stat [G] reduced=1 slide in: frames=0 intervals=0 median=n/a p95=n/a over16.7=0 over33=0
 ok   [G] reduce: 0 intermediate frames
 ok   [W] matchMedia('(prefers-reduced-motion: reduce)').matches = false with --reduced-motion 0
-stat [W] reduced=0 slide in: frames=13 intervals=12 median=16.50 p95=22.00 over16.7=6 over33=0
+stat [W] reduced=0 slide in: frames=14 intervals=13 median=16.00 p95=18.00 over16.7=3 over33=0
+ok   [W] no-preference: animated
 ok   [W] matchMedia('(prefers-reduced-motion: reduce)').matches = true with --reduced-motion 1
 stat [W] reduced=1 slide in: frames=0 intervals=0 median=n/a p95=n/a over16.7=0 over33=0
 ok   [W] reduce: 0 intermediate frames

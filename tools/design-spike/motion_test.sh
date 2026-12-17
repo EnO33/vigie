@@ -7,7 +7,7 @@ bash -n motion.sh && bash -n motion_test.sh || fail "bash -n"
 # shellcheck source=motion.sh
 source ./motion.sh
 
-# 4 frames, intervals 10, 20, 40 ms: median 20, p95 = nearest rank 3 = 40, one > 16.7 ms is not true: 20 and 40 are, one > 33.
+# 4 frames, intervals 10, 20, 40 ms: median 20, p95 = nearest rank 3 = 40, two over 16.7 ms (20, 40), one over 33 ms (40).
 got="$(printf '0,10000,30000,70000\n' | frame_stats)" || fail "series: exit"
 [ "$got" = "frames=4 intervals=3 median=20.00 p95=40.00 over16.7=2 over33=1" ] || fail "series: $got"
 # even count: median is the mean of the two middle intervals; lines are independent (no interval between two lines).

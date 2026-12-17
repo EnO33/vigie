@@ -6,7 +6,8 @@
 # "VIGIE_SPIKE_ANIM <G|W> <in|out|tab-a|tab-b> <timestamps in microseconds, comma separated>".
 # Xvfb has no GPU and no vblank: the figures are the CPU-side frame clock, not what a monitor would show.
 # Exit codes: 0 every check passed, 1 a check failed, 2 usage or environment error.
-# Colours: page #22AA44, chrome #336699, second tab #8844CC. Probe pixels: (150, 400) under the chrome, (800, 400) on the page.
+# Colours: page #22AA44, chrome #336699, second tab #8844CC. Probe pixels: (2, 400) and (297, 400) at the two edges of the 300 px
+# chrome (both must show the chrome colour for "fully in", the page colour for "fully out"), (800, 400) on the page.
 
 die() { echo "motion.sh: $*" >&2; exit 2; }
 
@@ -21,7 +22,7 @@ frame_stats() {
     END {
       if (bad) exit 2
       if (lines == 0) exit 1
-      m = n; for (i = 2; i <= m; i++) { v = iv[i]; j = i - 1; while (j >= 1 && iv[j] > v) { iv[j + 1] = iv[j]; j-- } iv[j + 1] = v }
+      for (i = 2; i <= n; i++) { v = iv[i]; j = i - 1; while (j >= 1 && iv[j] > v) { iv[j + 1] = iv[j]; j-- } iv[j + 1] = v }
       for (i = 1; i <= n; i++) { if (iv[i] > 16700) a++; if (iv[i] > 33000) b++ }
       if (n == 0) { med = "n/a"; p95 = "n/a" } else {
         med = sprintf("%.2f", ((iv[int((n + 1) / 2)] + iv[int(n / 2) + 1]) / 2) / 1000)
@@ -55,6 +56,7 @@ fi
 
 D="$ROOT/tools/design-spike"
 source "$D/compact.sh"   # hex_rgb, near, last_input, count_lines (defines only)
+die() { echo "motion.sh: $*" >&2; exit 2; }   # compact.sh redefines die
 source "$ROOT/tools/engine/poll.sh"
 PAGE=22AA44 CHROME=336699 TAB_B=8844CC TOL=8 ROUNDS=20
 TMP="$(mktemp -d)"
@@ -96,6 +98,8 @@ expect_pixel() {
   done
   bad "$1: $2,$3 #$got (want #$4)"; return 1
 }
+# expect_edges <label> <hex>: both edges of the 300 px chrome strip have that colour (fully in = chrome, fully out = page).
+expect_edges() { expect_pixel "$1 (x=2)" 2 400 "$2" && expect_pixel "$1 (x=297)" 297 400 "$2"; }
 report() { # <label> <method> <kind>
   local line; line="$(anim_lines "$2" "$3" "$TMP/out" | frame_stats)" || { bad "$1: nothing measured"; return; }
   echo "stat $1: $line"
@@ -104,16 +108,15 @@ report() { # <label> <method> <kind>
 slide() { # $1 method
   echo "== [$1] sidebar slide in and out, $ROUNDS times (compact,motion)"
   launch compact,motion "$1" 0
-  expect_pixel "start: chrome out" 150 400 "$PAGE" || true
-  local i fails=0
+  expect_edges "start: chrome out" "$PAGE" || true
+  local i fails=0 M=${1^^}
   for i in $(seq "$ROUNDS"); do
-    chord s; quiet_poll 5 done_count "$(echo "$1" | tr a-z A-Z)" in "$i" || { bad "round $i: slide in not reported"; fails=1; break; }
-    expect_pixel "round $i in" 150 400 "$CHROME" || fails=1
-    chord s; quiet_poll 5 done_count "$(echo "$1" | tr a-z A-Z)" out "$i" || { bad "round $i: slide out not reported"; fails=1; break; }
-    expect_pixel "round $i out" 150 400 "$PAGE" || fails=1
+    chord s; quiet_poll 5 done_count "$M" in "$i" || { bad "round $i: slide in not reported"; fails=1; break; }
+    expect_edges "round $i in" "$CHROME" || fails=1
+    chord s; quiet_poll 5 done_count "$M" out "$i" || { bad "round $i: slide out not reported"; fails=1; break; }
+    expect_edges "round $i out" "$PAGE" || fails=1
   done
-  [ "$fails" -eq 0 ] && ok "$ROUNDS in + $ROUNDS out: final pixel was the chrome after each in, the page after each out"
-  local M; M="$(echo "$1" | tr a-z A-Z)"
+  [ "$fails" -eq 0 ] && ok "$ROUNDS in + $ROUNDS out: both edges (x=2, x=297) were the chrome after each in, the page after each out"
   report "$M in " "$M" in; report "$M out" "$M" out
 }
 
@@ -134,17 +137,18 @@ tabs() {
   report "G tab-b" G tab-b; report "G tab-a" G tab-a
 }
 
+media_known() { [ -n "$(media_reduce "$TMP/out")" ]; }   # a function, so that the poll re-reads the file each time
 reduced() { # $1 method
-  local r M; M="$(echo "$1" | tr a-z A-Z)"
+  local r M=${1^^}
   for r in 0 1; do
     launch compact,motion "$1" "$r"
-    quiet_poll 5 test -n "$(media_reduce "$TMP/out")" || { bad "[$M] reduced=$r: no matchMedia report"; continue; }
+    quiet_poll 5 media_known || { bad "[$M] reduced=$r: no matchMedia report"; continue; }
     chord s; quiet_poll 5 done_count "$M" in 1 || { bad "[$M] reduced=$r: no slide report"; continue; }
     local want=false; [ "$r" = 1 ] && want=true
     [ "$(media_reduce "$TMP/out")" = "$want" ] && ok "[$M] matchMedia('(prefers-reduced-motion: reduce)').matches = $(media_reduce "$TMP/out") with --reduced-motion $r" \
       || bad "[$M] matchMedia = $(media_reduce "$TMP/out") with --reduced-motion $r (want $want)"
-    expect_pixel "[$M] reduced=$r: chrome in" 150 400 "$CHROME" || true
-    local line; line="$(anim_lines "$M" in "$TMP/out" | frame_stats)"
+    expect_edges "[$M] reduced=$r: chrome in" "$CHROME" || true
+    local line; line="$(anim_lines "$M" in "$TMP/out" | frame_stats)" || { bad "[$M] reduced=$r: nothing measured"; continue; }
     echo "stat [$M] reduced=$r slide in: $line"
     if [ "$r" = 1 ]; then case "$line" in "frames=0 "*) ok "[$M] reduce: 0 intermediate frames";; *) bad "[$M] reduce: animation not skipped";; esac
     else case "$line" in "frames=0 "*) bad "[$M] no-preference: no frame at all";; *) ok "[$M] no-preference: animated";; esac; fi
@@ -155,7 +159,7 @@ probe() { python3 -I "$ROOT/tools/engine/wm_probe.py" "$@"; }
 input_is() { [ "$(last_input "$1" "$TMP/out")" = "$2" ]; }
 wait_input() { quiet_poll 5 input_is "$1" "$2"; }
 focus() { # $1 method: the #861 focus scenario with motion on
-  local M; M="$(echo "$1" | tr a-z A-Z)"
+  local M=${1^^}
   echo "== [$M] focus under openbox with motion on: 4 rounds, 24 keystrokes"
   launch compact,motion "$1" 0
   quiet_poll 10 xd origin spike-m3 || { bad "window not found under openbox"; return; }
