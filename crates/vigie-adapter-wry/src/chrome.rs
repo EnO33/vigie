@@ -45,7 +45,7 @@ type Sink = Rc<dyn Fn(Result<UiCommand, UiMessageError>)>;
 pub type OnLost = Rc<dyn Fn()>;
 
 /// Le document de l'interface (HTML, CSS, JS) ; sa CSP admet son seul script, par empreinte.
-const CHROME_HTML: &str = include_str!("../assets/chrome.html");
+pub(crate) const CHROME_HTML: &str = include_str!("../assets/chrome.html");
 
 /// [`CHROME_HTML`] with the token marker replaced by the `:root` block, composed once.
 fn chrome_document() -> &'static str {
