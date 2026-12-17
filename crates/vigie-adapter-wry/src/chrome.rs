@@ -10,9 +10,11 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai_panel::AiPanelView;
-use vigie_app::design::TOKENS;
+use vigie_app::design::{FontWeight, TOKENS};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
 use vigie_app::ports::PageArea;
@@ -47,11 +49,32 @@ pub type OnLost = Rc<dyn Fn()>;
 /// Le document de l'interface (HTML, CSS, JS) ; sa CSP admet son seul script, par empreinte.
 const CHROME_HTML: &str = include_str!("../assets/chrome.html");
 
-/// [`CHROME_HTML`] with the token marker replaced by the `:root` block, composed once.
+/// The bundled Inter faces (Latin subset, WOFF2), provenance in `assets/fonts/PROVENANCE.md`.
+const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.subset.woff2");
+const FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.subset.woff2");
+
+/// One `@font-face` rule of the private family, the font inlined as a `data:` URL.
+fn font_face(weight: FontWeight, bytes: &[u8]) -> String {
+    let data = BASE64.encode(bytes);
+    format!(
+        "@font-face{{font-family:\"Vigie Inter\";font-weight:{weight};src:url(data:font/woff2;base64,{data}) format(\"woff2\");}}"
+    )
+}
+
+/// [`CHROME_HTML`] with the token marker replaced by the font faces and the `:root` block.
+fn compose(regular: &[u8], bold: &[u8]) -> String {
+    let css = format!(
+        "{}{}{}",
+        font_face(TOKENS.font_weight_regular, regular),
+        font_face(TOKENS.font_weight_bold, bold),
+        tokens_css::root_block(&TOKENS)
+    );
+    CHROME_HTML.replacen(tokens_css::MARKER, &css, 1)
+}
+
+/// The composed interface document, built once.
 fn chrome_document() -> &'static str {
-    static DOCUMENT: LazyLock<String> = LazyLock::new(|| {
-        CHROME_HTML.replacen(tokens_css::MARKER, &tokens_css::root_block(&TOKENS), 1)
-    });
+    static DOCUMENT: LazyLock<String> = LazyLock::new(|| compose(FONT_REGULAR, FONT_BOLD));
     &DOCUMENT
 }
 
@@ -657,10 +680,113 @@ mod tests {
 
     #[test]
     fn asset_csp_is_closed() {
-        assert!(CHROME_HTML.contains("default-src 'none'"));
-        assert!(CHROME_HTML.contains("script-src 'sha256-"));
-        assert!(!CHROME_HTML.contains("unsafe-eval"));
+        let start = CHROME_HTML
+            .find("http-equiv=\"Content-Security-Policy\" content=\"")
+            .expect("csp meta");
+        let rest = CHROME_HTML.get(start..).expect("tail");
+        let content = rest.split('"').nth(3).expect("csp content");
+        assert_eq!(
+            content,
+            "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
+             script-src 'sha256-hvkXsmftZSUli9t+M8BNKQgp16O2UWQTplasbFb+/28='"
+        );
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .fold(String::new(), |acc, b| format!("{acc}{b:02x}"))
+    }
+
+    const PROVENANCE: &str = include_str!("../assets/fonts/PROVENANCE.md");
+
+    fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+        let (_, tail) = text.split_once(start).expect("start marker");
+        tail.split(end).next().expect("end marker")
+    }
+
+    #[test]
+    fn embedded_fonts_match_provenance_digests() {
+        let table = between(PROVENANCE, "<!-- sha256:start -->", "<!-- sha256:end -->");
+        for (name, bytes) in [
+            ("Inter-Regular.subset.woff2", FONT_REGULAR),
+            ("Inter-Bold.subset.woff2", FONT_BOLD),
+        ] {
+            let row = table.lines().find(|l| l.contains(name)).expect(name);
+            assert!(row.contains(&sha256_hex(bytes)), "{name}");
+        }
+    }
+
+    #[test]
+    fn composed_document_has_two_font_faces_and_only_those_urls() {
+        let doc = chrome_document();
+        assert_eq!(doc.matches("@font-face").count(), 2);
+        assert_eq!(
+            doc.matches("font-family:\"Vigie Inter\";font-weight:400;")
+                .count(),
+            1
+        );
+        assert_eq!(
+            doc.matches("font-family:\"Vigie Inter\";font-weight:700;")
+                .count(),
+            1
+        );
+        assert_eq!(doc.matches("url(").count(), 2);
+        assert_eq!(doc.matches("url(data:font/woff2;base64,").count(), 2);
+        let face = doc.find("@font-face").expect("face");
+        assert!(face < doc.find(":root{").expect("root"));
+    }
+
+    #[test]
+    fn corrupt_font_bytes_still_compose() {
+        let doc = compose(b"garbage", b"");
+        assert_eq!(doc.matches("@font-face").count(), 2);
+    }
+
+    #[test]
+    fn body_uses_the_family_token() {
+        assert!(CHROME_HTML.contains("font-family: var(--font-family);"));
+        assert!(TOKENS.font_family.starts_with("\"Vigie Inter\""));
+    }
+
+    #[test]
+    fn ui_characters_are_inside_the_recorded_ranges() {
+        let ranges: Vec<(u32, u32)> =
+            between(PROVENANCE, "<!-- ranges:start -->", "<!-- ranges:end -->")
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("U+"))
+                .map(|r| {
+                    let hex = |t: &str| u32::from_str_radix(t, 16).expect("hex");
+                    match r.split_once('-') {
+                        Some((a, b)) => (hex(a), hex(b)),
+                        None => (hex(r), hex(r)),
+                    }
+                })
+                .collect();
+        assert!(ranges.contains(&(0x26A0, 0x26A0)));
+        let sources = [
+            CHROME_HTML,
+            include_str!("../../vigie-app/src/tab_bar.rs"),
+            include_str!("../../vigie-app/src/address_bar.rs"),
+            include_str!("../../vigie-app/src/ai_panel.rs"),
+            include_str!("../../vigie-app/src/history_view.rs"),
+            include_str!("../../vigie-app/src/keys_view.rs"),
+        ];
+        for source in sources {
+            // Code before the first test module, comment lines dropped.
+            let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+            for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                for c in line.chars().filter(|c| !c.is_ascii()) {
+                    let cp = u32::from(c);
+                    assert!(
+                        ranges.iter().any(|&(a, b)| (a..=b).contains(&cp)),
+                        "U+{cp:04X} {c:?} outside the subset"
+                    );
+                }
+            }
+        }
     }
 
     fn ai_section() -> &'static str {

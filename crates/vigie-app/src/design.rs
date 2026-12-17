@@ -169,6 +169,8 @@ pub struct Tokens {
     /// `--user-turn`.
     pub user_turn: Rgb,
     // Typography.
+    /// `--font-family`: the bundled private family, then [`Self::font_family_fallback`].
+    pub font_family: &'static str,
     /// `--font-family-fallback`.
     pub font_family_fallback: &'static str,
     /// `--font-size-base`.
@@ -228,6 +230,7 @@ pub const TOKENS: Tokens = Tokens {
     border: Rgb::new(0x6b, 0x6b, 0x6b),
     focus: Rgb::new(0x0b, 0x57, 0xd0),
     user_turn: Rgb::new(0xe8, 0xee, 0xfc),
+    font_family: "\"Vigie Inter\", sans-serif",
     font_family_fallback: "sans-serif",
     font_size_base: Px::new(14),
     font_size_small: Px::new(13),
@@ -254,7 +257,7 @@ pub const TOKENS: Tokens = Tokens {
 impl Tokens {
     /// Every token as (CSS name without `--`, value), for the adapter to emit.
     #[must_use]
-    pub const fn entries(&self) -> [(&'static str, TokenValue); 29] {
+    pub const fn entries(&self) -> [(&'static str, TokenValue); 30] {
         use TokenValue::{Colour, Em, Keyword, Millis, Px, Weight};
         [
             ("sidebar-bg", Colour(self.sidebar_bg)),
@@ -265,6 +268,7 @@ impl Tokens {
             ("border", Colour(self.border)),
             ("focus", Colour(self.focus)),
             ("user-turn", Colour(self.user_turn)),
+            ("font-family", Keyword(self.font_family)),
             ("font-family-fallback", Keyword(self.font_family_fallback)),
             ("font-size-base", Px(self.font_size_base)),
             ("font-size-small", Px(self.font_size_small)),

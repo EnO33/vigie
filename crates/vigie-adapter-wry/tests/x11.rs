@@ -1540,6 +1540,24 @@ fn open_chrome(
     Ok((chrome, window, host))
 }
 
+/// The bundled Inter face loads under the chrome CSP (`font-src data:`, story #894).
+fn run_chrome_font(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    let start = Instant::now();
+    loop {
+        let loaded = chrome_js(
+            &chrome,
+            "document.fonts.check('14px \"Vigie Inter\"') && \
+             [...document.fonts].some(f => f.family.includes('Vigie Inter') && f.status === 'loaded')",
+        )?;
+        if loaded == "true" {
+            return Ok(());
+        }
+        check(start.elapsed() < TIMEOUT, "bundled font did not load")?;
+        pump(Duration::from_millis(100), || false);
+    }
+}
+
 /// Every drop order of window, page engine (one live view) and chrome, with `GLib` ERROR/CRITICAL
 /// fatal: the shell exit drops them as closure captures, so no order may be relied on. A window
 /// dropped first can emit `ViewClosed` for the view during shutdown; the sink ignores it.
@@ -4230,6 +4248,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_history_query_keeps_typing(&env))
             .and_then(|()| run_chrome_drop_disconnects(&env))
             .and_then(|()| run_drop_order(&env))
+            .and_then(|()| run_chrome_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))
             .and_then(|()| run_chrome_double_restart_reload(&env))
