@@ -291,6 +291,12 @@ mod tests {
     }
 
     #[test]
+    fn channel_accessors_return_each_channel() {
+        let c = Rgb::new(0x0b, 0x57, 0xd0);
+        assert_eq!((c.r(), c.g(), c.b()), (0x0b, 0x57, 0xd0));
+    }
+
+    #[test]
     fn near_white_just_above_one() {
         let r = contrast_ratio(WHITE, Rgb::new(254, 254, 254)).get();
         assert!(r > 1.0 && r < 1.01);
