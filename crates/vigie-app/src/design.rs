@@ -358,11 +358,17 @@ pub const CONTRAST_PAIRS: &[ContrastPair] = &[
         TOKENS.text_muted,
         TOKENS.sidebar_bg,
     ),
+    text_pair(
+        "text-muted on user-turn",
+        TOKENS.text_muted,
+        TOKENS.user_turn,
+    ),
     non_text_pair("focus on sidebar-bg", TOKENS.focus, TOKENS.sidebar_bg),
     non_text_pair("focus on surface", TOKENS.focus, TOKENS.surface),
     non_text_pair("focus on user-turn", TOKENS.focus, TOKENS.user_turn),
     non_text_pair("border on surface", TOKENS.border, TOKENS.surface),
     non_text_pair("border on sidebar-bg", TOKENS.border, TOKENS.sidebar_bg),
+    non_text_pair("border on user-turn", TOKENS.border, TOKENS.user_turn),
 ];
 
 /// A WCAG contrast ratio, between 1 and 21; only built by [`contrast_ratio`] and [`Requirement::minimum`].
@@ -449,6 +455,24 @@ pub enum ContrastError {
 }
 
 impl ContrastPair {
+    /// The foreground colour.
+    #[must_use]
+    pub const fn foreground(&self) -> Rgb {
+        self.foreground
+    }
+
+    /// The background colour.
+    #[must_use]
+    pub const fn background(&self) -> Rgb {
+        self.background
+    }
+
+    /// What the pair must reach.
+    #[must_use]
+    pub const fn requirement(&self) -> Requirement {
+        self.requirement
+    }
+
     /// Names a pair and what it must reach.
     #[must_use]
     pub const fn new(
@@ -635,19 +659,6 @@ mod tests {
     fn name_check_rejects_bad_names() {
         for bad in ["", "Text", "a b", "a;b", "a_b"] {
             assert!(!valid_name(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn every_foreground_colour_is_in_a_pair() {
-        let backgrounds = ["sidebar-bg", "surface", "user-turn"];
-        for (name, value) in TOKENS.entries() {
-            if let TokenValue::Colour(c) = value {
-                let used = CONTRAST_PAIRS.iter().any(|p| {
-                    p.foreground == c || (backgrounds.contains(&name) && p.background == c)
-                });
-                assert!(used, "{name}");
-            }
         }
     }
 
