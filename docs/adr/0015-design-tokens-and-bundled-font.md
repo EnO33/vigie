@@ -37,11 +37,13 @@ whether it loads WOFF2 from a `data:` URL; the size of the subsets.
 ### 1. Tokens are Rust constants in `vigie-app`; the adapter renders them to CSS
 
 - Module `vigie_app::design`, with no dependency and no CSS or GTK type:
-  - value newtypes `Rgb { r: u8, g: u8, b: u8 }` (opaque: no alpha), `Px(u32)` (same type as `layout::CHROME_WIDTH`), `Millis(u32)`,
+  - value newtypes `Rgb { r: u8, g: u8, b: u8 }` (opaque: no alpha), `Px(u32)`, `Millis(u32)`,
     `FontWeight(u16)`, with `const fn` constructors;
   - one `pub const TOKENS: Tokens` holding today's values (colour, typography, spacing, radius,
-    elevation, motion). The sidebar width token **is** `layout::CHROME_WIDTH` (today it is also written
-    `300px` in the CSS: one value, one place);
+    elevation, motion). The sidebar width token is `Px(layout::CHROME_WIDTH)`:
+    `layout::CHROME_WIDTH` stays a bare `u32` (it is used in arithmetic in `layout.rs`), `TOKENS` wraps
+    it, and the CSS gets it through the rendered `--sidebar-width` (today `300px` is also written in the
+    CSS: one value, one place);
   - the pure contrast functions of F4 and the list of declared foreground/background pairs (§3).
 - `vigie-adapter-wry` renders `TOKENS` to a `:root { --name: value; … }` block (a pure function, no
   I/O) and composes the chrome document **once at start**: the asset keeps a single marker in its
@@ -67,24 +69,33 @@ Rejected:
   and Bold (700)**: the UI uses `font-weight: bold` (active tab, provider name), and without a bold
   face WebKit would synthesise one, which changes the look the epic keeps.
 - Subset with fonttools (F3) to fixed ranges: Basic Latin, Latin-1 Supplement, Latin Extended-A,
-  General Punctuation, `€` (U+20AC) and `™` (U+2122). This covers every UI string today (accented
-  French, `«`, `»`, `’`, `…`) and European page titles; any other character falls back per glyph to the
-  stack below. The subset keeps the name table records 0, 13 and 14 (copyright, licence, licence URL),
-  which with `LICENSE.txt` next to the asset meets OFL condition 2 inside the binary (F2). Format:
+  General Punctuation, `€` (U+20AC), `™` (U+2122) and `⚠` (U+26A0, the error mark `chrome.html` draws
+  with `mark.textContent`). This covers every UI string today (accented
+  French, `«`, `»`, `’`, `…`, `⚠`) and European page titles; whether Inter 4.1 has a U+26A0 glyph is
+  **not verified**, so it is on the research story's checklist (a missing glyph falls back per glyph, which is acceptable for this mark); any other character falls back per glyph to the
+  stack below. The subset keeps the name table records 0, 13 and 14 (copyright, licence description, licence URL);
+  the story must set this through the tool's name-ID options so that the other records (1 to 6, family
+  and style names) are not dropped, and the tool's defaults are **not verified**. Name ID 13 is a
+  description, not the licence text, so the full `LICENSE.txt` is also embedded with `include_str!`
+  and made reachable in the product (the story names where, for example an "About" text or the
+  provenance file), which meets OFL condition 2 inside the binary (F2). Format:
   WOFF2 if the research story shows WebKitGTK loads it from `data:`, else TTF.
 - The subset files are committed with a reproducing script under `tools/` and a provenance file (zip
   URL, version, zip SHA-256, tool version, ranges, SHA-256 of each output). A Rust test checks the
-  embedded bytes against those SHA-256. fonttools runs on a developer machine once, not in the build
+  embedded bytes (decoded from the `@font-face` file) against those SHA-256. fonttools runs on a developer machine once, not in the build
   nor in the gates.
-- The adapter embeds the files with `include_bytes!`, base64-encodes them once at start
-  (`base64`, F7, moved from dev-dependency to dependency) and writes two `@font-face` rules with a
+- The same script writes the two `@font-face` rules, with the base64 text already computed, to a
+  committed CSS file; the adapter embeds it with `include_str!` and the fonts are not encoded at
+  start. `base64` (F7) stays a dev-dependency: the test decodes the embedded `data:` payloads and
+  checks the SHA-256 of the decoded bytes. The rules use a
   **private family name** `Vigie Inter`, so a system-installed Inter never stands in for a failed face.
   Stack: `"Vigie Inter", sans-serif`; `sans-serif` is today's font, so a failed load gives today's look.
 - CSP becomes exactly `default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src
   'sha256-…'`. A test asserts the exact policy.
 
-If the Latin subset made the chrome HTML larger than the full font would, or missed a UI character,
-the font story ships the full faces instead and reports the cost (PO decision 3 of #886).
+If the composed chrome document exceeds 256 KiB with the subset, or the subset misses a UI character
+other than `⚠`, the font story reports the measured cost and proposes the full faces (PO decision 3
+of #886). For reference, the two upstream WOFF2 files are 285,580 bytes before base64 (F1).
 
 ### 3. Contrast check: declared pairs, WCAG 2.2 formula, in `cargo test`
 
@@ -93,7 +104,11 @@ the font story ships the full faces instead and reports the cost (PO decision 3 
   Today's set is the F6 list. Colours are opaque, so nothing needs compositing; an alpha token would
   first need an amendment that composites it over its background.
 - Not declared, with the reason in the code: disabled controls (`opacity`, inactive: no requirement,
-  F5); buttons left to the user agent (F5 exception); the active tab's background against the sidebar
+  F5); buttons whose face is left to the user agent (SC 1.4.11 exception, F5), except
+  that `button.entry .addr` is **text** with an author-set colour (`#4a4a4a`) on the user-agent button
+  face: SC 1.4.3 applies to it and has no such exception. F6 measured it on `#fff`, a surface it is not
+  drawn on, and the real face colour is **not verified**; the research story measures it (screenshot)
+  and declares the pair; the active tab's background against the sidebar
   (1.09, F6), because the active state is carried by the bold weight, which the bundled Bold face
   keeps; item 11 may add a contrasting indicator.
 - A unit test in `vigie-app` computes every pair and fails below its threshold; it runs in the
@@ -102,16 +117,30 @@ the font story ships the full faces instead and reports the cost (PO decision 3 
 
 ### 4. What "no literal" means in `chrome.html`
 
-Inside the `<style>` block, a declaration value may not contain a hex colour, `rgb(`, `rgba(`,
-`hsl(`, `hsla(`, or a number with the unit `px`, `em` or `rem`, nor the `font` shorthand with a size.
-Allowed: `var(--…)`, `calc()` of `var()`, keywords, `0`, unitless numbers (`flex: 1`), `%` and `vh`.
-The check reads declaration values only: selectors such as `#address` (hex letters) and the
-`#802` issue reference in a script comment are not colours.
+An **allow-list**, not a deny-list. Inside the `<style>` block, a declaration value (selectors and
+at-rule preludes are not values; `#address` is not a colour) may contain only:
+
+- `var(--…)`, and `calc()` whose operands are `var()`, unitless numbers or `%`;
+- `0`, unitless numbers (`flex: 1`, `font-weight` through a token), `%`, `vh`;
+- `em` for line-relative sizes (`min-height: 1.2em`, `4em`): a length relative to the inherited font
+  size is a ratio of the type scale, not an absolute value, and no token type can express it without
+  the same literal. It is allowed **only** on `min-height`/`min-width`/`line-height`, which is how
+  today's CSS uses it (`chrome.html` lines 18, 25, 36, 51, 52), so the layout stays identical;
+- a closed keyword set (`none`, `auto`, `solid`, `bold`, `normal`, `inherit`, `transparent`,
+  `currentColor`, `sans-serif`, and the other layout keywords the story lists), which excludes colour
+  names (`white`, `red`, …).
+
+Everything else fails the test: hex colours, any colour function (`rgb(`, `hsl(`, `hwb(`, `oklch(`,
+`color-mix(`, …), any other unit (`px`, `rem`, `pt`, `ms`, `s`), and the `font` shorthand with a size.
+Also forbidden, checked on the raw asset: `style="…"` attributes in the markup and `.style.` /
+`setAttribute("style"` / `cssText` in the script, so a value cannot bypass the `<style>` check;
+the script changes appearance by toggling classes only. (`style-src 'unsafe-inline'` stays, ADR-0006.)
+The `#802` issue reference in a script comment is not a colour.
 
 ## Consequences
 
 - `vigie-app` gains `design.rs`, pure and dependency-free (`cargo xtask arch` unchanged).
-- `vigie-adapter-wry` gains a composed chrome document, `base64` as a normal dependency, a font
+- `vigie-adapter-wry` gains a composed chrome document, a committed `@font-face` file (`base64` stays a dev-dependency), a font
   asset of the size the research story measures, and the `font-src data:` CSP entry.
 - The interface looks the same except the font; each PR that changes the look links before and after
   screenshots (ADR-0014 "Screenshots").
