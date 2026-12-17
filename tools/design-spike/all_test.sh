@@ -40,6 +40,32 @@ LOG
 printf 'FAIL before any header\n' >"$T/log2"
 [ -n "$(unexpected_fails "$T/log2")" ] || fail "unexpected_fails: FAIL before a header"
 
+# capture_png: stub capture.sh and identify on PATH.
+mkdir "$T/bin"; export PATH="$T/bin:$PATH"
+printf '#!/usr/bin/env bash\ncat "$IDENT_OUT"\n' >"$T/bin/identify"; chmod +x "$T/bin/identify"
+printf '#!/usr/bin/env bash\n[ -z "$CAP_FAIL" ] || exit "$CAP_FAIL"\n: >"$2"\n' >"$T/bin/cap"; chmod +x "$T/bin/cap"
+export CAPTURE="$T/bin/cap" IDENT_OUT="$T/ident"
+echo 1280x800 >"$T/ident"; touch "$T/old.png"
+( export CAP_FAIL=3; capture_png none "$T/old.png" ) 2>"$T/err"; [ $? = 2 ] || fail "capture failure must die"
+grep -q 'capture.sh failed (exit 3)' "$T/err" || fail "capture failure message: $(cat "$T/err")"
+[ ! -e "$T/old.png" ] || fail "old png must be deleted"
+echo 40x30 >"$T/ident"
+( capture_png none "$T/new.png" ) 2>"$T/err"; [ $? = 2 ] || fail "wrong size must die"
+grep -q 'screenshot is 40x30' "$T/err" || fail "size message: $(cat "$T/err")"
+echo 1280x800 >"$T/ident"
+( capture_png none "$T/new.png" ) || fail "right size passes"
+
+for c in 124 130 139; do
+  ( card_verdict $c ) 2>"$T/err"; [ $? = 2 ] || fail "card exit $c must die"
+  grep -q "could not run (exit $c)" "$T/err" || fail "card message $c"
+done
+card_verdict 0 || fail "card 0"
+card_verdict 1 2>/dev/null && fail "card 1 must flag failure"
+
+check_median x 999 2>/dev/null || fail "median 999 passes"
+check_median no-effect 1000 2>"$T/err" && fail "median 1000 must fail"
+grep -q 'no-effect startup median 1000 ms' "$T/err" || fail "median message"
+
 code() { ./all.sh "$@" >"$T/out" 2>"$T/err"; echo $?; }
 : >"$T/plain"; printf 'x' >"$T/font"
 [ "$(code)" = 2 ] || fail "0 args"

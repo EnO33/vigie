@@ -40,6 +40,28 @@ unexpected_fails() {
        /^FAIL/ && m != "overlay pt=0" && m !~ /^overlay-box/' "$1"
 }
 
+# capture_png <name> <file>: screenshot of the window 'spike-m3' into <file>; dies naming the failure (exit code or size).
+# A PNG from an earlier run is deleted first, so it can never pass the size check.
+capture_png() {
+  local code=0 got
+  rm -f "$2"
+  "$CAPTURE" spike-m3 "$2" 2>/dev/null || code=$?
+  [ "$code" -eq 0 ] || die "$1: capture.sh failed (exit $code)"
+  got="$(identify -format '%wx%h' "$2" 2>/dev/null)" || got="unreadable image"
+  [ "$got" = "${WIDTH}x${HEIGHT}" ] || die "$1: screenshot is $got, expected ${WIDTH}x${HEIGHT}"
+}
+
+# card_verdict <exit code of card.sh>: dies when card.sh could not run (anything above 1); returns 1 when its checks failed.
+card_verdict() {
+  [ "$1" -le 1 ] || die "card.sh could not run (exit $1)"
+  [ "$1" -eq 0 ] || { echo "card.sh failed" >&2; return 1; }
+}
+
+# check_median <label> <ms>: prints the median and returns 1 when it is 1 s or more.
+check_median() {
+  [ "$2" -lt 1000 ] || { echo "$1 startup median ${2} ms >= 1000 ms" >&2; return 1; }
+}
+
 # Lets all_test.sh load the functions without measuring.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
@@ -47,6 +69,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 D="$ROOT/tools/design-spike"
 M="$ROOT/tools/spike-moteur/measure.sh"
+CAPTURE="${CAPTURE:-$ROOT/tools/screenshots/capture.sh}"
 source "$ROOT/tools/engine/poll.sh"
 
 [ $# -ge 3 ] && [ $# -le 4 ] || die "usage: all.sh <prototype-binary> <vigie-shell-binary> <font-file> [output-dir]"
@@ -78,8 +101,7 @@ XML
   make_shim "$PROTO" font,motion "$FONT" "$SHIM/font-motion-shim"
   echo "== card.sh (C1, C2) on the prototype with the font added"
   code=0; "$D/card.sh" "$SHIM/font-shim" "$OUT/card" || code=$?
-  [ "$code" -ne 2 ] || die "card.sh could not run (exit 2)"
-  [ "$code" -eq 0 ] || { echo "card.sh failed" >&2; status=1; }
+  card_verdict "$code" || status=1
   # compact.sh also runs the variants #861 rejected, so it exits 1 by design: only its exit 2 (could not run) is an error here, and only the
   # FAIL lines of the other variants count (the list is in docs/knowledge/design-spike/c3-compact.md).
   for v in font font-motion; do
@@ -116,7 +138,7 @@ measure() {
 echo "== combined prototype: --effects $COMBINED"
 measure combined "$COMBINED" --font-file "$FONT"; med_on=$MED rss_on=$RSS
 echo "== prototype with no effect (same page, same screen)"
-measure prototype ""; med_off=$MED rss_off=$RSS
+measure no-effect ""; med_off=$MED rss_off=$RSS
 
 # vigie-shell comes from baseline.sh (its own Xvfb, 1280x800, inline red page): not the same page as the two rows above.
 med_shell="$(value_of "vigie-shell startup_median_ms" "${BASE_OUT:-}")"
@@ -124,7 +146,8 @@ med_shell="$(value_of "vigie-shell startup_median_ms" "${BASE_OUT:-}")"
 echo "startup median ms: combined $med_on, no effect $med_off, vigie-shell $med_shell (vigie-shell: baseline.sh conditions)"
 echo "startup difference: combined - vigie-shell = $(signed "$med_on" "$med_shell") ms; combined - no effect = $(signed "$med_on" "$med_off") ms"
 echo "rss MB: effects on $rss_on, effects off $rss_off, difference $(signed "$rss_on" "$rss_off") MB"
-[ "$med_on" -lt 1000 ] || { echo "combined startup median ${med_on} ms >= 1000 ms" >&2; status=1; }
+check_median combined "$med_on" || status=1
+check_median no-effect "$med_off" || status=1
 
 echo "== screenshots (capture.sh, window 'spike-m3')"
 # shot_ready <name>: true when the prototype is ready; dies if it exited first.
@@ -139,16 +162,9 @@ shot() { # <name> <effects>
   PID=$!
   poll 30 shot_ready "$1" || die "$1: VIGIE_SPIKE_READY absent after 30 s"
   sleep 1
-  local f="$OUT/$1.png" via=capture.sh w=0 x y
-  "$ROOT/tools/screenshots/capture.sh" spike-m3 "$f" 2>/dev/null && w="$(identify -format '%w' "$f" 2>/dev/null || echo 0)"
-  # capture.sh can pick a tiny helper window with the same title (#874): then crop the real window out of the root instead.
-  if [ "$(identify -format '%wx%h' "$f" 2>/dev/null)" != "${WIDTH}x${HEIGHT}" ]; then
-    via="root crop (capture.sh gave ${w}px wide, #874)"
-    read -r x y < <(python3 -I "$D/xdrive.py" origin spike-m3) || die "$1: no window titled spike-m3"
-    import -window root -crop "${WIDTH}x${HEIGHT}+${x}+${y}" +repage "PNG:$f" || die "$1: crop failed"
-  fi
-  [ "$(identify -format '%wx%h' "$f")" = "${WIDTH}x${HEIGHT}" ] || die "$1: screenshot is not ${WIDTH}x${HEIGHT}"
-  echo "screenshot $f (${WIDTH}x${HEIGHT}, effects '$2', via $via)"
+  local f="$OUT/$1.png"
+  capture_png "$1" "$f"
+  echo "screenshot $f (${WIDTH}x${HEIGHT}, effects '$2')"
 }
 shot none ""
 shot card-tint card,tint
