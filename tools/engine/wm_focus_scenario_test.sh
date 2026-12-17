@@ -58,7 +58,6 @@ import re, subprocess, sys, ctypes
 sys.path.insert(0, sys.argv[1])
 import xlib
 x = xlib.x11
-x.XDestroyWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 d = xlib.open_display()
 w = xlib.create_window(d, x.XDefaultRootWindow(d), 10, 20, 50, 50)
 try:

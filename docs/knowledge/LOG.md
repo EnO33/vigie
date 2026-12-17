@@ -2,6 +2,32 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-17 — ADR-0014, M3 visual capabilities (#865, epic #856)
+
+- ADR-0014 records a verdict per capability on GTK + WebKitGTK 2.54.3 under Xvfb: C1 rounded card feasible at a cost (X11 Shape, 1-bit edge, cannot shrink the window),
+  C2 tint/gradient, C3 compact mode, C4 motion and C5 bundled font feasible. Motion with compact fails three checks of the combined prototype (#864). Wayland, Windows,
+  macOS, compositor, real hardware not verified. Details: `adr/0014-m3-visual-capabilities.md`.
+
+## 2026-12-17 — Design spike C4, motion (#863, epic #856)
+
+- Sidebar slide measured two ways under Xvfb (software frame clock, no vblank): GTK tick callback moving the chrome (G: median 16.67 ms, 0 frames over 16.7 ms)
+  and CSS transform + opacity in a transparent chrome view (W: median 16.00 ms, p95 17.00 ms; rAF timestamps have 1 ms resolution). Tab switch fades the
+  incoming page widget with `set_opacity` (150 ms). WebKitGTK reads `prefers-reduced-motion` true after `gtk-enable-animations=false` (observed, not read in source).
+  0 keystrokes lost under openbox. W costs +29 MB RSS. Prototype on the unmerged branch `spike/m3-motion`. Details: `design-spike/c4-motion.md`.
+
+## 2026-12-16 — Design spike C5, bundled font in the chrome (#862, epic #856)
+
+- Chrome font through `@font-face` with a base64 `data:` URL in the `with_html` content: loaded, pixels equal a reference render of the same
+  font (Inter, OFL 1.1), 0 `AF_INET`/`AF_INET6` connects in 30 s under `strace -f` (positive control seen). A custom protocol also works but breaks
+  ADR-0006; `file://` does not load from `with_html` content. Missing or corrupt file: system fallback, text drawn. RSS about +15 to +19 MB, startup unchanged.
+  Prototype on the unmerged branch `spike/m3-font`. Details: `design-spike/c5-font.md`.
+
+## 2026-12-16 — Design spike baseline (#858, epic #856)
+
+- Prototype of today's layout (one `gtk::Fixed`, 300 px chrome view + page view, wry 0.58.2 / tao 0.38.0, WebKitGTK 2.54.3) on
+  the unmerged branch `spike/m3-design`. Startup median 294 ms (prototype) vs 272 ms (`vigie-shell`), RSS 663 vs 690 MB, both under
+  Xvfb. Pixels read from the X server by `tools/design-spike/pixel.sh`. Details: `design-spike/baseline.md`.
+
 ## 2026-12-11 — LLM measurements, part 2 (#243)
 
 - Release `c628176`: witness key in 0 outputs/files (3 real 401s, fake Ollama success, DNS failure); 8 broken-stream cases end
@@ -559,3 +585,24 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
   0 connections to a proxy, 0 network connections with no key). Remote sends reached the real hosts (`InvalidKey`); Ollama is a fake.
   Details: `moteur/vigie-shell-mesures.md` §11. Remaining rows (M3, M5-M8) in a second PR.
 - `vigie-adapter-llm` ignores `HTTPS_PROXY` by design, so the M4 proxy never sees a connection.
+
+## 2026-12-16 — Screenshot procedure for PRs (#859)
+
+- `tools/screenshots/{capture,publish}.sh`: window capture under Xvfb, publication to the orphan branch `screenshots`.
+  Procedure and guards: `design-spike/screenshots.md`.
+
+## 2026-12-16 — Design spike C1/C2, card and background (#860)
+
+- Prototype branch `spike/m3-card` at `c6b96a37ce4541d53f8d1a34b0d8de44be2b0f7b`. Rounded page view: GTK CSS `border-radius` and a cairo clip in the
+  parent's `draw` do not clip a WebKitGTK 2.54.3 view; `ensure_native()` + `shape_combine_region` (X11 Shape) does. No RGBA visual or compositor needed.
+- Tint/gradient: `draw` handler of the parent `gtk::Fixed`. Startup 293 ms and RSS ~655 MB with or without effects (noise). Details: `design-spike/c1-c2-card.md`.
+
+## 2026-12-16 — Design spike C3, compact mode (#861)
+
+- Prototype branch `spike/m3-compact` at `b9e9ce8a9a2514b314f21c65d108cf7901876c41`. Chrome over the page: one `gtk::Fixed`, chrome re-added to the container on show (on wry 0.58.2, with the chrome built below the page, `set_visible(true)` alone did not raise it, on a first show and on show-hide-show; §5 measured the opposite on 0.57.3, cause not established), 24/24 keystrokes reach the clicked view under openbox, a hostile page cannot cover the chrome. A `gtk::Overlay` works only with `pass_through = true` (otherwise page clicks are lost).
+- No startup/RSS cost vs #858. Details and what is not verified (Wayland, compositor, `Layout` host): `design-spike/c3-compact.md`.
+
+## 2026-12-17 — Design spike, combined measurement (#864)
+
+- Prototype branch `spike/m3-all` at `aec40502235e7e5d1d95deb5780f195e97d77b74` (card, tint, gradient, compact, motion, font in one binary). `tools/design-spike/all.sh` prints startup (3 programs), RSS on/off, checks and screenshots.
+- Combined startup 277 ms (vigie-shell 271 ms on another page, no effect 283 ms on the same page), RSS 660 MB vs 675 MB without effects (same page and screen). C1/C2 pass; C3 passes with font, but with motion 3 checks of the chosen mechanism fail (rapid shortcut presses, chrome height after a resize); the earlier label filter hid two of them. `capture.sh` needs #874. Details: `design-spike/combined.md`.

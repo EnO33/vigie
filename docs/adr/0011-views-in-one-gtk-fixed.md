@@ -1,6 +1,7 @@
 # ADR-0011 — All web views in one `gtk::Fixed` inside the tao window (`build_gtk`)
 
 - Status: proposed (accepted by the board on merge)
+- Amended by: ADR-0014
 - Date: 2026-12-02
 - Issue: #247. Amends ADR-0004, section "Capabilities", bullet "Several views per window", and
   "Known limits", bullet "`build_as_child`: X11 only on Linux".

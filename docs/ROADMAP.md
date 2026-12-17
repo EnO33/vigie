@@ -26,15 +26,17 @@ per space, the page as a floating card). Original implementation only: no code, 
 or branding taken from Zen (MPL-2.0).
 
 9. **Spike first** ([#856](https://github.com/EnO33/vigie/issues/856)): an ADR on what GTK + WebKit views allow (rounded page corners and margins, a
+9. **Spike first** ([#856](https://github.com/EnO33/vigie/issues/856), ADR-0014): an ADR on what GTK + WebKit views allow (rounded page corners and margins, a
    tinted or gradient window background behind the pages, a sidebar sliding over the page in
    compact mode), measured with a throwaway prototype, and how screenshots reach a PR (`gh`
    cannot attach images: for example an orphan `screenshots` branch, never merged, linked from
    the PR body).
-10. **Design system**: tokens (colour, type, spacing, radius, elevation, motion) as the single
+10. **Design system** ([#886](https://github.com/EnO33/vigie/issues/886)): tokens (colour, type, spacing, radius, elevation, motion) as the single
     source of the interface; fonts bundled, nothing loaded from the network.
 11. **Themes**: follow the OS (light/dark), at least four curated themes including a high-contrast
     one, accent colour, optional gradient with grain; choice stored locally, applied without a
-    restart.
+    restart. Includes the page as a floating card (rounded corners and a margin that shows the
+    background, ADR-0014 C1; PO decision in [#880](https://github.com/EnO33/vigie/issues/880)).
 12. **Compact mode**: sidebar hidden, revealed on hover or shortcut; density setting.
 13. **Pinned essentials**: a grid of pinned site icons at the top of the sidebar.
 14. **Motion**: tab open/close/switch, sidebar, panels; transform and opacity only, 60 fps

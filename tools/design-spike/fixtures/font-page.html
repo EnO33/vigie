@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>font-page</title><body style="margin:0;background:#22AA44">
+<style>@font-face{font-family:'PageProbe';src:url('vigie://font/inter.ttf')}</style>
+<script>
+// A page view (not the chrome) asks for the chrome's custom-protocol font: both must fail.
+const send = m => window.ipc.postMessage(m);
+fetch('vigie://font/inter.ttf').then(r => send('fetch=ok status=' + r.status)).catch(e => send('fetch=error ' + e));
+document.fonts.load("20px 'PageProbe'").then(() => send('fontface=' + [...document.fonts].map(f => f.family + ':' + f.status).join(','))).catch(e => send('fontface=error ' + e));
+</script>
