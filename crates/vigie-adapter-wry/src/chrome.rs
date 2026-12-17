@@ -8,9 +8,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai_panel::AiPanelView;
+use vigie_app::design::TOKENS;
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
 use vigie_app::ports::PageArea;
@@ -21,6 +23,7 @@ use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, Web
 
 use crate::engine::{ViewConfig, area_changed, bounds};
 use crate::environment::X11Environment;
+use crate::tokens_css;
 use crate::ui_protocol::{
     InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_history,
     encode_keys, encode_render,
@@ -43,6 +46,14 @@ pub type OnLost = Rc<dyn Fn()>;
 
 /// Le document de l'interface (HTML, CSS, JS) ; sa CSP admet son seul script, par empreinte.
 const CHROME_HTML: &str = include_str!("../assets/chrome.html");
+
+/// [`CHROME_HTML`] with the token marker replaced by the `:root` block, composed once.
+fn chrome_document() -> &'static str {
+    static DOCUMENT: LazyLock<String> = LazyLock::new(|| {
+        CHROME_HTML.replacen(tokens_css::MARKER, &tokens_css::root_block(&TOKENS), 1)
+    });
+    &DOCUMENT
+}
 
 /// Échec de la vue d'interface ; les raisons ne contiennent aucune donnée de page.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -307,7 +318,7 @@ impl WryChrome {
         let loading = Rc::new(Loading::default());
         let gate = Rc::clone(&first_load);
         let view = WebViewBuilder::new()
-            .with_html(CHROME_HTML)
+            .with_html(chrome_document())
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
@@ -372,7 +383,7 @@ impl WryChrome {
         // The previous page stays `Loaded` while the new load may hang or never emit `Finished`.
         self.loading.restart();
         self.first_load
-            .rearm_for(|| self.view.load_html(CHROME_HTML))
+            .rearm_for(|| self.view.load_html(chrome_document()))
             .map_err(|e| build_error(&e))
     }
 
@@ -550,6 +561,39 @@ mod tests {
         );
     }
     use vigie_app::ai::ProviderKind;
+
+    #[test]
+    fn asset_has_the_marker_once_inside_style() {
+        assert_eq!(CHROME_HTML.matches(tokens_css::MARKER).count(), 1);
+        let at = CHROME_HTML.find(tokens_css::MARKER).expect("marker");
+        let open = CHROME_HTML.find("<style>").expect("style open");
+        let close = CHROME_HTML.find("</style>").expect("style close");
+        assert!(open < at && at < close);
+    }
+
+    #[test]
+    fn composed_document_keeps_csp_and_script_bytes() {
+        let doc = chrome_document();
+        assert!(!doc.contains(tokens_css::MARKER));
+        assert!(doc.contains(&tokens_css::root_block(&TOKENS)));
+        let csp = |h: &str| {
+            let s = h
+                .find("<meta http-equiv=\"Content-Security-Policy\"")
+                .expect("csp");
+            h.get(s..)
+                .and_then(|t| t.find('>').map(|e| t.get(..=e)))
+                .flatten()
+                .map(str::to_owned)
+        };
+        assert!(csp(CHROME_HTML).is_some());
+        assert_eq!(csp(doc), csp(CHROME_HTML));
+        let script = |h: &str| {
+            let s = h.find("<script data-vigie>").expect("script");
+            let e = h.find("</script>").expect("end");
+            h.get(s..e).map(str::to_owned)
+        };
+        assert_eq!(script(doc), script(CHROME_HTML));
+    }
 
     #[test]
     fn chrome_providers_match_provider_names() {
