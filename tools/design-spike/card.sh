@@ -7,6 +7,18 @@ TINT=CCD6EB GRAD_TOP=FFB347 GRAD_BOTTOM=4776E6 TOL=8
 
 die() { echo "card.sh: $*" >&2; exit 2; }
 
+# resize_spike <width> <height>: resizes the spike-m3 window; each exit code of resize_window.py has its own message.
+resize_spike() {
+  python3 -I "$ROOT/tools/engine/resize_window.py" spike-m3 "$1" "$2"
+  case $? in
+    0) ;;
+    1) die "window spike-m3 not found" ;;
+    2) die "resize_window.py: usage error, no X display or libX11 missing" ;;
+    3) die "resize_window.py: the X server refused the resize" ;;
+    *) die "resize_window.py: unexpected exit code $?" ;;
+  esac
+}
+
 # hex_rgb <RRGGBB|#RRGGBB>: prints "R G B" in decimal, exit 1 if the argument is not a colour.
 hex_rgb() {
   local h="${1#\#}"
@@ -101,7 +113,7 @@ shot hostile-card-tint
 
 echo "== grow to 1500x900 (card follows)"
 launch white card,tint
-python3 -I "$ROOT/tools/engine/resize_window.py" spike-m3 1500 900 || die "resize_window.py: window spike-m3 not found"
+resize_spike 1500 900
 sleep 1.5
 check "top-right outer corner = tint" 1487 12 "$TINT"
 check "bottom-right outer corner = tint" 1487 887 "$TINT"

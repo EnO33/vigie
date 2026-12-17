@@ -25,4 +25,19 @@ printf '%s\n' VIGIE_SPIKE_READY 'VIGIE_SPIKE_CHROME shown' 'CHROME click' 'CHROM
 
 err="$(./compact.sh 2>&1)"; [ $? -eq 2 ] && grep -q '^compact.sh: usage' <<<"$err" || fail "no argument: $err"
 err="$(./compact.sh /nonexistent 2>&1)"; [ $? -eq 2 ] || fail "missing binary: exit"
+
+# resize_spike: each exit code of resize_window.py gets its own message (a stub stands in for the script)
+ROOT="$(mktemp -d)"; mkdir -p "$ROOT/tools/engine"
+for code in 0 1 2 3 7; do
+  printf 'import sys\nsys.exit(%s)\n' "$code" >"$ROOT/tools/engine/resize_window.py"
+  out="$(resize_spike 1500 900 2>&1)"; rc=$?
+  case $code in
+    0) [ "$rc" -eq 0 ] && [ -z "$out" ] || fail "resize exit 0: rc=$rc '$out'" ;;
+    1) [ "$rc" -eq 2 ] && grep -q 'not found' <<<"$out" || fail "resize exit 1: '$out'" ;;
+    2) [ "$rc" -eq 2 ] && grep -q 'usage error' <<<"$out" && ! grep -q 'not found' <<<"$out" || fail "resize exit 2: '$out'" ;;
+    3) [ "$rc" -eq 2 ] && grep -q 'refused' <<<"$out" && ! grep -q 'not found' <<<"$out" || fail "resize exit 3: '$out'" ;;
+    7) [ "$rc" -eq 2 ] && grep -q 'unexpected exit code 7' <<<"$out" || fail "resize exit 7: '$out'" ;;
+  esac
+done
+rm -rf "$ROOT"
 echo "compact_test.sh: ok"

@@ -1,5 +1,8 @@
 """Prints the id (hex) of the largest X11 window whose title contains a substring: `window_id.py SUBSTRING`.
 
+shortcut: on a real desktop a larger, unrelated window whose title contains SUBSTRING can win; the factory
+captures under Xvfb only, so the substring contract stays as is.
+
 Exit codes: 0 found, 1 no such window, 2 no usable display.
 """
 

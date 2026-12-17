@@ -9,6 +9,18 @@ PAGE=22AA44 CHROME=336699 HOSTILE=AA2222 TOL=8
 
 die() { echo "compact.sh: $*" >&2; exit 2; }
 
+# resize_spike <width> <height>: resizes the spike-m3 window; each exit code of resize_window.py has its own message.
+resize_spike() {
+  python3 -I "$ROOT/tools/engine/resize_window.py" spike-m3 "$1" "$2"
+  case $? in
+    0) ;;
+    1) die "window spike-m3 not found" ;;
+    2) die "resize_window.py: usage error, no X display or libX11 missing" ;;
+    3) die "resize_window.py: the X server refused the resize" ;;
+    *) die "resize_window.py: unexpected exit code $?" ;;
+  esac
+}
+
 # hex_rgb <RRGGBB|#RRGGBB>: prints "R G B" in decimal, exit 1 if the argument is not a colour.
 hex_rgb() {
   local h="${1#\#}"
@@ -161,7 +173,7 @@ resize_shown() { # $1 mechanism
   echo "== [$1 pt=$PT] window grows to 1500x900 while the chrome is shown"
   launch compact "$1"
   chord; expect_after "shown" 150 400 "$CHROME"
-  python3 -I "$ROOT/tools/engine/resize_window.py" spike-m3 1500 900 || die "window spike-m3 not found"
+  resize_spike 1500 900
   sleep 1.5
   check "chrome still shown" 150 400 "$CHROME"
   check "chrome follows the new height" 150 880 "$CHROME"

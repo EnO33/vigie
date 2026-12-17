@@ -69,6 +69,13 @@ real_toplevel = xlib.toplevel_window
 assert run_patched(real_toplevel, area=lambda display, window: 0) == 1  # only area-0 matches: no window
 assert size(only) == 120 * 80
 PY
+  # xlib that cannot load (missing libX11): a setup failure, exit 2, not "no such window" (1)
+  stub=$(mktemp -d)
+  cp "$here/resize_window.py" "$stub/"
+  echo 'raise OSError("libX11.so.6: cannot open shared object file")' >"$stub/xlib.py"
+  python3 -I "$stub/resize_window.py" dup 10 10 >/dev/null 2>&1; rc=$?
+  rm -rf "$stub"
+  [ "$rc" -eq 2 ] || fail "resize_window with unloadable xlib should exit 2, got $rc"
 }
 if [ "${1:-}" = --cases ]; then cases; exit 0; fi
 command -v xvfb-run >/dev/null || fail "xvfb-run not found"
