@@ -378,8 +378,7 @@ fn relative_luminance(colour: Rgb) -> f64 {
 #[must_use]
 pub fn contrast_ratio(a: Rgb, b: Rgb) -> ContrastRatio {
     let (la, lb) = (relative_luminance(a), relative_luminance(b));
-    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
-    ContrastRatio((lighter + 0.05) / (darker + 0.05))
+    ContrastRatio((la.max(lb) + 0.05) / (la.min(lb) + 0.05))
 }
 
 /// A named foreground/background pair and the contrast it must reach.
@@ -391,11 +390,16 @@ pub struct ContrastPair {
     requirement: Requirement,
 }
 
+/// Rounds down to 2 decimals so a failing ratio never prints as the minimum.
+fn floor_2dp(ratio: f64) -> f64 {
+    (ratio * 100.0).floor() / 100.0
+}
+
 /// A pair that does not reach its requirement.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum ContrastError {
     /// Ratio under the minimum.
-    #[error("{name}: contrast {ratio:.2}:1 below {minimum}:1")]
+    #[error("{name}: contrast {:.2}:1 below {minimum}:1", floor_2dp(*.ratio))]
     TooLow {
         /// Name of the failing pair.
         name: &'static str,
@@ -481,8 +485,8 @@ mod tests {
         let power = |v: f64| ((v / 255.0 + 0.055) / 1.055).powf(2.4);
         assert!((grey(10) - linear(10.0)).abs() < 1e-12);
         assert!((grey(11) - power(11.0)).abs() < 1e-12);
-        // The old 0.03928 threshold would give a different, non-matching value here.
-        assert!((grey(11) - linear(11.0)).abs() > 1e-6);
+        // No 8-bit channel lies between the 0.03928 and 0.04045 thresholds
+        // (10.02/255 and 10.31/255), so no `Rgb` can tell them apart.
     }
 
     fn pair(fg: u32, req: Requirement) -> ContrastPair {
@@ -524,10 +528,16 @@ mod tests {
         let err = pair(0x77_7777, Requirement::NormalText)
             .check()
             .unwrap_err();
-        assert!(
-            err.to_string()
-                .starts_with("p: contrast 4.48:1 below 4.5:1")
-        );
+        assert_eq!(err.to_string(), "p: contrast 4.47:1 below 4.5:1");
+    }
+
+    #[test]
+    fn error_message_rounds_down_near_minimum() {
+        // #1b8577 on white is 4.4987:1, which would round up to 4.50.
+        let err = pair(0x1b_8577, Requirement::NormalText)
+            .check()
+            .unwrap_err();
+        assert_eq!(err.to_string(), "p: contrast 4.49:1 below 4.5:1");
     }
 
     #[test]
