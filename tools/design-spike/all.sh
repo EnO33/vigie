@@ -50,7 +50,7 @@ capture_png() {
   rm -f "$2"
   "$ALL_CAPTURE" spike-m3 "$2" || code=$?
   [ "$code" -eq 0 ] || die "$1: capture.sh failed (exit $code)"
-  got="$(identify -format '%wx%h' "$2" 2>/dev/null)" || got="unreadable image"
+  got="$(identify -format '%wx%h' "$2" 2>&1)" || got="unreadable image: $got"
   [ "$got" = "${WIDTH}x${HEIGHT}" ] || die "$1: screenshot is $got, expected ${WIDTH}x${HEIGHT}"
 }
 
@@ -71,6 +71,7 @@ check_median() {
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 D="$ROOT/tools/design-spike"
+# ALL_MEASURE is a test hook: it replaces measure.sh in this (inner) run only; baseline.sh keeps the real one.
 M="${ALL_MEASURE:-$ROOT/tools/spike-moteur/measure.sh}"
 ALL_CAPTURE="${ALL_CAPTURE:-$ROOT/tools/screenshots/capture.sh}"
 source "$ROOT/tools/engine/poll.sh"
@@ -94,8 +95,10 @@ if [ "${ALL_INNER:-}" != 1 ]; then
 <busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
 <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
 XML
-  ALL_INNER=1 BASE_OUT="$BASE" xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session --config-file="$CONF" -- \
+  MARK="$(mktemp -u)"   # the inner run creates it once it runs: without it, xvfb-run never started the script (e.g. Xvfb failed)
+  ALL_MARK="$MARK" ALL_INNER=1 BASE_OUT="$BASE" xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session --config-file="$CONF" -- \
     "$0" "$PROTO" "$SHELL_BIN" "$FONT" "$OUT" || status=$?
+  [ -e "$MARK" ] || die "no measurement was made: the run under Xvfb never started (xvfb-run exit $status)"
   exit_ok "measurement run failed" "$status"
   # Part B: the scripts of #860 and #861 on the combined binary (each opens its own Xvfb).
   SHIM="$(mktemp -d)"; trap 'rm -f "$CONF"; rm -rf "$SHIM"' EXIT
@@ -119,6 +122,7 @@ XML
 fi
 
 # --- under Xvfb, with an empty XDG profile ---
+[ -z "${ALL_MARK:-}" ] || : >"$ALL_MARK"
 TMP="$(mktemp -d)"; PID=""
 stop_proto() { [ -z "$PID" ] || { kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; PID=""; }; }
 trap 'stop_proto; rm -rf "$TMP"' EXIT
