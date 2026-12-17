@@ -25,7 +25,7 @@ err="$(./card.sh /nonexistent 2>&1)"; [ $? -eq 2 ] || fail "missing binary: exit
 ROOT="$(mktemp -d)"; mkdir -p "$ROOT/tools/engine"
 for code in 0 1 2 3 7; do
   printf 'import sys\nsys.exit(%s)\n' "$code" >"$ROOT/tools/engine/resize_window.py"
-  out="$(resize_spike 1500 900 2>&1)"; rc=$?
+  out="$(set -e; resize_spike 1500 900 2>&1)"; rc=$?
   case $code in
     0) [ "$rc" -eq 0 ] && [ -z "$out" ] || fail "resize exit 0: rc=$rc '$out'" ;;
     1) [ "$rc" -eq 2 ] && grep -q 'not found' <<<"$out" || fail "resize exit 1: '$out'" ;;

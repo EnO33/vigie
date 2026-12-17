@@ -11,13 +11,14 @@ die() { echo "compact.sh: $*" >&2; exit 2; }
 
 # resize_spike <width> <height>: resizes the spike-m3 window; each exit code of resize_window.py has its own message.
 resize_spike() {
-  python3 -I "$ROOT/tools/engine/resize_window.py" spike-m3 "$1" "$2"
-  case $? in
+  local rc=0
+  python3 -I "$ROOT/tools/engine/resize_window.py" spike-m3 "$1" "$2" || rc=$?
+  case $rc in
     0) ;;
     1) die "window spike-m3 not found" ;;
     2) die "resize_window.py: usage error, no X display or libX11 missing" ;;
     3) die "resize_window.py: the X server refused the resize" ;;
-    *) die "resize_window.py: unexpected exit code $?" ;;
+    *) die "resize_window.py: unexpected exit code $rc" ;;
   esac
 }
 
