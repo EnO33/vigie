@@ -16,7 +16,7 @@ Run: `spike/m3/font886.sh /workspace/target/m3font886/release/spike-m3 <work-dir
 | 4. Coverage | Everything the UI draws is inside range (a) **except** `⚠` U+26A0 in `chrome.html` (lost-tab mark). |
 
 Recommendation for the font story: **WOFF2, subset (a) + `font-src data:`** in the chrome CSP (one directive, `data:` only, no network scheme).
-Decision left to the architect: U+26A0 (add it to the range for about +336 base64 chars on Regular and +152 on Bold, measured below, or draw the mark otherwise).
+Decided: U+26A0 is included in the range (ADR-0015 §2, PR #904); it cost about +336 base64 chars on Regular and +152 on Bold, measured below.
 
 ## Source and tools
 
@@ -36,6 +36,8 @@ Decision left to the architect: U+26A0 (add it to the range for about +336 base6
   (`fontTools/ttLib/woff2.py` l. 280). TTF output does not need it. Brotli is a build-time tool only, nothing of it reaches the product.
 
 ## 3. Subset sizes
+
+These headline sizes were measured with `--name-IDs=0,13,14` (research configuration). The shipped configuration is `tools/font/subset.sh` (`--name-IDs=0,1,2,3,4,5,6,13,14`, plus U+26A0); see `crates/vigie-adapter-wry/assets/fonts/PROVENANCE.md` for its options and output hashes.
 
 Commands (`$SRC` = `…/extras/ttf`, `W` = `Regular` or `Bold`, `U` = `U+0000-007F,U+0080-00FF,U+0100-017F,U+2000-206F,U+20AC,U+2122`):
 
@@ -64,8 +66,8 @@ no family, so the reference render below uses the full face.
 
 **Reproducibility.** The script ran twice, into `run1/` and `run2/`; `diff <(cd run1 && sha256sum *) <(cd run2 && sha256sum *)` is empty: all eight outputs are byte-identical.
 Caveat found on the way: converting a full face with `TTFont.save()` and the default `recalcTimestamp=True` **is not** reproducible (the `head.modified` stamp changes: two runs gave
-`e991f393…` and `e0e98f8c…` for full Bold WOFF2, and 144,520 vs 144,636 bytes after the fix); `recalcTimestamp=False` fixes it. `pyftsubset` itself did not need a flag.
-Not compared: the upstream `web/Inter-Regular.woff2` (111,268 B, built by Inter's own pipeline, not by this command).
+`e991f393…` and `e0e98f8c…` for full Bold WOFF2, and 144,520 bytes before the fix vs 144,636 bytes after it; the (b) Bold WOFF2 row above is the after value); `recalcTimestamp=False` fixes it. `pyftsubset` itself did not need a flag.
+Not verified: the SHA-256 of the (b) WOFF2 files against upstream `extras/woff-hinted/` (not compared). Not compared: the upstream `web/Inter-Regular.woff2` (111,268 B, built by Inter's own pipeline, not by this command).
 
 Adding U+26A0 to the range (`--unicodes="$U,U+26A0"`, same other flags): Regular WOFF2 28,176 B / 37,568 base64 chars, Bold 28,744 B / 38,328.
 
@@ -119,7 +121,7 @@ The chrome falls back to the CSS fallback family with the text drawn (231 colour
 
 ## Network: 0 connections in 30 s
 
-Method of #243 / `c5-font.md` "Network": `strace -f -qq -e trace=connect,sendto,sendmsg,sendmmsg`, whole process tree, 30 s from start, chrome with CSP_FS and the (a) Regular WOFF2 loaded
+Method of #243 / `c5-font.md` "Network": `strace -f -qq -e trace=connect,sendto,sendmsg,sendmmsg`, whole process tree, 30 s from start, chrome with CSP_FS and the (a) Regular WOFF2 loaded (only the Regular face was loaded in this trace, not Bold)
 (report `check=true faces=VigieBundled:loaded`, process alive after 30 s).
 
 ```
