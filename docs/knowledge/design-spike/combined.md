@@ -72,7 +72,7 @@ Other differences between runs seen in the logs, from `compact.sh` informational
 `compact-font/` and `compact-font-motion/` (with `compact-*.log`; the motion failures are in `compact-font-motion*`) from the two scripts. Not scripted: the combined prototype with the chrome shown.
 
 **`tools/screenshots/capture.sh` gave a wrong result in every one of them**: it picked a window of 0 px (`import` failed on `0x200001`), the problem of #874 (open). `all.sh` falls back to a crop
-of the root window at the window's origin (`xdrive.py origin`) and prints which way it took; remove the fallback when #874 is merged. Every PNG was checked to be 1280×800 (`identify`).
+of the root window at the window's origin (`xdrive.py origin`) and prints which way it took; remove the fallback when #874 is merged. **Update:** #884 removed the fallback; `all.sh` no longer crops the root window. Every PNG was checked to be 1280×800 (`identify`).
 The PNGs are not committed (`docs/` keeps text); they are published for the ADR PR with `publish.sh`, see the PR.
 
 ## Verdict
