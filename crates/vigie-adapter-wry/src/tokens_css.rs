@@ -378,11 +378,11 @@ mod tests {
             .collect()
     }
 
-    /// Inline and script styles in the raw asset: markup `style=`, script style writes.
+    /// Inline and script styles in the raw asset: `style=` anywhere, script style writes.
     fn style_escapes(html: &str) -> Vec<&'static str> {
-        let (markup, script) = html.split_once("<script").unwrap_or((html, ""));
+        let (_, script) = html.split_once("<script").unwrap_or((html, ""));
         let mut found = Vec::new();
-        if markup.contains("style=") {
+        if html.contains("style=") {
             found.push("style=");
         }
         for needle in [".style.", "setAttribute(\"style\"", "cssText"] {
@@ -437,6 +437,10 @@ mod tests {
         assert_eq!(
             style_escapes("<script>el.setAttribute(\"style\", x)</script>"),
             vec!["setAttribute(\"style\""]
+        );
+        assert_eq!(
+            style_escapes("<p></p><script>x</script><div style=\"color:red\"></div>"),
+            vec!["style="]
         );
         assert_eq!(
             style_escapes("<script>el.cssText = x</script>"),
