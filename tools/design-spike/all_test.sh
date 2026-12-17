@@ -20,6 +20,26 @@ make_shim "$T/echo-args" font,motion /f.ttf "$T/shim"
 [ "$("$T/shim" --page p --effects card,tint | paste -sd' ')" = "--page p --effects card,tint,font,motion --font-file /f.ttf" ] || fail "shim adds to effects"
 [ "$("$T/shim" --effects '' | paste -sd' ')" = "--effects font,motion --font-file /f.ttf" ] || fail "shim with empty effects"
 
+mkdir "$T/we ird\$d\"q"; cp "$T/echo-args" "$T/we ird\$d\"q/bin"
+make_shim "$T/we ird\$d\"q/bin" font "/f \$x.ttf" "$T/shim2"
+[ "$("$T/shim2" --effects a | paste -sd' ')" = "--effects a,font --font-file /f \$x.ttf" ] || fail "shim with special characters in paths"
+
+cat >"$T/log" <<'LOG'
+== [fixed pt=0] hostile page, chrome shown
+FAIL page click count: 0
+== [overlay pt=0] focus under openbox
+FAIL round 1: page field should hold 'xyz'
+== [overlay pt=1] hostile page, chrome shown
+FAIL page click count: 1
+== [overlay-box pt=0] window grows
+FAIL page right of the chrome
+== [fixed] hostile page under openbox
+FAIL chrome still on top
+LOG
+[ "$(unexpected_fails "$T/log" | paste -sd'|')" = "FAIL page click count: 0|FAIL page click count: 1|FAIL chrome still on top" ] || fail "unexpected_fails: $(unexpected_fails "$T/log")"
+printf 'FAIL before any header\n' >"$T/log2"
+[ -n "$(unexpected_fails "$T/log2")" ] || fail "unexpected_fails: FAIL before a header"
+
 code() { ./all.sh "$@" >"$T/out" 2>"$T/err"; echo $?; }
 : >"$T/plain"; printf 'x' >"$T/font"
 [ "$(code)" = 2 ] || fail "0 args"

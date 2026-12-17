@@ -599,4 +599,4 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
 ## 2026-12-17 — Design spike, combined measurement (#864)
 
 - Prototype branch `spike/m3-all` at `aec40502235e7e5d1d95deb5780f195e97d77b74` (card, tint, gradient, compact, motion, font in one binary). `tools/design-spike/all.sh` prints startup (3 programs), RSS on/off, checks and screenshots.
-- Combined startup 282 ms (vigie-shell 271 ms, no effect 283 ms), RSS 660 MB vs 684 MB without effects. C1/C2/C3 checks pass; the "chrome follows the new height" check of C3 is flaky with motion on (also with the #863 binary alone). `capture.sh` needs #874. Details: `design-spike/combined.md`.
+- Combined startup 277 ms (vigie-shell 271 ms on another page, no effect 283 ms on the same page), RSS 660 MB vs 675 MB without effects (same page and screen). C1/C2 pass; C3 passes with font, but with motion 3 checks of the chosen mechanism fail (rapid shortcut presses, chrome height after a resize); the earlier label filter hid two of them. `capture.sh` needs #874. Details: `design-spike/combined.md`.
