@@ -33,6 +33,27 @@ for first, second in ((10, 300), (300, 10)):  # either creation order: the large
 assert xlib.toplevel_window(d, lambda t: t == "leader") is None
 assert xlib.toplevel_window(d, lambda t: t == "absent") is None
 
+# a match of area 0 (window gone between the walk and the geometry read) is no match
+real_area = xlib.area
+xlib.area = lambda display, window: 0
+assert xlib.toplevel_window(d, lambda t: t == "helper test") is None
+xlib.area = real_area
+assert xlib.toplevel_window(d, lambda t: t == "helper test") == (top, "helper test")
+
+# xdrive.py origin acts on the large window, the leader being created first; exit 1 when absent
+lead = xlib.create_window(d, root, 5, 5, 10, 10, 0)
+big = xlib.create_window(d, root, 200, 100, 300, 300, 0)
+for w in (lead, big):
+    x.XStoreName(d, w, b"origin")
+    x.XMapWindow(d, w)
+x.XSync(d, 0)
+import subprocess
+xdrive = "$here/../design-spike/xdrive.py"
+r = subprocess.run([sys.executable, "-I", xdrive, "origin", "origin"], capture_output=True, text=True)
+assert (r.returncode, r.stdout.strip()) == (0, "200 100"), (r.returncode, r.stdout, r.stderr)
+assert subprocess.run([sys.executable, "-I", xdrive, "origin", "absent"]).returncode == 1
+x.XDestroyWindow(d, lead); x.XDestroyWindow(d, big); x.XSync(d, 0)
+
 # every children array from XQueryTree is freed
 frees = []
 real = x.XFree

@@ -1,7 +1,7 @@
-"""Resizes the largest top-level X11 window with a title: `resize_window.py TITLE WIDTH HEIGHT`.
+"""Resizes the largest X11 window with a title: `resize_window.py TITLE WIDTH HEIGHT`.
 
 GTK also creates a 10x10 leader window with the same title, hence the largest match (xlib.toplevel_window).
-Exit 0 resized, 1 no such window, 2 usage, 3 the X server refused the resize.
+Exit 0 resized, 1 no such window, 2 usage or no display, 3 the X server refused the resize.
 Without a window manager (Xvfb) the request applies as is.
 """
 
@@ -26,7 +26,7 @@ def main():
     if not 0 < width < 2**16 or not 0 < height < 2**16:
         print(__doc__, file=sys.stderr)
         return 2
-    display = xlib.open_display()
+    display = xlib.open_display(exit_code=2)
     found = xlib.toplevel_window(display, lambda t: t == title)
     if found is None:
         return 1

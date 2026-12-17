@@ -61,8 +61,7 @@ class XImage(ctypes.Structure):
                 ("bits_per_pixel", ctypes.c_int)]
 
 
-# Kept at module level: Xlib holds the pointer after `ignore_x_errors` returns.
-x_error_count = [0]  # errors seen since `ignore_x_errors`, so a caller can tell that a request failed
+x_error_count = [0]  # errors seen by the handler (never reset), so a caller can tell that a request failed
 
 
 def _count_error(_display, _event):
@@ -70,6 +69,7 @@ def _count_error(_display, _event):
     return 0
 
 
+# Kept at module level: Xlib holds the pointer after `ignore_x_errors` returns.
 _ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(_count_error)
 x11.XSetErrorHandler.restype = ctypes.c_void_p
 
