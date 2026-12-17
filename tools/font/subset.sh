@@ -2,7 +2,8 @@
 # Rebuilds crates/vigie-adapter-wry/assets/fonts/ from Inter 4.1 (story #894, ADR-0015 §2).
 # Run by hand; neither the build nor the gates call it.
 # Needs: curl, sha256sum, python3 with fonttools 4.69.1 and brotli 1.2.1 importable
-# (set PYTHONPATH to their directories if they are not installed).
+# (if they are not installed, set FONT_TOOLS_PATH to their directories, colon-separated:
+# FONT_TOOLS_PATH=/path/to/fonttools:/path/to/brotli; PYTHONPATH is ignored by python3 -I).
 set -euo pipefail
 
 URL="https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip"
@@ -34,7 +35,7 @@ main(sys.argv[2:])' "${FONT_TOOLS_PATH:-}" "$@"
 }
 
 for weight in Regular Bold; do
-  subset "unzipped/extras/ttf/Inter-$weight.ttf" --unicodes="$UNICODES" --name-IDs=0,13,14 \
+  subset "unzipped/extras/ttf/Inter-$weight.ttf" --unicodes="$UNICODES" --name-IDs=0,1,2,3,4,5,6,13,14 \
     --flavor=woff2 --output-file="$out/Inter-$weight.subset.woff2"
   sha256sum "$out/Inter-$weight.subset.woff2"
 done

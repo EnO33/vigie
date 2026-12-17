@@ -1547,8 +1547,9 @@ fn run_chrome_font(env: &X11Environment) -> Result<(), String> {
     loop {
         let loaded = chrome_js(
             &chrome,
-            "document.fonts.check('14px \"Vigie Inter\"') && \
-             [...document.fonts].some(f => f.family.includes('Vigie Inter') && f.status === 'loaded')",
+            "(document.fonts.load('14px \"Vigie Inter\"'), document.fonts.load('bold 14px \"Vigie Inter\"'), \
+             ['400', '700'].every(w => [...document.fonts].some(f => f.family.includes('Vigie Inter') \
+             && f.weight === w && f.status === 'loaded')))",
         )?;
         if loaded == "true" {
             return Ok(());

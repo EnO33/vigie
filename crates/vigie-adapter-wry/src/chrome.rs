@@ -53,6 +53,15 @@ const CHROME_HTML: &str = include_str!("../assets/chrome.html");
 const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.subset.woff2");
 const FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.subset.woff2");
 
+/// The OFL 1.1 text of the bundled Inter faces (ADR-0015 §2), reachable as [`font_license`].
+const FONT_LICENSE: &str = include_str!("../assets/fonts/Inter-LICENSE.txt");
+
+/// The licence text that ships with the bundled fonts.
+#[must_use]
+pub fn font_license() -> &'static str {
+    FONT_LICENSE
+}
+
 /// One `@font-face` rule of the private family, the font inlined as a `data:` URL.
 fn font_face(weight: FontWeight, bytes: &[u8]) -> String {
     let data = BASE64.encode(bytes);
@@ -737,6 +746,35 @@ mod tests {
         assert_eq!(doc.matches("url(data:font/woff2;base64,").count(), 2);
         let face = doc.find("@font-face").expect("face");
         assert!(face < doc.find(":root{").expect("root"));
+    }
+
+    #[test]
+    fn composed_faces_decode_to_the_provenance_digests() {
+        let table = between(PROVENANCE, "<!-- sha256:start -->", "<!-- sha256:end -->");
+        let doc = chrome_document();
+        let payloads: Vec<&str> = doc
+            .split("url(data:font/woff2;base64,")
+            .skip(1)
+            .filter_map(|t| t.split(')').next())
+            .collect();
+        assert_eq!(payloads.len(), 2);
+        for (payload, name) in payloads
+            .iter()
+            .zip(["Inter-Regular.subset.woff2", "Inter-Bold.subset.woff2"])
+        {
+            let bytes = BASE64.decode(payload).expect("base64");
+            let row = table.lines().find(|l| l.contains(name)).expect(name);
+            assert!(row.contains(&sha256_hex(&bytes)), "{name}");
+        }
+    }
+
+    #[test]
+    fn embedded_licence_matches_the_committed_file() {
+        assert_eq!(
+            font_license(),
+            include_str!("../assets/fonts/Inter-LICENSE.txt")
+        );
+        assert!(font_license().contains("SIL OPEN FONT LICENSE Version 1.1"));
     }
 
     #[test]

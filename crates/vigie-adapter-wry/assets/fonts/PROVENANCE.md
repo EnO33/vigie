@@ -6,7 +6,7 @@
 - Inputs: `extras/ttf/Inter-Regular.ttf`, `extras/ttf/Inter-Bold.ttf`
 - Tool: fonttools 4.69.1 (`pyftsubset`), brotli 1.2.1 (WOFF2 flavour), Python 3.13.5
 - Reproduce: `tools/font/subset.sh` (by hand; refuses a zip whose SHA-256 differs)
-- Options: `--unicodes=<ranges> --name-IDs=0,13,14 --flavor=woff2`
+- Options: `--unicodes=<ranges> --name-IDs=0,1,2,3,4,5,6,13,14 --flavor=woff2`
 - Date: 2026-12-17
 
 ## Ranges
@@ -28,6 +28,6 @@ U+26A0 (the lost-tab mark in `chrome.html`) goes beyond the research range; see 
 <!-- sha256:start -->
 | File | SHA-256 |
 |---|---|
-| `Inter-Regular.subset.woff2` | `93d760ffc2cb72d14da410ddb93992736a4a32835012546eddaeecc354075932` |
-| `Inter-Bold.subset.woff2` | `eb741fbd1e52c3a7f009512b8af5143acefbd23ae5c68e03822fa87cb7aea095` |
+| `Inter-Regular.subset.woff2` | `e76844f5dd7e8056d711341868fb2825fc627100cb4c9031880519210dbbb3cc` |
+| `Inter-Bold.subset.woff2` | `cdc4619450d534c457e9f8182db16f0c6819c2bb5a570684e36d9d369b577588` |
 <!-- sha256:end -->

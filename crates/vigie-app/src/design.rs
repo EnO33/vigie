@@ -230,7 +230,7 @@ pub const TOKENS: Tokens = Tokens {
     border: Rgb::new(0x6b, 0x6b, 0x6b),
     focus: Rgb::new(0x0b, 0x57, 0xd0),
     user_turn: Rgb::new(0xe8, 0xee, 0xfc),
-    font_family: "\"Vigie Inter\", sans-serif",
+    font_family: "\"Vigie Inter\", var(--font-family-fallback)",
     font_family_fallback: "sans-serif",
     font_size_base: Px::new(14),
     font_size_small: Px::new(13),
