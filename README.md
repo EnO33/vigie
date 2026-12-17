@@ -157,3 +157,5 @@ factory/bin/in-agent-image.sh bash factory/gates.sh --local   # inside the agent
 ## License
 
 [MPL-2.0](https://www.mozilla.org/MPL/2.0/) (declared in `Cargo.toml`).
+
+The bundled Inter font (v4.1, Latin subset) is under the [SIL Open Font License 1.1](crates/vigie-adapter-wry/assets/fonts/Inter-LICENSE.txt).

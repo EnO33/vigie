@@ -16,6 +16,7 @@ vigie-domain = { path = "../vigie-domain", version = "0.1.0" }
 vigie-app = { path = "../vigie-app", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
+base64.workspace = true
 
 [[test]]
 name = "x11"
@@ -27,6 +28,5 @@ workspace = true
 [dev-dependencies]
 vigie-app = { path = "../vigie-app", version = "0.1.0", features = ["testing"] }
 proptest.workspace = true
-base64.workspace = true
 sha2.workspace = true
 tao.workspace = true
