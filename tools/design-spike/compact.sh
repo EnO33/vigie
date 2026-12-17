@@ -161,7 +161,7 @@ resize_shown() { # $1 mechanism
   echo "== [$1 pt=$PT] window grows to 1500x900 while the chrome is shown"
   launch compact "$1"
   chord; expect_after "shown" 150 400 "$CHROME"
-  python3 -I "$D/resize_toplevel.py" spike-m3 1500 900 || die "window spike-m3 not found"
+  python3 -I "$D/../engine/resize_window.py" spike-m3 1500 900 || die "window spike-m3 not found"
   sleep 1.5
   check "chrome still shown" 150 400 "$CHROME"
   check "chrome follows the new height" 150 880 "$CHROME"

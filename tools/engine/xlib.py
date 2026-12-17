@@ -84,6 +84,18 @@ def create_window(display, parent, x, y, width, height, background=0):
     return x11.XCreateSimpleWindow(display, parent, x, y, width, height, 0, 0, background)
 
 
+x11.XGetGeometry.argtypes = [_VOID, _ULONG] + [_VOID] * 7
+
+
+def area(display, window):
+    """Width x height in pixels of the window."""
+    root, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
+    w, h, border, depth = (ctypes.c_uint() for _ in range(4))
+    x11.XGetGeometry(display, window, ctypes.byref(root), ctypes.byref(x), ctypes.byref(y),
+                     ctypes.byref(w), ctypes.byref(h), ctypes.byref(border), ctypes.byref(depth))
+    return w.value * h.value
+
+
 def title_of(display, window):
     """Title (XFetchName) of the window, or None."""
     name = ctypes.c_char_p()

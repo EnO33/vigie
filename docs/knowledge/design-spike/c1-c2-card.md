@@ -2,7 +2,7 @@
 
 Story #860. Throwaway prototype, never merged: branch `spike/m3-card`, SHA **`c6b96a37ce4541d53f8d1a34b0d8de44be2b0f7b`**
 (`spike/m3/`, built on the #858 prototype `822cdf51756c5b1265b298ca4f11a6e7187cfdf7`, `Cargo.lock` committed,
-`cargo build --release --locked`). Scripts: `tools/design-spike/card.sh`, `card_test.sh`, `resize_toplevel.py`, `fixtures/`.
+`cargo build --release --locked`). Scripts: `tools/design-spike/card.sh`, `card_test.sh`, `fixtures/`.
 Same machine and conditions as `baseline.md` (Xvfb, no window manager, no compositor, WebKitGTK 2.54.3).
 
 ## Verdicts
@@ -78,8 +78,8 @@ Without `tint`/`gradient` the corner shows the GTK theme background (`#F6F5F4` h
   square (screenshot of that run, not kept). Cause not established; the page view's `set_size_request` (`wry` l. 1015) is the
   suspect for the width. The prototype's `Fixed` also asks for its children's extent, hence `set_size_request(1, 1)` on it.
   The check in `card.sh` therefore grows the window. The product's `gtk::Layout` (ADR-0011) was not tried.
-- `tools/engine/resize_window.py` resizes the first window titled `spike-m3`, which is GTK's 10×10 leader window: the new
-  `resize_toplevel.py` takes the largest one.
+- `resize_window.py` used to resize the first window titled `spike-m3`, which is GTK's 10×10 leader window; it now takes
+  the largest one (#869).
 - With `tint` and `gradient` together, `gradient` wins (by construction in `paint`; not checked by `card.sh`).
 
 ## Startup and memory delta (10 runs, `measure.sh startup --runs 10`, `memory --settle 3`; Xvfb 1280×800)

@@ -1,6 +1,7 @@
-"""Redimensionne la fenêtre X11 de premier niveau d'un titre : `resize_window.py TITRE LARGEUR HAUTEUR`.
+"""Resizes the largest top-level X11 window with a title: `resize_window.py TITLE WIDTH HEIGHT`.
 
-Code 0 si la fenêtre existe, 1 sinon. Sans gestionnaire de fenêtres (Xvfb), la demande s'applique telle quelle.
+GTK also creates a 10x10 leader window with the same title, hence the largest match.
+Exit 0 if a window was resized, 1 otherwise. Sans gestionnaire de fenêtres (Xvfb), la demande s'applique telle quelle.
 """
 
 import ctypes
@@ -17,12 +18,12 @@ x11.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ct
 def main():
     title, width, height = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
     display = xlib.open_display()
-    for window in xlib.children(display, x11.XDefaultRootWindow(display)):
-        if xlib.title_of(display, window) == title:
-            x11.XResizeWindow(display, window, width, height)
-            x11.XSync(display, 0)
-            return 0
-    return 1
+    matches = [w for w in xlib.children(display, x11.XDefaultRootWindow(display)) if xlib.title_of(display, w) == title]
+    if not matches:
+        return 1
+    x11.XResizeWindow(display, max(matches, key=lambda w: xlib.area(display, w)), width, height)
+    x11.XSync(display, 0)
+    return 0
 
 
 sys.exit(main())
