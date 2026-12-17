@@ -89,8 +89,12 @@ fn base64(bytes: &[u8]) -> String {
 /// The chrome's HTML for the font effect: the test string in the bundled family, and a report through IPC
 /// once the font is settled (`document.fonts.check` and the status of every `FontFace`).
 fn font_html(src_url: &str, family: &str) -> String {
+    // #889: SPIKE_CSP, when set, is the CSP of the document (the product's, plus the probe's script hash).
+    let csp = std::env::var("SPIKE_CSP")
+        .map(|c| format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{c}\">"))
+        .unwrap_or_default();
     format!(
-        "<!doctype html><meta charset=utf-8><style>@font-face{{font-family:'{FAMILY}';src:url('{src_url}')}}\
+        "<!doctype html><meta charset=utf-8>{csp}<style>@font-face{{font-family:'{FAMILY}';src:url('{src_url}')}}\
 body{{margin:0;background:#fff;color:#000}}#t{{position:absolute;left:0;top:100px;width:300px;font:28px '{family}',serif;white-space:nowrap;overflow:hidden}}</style>\
 <div id=t>{TEST_STRING}</div><script>\
 const send=m=>window.ipc.postMessage(m);\
@@ -160,7 +164,7 @@ fn font_chrome<'a>(builder: WebViewBuilder<'a>, font: &FontArgs) -> WebViewBuild
         eprintln!("spike-m3: {e}: the test string falls back to a system font");
     }
     let (src, with_url) = match font.mechanism {
-        Mechanism::Data => (format!("data:font/ttf;base64,{}", base64(loaded.as_deref().unwrap_or_default())), false),
+        Mechanism::Data => (format!("data:{};base64,{}", std::env::var("SPIKE_FONT_MIME").unwrap_or_else(|_| "font/ttf".to_owned()), base64(loaded.as_deref().unwrap_or_default())), false),
         Mechanism::File => (format!("file://{}", font.file.display()), false),
         Mechanism::Proto => ("vigie://font/inter.ttf".to_owned(), false),
         Mechanism::ProtoOrigin => ("vigie://font/inter.ttf".to_owned(), true),
