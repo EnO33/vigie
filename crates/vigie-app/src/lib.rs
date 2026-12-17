@@ -12,6 +12,7 @@ pub mod ai;
 pub mod ai_panel;
 pub mod browse;
 pub mod configure_provider;
+pub mod design;
 pub mod history_view;
 pub mod keys_view;
 pub mod layout;
