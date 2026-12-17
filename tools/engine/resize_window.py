@@ -1,7 +1,7 @@
 """Resizes the largest top-level X11 window with a title: `resize_window.py TITLE WIDTH HEIGHT`.
 
 GTK also creates a 10x10 leader window with the same title, hence the largest match.
-Exit 0 if a window was resized, 1 otherwise. Sans gestionnaire de fenêtres (Xvfb), la demande s'applique telle quelle.
+Exit 0 if a window was resized, 1 otherwise. Without a window manager (Xvfb) the request applies as is.
 """
 
 import ctypes
@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I lea
 import xlib
 
 x11 = xlib.x11
+xlib.ignore_x_errors()  # a window can vanish during the walk (BadWindow)
 x11.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ctypes.c_uint]
 
 

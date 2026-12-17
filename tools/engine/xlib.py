@@ -30,6 +30,7 @@ x11.XQueryTree.argtypes = [
     ctypes.POINTER(ctypes.c_uint),
 ]
 x11.XFree.argtypes = [_VOID]
+x11.XGetGeometry.argtypes = [_VOID, _ULONG] + [_VOID] * 7
 x11.XCreateSimpleWindow.restype = _ULONG
 x11.XCreateSimpleWindow.argtypes = [_VOID, _ULONG] + [ctypes.c_int] * 2 + [ctypes.c_uint] * 3 + [_ULONG] * 2
 x11.XStoreName.argtypes = [_VOID, _ULONG, ctypes.c_char_p]
@@ -84,15 +85,13 @@ def create_window(display, parent, x, y, width, height, background=0):
     return x11.XCreateSimpleWindow(display, parent, x, y, width, height, 0, 0, background)
 
 
-x11.XGetGeometry.argtypes = [_VOID, _ULONG] + [_VOID] * 7
-
-
 def area(display, window):
-    """Width x height in pixels of the window."""
+    """Width x height in pixels of the window, 0 when it is gone."""
     root, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
     w, h, border, depth = (ctypes.c_uint() for _ in range(4))
-    x11.XGetGeometry(display, window, ctypes.byref(root), ctypes.byref(x), ctypes.byref(y),
-                     ctypes.byref(w), ctypes.byref(h), ctypes.byref(border), ctypes.byref(depth))
+    if not x11.XGetGeometry(display, window, ctypes.byref(root), ctypes.byref(x), ctypes.byref(y),
+                            ctypes.byref(w), ctypes.byref(h), ctypes.byref(border), ctypes.byref(depth)):
+        return 0
     return w.value * h.value
 
 
