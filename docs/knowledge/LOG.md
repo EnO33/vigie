@@ -606,3 +606,7 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
 
 - Prototype branch `spike/m3-all` at `aec40502235e7e5d1d95deb5780f195e97d77b74` (card, tint, gradient, compact, motion, font in one binary). `tools/design-spike/all.sh` prints startup (3 programs), RSS on/off, checks and screenshots.
 - Combined startup 277 ms (vigie-shell 271 ms on another page, no effect 283 ms on the same page), RSS 660 MB vs 675 MB without effects (same page and screen). C1/C2 pass; C3 passes with font, but with motion 3 checks of the chosen mechanism fail (rapid shortcut presses, chrome height after a resize); the earlier label filter hid two of them. `capture.sh` needs #874. Details: `design-spike/combined.md`.
+
+## 2026-12-17 — Bundled font facts (#889)
+
+- Prototype branch `spike/886-font` at `76e52983c22a51104768d51638007da3ad6b2b2a`. Under the product CSP, WebKitGTK 2.54.3 blocks a `data:` `@font-face`; `font-src data:` loads it, pixels equal a reference render. WOFF2 from `data:` loads. Subset (a) WOFF2: Regular 37,232 and Bold 38,176 base64 chars (fonttools 4.69.1, brotli 1.2.1 needed for WOFF2; outputs reproducible). 0 `AF_INET` in 30 s. `⚠` U+26A0 in `chrome.html` is outside range (a). Details: `design-system/font.md`.
