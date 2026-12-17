@@ -60,7 +60,7 @@ and the width stuck (l. 77-80, cause not established).
 ### C2 — tint, gradient
 
 Fallback: with no painting possible the window shows the GTK theme background (`#F6F5F4` in one run,
-l. 73). With `tint` and `gradient` together the gradient wins (l. 83). Lives in
+l. 73). With `tint` and `gradient` together the gradient wins, by construction in `paint`; not checked by `card.sh` (l. 83). Lives in
 `vigie-adapter-wry`; the colours reach it through a port in `vigie-app` that carries values
 (RGBA numbers, an optional second stop), never a GTK type. Grain (roadmap 11): **not measured**.
 
@@ -68,7 +68,7 @@ l. 73). With `tint` and `gradient` together the gradient wins (l. 83). Lives in
 
 The decisive facts, all `c3-compact.md`: 24 of 24 keystrokes reached the clicked view under
 openbox (l. 20-21); the chrome stays above a hostile page with `z-index: 2147483647` and a fullscreen
-request (l. 55-73); a resize while shown is followed (l. 119). Two traps found:
+request (l. 55-73), without `card`; a resize while shown is followed (l. 119). Two traps found:
 
 - On wry 0.58.2, `set_visible(true)` alone did not raise a chrome built below the page; remove and
   re-add did (l. 33-53). Page views are created after the chrome, so they start above it.
@@ -76,7 +76,7 @@ request (l. 55-73); a resize while shown is followed (l. 119). Two traps found:
 
 Fallback with no hover support: shortcut only; the chrome stays reachable from the keyboard.
 Reduced motion does not touch hover: the chrome is shown at once (see C4) and hover reveal is kept
-(measured working, 164 ms, l. 114). Lives in `vigie-adapter-wry` (`ViewHost`: show chrome over page; pointer hover polling at
+(measured working without motion, 164 ms, l. 114). Hover under reduced motion was **not run together**: `c4-motion.md` l. 75-88 covers the shortcut only. Lives in `vigie-adapter-wry` (`ViewHost`: show chrome over page; pointer hover polling at
 16 ms, l. 104-108); `vigie-app` holds a state (hidden / shown, by hover or by shortcut) and a port
 event, no GTK type (l. 134-138).
 
@@ -110,7 +110,7 @@ above the page widget, so page `z-index` is inside the page's own view and canno
 (`z-index 2147483647`, `requestFullscreen()` on load and click) the pixel at 150,400 stayed `#336699`, and the click
 reached the chrome. Conditions: it must be re-raised by removing and re-adding on every show (see C3); it was
 measured on a `gtk::Fixed`, not the product's `gtk::Layout` (not verified). The size of the chrome after a fullscreen
-request is **not verified** (l. 69-73). Every M3 story that adds a view or an overlay keeps this rule and its hostile-page test.
+request is **not verified** (l. 69-73). The proof ran without `card`, and `compact.sh` ran only with `font` and `font,motion` (`combined.md` l. 48), so chrome above a hostile page with `card` on is **not verified**; the card story's hostile-page test must include `card` (VISION.md principle 2). Every M3 story that adds a view or an overlay keeps this rule and its hostile-page test.
 
 ## Interaction with ADR-0011
 
@@ -119,7 +119,7 @@ keystrokes reached the clicked view with the chrome shown and hidden, under open
 (`c3-compact.md` l. 88-102), and again with motion on (`c4-motion.md` l. 93-100).
 Amendment: stacking is part of the host's contract. The adapter raises the chrome by re-adding it (C3). Open points,
 all **not verified**: the re-add on a `gtk::Layout` (the prototype used a `Fixed`, whose minimum size is the very
-reason for ADR-0011 amendment 1, and which probably explains the "cannot shrink" limit of C1, cause not established);
+reason for ADR-0011 amendment 1). Two suspects explain the "cannot shrink" limit of C1, cause not established: wry's `set_size_request` on the page view, and the `Fixed` asking for its children's extent (`c1-c2-card.md` l. 77-79);
 a `gtk::Overlay` is not adopted. Not superseded.
 
 ## Combined measurement (#864)
@@ -130,14 +130,15 @@ the same prototype with no effect (`combined.md` l. 34-35). The memory drop is *
 chrome height after resize; `combined.md` l. 56-63, cause **not verified**, tick callback suspected). The resize check is
 known to be flaky; the other two come from one run, whether they are flaky is **not verified**. The story that ships
 C3 and C4 must keep the chrome's visible state and size in step with the page and test it. `tabs` (tab-switch fade) with card, tint and font is not combined
-(l. 82).
+(l. 82); the fade re-adds the page view (`c4-motion.md` l. 43), see "Not verified".
 
 ## Not verified
 
 - **Wayland**: everything above is X11. The Shape extension of C1, stacking, overlay, hover polling on Wayland: unknown
   (`c1-c2-card.md` l. 15; `c3-compact.md` l. 142). Not verified.
 - **Windows and macOS**: nothing measured. The prototype uses GTK, X11 Shape and WebKitGTK, which exist on neither. Not verified.
-- A compositing manager, HiDPI, real hardware, GPU paths, (`combined.md` l. 82); a transparent window and anti-aliased card corners (`c1-c2-card.md` l. 43, 109).
+- A compositing manager, HiDPI, real hardware, GPU paths (`combined.md` l. 82); a transparent window and anti-aliased card corners (`c1-c2-card.md` l. 43, 109).
+- **Card with tab fade**: the fade re-adds the page view (`c4-motion.md` l. 43) and tabs were never combined with the card (`combined.md` l. 19, 82). Whether the re-add keeps C1's native window and Shape mask is not verified.
 - Other window managers than openbox; IME and non-QWERTY layouts (`c3-compact.md` l. 140-148).
 
 ## Inputs for the next epics (`docs/ROADMAP.md` items 10 to 14)
@@ -146,14 +147,15 @@ C3 and C4 must keep the chrome's visible state and size in step with the page an
 |---|---|---|
 | 10 Design system (tokens, bundled fonts) | **Stays, with a note on the radius token**: C1 gives a 1-bit-edged radius on X11 only, or a square card (degraded option below). Fonts are inlined in the chrome HTML (a Latin subset is probably needed: 414 KB unsubset, subset size not measured). | C1 `c1-c2-card.md` l. 12, 77-80; C5 mechanism 1, 0 connections, `c5-font.md` l. 76, 114 |
 | 11 Themes (OS light/dark, four themes, accent, gradient with grain, no restart) | **Reduced**: tint and gradient stay; **grain is dropped from the story until measured** (not verified); following the OS light/dark setting is not measured. | C2, `c1-c2-card.md` l. 13, 95-96 |
-| 12 Compact mode (sidebar hidden, hover or shortcut, density) | **Stays**, hover and shortcut both measured; density is only a layout value. Must include the re-add and a hostile-page test, and cover motion + compact. | C3, `c3-compact.md` l. 21, 110-130; `combined.md` l. 56-63 |
+| 12 Compact mode (sidebar hidden, hover or shortcut, density) | **Stays**, hover and shortcut both measured; "density is only a layout value" is **not verified** (not measured). Must include the re-add and a hostile-page test, test hover under reduced motion (not run together), and cover motion + compact (see "Combined measurement"). | C3, `c3-compact.md` l. 21, 110-130; `combined.md` l. 56-63 |
 | 13 Pinned essentials (icon grid in the sidebar) | **Stays as written**: chrome HTML content, no new capability. Not spiked, **not verified**. | none; unaffected by C1-C5 |
-| 14 Motion ("transform and opacity only", 60 fps measured, reduced motion) | **Reduced**: the sidebar slide and tab fade are GTK moves and widget opacity, not CSS `transform`; "60 fps measured" can only be shown on real hardware (not verified), not on Xvfb. Reduced motion is honoured through `gtk-enable-animations` (OS path not verified). | C4, `c4-motion.md` l. 11-13, 53-54, 68-73 |
+| 14 Motion ("transform and opacity only", 60 fps measured, reduced motion) | **Reduced**: the sidebar slide and tab fade are GTK moves and widget opacity, not CSS `transform`; "60 fps measured" can only be shown on real hardware (not verified), not on Xvfb. Reduced motion is honoured through `gtk-enable-animations` (OS path not verified). Tab open/close and panel motion were not spiked. After the tab-fade re-add, re-apply the card shape and test it (card + tab fade not verified). | C4, `c4-motion.md` l. 11-13, 53-54, 68-73 |
 
 Roadmap item 9 (this spike) is done by this ADR. Milestone acceptance "startup stays under 1 s" holds with
-every effect (277 ms). C1 degraded option, if the board dislikes the 1-bit corners or the shrink limit: a square card with a margin
+`card,tint,compact,motion,font` (277 ms, `combined.md` l. 34-35); `gradient` was measured separately at 288 ms (`c1-c2-card.md` l. 96) and
+`tabs` at 272 ms (`c4-motion.md` l. 113). C1 degraded option, if the board dislikes the limits listed in the C1 row: a square card with a margin
 (item 10 then ships the radius token as 0, and the card story ships square). The story that ships the floating card
-is not named in `docs/ROADMAP.md` items 10 to 14: the board must assign it (item 12 owns the compact layout only).
+is assigned by the PO decision of 2026-12-17 (#880): **the floating page card (C1) ships with roadmap item 11 (Themes)**, because the card's margin is what shows the tint or gradient. Item 10 stays tokens only; item 12 owns the compact layout only. Its hostile-page test runs with `card` on.
 
 ## Screenshots
 
