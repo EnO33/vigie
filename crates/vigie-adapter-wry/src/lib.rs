@@ -9,7 +9,7 @@ mod tokens_css;
 mod ui_protocol;
 mod view_host;
 
-pub use chrome::{ChromeError, OnLost, WryChrome, font_license};
+pub use chrome::{ChromeError, OnLost, WryChrome};
 pub use engine::WryPageEngine;
 pub use environment::{EnvironmentError, X11Environment};
 pub use shortcut::on_panel_toggle;

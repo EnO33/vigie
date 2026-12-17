@@ -1559,6 +1559,49 @@ fn run_chrome_font(env: &X11Environment) -> Result<(), String> {
     }
 }
 
+/// Corrupt font (story #894), method: the two product `@font-face` rules are deleted from the live
+/// document and a `FontFace("Vigie Inter", garbage)` is added, whose load must end in `error`.
+/// Then the fallback must draw text (width > 0), and a tab click must still reach the sink.
+fn run_chrome_corrupt_font(env: &X11Environment) -> Result<(), String> {
+    let (mut ui, _port) = open_ui(env)?;
+    let tab = row(&mut ui.strip, "un onglet")?;
+    let id = tab.id;
+    ui.chrome
+        .render(&[tab], &no_address())
+        .map_err(|e| e.to_string())?;
+    wait_rows(&ui, 1)?;
+    eval_ok(
+        &ui,
+        "for (const s of document.styleSheets) { \
+           for (let i = s.cssRules.length - 1; i >= 0; i--) { \
+             if (s.cssRules[i] instanceof CSSFontFaceRule) s.deleteRule(i); } } \
+         window.brokenFace = new FontFace('Vigie Inter', 'url(data:font/woff2;base64,AAAA)'); \
+         document.fonts.add(window.brokenFace); \
+         window.brokenFace.load().catch(() => {}); 1",
+    )?;
+    wait_until("corrupt face did not end in error", || {
+        Ok(chrome_js(&ui.chrome, "window.brokenFace.status")? == "\"error\"")
+    })?;
+    let width = chrome_js(
+        &ui.chrome,
+        "(() => { const s = document.createElement('span'); \
+           s.style.fontFamily = getComputedStyle(document.body).fontFamily; \
+           s.textContent = 'Nouvel onglet'; document.body.appendChild(s); \
+           const w = s.getBoundingClientRect().width; s.remove(); return w; })()",
+    )?;
+    check(
+        width.parse::<f64>().is_ok_and(|w| w > 0.0),
+        "fallback drew no text",
+    )?;
+    ui.received.borrow_mut().clear();
+    eval_ok(&ui, "document.querySelector('#tabs button.tab').click(); 1")?;
+    expect_sent(
+        &ui,
+        &[Ok(UiCommand::Activate(id))],
+        "tab click with a corrupt font",
+    )
+}
+
 /// Every drop order of window, page engine (one live view) and chrome, with `GLib` ERROR/CRITICAL
 /// fatal: the shell exit drops them as closure captures, so no order may be relied on. A window
 /// dropped first can emit `ViewClosed` for the view during shutdown; the sink ignores it.
@@ -4250,6 +4293,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_drop_disconnects(&env))
             .and_then(|()| run_drop_order(&env))
             .and_then(|()| run_chrome_font(&env))
+            .and_then(|()| run_chrome_corrupt_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))
             .and_then(|()| run_chrome_double_restart_reload(&env))
