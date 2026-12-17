@@ -2,6 +2,12 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-17 — ADR-0014, M3 visual capabilities (#865, epic #856)
+
+- ADR-0014 records a verdict per capability on GTK + WebKitGTK 2.54.3 under Xvfb: C1 rounded card feasible at a cost (X11 Shape, 1-bit edge, cannot shrink the window),
+  C2 tint/gradient, C3 compact mode, C4 motion and C5 bundled font feasible. Motion with compact fails three checks of the combined prototype (#864). Wayland, Windows,
+  macOS, compositor, real hardware not verified. Details: `adr/0014-m3-visual-capabilities.md`.
+
 ## 2026-12-17 — Design spike C4, motion (#863, epic #856)
 
 - Sidebar slide measured two ways under Xvfb (software frame clock, no vblank): GTK tick callback moving the chrome (G: median 16.67 ms, 0 frames over 16.7 ms)
