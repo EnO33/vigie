@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes a PNG of the first window whose title contains a substring.
+# Writes a PNG of the largest window whose title contains a substring.
 #   capture.sh <window-title-substring> <out.png>   (DISPLAY must point at the server)
 # Exit codes: 0 done, 2 usage or environment error (no DISPLAY, no matching window).
 set -euo pipefail
