@@ -6,7 +6,8 @@
   errors), ADR-0006 (chrome through `with_html`, CSP), ADR-0014 (C5 bundled font, "Lives in").
   Amends: ADR-0006 §4 (the CSP gains `font-src data:`; the chrome document is composed at start).
   Amended: §2 by the #894 amendment below (base64 at start, licence distribution); §1 by #906;
-  §2, §3 and §4 by #895 (contrast pairs derived from the CSS, `em` and `!important`).
+  §2, §3 and §4 by #895 (contrast pairs derived from the CSS, `em` and `!important`);
+  §4 and amendment #895 point 1 by #921 (gradients in `background`, script styling).
 
 ## Context
 
@@ -234,3 +235,51 @@ replace the parts of §3 and §4 they contradict.
    current scanner is still a deny-list).
 3. **`!important` is allowed.** `[hidden] { display: none !important; }` stays. `!important`
    joins the closed set of §4. It is a priority marker, not a value.
+
+## Amendment (#921)
+
+Decisions of the architect on 2026-12-17: fail closed in both cases. They tighten §4 and point 1 of
+Amendment (#895), whose wording was weaker than their intent ("a gradient fails until classified",
+"a value cannot bypass the `<style>` check"). The scanner changes are made by #920 (point 1) and
+#908 (point 2). Facts checked on `main` f1b5817: `chrome.html` has no `gradient`, `url(`,
+`image-set` or `cross-fade`; the `<script data-vigie>` body has no case-insensitive `style`, and its
+6 `setAttribute` calls all take `"aria-label"`, `"aria-current"`, `"aria-busy"` or `"role"`. Neither
+rule fails on today's asset.
+
+1. **Property names are compared ASCII-lowercased.** CSS property names are case-insensitive, so
+   without this `Background:` gets around every rule below.
+2. **`background` shorthand: any image fails until classified.** A `background` value that holds a
+   function other than `var(` or `calc(` fails as `unclassified image`. Function names are compared
+   lowercased. This covers `linear-`/`radial-`/`conic-`/`repeating-*-gradient(`, `url(`,
+   `image-set(`, `cross-fade(`, `element(` and `paint(`. The rule is an allow-list of functions, not
+   a list of `gradient(`/`url(`, because a deny-list misses the next image function. Colour
+   functions already fail the literal check of §4. Today
+   `background: linear-gradient(var(--a), var(--b))` passes as two plain backgrounds while the same
+   value in `background-image` fails; this closes the gap.
+3. **`currentColor` fails in every `background*` property** (`background`, `background-color` and
+   each `background-*`), in any case. It makes the background equal to the foreground, so no contrast
+   pair can describe it. Unchanged: a colour token in a `background-*` property other than
+   `background-color` fails; a colour token in `background` or `background-color` without an image is
+   a background.
+4. **Script styling: no `style` token, no markup or stylesheet sink.** On the `<script data-vigie>`
+   body, from the raw asset, comments included (a comment that trips the check is reworded):
+   - **No `style`**, case-insensitive, as a substring. It catches `.style`, `el.style =`,
+     `["style"]`, `setAttribute('style'`, `setAttributeNS(…, "style"`, `Object.assign(el.style`,
+     `createElement("style")`, `CSSStyleSheet`, `adoptedStyleSheets`, `attributeStyleMap`. It also
+     catches `getComputedStyle`, which only reads: accepted false positive.
+   - **None of** `cssText`, `insertRule`, `replaceSync`, `innerHTML`, `outerHTML`,
+     `insertAdjacentHTML`, `document.write`, `createContextualFragment`, `DOMParser`, `.animate(`.
+     Markup sinks can carry a `style=` attribute or a `<style>` element, and the Web Animations API
+     sets styles.
+   - **`setAttribute`, `setAttributeNS`, `toggleAttribute`**: the attribute name must be a string
+     literal that starts with `aria-` or equals `role`. A computed name (`"sty" + "le"`, a variable)
+     fails.
+   - Unchanged: the markup `style=` check, which becomes case-insensitive and tolerates spaces
+     around `=`. The script still changes appearance by toggling classes only (§4).
+5. **Residual risk.** A text scan cannot see computed property access (`el[k]` with `k` built at run
+   time). The guard is against accidents in a first-party script whose `sha256` is pinned in the CSP
+   (ADR-0006), not against an adversary who writes the script. Review catches the rest.
+6. **Left to the Themes epic (roadmap item 11).** Classifying a gradient (for example "each colour
+   stop is a background in the cross product") needs its own amendment. Grain through `url(data:…)`
+   also needs a CSP decision: `default-src 'none'` gives `img-src 'none'` today (ADR-0006). Both
+   belong to the Themes ADR, not here.
