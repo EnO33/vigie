@@ -77,14 +77,16 @@ XML
   make_shim "$PROTO" font "$FONT" "$SHIM/font-shim"
   make_shim "$PROTO" font,motion "$FONT" "$SHIM/font-motion-shim"
   echo "== card.sh (C1, C2) on the prototype with the font added"
-  "$D/card.sh" "$SHIM/font-shim" "$OUT/card" || { echo "card.sh failed" >&2; status=1; }
+  code=0; "$D/card.sh" "$SHIM/font-shim" "$OUT/card" || code=$?
+  [ "$code" -ne 2 ] || die "card.sh could not run (exit 2)"
+  [ "$code" -eq 0 ] || { echo "card.sh failed" >&2; status=1; }
   # compact.sh also runs the variants #861 rejected, so it exits 1 by design: only its exit 2 (could not run) is an error here, and only the
   # FAIL lines of the other variants count (the list is in docs/knowledge/design-spike/c3-compact.md).
   for v in font font-motion; do
     echo "== compact.sh (C3, hostile page) on the prototype with the effects of $v-shim added"
     code=0; "$D/compact.sh" "$SHIM/$v-shim" "$OUT/compact-$v" >"$OUT/compact-$v.log" 2>&1 || code=$?
     cat "$OUT/compact-$v.log"
-    [ "$code" -le 1 ] || { echo "compact.sh ($v) could not run (exit $code)" >&2; status=1; continue; }
+    [ "$code" -le 1 ] || die "compact.sh ($v) could not run (exit $code)"
     unexpected="$(unexpected_fails "$OUT/compact-$v.log")"
     [ -z "$unexpected" ] || { echo "$v: unexpected failures:" >&2; echo "$unexpected" >&2; status=1; }
   done
@@ -93,8 +95,8 @@ fi
 
 # --- under Xvfb, with an empty XDG profile ---
 TMP="$(mktemp -d)"; PID=""
-stop() { [ -z "$PID" ] || { kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; PID=""; }; }
-trap 'stop; rm -rf "$TMP"' EXIT
+stop_proto() { [ -z "$PID" ] || { kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; PID=""; }; }
+trap 'stop_proto; rm -rf "$TMP"' EXIT
 mkdir "$TMP/data" "$TMP/config" "$TMP/cache" "$TMP/state"
 export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state" GDK_BACKEND=x11
 unset WAYLAND_DISPLAY
@@ -132,7 +134,7 @@ shot_ready() {
   return 1
 }
 shot() { # <name> <effects>
-  stop; : >"$TMP/out"
+  stop_proto; : >"$TMP/out"
   "$PROTO" --page "$PAGE" --effects "$2" --font-file "$FONT" >"$TMP/out" 2>"$TMP/err" &
   PID=$!
   poll 30 shot_ready "$1" || die "$1: VIGIE_SPIKE_READY absent after 30 s"
@@ -140,7 +142,7 @@ shot() { # <name> <effects>
   local f="$OUT/$1.png" via=capture.sh w=0 x y
   "$ROOT/tools/screenshots/capture.sh" spike-m3 "$f" 2>/dev/null && w="$(identify -format '%w' "$f" 2>/dev/null || echo 0)"
   # capture.sh can pick a tiny helper window with the same title (#874): then crop the real window out of the root instead.
-  if [ "$w" -lt "$WIDTH" ]; then
+  if [ "$(identify -format '%wx%h' "$f" 2>/dev/null)" != "${WIDTH}x${HEIGHT}" ]; then
     via="root crop (capture.sh gave ${w}px wide, #874)"
     read -r x y < <(python3 -I "$D/xdrive.py" origin spike-m3) || die "$1: no window titled spike-m3"
     import -window root -crop "${WIDTH}x${HEIGHT}+${x}+${y}" +repage "PNG:$f" || die "$1: crop failed"

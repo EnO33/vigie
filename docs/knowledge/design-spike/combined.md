@@ -68,8 +68,8 @@ Other differences between runs seen in the logs, from `compact.sh` informational
 ## Screenshots
 
 `all.sh` saves one PNG per combination, 1280×800, in the output directory:
-`none` (no effect), `card-tint`, `card-gradient`, `font`, `combined` (`card,tint,compact,motion,font`, chrome hidden), `combined-gradient` (`card,gradient,compact,motion,font`), plus `card/`
-and `compact/` from the two scripts. Not scripted: the combined prototype with the chrome shown.
+`none` (no effect), `card-tint`, `card-gradient`, `font`, `combined` (`card,tint,compact,motion,font`, chrome hidden), `combined-gradient` (`card,gradient,compact,motion,font`), plus `card/`,
+`compact-font/` and `compact-font-motion/` (with `compact-*.log`; the motion failures are in `compact-font-motion*`) from the two scripts. Not scripted: the combined prototype with the chrome shown.
 
 **`tools/screenshots/capture.sh` gave a wrong result in every one of them**: it picked a window of 0 px (`import` failed on `0x200001`), the problem of #874 (open). `all.sh` falls back to a crop
 of the root window at the window's origin (`xdrive.py origin`) and prints which way it took; remove the fallback when #874 is merged. Every PNG was checked to be 1280×800 (`identify`).
