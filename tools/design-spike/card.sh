@@ -101,7 +101,7 @@ shot hostile-card-tint
 
 echo "== grow to 1500x900 (card follows)"
 launch white card,tint
-python3 -I "$ROOT/tools/design-spike/resize_toplevel.py" spike-m3 1500 900 || die "resize_toplevel.py: window spike-m3 not found"
+python3 -I "$ROOT/tools/engine/resize_window.py" spike-m3 1500 900 || die "resize_window.py: window spike-m3 not found"
 sleep 1.5
 check "top-right outer corner = tint" 1487 12 "$TINT"
 check "bottom-right outer corner = tint" 1487 887 "$TINT"
