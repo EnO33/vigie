@@ -595,3 +595,8 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
 
 - Prototype branch `spike/m3-compact` at `b9e9ce8a9a2514b314f21c65d108cf7901876c41`. Chrome over the page: one `gtk::Fixed`, chrome re-added to the container on show (on wry 0.58.2, with the chrome built below the page, `set_visible(true)` alone did not raise it, on a first show and on show-hide-show; §5 measured the opposite on 0.57.3, cause not established), 24/24 keystrokes reach the clicked view under openbox, a hostile page cannot cover the chrome. A `gtk::Overlay` works only with `pass_through = true` (otherwise page clicks are lost).
 - No startup/RSS cost vs #858. Details and what is not verified (Wayland, compositor, `Layout` host): `design-spike/c3-compact.md`.
+
+## 2026-12-17 — Design spike, combined measurement (#864)
+
+- Prototype branch `spike/m3-all` at `aec40502235e7e5d1d95deb5780f195e97d77b74` (card, tint, gradient, compact, motion, font in one binary). `tools/design-spike/all.sh` prints startup (3 programs), RSS on/off, checks and screenshots.
+- Combined startup 282 ms (vigie-shell 271 ms, no effect 283 ms), RSS 660 MB vs 684 MB without effects. C1/C2/C3 checks pass; the "chrome follows the new height" check of C3 is flaky with motion on (also with the #863 binary alone). `capture.sh` needs #874. Details: `design-spike/combined.md`.
