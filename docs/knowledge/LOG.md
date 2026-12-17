@@ -2,6 +2,13 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-17 — Design spike C4, motion (#863, epic #856)
+
+- Sidebar slide measured two ways under Xvfb (software frame clock, no vblank): GTK tick callback moving the chrome (G: median 16.67 ms, 0 frames over 16.7 ms)
+  and CSS transform + opacity in a transparent chrome view (W: median 16.00 ms, p95 17.00 ms; rAF timestamps have 1 ms resolution). Tab switch fades the
+  incoming page widget with `set_opacity` (150 ms). WebKitGTK reads `prefers-reduced-motion` true after `gtk-enable-animations=false` (observed, not read in source).
+  0 keystrokes lost under openbox. W costs +29 MB RSS. Prototype on the unmerged branch `spike/m3-motion`. Details: `design-spike/c4-motion.md`.
+
 ## 2026-12-16 — Design spike C5, bundled font in the chrome (#862, epic #856)
 
 - Chrome font through `@font-face` with a base64 `data:` URL in the `with_html` content: loaded, pixels equal a reference render of the same
