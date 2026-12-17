@@ -30,7 +30,7 @@ or branding taken from Zen (MPL-2.0).
    compact mode), measured with a throwaway prototype, and how screenshots reach a PR (`gh`
    cannot attach images: for example an orphan `screenshots` branch, never merged, linked from
    the PR body).
-10. **Design system**: tokens (colour, type, spacing, radius, elevation, motion) as the single
+10. **Design system** ([#886](https://github.com/EnO33/vigie/issues/886)): tokens (colour, type, spacing, radius, elevation, motion) as the single
     source of the interface; fonts bundled, nothing loaded from the network.
 11. **Themes**: follow the OS (light/dark), at least four curated themes including a high-contrast
     one, accent colour, optional gradient with grain; choice stored locally, applied without a
