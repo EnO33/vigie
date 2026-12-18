@@ -9,7 +9,7 @@
   Amends: ADR-0015 §1 and §3 (`CONTRAST_PAIRS` becomes `contrast_pairs(theme, accent)`, `focus`
   becomes `accent`, the §3 user-agent button exception goes with `control`) and ADR-0015 amendment
   #921 point 6 (gradient classification, §5).
-  Amended: §2, §3 and §4 by the #947 amendment (review of PR #946).
+  Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #963 amendment (review of PR #961).
 
 ## Context
 
@@ -274,6 +274,53 @@ image; the error names come from the review of #948, not from a run or from the 
     `SettingNotFound`; `UnknownMethod` → `Unsupported`; reply `3` and a signal `3` → `UnknownValue` and following goes on;
     no portal, then the portal starts and emits → `Unavailable` then the value; no bus → `Unavailable` and the worker ends;
     sink returns `Break`, one more signal → the worker ends (observed by the sink being dropped). Plus the `strace` run of #944.
+
+**Amendment (2026-12-18, #963): follow-ups from the review of PR #961.** Supersedes points 3, 4, 6, 7 and 11 of the #949
+amendment where they differ. Facts read in the registry source (2026-12-18):
+
+| # | Fact | Proof |
+|---|---|---|
+| Z5 | `method_timeout` reaches the connection only after `connect()` returns; the SASL handshake and the `Hello` reply are read inside `connect()`. Opening the connection is therefore **not bounded** by `method_timeout`. | `zbus-5.19.0/src/connection/builder.rs` l. 595 (`connect`), 603 (`Connection::new(.., self.method_timeout)`); `src/connection/handshake/client.rs` l. 202-205 (`receive_hello_response`) |
+| Z6 | zbus has no public timeout helper: `timeout` is `pub(crate)`; only `block_on` is public. Bounding the open step would need a timer crate as a direct dependency, or a watchdog thread. | `src/abstractions/timeout.rs` l. 36; `src/utils.rs` l. 33, 39 |
+| Z7 | A match rule's `sender` that is a well-known name is **ignored on the client side** ("We can't match against a well-known name"); only a unique-name sender is checked. The sender filter of `Proxy::receive_signal_with_args` works because it resolves the unique name first (`GetNameOwner`). | `src/match_rule/mod.rs` l. 205-228 |
+| Z8 | `zvariant 5.15.1` (resolved in `Cargo.lock`) has `TryFrom<OwnedValue> for u32`. | `zvariant-5.15.1/src/owned_value.rs` l. 40, `ov_try_from!(u32)` |
+
+1. **Opening the connection stays unbounded; wording fixed** (review point 1). Unbounded steps: connect, SASL, `Hello` (Z5) and the
+   `GetNameOwner` of the subscription (Z1). A bus that accepts the socket and then stops answering, or a stuck `GetNameOwner`,
+   blocks the worker before `ReadOne`: the app stays on **Light, with no notice, for the life of the process**. This replaces
+   "a late theme" in point 4 of the #949 amendment. First paint is not blocked (the 50 ms wait does not depend on the worker).
+   Not bounded because: the case is a broken local daemon, reachable only by a process of the same user, which can already do
+   worse; bounding needs a new timer dependency or a watchdog that shares the sink across threads (Z6), for a case with no
+   privacy or security effect. Revisit if a user report shows it.
+2. **Spawn failure** (review point 2). `thread::Builder::spawn` takes the closure by value, so on `Err` the sink inside it is
+   already dropped. `follow` returns `Some(Err(Unavailable))` and does **not** give it to the sink; the shell shows the notice
+   from the return value. ("and gives it to the sink" in point 6 of the #949 amendment is withdrawn.)
+3. **Late reply and the startup channel** (review point 3). After `follow` returns `None` its `Receiver` is dropped. The worker
+   treats a failed send on the startup channel as normal: it matches the `Result` explicitly (no `?`, no `let _ =`, which the
+   workspace denies), and still gives the value to the sink. A `SendError` there never ends the worker.
+4. **Reply body** (review point 4). `ReadOne` returns a variant. The adapter deserializes the reply body, and the value argument of
+   `SettingChanged`, to `zvariant::OwnedValue`, then converts with `u32::try_from` (Z8) and checks `<= 2`. A failed conversion or a
+   value above `2` is `UnknownValue`, by the same function for the reply and the signal. It never deserializes directly to `u32`
+   (that error would be `zbus::Error::Variant`, caught by `_ => Unavailable`). Not verified: whether a real portal nests a second
+   variant; the adapter test with a non-`u32` reply pins the behaviour of the fake.
+5. **Tests added to point 11** (review point 5): `UnknownInterface` → `Unsupported`; subscribe (`AddMatch`) `TimedOut` → `Timeout`
+   and the worker ends (with a short call bound and a bus that delays the `AddMatch` reply, or an equivalent fake; if no fake can
+   delay it, the story says so and covers the mapping by a unit test of the error-mapping function); the connection lost while
+   following (fake portal's private bus killed) → `Unavailable` and the worker ends (sink dropped). Every row of the point 5 table
+   has at least one test.
+6. **`ControlFlow` name** (review point 6). `vigie-shell` already imports `tao::event_loop::ControlFlow`. The shell writes the
+   port's type as `std::ops::ControlFlow` (full path) in the sink; no alias. The port and the adapter have no clash and import it
+   normally.
+7. **Sender filter kept; spoofing limit written down** (review point 7). Rejected: a single `MessageStream::for_match_rule`
+   without `GetNameOwner`. A well-known `sender` in that rule is not checked on the client side (Z7) and whether `dbus-daemon`
+   enforces it was not verified; without it, any session-bus client can send `SettingChanged`. Removing `GetNameOwner` would not
+   remove the unbounded step either (connect stays unbounded, point 1). The `Proxy` subscription stays. Even so, when no portal
+   runs any same-user client can own `org.freedesktop.portal.Desktop` (Z3 follows the new owner), so spoofing is possible in any
+   design. **Accepted limit** (PO condition, #963): a spoofed or hostile `SettingChanged` or `ReadOne` reply can at most switch
+   the theme between Light and Dark, or show the fixed `UnknownValue` notice (deduplicated by "report once"). It cannot carry text
+   to the UI (fixed sentences, no bus text), cannot change the stored appearance (the portal value is never written to
+   `appearance.toml`), and cannot reach anything but `ColorScheme`. Any later change that lets a portal value do more (a string,
+   a stored setting, an accent) must revisit this point first.
 
 ### 7. Card shrink: measured before the card ships rounded
 
