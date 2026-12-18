@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Duration;
 
-use tao::dpi::PhysicalSize;
+use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
@@ -119,12 +119,23 @@ fn forward<E>(
     }
 }
 
+/// The window's inner size in logical (CSS) pixels: the unit of `layout` and of the chrome CSS.
+/// Physical pixels exist only here, at the tao boundary.
+fn logical_size(window: &Window) -> LogicalSize<u32> {
+    to_logical(window.inner_size(), window.scale_factor())
+}
+
+/// Physical to logical size; `dpi` rounds, so no cast is needed.
+fn to_logical(physical: PhysicalSize<u32>, scale: f64) -> LogicalSize<u32> {
+    physical.to_logical(scale)
+}
+
 /// Fits the bar and the pages in the window; a failure is reported without stopping the shell.
 /// A layout error is reported once per episode: `episode` holds its kind until a valid size.
 fn fit(
     engine: &mut impl PageEngine,
     set_chrome: impl FnOnce(PageArea),
-    size: PhysicalSize<u32>,
+    size: LogicalSize<u32>,
     state: PanelState,
     episode: &mut Option<Discriminant<LayoutError>>,
     mut report: impl FnMut(&dyn std::fmt::Display),
@@ -153,7 +164,7 @@ fn fit(
 fn on_resize(
     engine: &mut impl PageEngine,
     set_chrome: impl FnOnce(PageArea),
-    size: PhysicalSize<u32>,
+    size: LogicalSize<u32>,
     state: PanelState,
     episode: &mut Option<Discriminant<LayoutError>>,
 ) -> Option<PanelState> {
@@ -431,7 +442,7 @@ fn apply_event(
 /// What an open, a close or a resize needs from the window, as closures so it runs without one.
 struct Surface<'a, E, C, R, F, G> {
     engine: &'a mut E,
-    size: PhysicalSize<u32>,
+    size: LogicalSize<u32>,
     episode: &'a mut Option<Discriminant<LayoutError>>,
     set_chrome: C,
     render: R,
@@ -513,7 +524,7 @@ macro_rules! live_surface {
     ($engine:expr, $browser:expr, $chrome:expr, $window:expr, $episode:expr) => {
         Surface {
             engine: &mut $engine,
-            size: $window.inner_size(),
+            size: logical_size(&$window),
             episode: &mut $episode,
             set_chrome: |a| $chrome.set_area(a),
             render: |v: &AiPanelView<'_>| $chrome.render_ai(v),
@@ -593,7 +604,7 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         env.clone(),
         window.default_vbox().ok_or(ShellError::NoWindowBox)?,
     );
-    let size = window.inner_size();
+    let size = logical_size(&window);
     let areas = layout(size.width, size.height, PanelState::Closed, CARD_MARGIN)?;
     let (page_proxy, ui_proxy, lost_proxy) = (
         event_loop.create_proxy(),
@@ -796,6 +807,35 @@ mod tests {
     use vigie_domain::{TabId, WebUrl};
 
     use super::*;
+
+    #[test]
+    fn a_scale_2_window_lays_out_in_logical_pixels() {
+        let size = to_logical(PhysicalSize::new(2048, 1536), 2.0);
+        assert_eq!((size.width, size.height), (1024, 768));
+    }
+
+    #[test]
+    fn scale_1_changes_nothing() {
+        let size = to_logical(PhysicalSize::new(1024, 768), 1.0);
+        assert_eq!((size.width, size.height), (1024, 768));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn layout_never_overflows_the_logical_window(
+            w in 1_u32..=8192, h in 1_u32..=8192, scale in 1.0_f64..=3.0,
+        ) {
+            let size = to_logical(PhysicalSize::new(w, h), scale);
+            if let Ok(l) = layout(size.width, size.height, PanelState::Closed, CARD_MARGIN) {
+                let p = l.pages;
+                proptest::prop_assert!(p.x().saturating_add(p.width()) <= size.width);
+                proptest::prop_assert!(p.y().saturating_add(p.height()) <= size.height);
+                let c = l.chrome;
+                proptest::prop_assert!(c.x().saturating_add(c.width()) <= size.width);
+                proptest::prop_assert!(c.y().saturating_add(c.height()) <= size.height);
+            }
+        }
+    }
 
     /// Double qui enregistre les zones reçues ; le reste du port ne sert pas ici.
     #[derive(Default)]
@@ -1222,7 +1262,7 @@ mod tests {
             |a| {
                 chrome = Some(a);
             },
-            PhysicalSize::new(1024, 768),
+            LogicalSize::new(1024, 768),
             PanelState::Closed,
             &mut None,
             |_| {},
@@ -1239,7 +1279,7 @@ mod tests {
         let applied = on_resize(
             &mut engine,
             |a| chrome = Some(a),
-            PhysicalSize::new(1024, 768),
+            LogicalSize::new(1024, 768),
             PanelState::Open,
             &mut None,
         );
@@ -1256,7 +1296,7 @@ mod tests {
         let applied = on_resize(
             &mut engine,
             |_| {},
-            PhysicalSize::new(480, 768),
+            LogicalSize::new(480, 768),
             PanelState::Open,
             &mut None,
         );
@@ -1273,7 +1313,7 @@ mod tests {
         let applied = on_resize(
             &mut engine,
             |_| {},
-            PhysicalSize::new(480, 768),
+            LogicalSize::new(480, 768),
             PanelState::Open,
             &mut None,
         );
@@ -1315,7 +1355,7 @@ mod tests {
         ($engine:expr, $width:expr, $episode:expr, $seen:expr) => {
             Surface {
                 engine: &mut $engine,
-                size: PhysicalSize::new($width, 768),
+                size: LogicalSize::new($width, 768),
                 episode: &mut $episode,
                 set_chrome: |a| $seen.borrow_mut().chrome.push(a),
                 render: |v: &AiPanelView<'_>| {
@@ -1473,7 +1513,7 @@ mod tests {
             |_| {
                 called = true;
             },
-            PhysicalSize::new(200, 768),
+            LogicalSize::new(200, 768),
             PanelState::Closed,
             &mut None,
             |_| {},
@@ -1491,7 +1531,7 @@ mod tests {
             fit(
                 &mut engine,
                 |_| {},
-                PhysicalSize::new(width, 768),
+                LogicalSize::new(width, 768),
                 PanelState::Closed,
                 &mut episode,
                 |_| lines += 1,
@@ -1509,7 +1549,7 @@ mod tests {
             fit(
                 &mut engine,
                 |_| {},
-                PhysicalSize::new(width, height),
+                LogicalSize::new(width, height),
                 PanelState::Closed,
                 &mut episode,
                 |_| lines += 1,
@@ -1527,7 +1567,7 @@ mod tests {
             fit(
                 &mut engine,
                 |_| {},
-                PhysicalSize::new(width, height),
+                LogicalSize::new(width, height),
                 PanelState::Closed,
                 &mut episode,
                 |_| lines += 1,
@@ -1545,7 +1585,7 @@ mod tests {
             fit(
                 &mut engine,
                 |_| {},
-                PhysicalSize::new(1024, 768),
+                LogicalSize::new(1024, 768),
                 PanelState::Closed,
                 &mut episode,
                 |_| lines += 1,
@@ -1561,7 +1601,7 @@ mod tests {
         on_resize(
             &mut engine,
             |a| chrome = Some(a),
-            PhysicalSize::new(1024, 768),
+            LogicalSize::new(1024, 768),
             PanelState::Closed,
             &mut None,
         );

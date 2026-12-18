@@ -52,7 +52,7 @@ pub enum PanelState {
 /// Chrome width with the AI panel fully open, in pixels.
 const OPEN_CHROME_WIDTH: u32 = CHROME_WIDTH + AI_PANEL_WIDTH; // overflow = compile error
 
-/// Splits a window of `width` × `height` pixels.
+/// Splits a window of `width` × `height` logical (CSS) pixels.
 ///
 /// When the panel is open the chrome grows by [`AI_PANEL_WIDTH`], shrinking
 /// the panel if needed so the pages keep [`MIN_PAGES_WIDTH`]. If the panel
