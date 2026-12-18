@@ -144,6 +144,25 @@ and its recovery rules, ADR-0008, are not a preference's); the keychain (not a s
   color-scheme` through `zbus` 5 already in the tree; the GTK `Settings` (G5); `ashpd` (G7, last).
   The research story records the choice as an amendment to this section.
 
+**Amendment (story #929, research, 2026-12-17): mechanism chosen.** Measured in `docs/knowledge/design-system/color-scheme.md`.
+
+- **Mechanism**: the XDG portal `org.freedesktop.portal.Settings`, `ReadOne("org.freedesktop.appearance", "color-scheme")`
+  (`0` no preference, `1` dark, `2` light) for the first value, and the `SettingChanged` signal for changes, through `zbus 5.19.0`
+  (`cargo info zbus`: MIT, MSRV 1.87; newest 6.7.0 is not used, G6). Features `default-features = false`,
+  `["blocking-api", "async-io"]`: the set the keyring already enables, so `cargo tree` gains no crate besides the adapter's own edge.
+  `ashpd` (G7) is not needed. GTK `Settings` is the fallback to **not** use: under Xvfb it reports `Adwaita`, `prefer-dark = false`,
+  never the OS preference, and its change notification was not verified.
+- **Where**: one new adapter crate or module in an adapter (`area:adapter`), the only place that names `zbus`. No D-Bus type crosses the port.
+- **Types**: `vigie-app` / `vigie-domain` `ColorScheme { Light, Dark }` (portal `0` and `2` map to `Light`).
+  `ColorSchemeError { Unavailable, Timeout, UnknownValue }`: `Unavailable` = no session bus (`Failed to connect`) or no portal
+  (`ServiceUnknown`); `Timeout` = no answer within the bound; `UnknownValue` = a reply that is not a `u32` or is above `2`.
+  On any error the scheme is `Light` and the error is reported once.
+- **Startup bound**: the first read runs on a worker thread and the caller waits at most **50 ms** (`mpsc::recv_timeout`). Measured: failure
+  in 0.7 ms with no bus, 2.3 ms with a bus and no portal, a read in about 10 ms with a portal. Following changes runs on a worker thread
+  that sends an event to the shell loop.
+- **Test harness**: `dbus-daemon` is in the factory image (`/usr/bin/dbus-daemon`); an integration test starts a private
+  `dbus-daemon --session`, serves a fake `org.freedesktop.portal.Desktop` with `zbus`, and needs no desktop and no Xvfb.
+
 ### 7. Card shrink: measured before the card ships rounded
 
 The card ships rounded only if the research story shows, on the product's `gtk::Layout` (G4), that the

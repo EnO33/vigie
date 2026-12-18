@@ -2,6 +2,10 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-17 — OS colour scheme on X11 (#929, epic #927)
+
+- Prototype branch `spike/927-color-scheme` at `2710d442f3ac2b943efc1b6826d7f497187d3539`. XDG portal `org.freedesktop.appearance color-scheme` through `zbus 5.19.0` (`blocking-api`, `async-io`, already enabled by the keyring) reads `dark` and follows `SettingChanged` without restart on a private bus with a fake portal; no bus or no portal fails in 0.7 to 2.3 ms; 0 `AF_INET` (positive control seen, run about 9 s). GTK `Settings` under Xvfb reports `Adwaita`, not the OS preference. Real desktop, Wayland, 30 s strace not verified. Details: `design-system/color-scheme.md`; ADR-0016 §6 amended.
+
 ## 2026-12-17 — ADR-0014, M3 visual capabilities (#865, epic #856)
 
 - ADR-0014 records a verdict per capability on GTK + WebKitGTK 2.54.3 under Xvfb: C1 rounded card feasible at a cost (X11 Shape, 1-bit edge, cannot shrink the window),
