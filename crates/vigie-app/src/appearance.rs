@@ -506,6 +506,18 @@ mod tests {
     }
 
     #[test]
+    fn scheme_recovery_clears_only_its_own_notice() {
+        let mut s = session(ColorScheme::Dark);
+        s.on_scheme(Err(ColorSchemeError::Unavailable));
+        s.on_scheme(Ok(ColorScheme::Dark));
+        assert_eq!(s.view().notice, None);
+
+        s.save_failed();
+        s.on_scheme(Ok(ColorScheme::Light));
+        assert_eq!(s.view().notice, Some(AppearanceNotice::ChoiceNotSaved));
+    }
+
+    #[test]
     fn save_failure_keeps_choice_and_flags_notice() {
         let mut s = session(ColorScheme::Light);
         s.apply(AppearanceCommand::SetCard(false));
