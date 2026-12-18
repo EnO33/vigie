@@ -2,6 +2,10 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-18 — C1 floating card on the product's `gtk::Layout` (#930, epic #927)
+
+- Prototype branch `spike/927-card-layout` at `14b2b08ba0fcc5e1495fab5a4029316c3371035b`. On `ViewHost` the window grows and shrinks (800x600 to 1500x900 to 600x500, the page view follows), the `Layout` `draw` handler paints tint and gradient (`#FEB348` / `#4876E5` at the ends), a hostile page (`z-index: 2147483647`, `requestFullscreen`) leaves margin and chrome pixels unchanged (the corner held in the `hostile` run, not deterministic at start, lost after a resize or tab switch), a simulated `ensure_native` false gives the square card with its margin. But after a resize or a tab switch the measured corners show the page again although `XShapeGetRectangles` reads the right shape; 7 repaint variants did not fix it, cause not established. Startup 272 ms vs 277 ms, RSS 708,624 vs 711,848 KiB. Xvfb cannot disable SHAPE. Details: `design-spike/c1-layout.md`; ADR-0016 §7 amended: the card ships square.
+
 ## 2026-12-17 — OS colour scheme on X11 (#929, epic #927)
 
 - Prototype branch `spike/927-color-scheme` at `2710d442f3ac2b943efc1b6826d7f497187d3539`. XDG portal `org.freedesktop.appearance color-scheme` through `zbus 5.19.0` (`blocking-api`, `async-io`, already enabled by the keyring) reads `dark` and follows `SettingChanged` without restart on a private bus with a fake portal; no bus or no portal fails in 0.7 to 2.3 ms; 0 `AF_INET` (positive control seen, run about 9 s). GTK `Settings` under Xvfb reports `Adwaita`, not the OS preference. Real desktop, Wayland, 30 s strace not verified. Details: `design-system/color-scheme.md`; ADR-0016 §6 amended.

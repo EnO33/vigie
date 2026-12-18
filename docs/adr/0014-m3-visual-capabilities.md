@@ -47,7 +47,7 @@ Paths are relative to `docs/knowledge/design-spike/`; "l." is the line in that f
 Mechanisms 1 to 3 (GTK CSS `border-radius`, a cairo clip in the parent, `shape_combine_region`
 without a native window) left the corner pixel `#FFFFFF`; only the native window plus Shape gave the
 tint colour `#CCD6EB` (`c1-c2-card.md` l. 24-27). Why 1 to 3 fail is **not verified**. The mask is on the
-view, so a hostile page cannot paint its corner (l. 61). The card follows a window growth
+view, so a hostile page cannot paint its corner (l. 61). (Amended by ADR-0016 §7, #930: shrink works on the product `Layout`, but the corners do not stay rounded; the card ships square.) The card follows a window growth
 (l. 64-68). **Not feasible yet**: shrinking the window with the card on; the corners came back square
 and the width stuck (l. 77-80, cause not established).
 
