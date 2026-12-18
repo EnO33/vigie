@@ -12,7 +12,7 @@ pub trait AppearanceStore {
     /// [`AppearanceStoreError`] if the stored value is unreadable, too large or malformed.
     fn load(&self) -> Result<Option<Appearance>, AppearanceStoreError>;
 
-    /// Replaces the saved appearance. On failure the previous value is left intact.
+    /// Replaces the saved appearance. On failure the stored value is the old one or the new one, never a partial one.
     ///
     /// # Errors
     ///

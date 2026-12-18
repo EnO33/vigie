@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 use vigie_app::appearance::{Accent, Appearance, BackdropStyle, ThemeChoice};
@@ -22,6 +23,9 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Attempts at a fresh temporary name before giving up.
 const TEMP_ATTEMPTS: u32 = 16;
+
+/// A temporary file older than this is a leftover of a crashed save.
+const STALE_AFTER: Duration = Duration::from_mins(10);
 
 /// Path of `appearance.toml`: same base as [`crate::config_path`], file `vigie/appearance.toml`.
 #[must_use]
@@ -141,14 +145,49 @@ fn create_temp(dir: &Path, name: &OsStr, counter: &AtomicU64) -> io::Result<(Fil
     Err(last)
 }
 
+/// Removes the `<name>.*.tmp` regular files in `dir` last modified more than [`STALE_AFTER`]
+/// ago. Best effort: every error is ignored, the cleanup must never fail a save.
+fn remove_stale_temps(dir: &Path, name: &OsStr) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut prefix = name.to_os_string();
+    prefix.push(".");
+    let prefix = prefix.as_encoded_bytes();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let bytes = file_name.as_encoded_bytes();
+        if !(bytes.starts_with(prefix) && bytes.ends_with(b".tmp")) {
+            continue;
+        }
+        let stale = entry.metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .ok()
+                    .and_then(|t| SystemTime::now().duration_since(t).ok())
+                    .is_some_and(|age| age > STALE_AFTER)
+        });
+        if stale {
+            drop(fs::remove_file(entry.path()));
+        }
+    }
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // A bare relative path has an empty parent: `.` is the current directory.
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    remove_stale_temps(dir, name);
     let (mut file, tmp) = create_temp(dir, name, &COUNTER)?;
     let result = (|| {
         file.write_all(bytes)?;
@@ -166,7 +205,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
     use std::os::unix::fs::PermissionsExt;
     use vigie_app::appearance::Theme;
 
@@ -176,10 +214,13 @@ mod tests {
         fn new(tag: &str) -> Self {
             static N: AtomicU64 = AtomicU64::new(0);
             let p = std::env::temp_dir().join(format!(
-                "vigie-app-unit-{}-{tag}-{}",
+                "vigie-adapter-config-unit-{}-{tag}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));
+            // A killed run may have left a (read-only) directory behind.
+            drop(fs::set_permissions(&p, fs::Permissions::from_mode(0o700)));
+            drop(fs::remove_dir_all(&p));
             fs::create_dir_all(&p).expect("mkdir");
             Self(p)
         }
@@ -301,7 +342,7 @@ mod tests {
         std::thread::spawn(move || {
             tx.send(TomlAppearanceStore::at(path).load()).ok();
         });
-        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        let got = rx.recv_timeout(Duration::from_secs(5));
         assert_eq!(
             got.expect("load blocked on a FIFO"),
             Err(AppearanceStoreError::Unreadable)
@@ -334,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn file_just_under_the_limit_still_loads() {
+    fn file_at_the_limit_still_loads() {
         let d = Dir::new("limit");
         let mut bytes = VALID.as_bytes().to_vec();
         bytes.resize(4096, b'#');
@@ -416,35 +457,98 @@ mod tests {
         writer.join().expect("writer");
     }
 
-    fn any_appearance() -> impl Strategy<Value = Appearance> {
-        (
-            0..ThemeChoice::ALL.len(),
-            0..Accent::ALL.len(),
-            0..BackdropStyle::ALL.len(),
-            any::<bool>(),
-        )
-            .prop_map(|(t, a, b, card)| Appearance {
-                theme: ThemeChoice::ALL
-                    .get(t)
-                    .copied()
-                    .unwrap_or(ThemeChoice::System),
-                accent: Accent::ALL.get(a).copied().unwrap_or(Accent::Blue),
-                backdrop: BackdropStyle::ALL
-                    .get(b)
-                    .copied()
-                    .unwrap_or(BackdropStyle::Tint),
-                card,
-            })
+    #[test]
+    fn save_then_load_round_trips_every_value() {
+        let d = Dir::new("rt");
+        let store = TomlAppearanceStore::at(d.file());
+        for &theme in ThemeChoice::ALL {
+            for &accent in Accent::ALL {
+                for &backdrop in BackdropStyle::ALL {
+                    for card in [true, false] {
+                        let a = Appearance {
+                            theme,
+                            accent,
+                            backdrop,
+                            card,
+                        };
+                        assert_eq!(store.save(&a), Ok(()));
+                        assert_eq!(store.load(), Ok(Some(a)));
+                    }
+                }
+            }
+        }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
-        #[test]
-        fn save_then_load_round_trips(a in any_appearance()) {
-            let d = Dir::new("rt");
-            let store = TomlAppearanceStore::at(d.file());
-            prop_assert_eq!(store.save(&a), Ok(()));
-            prop_assert_eq!(store.load(), Ok(Some(a)));
+    fn age(path: &Path, by: Duration) {
+        let mtime = SystemTime::now().checked_sub(by).expect("mtime in range");
+        File::options()
+            .write(true)
+            .open(path)
+            .expect("open")
+            .set_modified(mtime)
+            .expect("set mtime");
+    }
+
+    fn names(d: &Dir) -> Vec<String> {
+        let mut v: Vec<_> = fs::read_dir(&d.0)
+            .expect("ls")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn save_removes_old_temporary_files_and_keeps_the_rest() {
+        let d = Dir::new("gc");
+        let old = d.0.join("appearance.toml.1.0.tmp");
+        let young = d.0.join("appearance.toml.1.1.tmp");
+        let bak = d.0.join("appearance.toml.bak");
+        let other = d.0.join("other.tmp");
+        for p in [&old, &young, &bak, &other] {
+            fs::write(p, b"x").expect("write");
         }
+        let hour = Duration::from_hours(1);
+        for p in [&old, &bak, &other] {
+            age(p, hour);
+        }
+        age(&young, Duration::from_mins(1));
+        let store = TomlAppearanceStore::at(d.file());
+        assert_eq!(store.save(&Appearance::default()), Ok(()));
+        assert_eq!(
+            names(&d),
+            [
+                "appearance.toml",
+                "appearance.toml.1.1.tmp",
+                "appearance.toml.bak",
+                "other.tmp"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bare_relative_path_round_trips() {
+        let d = Dir::new("rel");
+        // Test-only: the current directory is process-wide, so this is the only test touching it.
+        std::env::set_current_dir(&d.0).expect("chdir");
+        let store = TomlAppearanceStore::at("appearance.toml");
+        let a = Appearance {
+            card: false,
+            ..Appearance::default()
+        };
+        assert_eq!(store.save(&a), Ok(()));
+        assert_eq!(store.load(), Ok(Some(a)));
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let d = Dir::new("rename");
+        fs::create_dir(d.file()).expect("mkdir");
+        fs::write(d.file().join("child"), b"x").expect("child");
+        assert_eq!(
+            TomlAppearanceStore::at(d.file()).save(&Appearance::default()),
+            Err(AppearanceStoreError::Unwritable)
+        );
+        assert_eq!(names(&d), ["appearance.toml"]);
     }
 }
