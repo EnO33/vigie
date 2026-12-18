@@ -21,7 +21,9 @@ use vigie_adapter_wry::{
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::{ProviderKind, Role};
 use vigie_app::ai_panel::{AiPanelView, TurnState, TurnView};
+use vigie_app::appearance::{Accent, Theme};
 use vigie_app::browse::HistoryStatus;
+use vigie_app::design::tokens;
 use vigie_app::history_view::{HistoryLabel, HistoryRow, HistoryView};
 use vigie_app::keys_view::{KeyNotice, KeyRow, KeyState, KeychainState, KeysView};
 use vigie_app::ports::{
@@ -1535,8 +1537,16 @@ fn open_chrome(
     );
     let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
     let host = host_of(&env, &window)?;
-    let chrome =
-        WryChrome::new(env, host.clone(), area, sink, on_lost).map_err(|e| e.to_string())?;
+    let chrome = WryChrome::new(
+        env,
+        host.clone(),
+        area,
+        sink,
+        on_lost,
+        Theme::Light,
+        Accent::Blue,
+    )
+    .map_err(|e| e.to_string())?;
     Ok((chrome, window, host))
 }
 
@@ -1557,6 +1567,38 @@ fn run_chrome_font(env: &X11Environment) -> Result<(), String> {
         check(start.elapsed() < TIMEOUT, "bundled font did not load")?;
         pump(Duration::from_millis(100), || false);
     }
+}
+
+/// Appearance (story #935): the switch recolours the open page, an unknown name changes
+/// nothing, and a reload keeps the last appearance.
+fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    let bg = || {
+        chrome_js(
+            &chrome,
+            "getComputedStyle(document.body).backgroundColor + '|' + document.documentElement.className",
+        )
+    };
+    let sidebar = tokens(Theme::Dark, Accent::Teal).sidebar_bg;
+    let dark = format!(
+        "\"rgb({}, {}, {})|theme-dark accent-teal\"",
+        sidebar.r(),
+        sidebar.g(),
+        sidebar.b()
+    );
+    chrome
+        .set_appearance(Theme::Dark, Accent::Teal)
+        .map_err(|e| e.to_string())?;
+    wait_until("dark background after set_appearance", || Ok(bg()? == dark))?;
+    chrome_js(
+        &chrome,
+        "window.vigie.setAppearance({theme: 'evil', accent: 'teal'}); 1",
+    )?;
+    check(bg()? == dark, "unknown theme changed the page")?;
+    chrome.reload().map_err(|e| e.to_string())?;
+    wait_until("last appearance after reload", || {
+        Ok(chrome.is_loaded() && bg()? == dark)
+    })
 }
 
 /// Corrupt font (story #894), method: the two product `@font-face` rules are deleted from the live
@@ -4293,6 +4335,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_drop_disconnects(&env))
             .and_then(|()| run_drop_order(&env))
             .and_then(|()| run_chrome_font(&env))
+            .and_then(|()| run_chrome_appearance(&env))
             .and_then(|()| run_chrome_corrupt_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))

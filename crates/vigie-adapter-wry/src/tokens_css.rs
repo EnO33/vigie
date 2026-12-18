@@ -1,11 +1,13 @@
 //! Design tokens rendered as CSS custom properties (ADR-0015 §1).
 
-use vigie_app::design::Tokens;
+use vigie_app::appearance::{Accent, Theme};
+use vigie_app::design::{TokenValue, Tokens, tokens};
 
 /// The placeholder in `assets/chrome.html` that [`chrome_document`](crate::chrome) replaces.
 pub(crate) const MARKER: &str = "/* vigie:tokens */";
 
-/// `:root{--name:value;…}`, one declaration per token, in `Tokens::entries` order.
+/// `:root{--name:value;…color-scheme:light;}`, one declaration per token, in `Tokens::entries`
+/// order. Light + Blue: what the page shows before any class is set.
 pub(crate) fn root_block(tokens: &Tokens) -> String {
     let declarations = tokens
         .entries()
@@ -13,7 +15,46 @@ pub(crate) fn root_block(tokens: &Tokens) -> String {
         .map(|(name, value)| format!("--{name}:{value};"))
         .collect::<Vec<_>>()
         .concat();
-    format!(":root{{{declarations}}}")
+    format!(":root{{{declarations}color-scheme:light;}}")
+}
+
+/// What the engine draws itself (scrollbars, popups) follows the theme (ADR-0016 amendment 4).
+const fn scheme_of(theme: Theme) -> &'static str {
+    match theme {
+        Theme::Light | Theme::Sage => "light",
+        Theme::Dark | Theme::HighContrast => "dark",
+    }
+}
+
+/// One `:root.theme-<t>` block per theme (`color-scheme` and the colours that do not depend on
+/// the accent), then one `:root.theme-<t>.accent-<a>` block per theme × accent (`--accent`).
+/// Names come from the closed enums, so nothing here can break out of the style element.
+pub(crate) fn class_blocks() -> String {
+    let themes = Theme::ALL.iter().map(|theme| {
+        let colours = tokens(*theme, Accent::Blue)
+            .entries()
+            .iter()
+            .filter(|(name, value)| *name != "accent" && matches!(value, TokenValue::Colour(_)))
+            .map(|(name, value)| format!("--{name}:{value};"))
+            .collect::<Vec<_>>()
+            .concat();
+        format!(
+            ":root.theme-{}{{color-scheme:{};{colours}}}",
+            theme.name(),
+            scheme_of(*theme)
+        )
+    });
+    let accents = Theme::ALL.iter().flat_map(|theme| {
+        Accent::ALL.iter().map(move |accent| {
+            format!(
+                ":root.theme-{}.accent-{}{{--accent:{};}}",
+                theme.name(),
+                accent.name(),
+                tokens(*theme, *accent).accent
+            )
+        })
+    });
+    themes.chain(accents).collect()
 }
 
 #[cfg(test)]
@@ -45,8 +86,97 @@ mod tests {
         // Pre-#934 block with `--focus` renamed `--accent` and `--indicator-width` added.
         assert_eq!(
             root_block(&TOKENS),
-            r#":root{--sidebar-bg:#f6f5f4;--surface:#ffffff;--text:#222222;--text-muted:#4a4a4a;--danger:#8a1c1c;--border:#6b6b6b;--accent:#0b57d0;--user-turn:#e8eefc;--control:#ffffff;--font-family:"Vigie Inter", var(--font-family-fallback);--font-family-fallback:sans-serif;--font-size-base:14px;--font-size-small:13px;--font-size-xsmall:12px;--font-weight-regular:400;--font-weight-bold:700;--status-line:1.2em;--prompt-min-height:4em;--space-1:2px;--space-2:4px;--space-3:6px;--space-4:8px;--border-width:1px;--focus-ring-width:2px;--focus-ring-offset:1px;--indicator-width:3px;--radius-control:4px;--sidebar-width:300px;--card-margin:12px;--elevation-flat:none;--duration-fade:150ms;--duration-slide:200ms;--easing-standard:ease-out;}"#
+            r#":root{--sidebar-bg:#f6f5f4;--surface:#ffffff;--text:#222222;--text-muted:#4a4a4a;--danger:#8a1c1c;--border:#6b6b6b;--accent:#0b57d0;--user-turn:#e8eefc;--control:#ffffff;--font-family:"Vigie Inter", var(--font-family-fallback);--font-family-fallback:sans-serif;--font-size-base:14px;--font-size-small:13px;--font-size-xsmall:12px;--font-weight-regular:400;--font-weight-bold:700;--status-line:1.2em;--prompt-min-height:4em;--space-1:2px;--space-2:4px;--space-3:6px;--space-4:8px;--border-width:1px;--focus-ring-width:2px;--focus-ring-offset:1px;--indicator-width:3px;--radius-control:4px;--sidebar-width:300px;--card-margin:12px;--elevation-flat:none;--duration-fade:150ms;--duration-slide:200ms;--easing-standard:ease-out;color-scheme:light;}"#
         );
+    }
+
+    /// The `{…}` bodies of the class blocks, with their selectors.
+    fn blocks() -> Vec<(String, String)> {
+        class_blocks()
+            .split('}')
+            .filter(|b| !b.is_empty())
+            .map(|b| {
+                let (sel, body) = b.split_once('{').expect("block");
+                (sel.to_owned(), body.to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn four_theme_blocks_and_twenty_accent_blocks() {
+        let blocks = blocks();
+        assert_eq!(blocks.len(), 24);
+        for theme in Theme::ALL {
+            let sel = format!(":root.theme-{}", theme.name());
+            let body = &blocks
+                .iter()
+                .find(|(s, _)| *s == sel)
+                .expect("theme block")
+                .1;
+            let t = tokens(*theme, Accent::Blue);
+            for (name, value) in t.entries() {
+                let decl = format!("--{name}:{value};");
+                let is_colour = matches!(value, TokenValue::Colour(_));
+                let expected = usize::from(is_colour && name != "accent");
+                assert_eq!(body.matches(&decl).count(), expected, "{sel} {name}");
+            }
+            assert_eq!(body.matches("--accent").count(), 0, "{sel}");
+            assert_eq!(body.matches("color-scheme:").count(), 1, "{sel}");
+            for accent in Accent::ALL {
+                let accent_sel = format!(":root.theme-{}.accent-{}", theme.name(), accent.name());
+                let accent_body = &blocks
+                    .iter()
+                    .find(|(s, _)| *s == accent_sel)
+                    .expect("accent block")
+                    .1;
+                assert_eq!(
+                    *accent_body,
+                    format!("--accent:{};", tokens(*theme, *accent).accent)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_theme_block_declares_its_colour_scheme() {
+        let blocks = blocks();
+        for (theme, scheme) in [
+            (Theme::Light, "light"),
+            (Theme::Sage, "light"),
+            (Theme::Dark, "dark"),
+            (Theme::HighContrast, "dark"),
+        ] {
+            let sel = format!(":root.theme-{}", theme.name());
+            let body = &blocks
+                .iter()
+                .find(|(s, _)| *s == sel)
+                .expect("theme block")
+                .1;
+            assert!(
+                body.starts_with(&format!("color-scheme:{scheme};")),
+                "{sel}"
+            );
+        }
+    }
+
+    #[test]
+    fn class_names_are_plain_lowercase() {
+        for theme in Theme::ALL {
+            assert!(
+                theme
+                    .name()
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '-')
+            );
+        }
+        for accent in Accent::ALL {
+            assert!(
+                accent
+                    .name()
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '-')
+            );
+        }
     }
 
     #[test]
@@ -65,7 +195,7 @@ mod tests {
     #[test]
     fn values_cannot_break_out_of_the_style_element() {
         let css = root_block(&TOKENS);
-        assert_eq!(css.matches(';').count(), TOKENS.entries().len());
+        assert_eq!(css.matches(';').count(), TOKENS.entries().len() + 1);
         for (_, value) in TOKENS.entries() {
             let v = value.to_string();
             for bad in [";", "}", "<", "*/"] {
