@@ -25,7 +25,6 @@ Direction: inspired by Zen Browser's principles (an interface that gets out of t
 per space, the page as a floating card). Original implementation only: no code, CSS, icons, names
 or branding taken from Zen (MPL-2.0).
 
-9. **Spike first** ([#856](https://github.com/EnO33/vigie/issues/856)): an ADR on what GTK + WebKit views allow (rounded page corners and margins, a
 9. **Spike first** ([#856](https://github.com/EnO33/vigie/issues/856), ADR-0014): an ADR on what GTK + WebKit views allow (rounded page corners and margins, a
    tinted or gradient window background behind the pages, a sidebar sliding over the page in
    compact mode), measured with a throwaway prototype, and how screenshots reach a PR (`gh`
@@ -33,8 +32,8 @@ or branding taken from Zen (MPL-2.0).
    the PR body).
 10. **Design system** ([#886](https://github.com/EnO33/vigie/issues/886)): tokens (colour, type, spacing, radius, elevation, motion) as the single
     source of the interface; fonts bundled, nothing loaded from the network.
-11. **Themes**: follow the OS (light/dark), at least four curated themes including a high-contrast
-    one, accent colour, optional gradient with grain; choice stored locally, applied without a
+11. **Themes** ([#927](https://github.com/EnO33/vigie/issues/927)): follow the OS (light/dark), at least four curated themes including a high-contrast
+    one, accent colour, optional gradient (grain deferred until measured, ADR-0014); choice stored locally, applied without a
     restart. Includes the page as a floating card (rounded corners and a margin that shows the
     background, ADR-0014 C1; PO decision in [#880](https://github.com/EnO33/vigie/issues/880)).
 12. **Compact mode**: sidebar hidden, revealed on hover or shortcut; density setting.
