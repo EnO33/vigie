@@ -277,7 +277,7 @@ mod tests {
             prop_assert_eq!(left, right);
             prop_assert_eq!(l.pages.y(), bottom);
             let needed = margin.saturating_mul(2).saturating_add(MIN_PAGES_WIDTH);
-            if width.saturating_sub(l.chrome.width()) >= needed && margin < u32::MAX / 2 {
+            if width.saturating_sub(l.chrome.width()) >= needed {
                 prop_assert_eq!(left, margin);
             }
         }

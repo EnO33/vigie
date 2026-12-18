@@ -185,10 +185,11 @@ fn replay_interface(
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
 }
 
-/// How long an interface being loaded may take to finish loading before it counts as lost.
-/// Not measured: the page is inline, so the time is a web process spawn (ADR-0012 §2).
 /// Card margin for every `layout` call, until #943 wires `TOKENS.card_margin`.
 const CARD_MARGIN: Px = Px::new(0);
+
+/// How long an interface being loaded may take to finish loading before it counts as lost.
+/// Not measured: the page is inline, so the time is a web process spawn (ADR-0012 §2).
 const RELOAD_DEADLINE: Duration = Duration::from_secs(10);
 
 /// What an event asks of the interface view.
@@ -1226,7 +1227,7 @@ mod tests {
             &mut None,
             |_| {},
         );
-        let l = layout(1024, 768, PanelState::Closed, Px::new(0)).unwrap();
+        let l = layout(1024, 768, PanelState::Closed, CARD_MARGIN).unwrap();
         assert_eq!(engine.0, [l.pages]);
         assert_eq!(chrome, Some(l.chrome));
     }
@@ -1242,7 +1243,7 @@ mod tests {
             PanelState::Open,
             &mut None,
         );
-        let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
+        let l = layout(1024, 768, PanelState::Open, CARD_MARGIN).unwrap();
         assert_eq!(applied, Some(PanelState::Open));
         assert_eq!(engine.0, [l.pages]);
         assert_eq!(chrome, Some(l.chrome));
@@ -1347,7 +1348,7 @@ mod tests {
             focus: Focus::Keep,
         };
         on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
-        let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
+        let l = layout(1024, 768, PanelState::Open, CARD_MARGIN).unwrap();
         let seen = seen.into_inner();
         assert_eq!(
             (seen.chrome, seen.drawn, seen.focused),
