@@ -60,3 +60,14 @@ pub(crate) fn read_open(path: &Path, max: u64) -> Result<Option<Vec<u8>>, ReadEr
     }
     Ok(Some(bytes))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_missing_at_open_is_none() {
+        let missing = std::env::temp_dir().join("vigie-guard-absent-file");
+        assert_eq!(read_open(&missing, 16), Ok(None));
+    }
+}

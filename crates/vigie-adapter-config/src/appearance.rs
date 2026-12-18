@@ -334,6 +334,24 @@ mod tests {
     }
 
     #[test]
+    fn file_just_under_the_limit_still_loads() {
+        let d = Dir::new("limit");
+        let mut bytes = VALID.as_bytes().to_vec();
+        bytes.extend(b"#".repeat(usize::try_from(MAX_BYTES).expect("fits") - bytes.len()));
+        assert_eq!(u64::try_from(bytes.len()).expect("fits"), MAX_BYTES);
+        assert!(store_with(&d, &bytes).load().expect("load").is_some());
+    }
+
+    #[test]
+    fn a_non_collision_error_is_not_retried() {
+        let d = Dir::new("noretry");
+        let counter = AtomicU64::new(0);
+        let missing = d.0.join("absent");
+        assert!(create_temp(&missing, OsStr::new("appearance.toml"), &counter).is_err());
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn temporary_names_skip_files_left_by_a_crashed_save() {
         let d = Dir::new("stale");
         let pid = std::process::id();
