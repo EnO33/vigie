@@ -71,7 +71,7 @@ pub trait PageEngine {
     fn set_page_area(&mut self, area: PageArea) -> Result<(), PageEngineError>;
 }
 
-/// Rectangle occupé par les pages, en pixels. Invariant : largeur et hauteur non nulles.
+/// Rectangle occupé par les pages, en pixels logiques (CSS). Invariant : largeur et hauteur non nulles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageArea {
     x: u32,
