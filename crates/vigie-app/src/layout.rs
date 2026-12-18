@@ -1,5 +1,6 @@
 //! Window layout: a 300 px chrome on the left, pages on the right; the AI panel widens the chrome.
 
+use crate::design::Px;
 use crate::ports::{PageArea, PageAreaError};
 
 /// Fixed chrome width without the AI panel, in pixels.
@@ -59,12 +60,21 @@ const OPEN_CHROME_WIDTH: u32 = CHROME_WIDTH + AI_PANEL_WIDTH; // overflow = comp
 /// [`CHROME_WIDTH`] wide and [`Layout::panel`] is `Closed`, so the caller can
 /// close the panel and move the focus.
 ///
+/// The pages are then inset by `card_margin` on all four sides (the chrome is unchanged), after
+/// the panel decision. The margin never causes an error: it is reduced per axis to what still
+/// leaves [`MIN_PAGES_WIDTH`] of width and 1 px of height.
+///
 /// # Errors
 ///
 /// [`LayoutError::Area`] if the computed area is invalid (see [`PageAreaError`]),
 /// [`LayoutError::TooNarrow`] if the window does not leave [`MIN_PAGES_WIDTH`] px beside the
 /// chrome.
-pub fn layout(width: u32, height: u32, panel: PanelState) -> Result<Layout, LayoutError> {
+pub fn layout(
+    width: u32,
+    height: u32,
+    panel: PanelState,
+    card_margin: Px,
+) -> Result<Layout, LayoutError> {
     let max_chrome = width
         .checked_sub(MIN_PAGES_WIDTH)
         .filter(|w| *w >= CHROME_WIDTH)
@@ -79,9 +89,17 @@ pub fn layout(width: u32, height: u32, panel: PanelState) -> Result<Layout, Layo
     let pages_width = width
         .checked_sub(chrome_width)
         .ok_or(LayoutError::TooNarrow { width })?;
+    let margin = card_margin.get();
+    let mx = margin.min(pages_width.saturating_sub(MIN_PAGES_WIDTH) / 2);
+    let my = margin.min(height.saturating_sub(1) / 2);
     Ok(Layout {
         chrome: PageArea::new(0, 0, chrome_width, height)?,
-        pages: PageArea::new(chrome_width, 0, pages_width, height)?,
+        pages: PageArea::new(
+            chrome_width.saturating_add(mx),
+            my,
+            pages_width.saturating_sub(mx.saturating_mul(2)),
+            height.saturating_sub(my.saturating_mul(2)),
+        )?,
         panel,
     })
 }
@@ -97,14 +115,14 @@ mod tests {
 
     #[test]
     fn standard_window() {
-        let l = layout(1024, 768, PanelState::Closed).unwrap();
+        let l = layout(1024, 768, PanelState::Closed, Px::new(0)).unwrap();
         assert_eq!(l.chrome, area(0, 300, 768));
         assert_eq!(l.pages, area(300, 724, 768));
     }
 
     #[test]
     fn open_panel_widens_chrome() {
-        let l = layout(1024, 768, PanelState::Open).unwrap();
+        let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
         assert_eq!(l.chrome, area(0, 680, 768));
         assert_eq!(l.pages, area(680, 344, 768));
     }
@@ -113,7 +131,7 @@ mod tests {
     fn open_panel_shrinks_down_to_its_minimum() {
         // Exactly AI_PANEL_MIN_WIDTH px for the panel.
         let w = CHROME_WIDTH + AI_PANEL_MIN_WIDTH + MIN_PAGES_WIDTH;
-        let l = layout(w, 768, PanelState::Open).unwrap();
+        let l = layout(w, 768, PanelState::Open, Px::new(0)).unwrap();
         assert_eq!(l.panel, PanelState::Open);
         assert_eq!(l.chrome.width(), CHROME_WIDTH + AI_PANEL_MIN_WIDTH);
         assert_eq!(
@@ -125,7 +143,7 @@ mod tests {
     #[test]
     fn open_panel_below_minimum_is_closed() {
         let w = CHROME_WIDTH + AI_PANEL_MIN_WIDTH + MIN_PAGES_WIDTH - 1;
-        let l = layout(w, 768, PanelState::Open).unwrap();
+        let l = layout(w, 768, PanelState::Open, Px::new(0)).unwrap();
         assert_eq!(l.panel, PanelState::Closed);
         assert_eq!(l.chrome, area(0, CHROME_WIDTH, 768));
         assert_eq!(l.pages, area(CHROME_WIDTH, w - CHROME_WIDTH, 768));
@@ -134,17 +152,23 @@ mod tests {
     #[test]
     fn open_panel_full_width_boundary() {
         let full = CHROME_WIDTH + AI_PANEL_WIDTH;
-        let l = layout(full + MIN_PAGES_WIDTH - 1, 768, PanelState::Open).unwrap();
+        let l = layout(
+            full + MIN_PAGES_WIDTH - 1,
+            768,
+            PanelState::Open,
+            Px::new(0),
+        )
+        .unwrap();
         assert_eq!(l.chrome.width(), full - 1);
         assert_eq!(l.panel, PanelState::Open);
-        let exact = layout(full + MIN_PAGES_WIDTH, 768, PanelState::Open).unwrap();
+        let exact = layout(full + MIN_PAGES_WIDTH, 768, PanelState::Open, Px::new(0)).unwrap();
         assert_eq!(exact.chrome.width(), full);
         assert_eq!(exact.panel, PanelState::Open);
     }
 
     #[test]
     fn closed_panel_stays_closed() {
-        let l = layout(1024, 768, PanelState::Closed).unwrap();
+        let l = layout(1024, 768, PanelState::Closed, Px::new(0)).unwrap();
         assert_eq!(l.panel, PanelState::Closed);
     }
 
@@ -153,7 +177,7 @@ mod tests {
         for panel in [PanelState::Closed, PanelState::Open] {
             for w in [0, 1, 10, 299, 300] {
                 assert_eq!(
-                    layout(w, 768, panel),
+                    layout(w, 768, panel, Px::new(0)),
                     Err(LayoutError::TooNarrow { width: w })
                 );
             }
@@ -164,7 +188,7 @@ mod tests {
     fn empty_height_is_refused() {
         for panel in [PanelState::Closed, PanelState::Open] {
             assert_eq!(
-                layout(1024, 0, panel),
+                layout(1024, 0, panel, Px::new(0)),
                 Err(LayoutError::Area(PageAreaError::Empty))
             );
         }
@@ -172,16 +196,22 @@ mod tests {
 
     #[test]
     fn edges() {
-        assert_eq!(layout(301, 1, PanelState::Closed).unwrap().pages.width(), 1);
         assert_eq!(
-            layout(u32::MAX, u32::MAX, PanelState::Closed)
+            layout(301, 1, PanelState::Closed, Px::new(0))
+                .unwrap()
+                .pages
+                .width(),
+            1
+        );
+        assert_eq!(
+            layout(u32::MAX, u32::MAX, PanelState::Closed, Px::new(0))
                 .unwrap()
                 .pages
                 .width(),
             u32::MAX - 300
         );
         assert_eq!(
-            layout(u32::MAX, u32::MAX, PanelState::Open)
+            layout(u32::MAX, u32::MAX, PanelState::Open, Px::new(0))
                 .unwrap()
                 .pages
                 .width(),
@@ -189,11 +219,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn margin_insets_pages() {
+        let l = layout(1024, 768, PanelState::Closed, Px::new(12)).unwrap();
+        assert_eq!(l.chrome, area(0, 300, 768));
+        assert_eq!(l.pages, PageArea::new(312, 12, 700, 744).unwrap());
+    }
+
+    #[test]
+    fn margin_applies_with_open_panel() {
+        let l = layout(1024, 768, PanelState::Open, Px::new(12)).unwrap();
+        assert_eq!(l.chrome, area(0, 680, 768));
+        assert_eq!(l.pages, PageArea::new(692, 12, 320, 744).unwrap());
+    }
+
+    #[test]
+    fn margin_shrinks_in_small_windows() {
+        let l = layout(310, 5, PanelState::Closed, Px::new(12)).unwrap();
+        assert_eq!(l.pages, PageArea::new(304, 2, 2, 1).unwrap());
+        let tiny = layout(301, 1, PanelState::Closed, Px::new(12)).unwrap();
+        assert_eq!(tiny.pages, PageArea::new(300, 0, 1, 1).unwrap());
+        assert_eq!(
+            layout(1024, 0, PanelState::Closed, Px::new(12)),
+            Err(LayoutError::Area(PageAreaError::Empty))
+        );
+    }
+
     proptest! {
+        #[test]
+        fn margin_keeps_pages_inside(
+            width in 301..=u32::MAX, height in 1..=u32::MAX, margin: u32, open: bool,
+        ) {
+            let panel = if open { PanelState::Open } else { PanelState::Closed };
+            let base = layout(width, height, panel, Px::new(0)).unwrap();
+            let l = layout(width, height, panel, Px::new(margin)).unwrap();
+            prop_assert_eq!(l.chrome, base.chrome);
+            prop_assert_eq!(l.panel, base.panel);
+            prop_assert!(l.pages.x() >= l.chrome.width());
+            prop_assert!(l.pages.width() >= MIN_PAGES_WIDTH && l.pages.height() >= 1);
+            prop_assert!(l.pages.x().checked_add(l.pages.width()).is_some_and(|e| e <= width));
+            prop_assert!(l.pages.y().checked_add(l.pages.height()).is_some_and(|e| e <= height));
+        }
+
         #[test]
         fn areas_tile_the_window(width in 301..=u32::MAX, height in 1..=u32::MAX, open: bool) {
             let panel = if open { PanelState::Open } else { PanelState::Closed };
-            let l = layout(width, height, panel).unwrap();
+            let l = layout(width, height, panel, Px::new(0)).unwrap();
             prop_assert_eq!(l.chrome.width().checked_add(l.pages.width()), Some(width));
             prop_assert_eq!(l.pages.x(), l.chrome.width());
             let expected = match l.panel {
