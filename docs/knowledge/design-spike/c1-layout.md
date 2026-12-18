@@ -9,7 +9,7 @@ product shell 800x600 at start (chrome 0..300, page view at 312,12 with the marg
 
 ## Verdict: the card ships **square** (`Card::Square` with the margin)
 
-On the product's `Layout` the card is rounded only at the first paint. After the window is resized or a page view is hidden and shown again, the four
+On the product's `Layout` the card is rounded only at the first paint. After the window is resized or a page view is hidden and shown again, the measured
 corners show the page's pixels again, although the X11 shape is correct (read back from the server). The cause was not established (below).
 ADR-0016 §7 therefore applies: the card ships square.
 
@@ -82,15 +82,15 @@ only at the start (no resize yet); after a resize the corner is red, as in secti
   a resize first.
 - **Tab switch**: "Nouvel onglet", then back to the first tab row. After the switch back the corner is `#FF0000` (square) and the margin `#CCD6EB`. One run
   read `#FF0000` at the corner already before the switch, the other `#CCD6EB`: not deterministic. After "Nouvel onglet" with no page view shown, the corner reads
-  `#F6F5F4` (the GTK background), not the tint: the `Layout` draw handler did not paint there either.
+  `#F6F5F4`, not the tint. Not established whether this is the GTK background or the chrome `--sidebar-bg` (same value); do not conclude the draw handler skipped it. An empty tab with the card on is untested.
 - So: question 4 answers **no** for the tab switch, **yes** for the interface recovery with no resize.
 
 ## 5. Fallback
 
-- `ensure_native` returning `false` (forced by `VIGIE_SPIKE_NONATIVE`, the branch the product takes): the square card with its 12 px margin shows
+- `ensure_native` returning `false` (simulated: `VIGIE_SPIKE_NONATIVE` skips the call; it never returned `false` for real; the branch the product takes): the square card with its 12 px margin shows
   (corner `#FFFFFF`, margin `#CCD6EB`), no shape is applied, no panic, a resize to 1000x700 keeps the margin.
 - Shape unavailable: **not reproducible here.** `Xvfb -extension SHAPE` is accepted but SHAPE is not in the list of run-time disableable extensions (`Xvfb -help`),
-  and `XQueryExtension("SHAPE")` still returns true with or without the flag (shape applied, `supports_shapes=true`). The product test must use the check the
+  and `XQueryExtension("SHAPE")` still returns true with or without the flag (shape applied, `supports_shapes=true`; `supports_shapes()==false` never ran). The product test must use the check the
   spike made: `gdk::Display::supports_shapes()` (`gdk-0.19.0/src/auto/display.rs` l. 287), taken before `ensure_native`, the same fallback branch as above.
   A real X server without Shape: not verified.
 - `ensure_native` returns `bool` (`gdk-0.19.0/src/auto/window.rs` l. 213); it was `true` in every run with the card on.
@@ -100,7 +100,7 @@ only at the start (no resize yet); after a resize the corner is red, as in secti
 | | `main` | prototype, card + tint |
 |---|---|---|
 | `startup` median of 10 | 277 ms (min 271, max 382) | 272 ms (min 271, max 383) |
-| `memory --tabs 1` RSS | 711,848 kB | 708,624 kB |
+| `memory --tabs 1` RSS | 711,848 KiB (about 695 MiB) | 708,624 KiB (about 692 MiB) |
 
 No measurable cost on startup or RSS. The per-resize cost (a region of one rectangle per row, `h` rectangles, 15 after merging) was not measured.
 

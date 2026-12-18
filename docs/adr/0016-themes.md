@@ -175,15 +175,14 @@ survives an interface view recovery (ADR-0012) and a tab switch. Otherwise the c
 (`14b2b08ba0fcc5e1495fab5a4029316c3371035b`), notes in `docs/knowledge/design-spike/c1-layout.md`, on Xvfb and WebKitGTK 2.54.3:
 
 - The window grows and shrinks on the `Layout` and the page view follows: the "cannot shrink" doubt of ADR-0014 came from the `Fixed`.
-- Rounded corners are **not** kept: after a window resize or a tab switch the four corners show the page's pixels again, although the X11 shape read back
-  with `XShapeGetRectangles` is correct and the corner pixel belongs to the parent window. Cause not established; seven repaint variants failed.
-- Held: a hostile page cannot change the corner, margin or chrome pixels (start state), a chrome click reaches the chrome, the interface view recovery keeps
-  the shape (without a resize), the `Layout` `draw` handler paints tint and gradient, startup and RSS are unchanged (272 vs 277 ms, 709 vs 712 MB).
-- Mechanism the product story uses: the margin comes from `ViewHost::place` (the view's bounds inset by 12 px; the window and the view shrink without it
-  asking more than the `Layout`'s allocation); the background is a `draw` handler on the `Layout`. **No shape.** If a later story wants rounded corners it must
+- Rounded corners are **not** kept: after a window resize or a tab switch the measured corners show the page's pixels again, although the X11 shape read back
+  with `XShapeGetRectangles` is correct (`shrink` scenario; the `tabs` scenario's shape output is not quoted). Cause not established; seven repaint variants failed.
+- Held: a hostile page leaves the margin and chrome pixels unchanged; the corner held in the `hostile` run but is not deterministic at start (1 of 2 `tabs` runs read red) and is lost after a resize or tab switch; a chrome click reaches the chrome, the interface view recovery keeps
+  the shape (without a resize), the `Layout` `draw` handler paints tint and gradient, startup and RSS are unchanged (272 vs 277 ms, 708,624 vs 711,848 KiB, about 692 vs 695 MiB).
+- Mechanism the product story uses: the margin stays in `layout::layout` (§5, app layer); the spike inset the view in `ViewHost::place` only to measure, and the
+  finding that matters is that the `Layout` does not block a shrink. The background is a `draw` handler on the `Layout`. **No shape**: `Card::Rounded`,
+  `card_radius` (§2) and `WindowSurfaceError::ShapeUnavailable` (§5) are not built; `Card` is `Square` only, or the story drops the type. If a later story wants rounded corners it must
   first find a mechanism that survives a resize and a tab switch, on this same test (`card-layout.sh`, scenarios `shrink` and `tabs`).
-- Fallback detection, should a shape be tried again: `gdk::Display::supports_shapes()` before `gdk::Window::ensure_native()` (both return `bool`); either `false` gives the
-  square card with margin, which is the shipped card.
 - Not verified: Wayland, a real X server without Shape (Xvfb cannot disable SHAPE), a compositor, a window manager.
 
 ## Consequences
