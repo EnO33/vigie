@@ -170,7 +170,7 @@ and its recovery rules, ADR-0008, are not a preference's); the keychain (not a s
 
 | # | Fact | Proof |
 |---|---|---|
-| Z1 | `blocking::connection::Builder::method_timeout(Duration)` bounds **only** `Connection::call_method`, which wraps the reply in `timeout(..)`; on expiry it returns `zbus::Error::InputOutput` of kind `TimedOut`. `Connection::call_method_raw` is **not** bounded, and `Proxy::call` / `Proxy::call_method` go through it, so a proxy call can wait forever. The `GetNameOwner` inside `receive_signal_with_args` uses `call_method_raw`: the subscribe step is unbounded. With no call to `method_timeout`, the bound is `None`. | `src/blocking/connection/builder.rs` l. 295-301; `src/connection/mod.rs` l. 81, 262-272 (`call_method`), 286 (`call_method_raw`); `src/proxy/mod.rs` l. 880 (`Proxy::call_method`), l. 1179 (`GetNameOwner`) |
+| Z1 | `blocking::connection::Builder::method_timeout(Duration)` bounds `Connection::call_method`, which wraps the reply in `timeout(..)`; on expiry it returns `zbus::Error::InputOutput` of kind `TimedOut`. **Bounded**: `Connection::call_method`, `Proxy::call_method` and `Proxy::call` (both call `conn.call_method`), and the `AddMatch` of a subscription (`add_match` calls `call_method`). **Not bounded** (`Connection::call_method_raw`): `Proxy::call_with_flags` and the `GetNameOwner` inside `receive_signal_with_args`. With no call to `method_timeout`, the bound is `None`. | `src/blocking/connection/builder.rs` l. 295-301; `src/connection/mod.rs` l. 81, 262-272 (`call_method`), 286 (`call_method_raw`); `src/proxy/mod.rs` l. 818-834 (`Proxy::call_method`), 842-851 (`Proxy::call`), 862-890 (`call_with_flags`, `call_method_raw` at l. 880), l. 1179 (`GetNameOwner`); `src/connection/mod.rs` l. 998-1006 (`AddMatch` via `call_method`); `src/message_stream.rs` l. 134 |
 | Z2 | `blocking::Proxy::receive_signal_with_args` adds the match rule on the bus before it returns (`MessageStream::for_match_rule(..).await?` inside `block_on`); string-argument filters run on the bus side. | `src/blocking/proxy/mod.rs` l. 300-309; `src/proxy/mod.rs` l. 1133-1160 |
 | Z3 | For a well-known destination with no owner yet (portal not started), the subscription still succeeds: the failed `GetNameOwner` is logged and the stream follows `NameOwnerChanged` for the name. | `src/proxy/mod.rs` l. 1160-1220 |
 | Z4 | An error **reply message**, whatever its name, becomes `zbus::Error::MethodError(name, detail, message)` (`From<Message> for Error`). `zbus::Error::FDO(..)` is built only by `From<fdo::Error>`, i.e. from a typed proxy method that returns `fdo::Result`. So a plain `call_method` for `ReadOne` yields `MethodError("org.freedesktop.DBus.Error.UnknownMethod", ..)`, never `FDO(UnknownMethod)`. `zbus::Error` is `#[non_exhaustive]`. | `src/error.rs` l. 12-15 (`non_exhaustive`), 22, 40, 48, 253-259 (`From<fdo::Error>`), 269-287 (`From<Message>`); `src/connection/socket_reader.rs` l. 135 |
@@ -180,7 +180,7 @@ image; the error names come from the review of #948, not from a run or from the 
 
 1. **One connection, one worker, subscribe before read** (review point 1). The worker thread opens **one** session-bus
    connection (`Builder::session()?.method_timeout(CALL_BOUND)`), subscribes to `SettingChanged` filtered on
-   `(0, "org.freedesktop.appearance"), (1, "color-scheme")` (Z2), **then** calls `ReadOne` through `Connection::call_method` (not a `Proxy` call: only `call_method` is bounded, Z1). The `ReadOne` result is delivered
+   `(0, "org.freedesktop.appearance"), (1, "color-scheme")` (Z2), **then** calls `ReadOne` through `Connection::call_method` (bounded, Z1; the `Proxy` exists only for the subscription). The `ReadOne` result is delivered
    first, then the queued and later signals in arrival order. A change between subscribe and read is therefore never lost;
    a stale value may show for an instant, but the last value delivered is always the current one (the portal's messages
    reach one connection in order).
@@ -206,13 +206,13 @@ image; the error names come from the review of #948, not from a run or from the 
    no notice, and the late value arrives through the sink as an ordinary event. Cold start of a D-Bus-activated portal is
    accepted as **Light, then an event** (not measured: no portal in the image; the 50 ms rests on read-only timings, and subscribe-first adds round trips, `AddMatch` twice and `GetNameOwner`, that were not measured either); subscribing first (Z3) means a portal started
    by our own `ReadOne` is followed without a second subscription.
-4. **Call bound** (review point 5). `CALL_BOUND = 10 s` through `method_timeout` (Z1) on the `ReadOne` call made with
-   `Connection::call_method`, not a thread plus `recv_timeout`: nothing leaks on expiry, and a portal that never answers ends
-   as `Timeout` instead of a worker blocked forever. The subscribe step (`AddMatch`, `GetNameOwner`) is **not** bounded (Z1)
-   and is accepted as such: the bus daemon answers it, not the portal, and the startup wait does not depend on it (point 3),
-   so a stuck subscribe costs a worker thread and a late theme, never the first paint. 10 s leaves
-   room for D-Bus activation; it is a bound, not a measurement. The adapter takes the bound as a constructor argument so the
-   test can use a short one; the shell passes `CALL_BOUND`.
+4. **Call bound** (review point 5). `CALL_BOUND = 10 s` through `method_timeout`; which steps it bounds is Z1. `ReadOne` is
+   bounded, so a portal that never answers ends as `Timeout`, not a blocked worker, and nothing leaks (no thread plus
+   `recv_timeout`). `AddMatch` is bounded too: a slow bus can make the subscribe step fail with `Timeout`, which ends the
+   worker (point 6). Only `GetNameOwner` is unbounded; a stuck one costs a worker thread and a late theme, never the first
+   paint, because the startup wait does not depend on it (point 3). 10 s leaves room for D-Bus activation; it is a bound, not
+   a measurement. The adapter takes the bound as a constructor argument so the test can use a short one; the shell passes
+   `CALL_BOUND`.
 5. **Errors** (review points 4 and 10). `ColorSchemeError` in `vigie_app::ports::color_scheme`, fixed sentences, no bus text:
 
    | Variant | Cause (explicit `match` arm in the adapter) |
@@ -235,10 +235,13 @@ image; the error names come from the review of #948, not from a run or from the 
 6. **After an error, following goes on** (review point 2). A read error is delivered to the sink and the worker keeps its
    subscription: a portal that appears later and emits `SettingChanged` is followed. An `UnknownValue` in a signal is delivered
    and following goes on. Only a connection that cannot be opened, a `receive_signal_with_args` that fails (before `ReadOne`), or a signal
-   iterator that ends (connection closed), ends the worker, after delivering `Unavailable`. A portal that appears after a
+   iterator that ends (connection closed), ends the worker, after delivering the error mapped by the table of point 5 (a subscribe
+   `TimedOut` is `Timeout`; the iterator ending is `Unavailable`). A portal that appears after a
    startup error and changes nothing is **not** followed (`SignalStream` swallows `NameOwnerChanged` for the caller): the
    app stays on Light until the next `SettingChanged`. Accepted; no new `ReadOne` on owner change. "Report once" means a
-   notice is shown only when the error differs from the last one shown, so a later different error is reported.
+   notice is shown only when the error differs from the last one shown, and the last-shown error is reset when a value arrives, so a
+   later `Unavailable` after a working period is shown again. (Applies to every "reported once" above.) If the worker thread cannot be
+   spawned (`thread::Builder::spawn` fails), `follow` returns `Some(Err(Unavailable))` and gives it to the sink.
 7. **Stopping** (review point 6). The worker exits when the sink returns `Break` (the shell's sink returns it when
    `EventLoopProxy::send_event` fails: the loop is gone) or when the iterator ends. Blocked in the iterator, it sees a closed
    sink only at the next signal; it is not joined at exit and holds the `AF_UNIX` socket, the connection's executor thread (`internal_executor: true` and the `async-io` backend spawn an OS thread: `src/connection/builder.rs` l. 653, 785-791) and the worker itself. Closing the
