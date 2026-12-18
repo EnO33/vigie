@@ -8,6 +8,7 @@ use std::marker::PhantomData;
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::ai::{ApiKey, ApiKeyError, MessageText, MessageTextError, ProviderKind, Role};
 use vigie_app::ai_panel::{AiNotice, AiPanelView, TurnState};
+use vigie_app::appearance::{Accent, AppearanceCommand, BackdropStyle, ThemeChoice};
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::{HistoryView, RecoveryOffer};
 use vigie_app::keys_view::{KeyNotice, KeyState, KeychainState, KeysView};
@@ -159,6 +160,22 @@ enum WireCommand {
     AiStop {},
     AiNew {},
     AiShown {},
+    // Appearance wire shape: `{"cmd":"appearance_theme","value":"dark"}`; `value` is the
+    // vocabulary name (`system` included for the theme) or a boolean for the card.
+    AppearanceOpen {},
+    AppearanceClose {},
+    AppearanceTheme {
+        value: String,
+    },
+    AppearanceAccent {
+        value: String,
+    },
+    AppearanceBackdrop {
+        value: String,
+    },
+    AppearanceCard {
+        value: bool,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -251,7 +268,8 @@ struct WireRow<'a> {
 /// [`UiMessageError::EmptyPrompt`] for a blank `ai_send` text;
 /// [`UiMessageError::PromptTooLong`] for an `ai_send` text beyond [`PROMPT_MAX_BYTES`];
 /// [`UiMessageError::Unknown`] for an unknown command;
-/// [`UiMessageError::Malformed`] for everything else, including an unknown provider.
+/// [`UiMessageError::Malformed`] for everything else, including an unknown provider or an
+/// unknown appearance value.
 pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     if raw.len() > MAX_MESSAGE_LEN {
         return Err(UiMessageError::TooLong { len: raw.len() });
@@ -307,8 +325,24 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         }
         WireCommand::AiStop {} => Ok(UiCommand::Ai(AiCommand::Stop)),
         WireCommand::AiNew {} => Ok(UiCommand::Ai(AiCommand::NewConversation)),
+        WireCommand::AppearanceOpen {} => Ok(appearance(AppearanceCommand::Open)),
+        WireCommand::AppearanceClose {} => Ok(appearance(AppearanceCommand::Close)),
+        WireCommand::AppearanceTheme { value } => ThemeChoice::parse(&value)
+            .map(|v| appearance(AppearanceCommand::SetTheme(v)))
+            .map_err(|_| UiMessageError::Malformed),
+        WireCommand::AppearanceAccent { value } => Accent::parse(&value)
+            .map(|v| appearance(AppearanceCommand::SetAccent(v)))
+            .map_err(|_| UiMessageError::Malformed),
+        WireCommand::AppearanceBackdrop { value } => BackdropStyle::parse(&value)
+            .map(|v| appearance(AppearanceCommand::SetBackdrop(v)))
+            .map_err(|_| UiMessageError::Malformed),
+        WireCommand::AppearanceCard { value } => Ok(appearance(AppearanceCommand::SetCard(value))),
         WireCommand::Unknown => Err(UiMessageError::Unknown),
     }
+}
+
+const fn appearance(command: AppearanceCommand) -> UiCommand {
+    UiCommand::Appearance(command)
 }
 
 /// Whether the interface view holds the focus of its toplevel window.
@@ -1665,6 +1699,12 @@ mod tests {
         ("ai_stop", &[]),
         ("ai_new", &[]),
         ("ai_shown", &[]),
+        ("appearance_open", &[]),
+        ("appearance_close", &[]),
+        ("appearance_theme", &[("value", r#""dark""#)]),
+        ("appearance_accent", &[("value", r#""teal""#)]),
+        ("appearance_backdrop", &[("value", r#""tint""#)]),
+        ("appearance_card", &[("value", "true")]),
     ];
 
     /// Exhaustive on purpose: a new `WireCommand` variant does not compile until it is listed
@@ -1694,6 +1734,12 @@ mod tests {
             WireCommand::AiStop {} => "ai_stop",
             WireCommand::AiNew {} => "ai_new",
             WireCommand::AiShown {} => "ai_shown",
+            WireCommand::AppearanceOpen {} => "appearance_open",
+            WireCommand::AppearanceClose {} => "appearance_close",
+            WireCommand::AppearanceTheme { .. } => "appearance_theme",
+            WireCommand::AppearanceAccent { .. } => "appearance_accent",
+            WireCommand::AppearanceBackdrop { .. } => "appearance_backdrop",
+            WireCommand::AppearanceCard { .. } => "appearance_card",
             WireCommand::Unknown => return None,
         })
     }
@@ -1922,6 +1968,56 @@ mod keys_tests {
             r#"{"cmd":"key_remove"}"#,
             r#"{"cmd":"key_remove","provider":"openai","x":1}"#,
             r#"{"cmd":"keys_close","x":1}"#,
+        ] {
+            assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
+        }
+    }
+
+    #[test]
+    fn appearance_commands_decode() {
+        use vigie_app::appearance::Theme;
+        let cases = [
+            (r#"{"cmd":"appearance_open"}"#, AppearanceCommand::Open),
+            (r#"{"cmd":"appearance_close"}"#, AppearanceCommand::Close),
+            (
+                r#"{"cmd":"appearance_theme","value":"dark"}"#,
+                AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Dark)),
+            ),
+            (
+                r#"{"cmd":"appearance_theme","value":"system"}"#,
+                AppearanceCommand::SetTheme(ThemeChoice::System),
+            ),
+            (
+                r#"{"cmd":"appearance_accent","value":"teal"}"#,
+                AppearanceCommand::SetAccent(Accent::Teal),
+            ),
+            (
+                r#"{"cmd":"appearance_backdrop","value":"gradient"}"#,
+                AppearanceCommand::SetBackdrop(BackdropStyle::Gradient),
+            ),
+            (
+                r#"{"cmd":"appearance_card","value":false}"#,
+                AppearanceCommand::SetCard(false),
+            ),
+        ];
+        for (raw, cmd) in cases {
+            assert_eq!(decode(raw), Ok(UiCommand::Appearance(cmd)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn malformed_appearance_messages_fail_without_panic() {
+        for raw in [
+            r#"{"cmd":"appearance_theme"}"#,
+            r#"{"cmd":"appearance_theme","value":"Dark"}"#,
+            r#"{"cmd":"appearance_theme","value":""}"#,
+            r#"{"cmd":"appearance_theme","value":null}"#,
+            r#"{"cmd":"appearance_theme","value":3}"#,
+            r#"{"cmd":"appearance_accent","value":"red"}"#,
+            r#"{"cmd":"appearance_backdrop","value":"system"}"#,
+            r#"{"cmd":"appearance_card","value":"true"}"#,
+            r#"{"cmd":"appearance_card"}"#,
+            r#"{"cmd":"appearance_open","x":1}"#,
         ] {
             assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
         }
