@@ -171,6 +171,21 @@ fullscreen request) cannot paint the corners, margin or chrome with the card on,
 survives an interface view recovery (ADR-0012) and a tab switch. Otherwise the card ships
 `Card::Square` with the margin (PO decision 5), and the board sees it in the weekly report.
 
+**Amendment (2026-12-18, #930): measured, the card ships `Card::Square` with the margin.** Prototype `spike/927-card-layout`
+(`14b2b08ba0fcc5e1495fab5a4029316c3371035b`), notes in `docs/knowledge/design-spike/c1-layout.md`, on Xvfb and WebKitGTK 2.54.3:
+
+- The window grows and shrinks on the `Layout` and the page view follows: the "cannot shrink" doubt of ADR-0014 came from the `Fixed`.
+- Rounded corners are **not** kept: after a window resize or a tab switch the four corners show the page's pixels again, although the X11 shape read back
+  with `XShapeGetRectangles` is correct and the corner pixel belongs to the parent window. Cause not established; seven repaint variants failed.
+- Held: a hostile page cannot change the corner, margin or chrome pixels (start state), a chrome click reaches the chrome, the interface view recovery keeps
+  the shape (without a resize), the `Layout` `draw` handler paints tint and gradient, startup and RSS are unchanged (272 vs 277 ms, 709 vs 712 MB).
+- Mechanism the product story uses: the margin comes from `ViewHost::place` (the view's bounds inset by 12 px; the window and the view shrink without it
+  asking more than the `Layout`'s allocation); the background is a `draw` handler on the `Layout`. **No shape.** If a later story wants rounded corners it must
+  first find a mechanism that survives a resize and a tab switch, on this same test (`card-layout.sh`, scenarios `shrink` and `tabs`).
+- Fallback detection, should a shape be tried again: `gdk::Display::supports_shapes()` before `gdk::Window::ensure_native()` (both return `bool`); either `false` gives the
+  square card with margin, which is the shipped card.
+- Not verified: Wayland, a real X server without Shape (Xvfb cannot disable SHAPE), a compositor, a window manager.
+
 ## Consequences
 
 - `vigie-app` gains `appearance.rs`, three ports (`AppearanceStore`, `WindowSurface`,
