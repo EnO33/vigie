@@ -381,13 +381,14 @@ Facts checked on `main` af29458 and on the PR #907 head 5da68b6 (`chore/903-css-
 
 1. **One style element, written exactly `<style>`.** Compared ASCII-lowercased on the raw asset,
    `<style` occurs exactly once and `</style` exactly once, and the raw asset contains the exact
-   bytes `<style>`. Otherwise the scanner fails. This closes `<style media="all">` and `<STYLE>`,
+   bytes `<style>` and the exact bytes `</style>` (the parser splits on both). Otherwise the scanner fails. This closes `<style media="all">` and `<STYLE>`,
    which would skip the allow-list and `pair_failures`. A second style element is never needed:
    tokens come from the composed `:root` block (§1).
 2. **Needles are matched without whitespace; no string-keyed brackets in the script.**
    - `FORBIDDEN` is checked on the raw asset with every ASCII whitespace character (space, tab,
      CR, LF, FF) removed. Needles are written without whitespace: `new Function` becomes
-     `newFunction`. This catches `eval (x)`, `el.animate ({…})`, `document . write(`. A comment
+     `newFunction`. Short needles (`atob`, `sheet`) could trip on UI text joined without spaces;
+     #908 may run the new short needles on the script body only (0 hits today, H3, H4). This catches `eval (x)`, `el.animate ({…})`, `document . write(`. A comment
      that trips a needle once joined is reworded (accepted false positive). Comments are not
      stripped and other whitespace (VT, NBSP) is not removed, so a comment or such a character
      inside a needle (`eval/**/(s)`) is not caught (point 8).
@@ -404,18 +405,24 @@ Facts checked on `main` af29458 and on the PR #907 head 5da68b6 (`chore/903-css-
    build `style` without a `\`; a fixed needle costs nothing while the asset does not use them.
 5. **`transparent` fails in text-painting properties.** In `color` and `-webkit-text-fill-color`,
    the keyword `transparent`, compared lowercased, fails as `unclassified colour`. Glyphs are then
-   always painted by a token checked at the text requirement (`opacity`, allowed, can still fade
+   painted by a colour that is not the keyword `transparent` (`opacity`, allowed, can still fade
    them: known limit); `-webkit-text-stroke*`,
    `text-shadow` and other foreground properties only add paint on top and keep `NonText`. This
    closes both `-webkit-text-fill-color: transparent` with a stroke and `color: transparent` with a
-   `text-shadow`. `currentcolor` stays allowed in both: it resolves to an inherited `color`, which is
-   itself checked, and pairs are a cross product of tokens (H5). Tokens are opaque (H5), so no token
-   is transparent.
+   `text-shadow`. `currentcolor` stays allowed in both: it resolves to the element's own `color`, which is
+   itself checked, and pairs are a cross product of tokens (H5). Tokens are opaque in `TOKENS`
+   (H5), but the asset could redefine one locally (`.x{--text:transparent;color:var(--text)}`):
+   `pair_failures` reads `TOKENS`, not the local value. So the raw asset `<style>` declares no
+   property whose name starts with `--`: such a declaration fails. Tokens come only from the
+   composed `:root` (§1). Today's asset has none (`grep -cE -- '--[a-z0-9-]+[[:space:]]*:'` → 0).
+   A non-token `var(--x)` already fails through `every_var_in_chrome_is_a_token`.
 6. **Wording of amendment (#926) point 6 and G5.** `FORBIDDEN` holds 10 entries on `main` (H2), not
    five. Every existing entry stays, except `setAttribute("on` and `setAttribute("href"`: the
    `setAttribute` name rule (amendment (#926) point 5) already fails both, so they are removed, and
    no needle is written in two places. Scope narrows slightly: the name rule runs on the script,
-   `FORBIDDEN` on the whole asset. Accepted: the script is pinned by `sha256` in the CSP (ADR-0006). `new Function` is rewritten `newFunction` (point 2).
+   `FORBIDDEN` on the whole asset. Accepted: the script is pinned by `sha256` in the CSP (ADR-0006).
+   The two needles are removed only in the same change that lands the name rule and its test
+   (#908), so there is no gap. `new Function` is rewritten `newFunction` (point 2).
 7. **Living without `\`** (amendment (#926) point 3). A newline in a string: a template literal with
    a real line break. A quote inside a string: the other quote type or a template literal. A
    regular expression: character classes instead of escapes (`/[0-9]+/` for `\d+`). A class
@@ -423,11 +430,14 @@ Facts checked on `main` af29458 and on the PR #907 head 5da68b6 (`chore/903-css-
    `split`). A class with a real space or tab does not match CR or LF, so it is not `\s`.
 8. **Residual risk** (replaces amendment (#926) point 8): a text scan cannot see run-time computed
    access (`el[k]` with `k` built at run time, for example `(n).toString(36)` or string
-   concatenation), nor these static forms: a key not directly after `[` (`el[("animate")](…)`,
+   concatenation), nor, non-exhaustive, these static forms: a key not directly after `[` (`el[("animate")](…)`,
    `el[/**/'animate'](…)`, `document[0,'write'](…)`), destructuring (`const {animate:a}=el`,
-   `const {write}=document`), `Reflect.get(el,"animate")`, and a comment or VT or NBSP inside a
-   needle (`document/**/.write(x)`). Escapes (amendment (#926) point 3) and fixed decoders
-   (point 4) are no longer part of that risk. Closing the static forms is left to #908 if the
+   `const {write}=document`), `Reflect.get(el,"animate")`, DOM traversal to the existing style element
+   (`document.head.firstElementChild.textContent = …`), `createElement('sty'+'le')`, and a comment
+   or other whitespace (VT, NBSP, U+2028/2029, U+FEFF, Unicode Zs) inside a needle
+   (`document/**/.write(x)`). Escapes (amendment (#926) point 3) and the decoders
+   listed in point 4 are no longer part of that risk (others, such as `Blob.text()`, `Response.text()`
+   or `normalize('NFKC')`, need no `\` either). Closing the static forms is left to #908 if the
    board wants it (idea: after stripping comments, `[` must be followed by an identifier
    character or a digit; add `Reflect` and bare `animate` as needles). The guard targets accidents in a first-party
    script pinned by its `sha256` (ADR-0006).
@@ -436,4 +446,4 @@ Not decided: replacing the `setAttribute` name rule with ARIA reflection (`el.ar
 `el.role`) and banning `setAttribute` outright. WebKitGTK 2.54 support for ARIA reflection is not
 verified, so the rule of amendment (#926) point 5 stays.
 
-Owners: #908 implements points 1 to 4 and 6; #920 implements point 5. Both stay blocked by #903.
+Owners: #908 implements points 1 to 4 and 6; #920 implements point 5 and its `--*` rule. Both stay blocked by #903.
