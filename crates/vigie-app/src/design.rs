@@ -267,15 +267,15 @@ pub struct Tokens {
 
 /// The design tokens.
 pub const TOKENS: Tokens = Tokens {
-    sidebar_bg: Rgb::new(0xf6, 0xf5, 0xf4),
-    surface: Rgb::new(0xff, 0xff, 0xff),
-    text: Rgb::new(0x22, 0x22, 0x22),
-    text_muted: Rgb::new(0x4a, 0x4a, 0x4a),
-    danger: Rgb::new(0x8a, 0x1c, 0x1c),
-    border: Rgb::new(0x6b, 0x6b, 0x6b),
-    focus: Rgb::new(0x0b, 0x57, 0xd0),
-    user_turn: Rgb::new(0xe8, 0xee, 0xfc),
-    control: Rgb::new(0xff, 0xff, 0xff),
+    sidebar_bg: LIGHT.sidebar_bg,
+    surface: LIGHT.surface,
+    text: LIGHT.text,
+    text_muted: LIGHT.text_muted,
+    danger: LIGHT.danger,
+    border: LIGHT.border,
+    focus: LIGHT.focus,
+    user_turn: LIGHT.user_turn,
+    control: LIGHT.control,
     font_family: "\"Vigie Inter\", var(--font-family-fallback)",
     font_family_fallback: "sans-serif",
     font_size_base: Px::new(14),
@@ -436,19 +436,25 @@ pub const fn tokens_for(theme: Theme) -> Tokens {
 /// Foreground/background pairs the interface draws, in `theme`.
 ///
 /// Not declared, on purpose (ADR-0015 §3): disabled controls (inactive, SC 1.4.3);
-/// user-agent buttons (SC 1.4.11 exception); active-tab background against the sidebar
-/// (1.09:1, the state is carried by the bold weight).
+/// user-agent buttons (SC 1.4.11 exception) until the chrome paints controls with
+/// `--control` (#935); active-tab background against the sidebar (1.09:1, the state is
+/// carried by the bold weight).
 ///
 /// In [`Theme::HighContrast`] text pairs need 7:1 (SC 1.4.6).
 #[must_use]
 pub fn contrast_pairs(theme: Theme) -> Vec<ContrastPair> {
-    let t = tokens_for(theme);
     let text = if theme == Theme::HighContrast {
         Requirement::EnhancedText
     } else {
         Requirement::NormalText
     };
-    let on = |name, fg, bg, requirement| ContrastPair::new(name, fg, bg, requirement);
+    pairs_of(&tokens_for(theme), text)
+}
+
+/// The pairs drawn with `t`, text pairs held to `text`.
+fn pairs_of(t: &Tokens, text: Requirement) -> Vec<ContrastPair> {
+    let ui = Requirement::NonText;
+    let on = ContrastPair::new;
     vec![
         on("text on sidebar-bg", t.text, t.sidebar_bg, text),
         on("text on surface", t.text, t.surface, text),
@@ -462,44 +468,14 @@ pub fn contrast_pairs(theme: Theme) -> Vec<ContrastPair> {
         on("text-muted on sidebar-bg", t.text_muted, t.sidebar_bg, text),
         on("text-muted on user-turn", t.text_muted, t.user_turn, text),
         on("text-muted on control", t.text_muted, t.control, text),
-        on(
-            "focus on sidebar-bg",
-            t.focus,
-            t.sidebar_bg,
-            Requirement::NonText,
-        ),
-        on("focus on surface", t.focus, t.surface, Requirement::NonText),
-        on(
-            "focus on user-turn",
-            t.focus,
-            t.user_turn,
-            Requirement::NonText,
-        ),
-        on("focus on control", t.focus, t.control, Requirement::NonText),
-        on(
-            "border on surface",
-            t.border,
-            t.surface,
-            Requirement::NonText,
-        ),
-        on(
-            "border on sidebar-bg",
-            t.border,
-            t.sidebar_bg,
-            Requirement::NonText,
-        ),
-        on(
-            "border on user-turn",
-            t.border,
-            t.user_turn,
-            Requirement::NonText,
-        ),
-        on(
-            "border on control",
-            t.border,
-            t.control,
-            Requirement::NonText,
-        ),
+        on("focus on sidebar-bg", t.focus, t.sidebar_bg, ui),
+        on("focus on surface", t.focus, t.surface, ui),
+        on("focus on user-turn", t.focus, t.user_turn, ui),
+        on("focus on control", t.focus, t.control, ui),
+        on("border on surface", t.border, t.surface, ui),
+        on("border on sidebar-bg", t.border, t.sidebar_bg, ui),
+        on("border on user-turn", t.border, t.user_turn, ui),
+        on("border on control", t.border, t.control, ui),
     ]
 }
 
@@ -515,7 +491,7 @@ impl ContrastRatio {
     }
 }
 
-/// What a colour pair must reach (WCAG 2.2 SC 1.4.3 and 1.4.11).
+/// What a colour pair must reach (WCAG 2.2 SC 1.4.3, 1.4.6 and 1.4.11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requirement {
     /// Text under 18 pt (or 14 pt bold): 4.5:1.
@@ -781,7 +757,11 @@ mod tests {
         let pairs = contrast_pairs(Theme::HighContrast);
         let texts: Vec<_> = pairs
             .iter()
-            .filter(|p| p.requirement() != Requirement::NonText)
+            .filter(|p| {
+                ["text on", "danger on", "text-muted on"]
+                    .iter()
+                    .any(|prefix| p.name.starts_with(prefix))
+            })
             .collect();
         assert_ne!(texts.len(), 0);
         for pair in texts {
@@ -811,12 +791,11 @@ mod tests {
             text: TOKENS.surface,
             ..TOKENS
         };
-        let pair = ContrastPair::new(
-            "text on surface",
-            t.text,
-            t.surface,
-            Requirement::NormalText,
-        );
+        let pairs = pairs_of(&t, Requirement::NormalText);
+        let pair = pairs
+            .iter()
+            .find(|p| p.name == "text on surface")
+            .expect("pair derived");
         assert!(matches!(
             pair.check(),
             Err(ContrastError::TooLow {
