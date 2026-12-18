@@ -36,7 +36,7 @@ Paths are relative to `docs/knowledge/design-spike/`; "l." is the line in that f
 
 | | Verdict | Mechanism | Measured cost | Source |
 |---|---|---|---|---|
-| **C1** | **feasible at a cost** | page view's `GdkWindow` made native (`ensure_native`), then cut with the X11 Shape extension (`shape_combine_region`); margin = the view's bounds | startup 293 ms vs 293 ms, RSS 653 vs 659 MB: no measurable cost. Costs: X11 only, 1-bit edge (no anti-aliasing), shape re-applied after each size allocation | `c1-c2-card.md` l. 12, 15, 93-94 |
+| **C1** | **feasible at a cost** | page view's `GdkWindow` made native (`ensure_native`), then cut with the X11 Shape extension (`shape_combine_region`); margin = the view's bounds | startup 293 ms vs 293 ms, RSS 653 vs 659 MB: no measurable cost. Costs: X11 only, 1-bit edge (no anti-aliasing), shape re-applied after each size allocation | `c1-c2-card.md` l. 12, 15, 93-94. (Superseded by ADR-0016 §7: ships square, no Shape) |
 | **C2** | **feasible** | the parent container's `draw` handler paints a colour or a cairo linear gradient under the children | `card,tint` 293 ms / 656 MB, `card,gradient` 288 ms / 654 MB: none | `c1-c2-card.md` l. 13, 95-96 |
 | **C3** | **feasible** | chrome and page views in one container; the chrome is raised by removing and re-adding it, then placed. A `gtk::Overlay` works only with `pass_through = true` and was not chosen | startup 271 ms, RSS 656 MB vs 293 ms / 671 MB for the baseline run: none. Show delay 52 ms (shortcut), 164 ms (hover), upper bounds, one 50 ms pixel read included | `c3-compact.md` l. 11-29, 110-130 |
 | **C4** | **feasible** | GTK-side: tick callback on the container moves the chrome (slide, 200 ms); widget opacity for the tab fade (150 ms). CSS `transform`/`opacity` in a transparent chrome view also works, not chosen | 0 of 240 intervals over 16.7 ms, each direction (software clock). Method W: +29 MB RSS | `c4-motion.md` l. 15-32, 53-54, 62, 112 |
@@ -47,9 +47,9 @@ Paths are relative to `docs/knowledge/design-spike/`; "l." is the line in that f
 Mechanisms 1 to 3 (GTK CSS `border-radius`, a cairo clip in the parent, `shape_combine_region`
 without a native window) left the corner pixel `#FFFFFF`; only the native window plus Shape gave the
 tint colour `#CCD6EB` (`c1-c2-card.md` l. 24-27). Why 1 to 3 fail is **not verified**. The mask is on the
-view, so a hostile page cannot paint its corner (l. 61). (Amended by ADR-0016 §7, #930: shrink works on the product `Layout`, but the corners do not stay rounded; the card ships square.) The card follows a window growth
+view, so a hostile page cannot paint its corner (l. 61) (superseded by ADR-0016 §7: no shape is built). The card follows a window growth
 (l. 64-68). **Not feasible yet**: shrinking the window with the card on; the corners came back square
-and the width stuck (l. 77-80, cause not established).
+and the width stuck (l. 77-80, cause not established). (Amended by ADR-0016 §7, #930: shrink works on the product `Layout`, but the corners do not stay rounded; the card ships square.)
 
 - Fallback, no X11 or no Shape: square card with the same margin (margin = bounds, no shape needed).
   The RGBA-visual / compositor fallback is never triggered: the mechanism worked with
