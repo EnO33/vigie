@@ -14,7 +14,8 @@
   §4, amendment #895 point 1 and amendment #921 points 2, 4 and 5 by #926 (escapes, extra sinks,
   one needle list, `-webkit-text-fill-color`). Amendment #926 points 3, 6 and 8 by #968 (one exact
   `<style>`, needles matched without whitespace, string-keyed brackets, CSSOM and decoders,
-  `transparent` in text-painting properties).
+  `transparent` in text-painting properties). Amendment #926 point 7 is extended by #968 point 5,
+  and §4 by #968 point 1.
 
 ## Context
 
@@ -387,13 +388,15 @@ Facts checked on `main` af29458 and on the PR #907 head 5da68b6 (`chore/903-css-
    - `FORBIDDEN` is checked on the raw asset with every ASCII whitespace character (space, tab,
      CR, LF, FF) removed. Needles are written without whitespace: `new Function` becomes
      `newFunction`. This catches `eval (x)`, `el.animate ({…})`, `document . write(`. A comment
-     that trips a needle once joined is reworded (accepted false positive).
+     that trips a needle once joined is reworded (accepted false positive). Comments are not
+     stripped and other whitespace (VT, NBSP) is not removed, so a comment or such a character
+     inside a needle (`eval/**/(s)`) is not caught (point 8).
    - In the `<script data-vigie>` body, with whitespace removed, `[` directly followed by `"`, `'`
-     or `` ` `` fails. This closes `el["animate"](…)`, `document['write'](…)`, `` el[`style`] ``,
-     whatever the key. Cost: an array of string literals is written another way, for example
+     or `` ` `` fails. This closes `el["animate"](…)`, `document['write'](…)`, `` el[`style`] ``
+     written directly. Other forms of literal key are not closed (point 8). Cost: an array of string literals is written another way, for example
      `Array.of("a", "b")`. Indexing with a number or a variable (`rows[i]`) stays allowed.
-3. **CSSOM, in `FORBIDDEN`.** Added: `sheet` (covers `.sheet`, `styleSheets`; `CSSStyleSheet` and
-   `adoptedStyleSheets` are already caught by the `style` check), `cssRules`, `selectorText`,
+3. **CSSOM, in `FORBIDDEN`.** Added: `sheet` (covers `.sheet`; `CSSStyleSheet`, `styleSheets` and
+   `adoptedStyleSheets` are caught by the `style` check), `cssRules`, `selectorText`,
    `mediaText`, `deleteRule`, `appendRule`. `insertRule` is already listed by amendment (#926).
    None is in today's asset (H4).
 4. **Decoders, in `FORBIDDEN`.** Added: `atob`, `decodeURI` (covers `decodeURIComponent`),
@@ -401,7 +404,8 @@ Facts checked on `main` af29458 and on the PR #907 head 5da68b6 (`chore/903-css-
    build `style` without a `\`; a fixed needle costs nothing while the asset does not use them.
 5. **`transparent` fails in text-painting properties.** In `color` and `-webkit-text-fill-color`,
    the keyword `transparent`, compared lowercased, fails as `unclassified colour`. Glyphs are then
-   always painted by a token checked at the text requirement; `-webkit-text-stroke*`,
+   always painted by a token checked at the text requirement (`opacity`, allowed, can still fade
+   them: known limit); `-webkit-text-stroke*`,
    `text-shadow` and other foreground properties only add paint on top and keep `NonText`. This
    closes both `-webkit-text-fill-color: transparent` with a stroke and `color: transparent` with a
    `text-shadow`. `currentcolor` stays allowed in both: it resolves to an inherited `color`, which is
@@ -410,15 +414,22 @@ Facts checked on `main` af29458 and on the PR #907 head 5da68b6 (`chore/903-css-
 6. **Wording of amendment (#926) point 6 and G5.** `FORBIDDEN` holds 10 entries on `main` (H2), not
    five. Every existing entry stays, except `setAttribute("on` and `setAttribute("href"`: the
    `setAttribute` name rule (amendment (#926) point 5) already fails both, so they are removed, and
-   no needle is written in two places. `new Function` is rewritten `newFunction` (point 2).
+   no needle is written in two places. Scope narrows slightly: the name rule runs on the script,
+   `FORBIDDEN` on the whole asset. Accepted: the script is pinned by `sha256` in the CSP (ADR-0006). `new Function` is rewritten `newFunction` (point 2).
 7. **Living without `\`** (amendment (#926) point 3). A newline in a string: a template literal with
    a real line break. A quote inside a string: the other quote type or a template literal. A
-   regular expression: character classes instead of escapes (`/[0-9]+/` for `\d+`, `/[ ]+/` with a
-   real tab character inside the class for `\s`), or `new RegExp` with the same classes.
+   regular expression: character classes instead of escapes (`/[0-9]+/` for `\d+`). A class
+   holding a quote (`/["']/`) trips the bracket rule: use string methods (`includes('"')`,
+   `split`). A class with a real space or tab does not match CR or LF, so it is not `\s`.
 8. **Residual risk** (replaces amendment (#926) point 8): a text scan cannot see run-time computed
    access (`el[k]` with `k` built at run time, for example `(n).toString(36)` or string
-   concatenation). Escapes (amendment (#926) point 3), fixed decoders (point 4) and literal keys in
-   brackets (point 2) are no longer part of that risk. The guard targets accidents in a first-party
+   concatenation), nor these static forms: a key not directly after `[` (`el[("animate")](…)`,
+   `el[/**/'animate'](…)`, `document[0,'write'](…)`), destructuring (`const {animate:a}=el`,
+   `const {write}=document`), `Reflect.get(el,"animate")`, and a comment or VT or NBSP inside a
+   needle (`document/**/.write(x)`). Escapes (amendment (#926) point 3) and fixed decoders
+   (point 4) are no longer part of that risk. Closing the static forms is left to #908 if the
+   board wants it (idea: after stripping comments, `[` must be followed by an identifier
+   character or a digit; add `Reflect` and bare `animate` as needles). The guard targets accidents in a first-party
    script pinned by its `sha256` (ADR-0006).
 
 Not decided: replacing the `setAttribute` name rule with ARIA reflection (`el.ariaLabel`,
