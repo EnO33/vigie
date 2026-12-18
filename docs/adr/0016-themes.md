@@ -6,6 +6,10 @@
   ADR-0006 (chrome through `with_html`, CSP), ADR-0011 (one `gtk::Layout`), ADR-0012 (interface view
   recovery), ADR-0014 (C1 card, C2 tint/gradient), ADR-0015 (tokens, contrast check, amendments
   #895 and #921).
+  Amends: ADR-0015 §1 and §3 (`CONTRAST_PAIRS` becomes `contrast_pairs(theme, accent)`, `focus`
+  becomes `accent`, the §3 user-agent button exception goes with `control`) and ADR-0015 amendment
+  #921 point 6 (gradient classification, §5).
+  Amended: §2, §3 and §4 by the #947 amendment (review of PR #946).
 
 ## Context
 
@@ -60,7 +64,7 @@ A free colour picker is rejected by PO decision 2: only a closed set can be prov
 ### 2. Tokens per theme × accent; the contrast check runs over the cross product
 
 - `pub const fn tokens(theme: Theme, accent: Accent) -> Tokens`. `TOKENS` stays, equal to
-  `tokens(Light, Blue)`, so today's look does not change.
+  `tokens(Light, Blue)`, so today's colour values do not change (controls do: see #947 point 5).
 - `Tokens` gains `accent` (replaces `focus`: focus ring, active-tab indicator), `control`
   (the face of buttons, inputs, selects and textareas, so no control is left to the user agent:
   in Dark, a user-agent face would be light under light text), and `indicator_width`, `card_margin`,
@@ -78,12 +82,14 @@ A free colour picker is rejected by PO decision 2: only a closed set can be prov
 - The adapter renders the non-colour tokens in `:root { … }` (unchanged) and the colour tokens of
   **every** combination in `:root.theme-<theme>.accent-<accent> { … }` blocks, plus today's colours
   in the plain `:root` so the first frame is Light + Blue until the first message. About 20 blocks of
-  10 declarations: a few KB in a document that already holds the font.
+  10 declarations: a few KB in a document that already holds the font. (Superseded by the #947
+  amendment, points 1 and 10: 4 theme blocks plus 20 accent blocks, and the first frame carries the
+  resolved classes.)
 - The script gains `window.vigie.setAppearance({theme, accent})`, which replaces the
   `theme-*`/`accent-*` classes on `document.documentElement`, after checking each name against a
   fixed list in the script (an unknown name is ignored). Appearance changes by toggling classes
   only (ADR-0015 §4, #921 point 4). The script's `sha256` in the CSP is updated, as for any script
-  change; the CSP policy itself is unchanged.
+  change; the CSP directives are unchanged (#947 point 12).
 - The shell sends `setAppearance` with the resolved theme in the same batch as the first render, and
   again after each reload (ADR-0012 recovery) and each change.
 
@@ -108,6 +114,8 @@ Rejected:
   used. The file is not rewritten on load; it is overwritten only by the user's next choice.
 - Write: a temporary file in the same directory, created exclusively with mode `0600`, written,
   `fsync`ed, then `rename`d over the target. A crash leaves the old file or the new one, never half.
+  (Unique temporary name, leftover skipped, directory created: #947 point 2. Malformed reported
+  once, next save drops old fields: #947 point 3.)
 - `AppearanceStoreError` = `Unreadable | TooLarge | Malformed | Unwritable`, no path, no content.
 
 Rejected: writing `config.toml` (it is the user's file; keeping comments needs `toml_edit`, a new
@@ -289,6 +297,99 @@ square with the margin (PO decision 5), and the board sees it in the weekly repo
   first find a mechanism that survives a resize and a tab switch, on this same test (`card-layout.sh`, scenarios `shrink` and `tabs`).
 - Not verified: Wayland, a real X server without Shape (Xvfb cannot disable SHAPE), a compositor, a window manager.
 
+## Amendment (2026-12-18, #947): follow-ups from the review of PR #946
+
+Decisions of the architect on the points the review left open. Facts checked on `main` 5054a47:
+
+| # | Fact | Proof |
+|---|---|---|
+| H1 | `chrome_document()` is a `LazyLock<String>` composed once; the asset opens with `<html lang="fr">`, no class. | `crates/vigie-adapter-wry/src/chrome.rs` l. 76-78; `assets/chrome.html` l. 2 |
+| H2 | `Palette` has 9 colours: `sidebar_bg`, `surface`, `text`, `text_muted`, `danger`, `border`, `focus`, `user_turn`, `control`. | `crates/vigie-app/src/design.rs`, `struct Palette` |
+| H3 | The derived test's `pair_failures` requires `NormalText` for every `color` declaration, whatever the theme. | `crates/vigie-adapter-wry/src/tokens_css.rs`, `pair_failures` |
+| H4 | `Window::inner_size` returns `PhysicalSize<u32>`; `engine::bounds` wraps a `PageArea` as `PhysicalPosition`/`PhysicalSize`; `ViewHost::place` converts it to logical with the widget's scale factor. `Px` is documented as CSS pixels and `--sidebar-width` is `CHROME_WIDTH`, so the layout mixes units at a scale other than 1. | `tao-0.38.0/src/window.rs` l. 762; `engine.rs` `bounds`; `view_host.rs` l. 31-37; `design.rs` `Px`, `sidebar_width` |
+| H5 | `TomlAppearanceStore` (merged with #938) names its temporary file `<name>.<pid>.<n>.tmp` with `create_new`, skips a leftover (16 attempts), and creates the parent directory with mode `0700` if it is missing. | `crates/vigie-adapter-config/src/appearance.rs`, `create_temp`, `write_atomic` |
+| H6 | `chrome.html` has one `<select>` (`#ai-provider`) and no `placeholder=` attribute. | `grep` on the asset |
+| H7 | `dpi 0.1.2` rounds when it converts a float to an integer pixel type, and `to_logical` on a value that is already logical is a cast. | `dpi-0.1.2/src/lib.rs` l. 98-99, 352-361 |
+
+Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::selection` under
+`color-scheme: dark`. No run was made here; #936 measures it with screenshots (point 4).
+
+1. **First frame and recovery reload carry the resolved theme** (§3). `WryChrome` takes the resolved
+   `(Theme, Accent)` when it is built and on each `reload`. It loads the composed document with
+   `<html lang="fr">` replaced once by `<html lang="fr" class="theme-<theme> accent-<accent>">`. The
+   names come from `Theme::name` and `Accent::name` (closed enums, `[a-z-]+`). Only an attribute
+   changes, so the script bytes and the CSP hash do not move. The `LazyLock` keeps the class-free
+   document; the replacement costs one copy of the document per load, at start and on recovery. The
+   shell still sends `setAppearance` in the first batch; it is idempotent. With `System` and no OS
+   answer within the startup bound, the first frame is Light, as the #949 amendment point 3 already
+   accepts. Stories: #935 (adapter), #943 (passes the resolved appearance).
+2. **Atomic write** (§4). Already settled in code by #938 (H5). The §4 "Write" bullet reads: the
+   temporary file has a unique name per attempt (process id and a counter), is created exclusively
+   with mode `0600`, and a leftover from a crash is skipped, never reused. The directory is created
+   with mode `0700` if it is missing. A leftover is not deleted later: at most 4 KiB per crash during
+   a save. Accepted.
+3. **Malformed file** (§4). `load` returns `Malformed` (or `Unreadable`, `TooLarge`) once, at start.
+   The shell turns it into the `StoredChoiceUnreadable` notice under the "report once" rule of the
+   #949 amendment point 6; nothing repeats it on later renders. Trade-off, accepted: the file is not
+   rewritten on load, but the next save writes the four fields of the current `Appearance` and
+   nothing else. Fields the old file still held (a valid field beside a bad one, or a key from a later
+   version) are lost. Merging would need format-preserving editing for a file Vigie alone writes; not
+   worth it for four fields.
+4. **Parts the user agent draws** (§2).
+   - **`color-scheme` per theme.** `Palette` gains `scheme: ColorScheme` (the §1 enum): `Light` for
+     Light and Sage, `Dark` for Dark and High contrast. The adapter renders `color-scheme: light|dark`
+     in the plain `:root` (light) and in each theme block (point 10). It is a generated keyword, not
+     a literal in `chrome.html`. It asks the engine to draw scrollbars, the `<select>` popup and
+     default form parts for the theme.
+   - **Placeholders.** `chrome.html` gains `::placeholder { color: var(--text-muted) }` now, although
+     no field has a placeholder yet (H6). A later placeholder is then covered, and the derived test
+     checks `text-muted on control` (already declared).
+   - **Caret.** No rule: `caret-color` defaults to `currentColor`, which is `--text` on `--control`,
+     an existing pair.
+   - **`::selection`, scrollbars, the `<select>` popup.** No author styling: no `::selection` rule,
+     no `::-webkit-scrollbar`, no pair declared. They stay user-agent appearance (SC 1.4.11 exception,
+     ADR-0015 F5). #936 links Xvfb screenshots of each theme with the `#ai-provider` popup open, a
+     scrolled list and a selected text. If a theme shows an unreadable popup, scrollbar or selection,
+     #936 opens a follow-up story instead of styling it in passing.
+5. **`control` in Light** (§2). "Today's look does not change" means the Light + Blue colour values.
+   The controls do change: #936 replaces the user-agent faces of buttons and selects with
+   `--control`. #936's PR links before/after screenshots of Light + Blue.
+6. **High contrast enforcement** (§2). `design.rs` gains `pub const fn text_requirement(theme) ->
+   Requirement` (`EnhancedText` for `HighContrast`, `NormalText` otherwise). `contrast_pairs` uses it,
+   and so does the derived test: `pair_failures` takes the requirement for `color` as an argument
+   instead of the fixed `NormalText` (H3). The derived test runs for every theme × accent with
+   `text_requirement(theme)`. Adversarial test: High contrast pairs declared as `NormalText` fail with
+   `needs EnhancedText`. Story: #934.
+7. **Script allow-list** (§3). It stays a literal list in the script, tied by a test. The script holds
+   two array literals, `THEMES` and `ACCENTS`. A Rust test in `chrome.rs` extracts them from the asset
+   and asserts they equal the names of `Theme::ALL` and `Accent::ALL`, in order. Rejected: generating
+   the list into the script, which mixes generated text into the hashed script for no added safety.
+   Story: #935.
+8. **`WindowSurface` signatures** (§5). Moot: decided on #951, `paint` only, no `WindowSurfaceError`.
+9. **Header cross-references.** Done: "Amends" above, and "Amended" in ADR-0015.
+10. **Class blocks** (§3). There are **4 theme blocks** `:root.theme-<theme> { … }`, each with
+    `color-scheme` (point 4) and the 8 non-accent colours. There are **20 accent blocks**
+    `:root.theme-<theme>.accent-<accent> { --accent: … }`. The accent keeps both classes because it
+    has one colour per theme (§1). The plain `:root` keeps every colour of Light + Blue and
+    `color-scheme: light`. H2 counts 9 colours per palette, `accent` (today `focus`) included, so the
+    "10 declarations" of §3 should have read 9. #935's acceptance criterion "exactly 20 class blocks,
+    each with every colour token once" becomes: 4 theme blocks with each non-accent colour token once,
+    and 20 accent blocks with `--accent` only. Their values equal `tokens(theme, accent)`.
+11. **Contrast test time** (§2). #934's PR reports the measured wall time of the derived test over
+    the 20 combinations, in debug, as `cargo test` prints it. Above 1 s, the story asks the architect
+    before going further. "Well under a second" stays an estimate until then.
+12. **CSP wording.** "Unchanged" in §3 and in Consequences means the **directives**. The `script-src`
+    hash changes with every script change. The test that asserts the full CSP string
+    (`asset_csp_is_closed` in `chrome.rs`), hash included, is updated in the same PR.
+13. **Logical pixels** (§5, from #954 point 2). `layout::layout`, `PageArea` and every `Px` are
+    **logical (CSS) pixels**, the unit of the tokens and of the chrome CSS. Physical pixels exist only
+    at the tao boundary. The shell converts `inner_size()` with `to_logical::<u32>(scale_factor())`
+    (H7: rounded, no `as`), and `engine::bounds` builds `LogicalPosition`/`LogicalSize`.
+    `ViewHost::place` is unchanged (H7). Story: #964; #943 is blocked by it, so the margin arrives in
+    logical pixels. Rejected: passing the scale factor into `layout` (puts a float and its rounding in
+    `vigie-app`), and converting only the margin (leaves `CHROME_WIDTH` and `--sidebar-width` apart).
+    Not verified: a real display at scale 2 (Xvfb runs at scale 1).
+
 ## Consequences
 
 - `vigie-app` gains `appearance.rs`, three ports (`AppearanceStore`, `WindowSurface`,
@@ -296,7 +397,7 @@ square with the margin (PO decision 5), and the board sees it in the weekly repo
 - `vigie-adapter-config` gains a writer, its first; the read guards are shared, not copied.
 - `vigie-adapter-wry` gains the class blocks, `setAppearance`, the token-faced controls, the
   appearance section of the chrome and the window surface on `ViewHost`.
-- The CSP policy text is unchanged (only the script hash moves). No new crate is decided here; the
+- The CSP directives are unchanged; only the `script-src` hash moves (#947 point 12). No new crate is decided here; the
   OS-scheme research may add one, through an amendment with `cargo info` proof. (Decided by the #949 amendment:
   `vigie-adapter-portal`, `zbus` 5.19.0 already in the tree.)
 - Each PR that changes the look links Xvfb screenshots of each theme (ADR-0014 "Screenshots").
