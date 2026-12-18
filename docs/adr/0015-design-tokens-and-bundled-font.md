@@ -11,6 +11,8 @@
   §1 and §3 by ADR-0016 §2 (`CONTRAST_PAIRS` replaced by `contrast_pairs(theme, accent)`, token
   `focus` renamed `accent`, the §3 user-agent button exception removed by the `control` token);
   amendment #921 point 6 settled by ADR-0016 §5 (gradient painted by GTK, outside the chrome CSS).
+  §4, amendment #895 point 1 and amendment #921 points 2, 4 and 5 by #926 (escapes, extra sinks,
+  one needle list, `-webkit-text-fill-color`).
 
 ## Context
 
@@ -286,3 +288,75 @@ rule fails on today's asset.
    stop is a background in the cross product") needs its own amendment. Grain through `url(data:…)`
    also needs a CSP decision: `default-src 'none'` gives `img-src 'none'` today (ADR-0006). Both
    belong to the Themes ADR, not here.
+
+## Amendment (#926)
+
+Decisions of the architect on 2026-12-18, from the review of PR #925. They replace the parts of §4,
+of amendment (#895) point 1 and of amendment (#921) they contradict. Fail closed, and add no second
+list of rules.
+
+Facts checked on `main` c0f98ae and on PR #907 (head of `chore/903-css-allow-list`):
+
+| # | Fact | Proof |
+|---|---|---|
+| G1 | No `.rs` file under `crates/` checks markup `style=` or script styling today. PR #907 adds `style_escapes` (exact needles `style=`, `.style.`, `setAttribute("style"`, `cssText`). | `grep -rn 'style=' crates`, `grep -rn cssText crates`; `gh pr diff 907` |
+| G2 | On `main`, `literal_declarations` matches only `rgb(`, `rgba(`, `hsl(`, `hsla(`. In PR #907, `value_allowed` removes `var(--name)` and `calc(…)`, then accepts only numbers, `N%`, `Nvh`, `!important` and `KEYWORDS`. Any other function (`oklch(`, `color-mix(`, `linear-gradient(`, `url(`, …) is left as a word outside `KEYWORDS` and fails, in every property. `currentcolor` is in `KEYWORDS`. | `crates/vigie-adapter-wry/src/tokens_css.rs:99`; `gh pr diff 907`, `value_allowed` |
+| G3 | The raw `chrome.html` holds no `\`, in the markup, the `<style>` or the script, on `main` or in PR #907. | `grep -c '\\' crates/vigie-adapter-wry/assets/chrome.html` → 0; same on the PR #907 asset diff |
+| G4 | The script holds none of `KeyframeEffect`, `getAnimations`, `setKeyframes`, `setHTML`, `parseHTML`, `createAttribute`, `setAttributeNode`, `setNamedItem`, `execCommand`, `setAttributeNS`, `toggleAttribute`. "Animation" appears only in `requestAnimationFrame` and `cancelAnimationFrame`. Its 6 `setAttribute` calls are all `setAttribute("aria-…"` or `setAttribute("role"`, each followed directly by `(`. | `grep -cF` for each needle on `chrome.html` |
+| G5 | `FORBIDDEN` (`crates/vigie-adapter-wry/src/chrome.rs`, test `asset_has_no_dangerous_dom_api`) is checked as substrings of `CHROME_HTML`, the raw `include_str!` asset. It already holds `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `createContextualFragment`. | `chrome.rs`, `const CHROME_HTML` and `FORBIDDEN` |
+| G6 | The asset has no SVG, no `fill`, no `-webkit-text-fill-color`. | `grep -cF` → 0 |
+
+Not verified, and not needed: whether WebKitGTK 2.54 supports `KeyframeEffect`, `setHTMLUnsafe`,
+`parseHTMLUnsafe` or `setHTML`. Each is forbidden whether or not it is supported.
+
+1. **The markup `style=` check does not exist yet** (G1). The story that lands it (#903, PR #907)
+   creates it; #908 makes it case-insensitive and tolerant of spaces around `=`, as amendment (#921)
+   point 4 says. "Unchanged" in that point means "the rule of §4 is unchanged", not "a check exists".
+2. **Colour and image functions: the §4 allow-list is the only check.** Once #903 lands, every
+   function other than `var(` and `calc(` fails in every property (G2). So:
+   - no list of colour functions is written anywhere: `rgb(`, `hsl(`, `hwb(`, `lab(`, `lch(`,
+     `oklab(`, `oklch(`, `color(`, `color-mix(`, `light-dark(` and the next one fail as literals;
+   - amendment (#921) point 2 (a function in `background` fails) needs **no separate code**: the
+     allow-list already fails it, in `background` and in `border-image`, `mask`, `-webkit-mask-image`,
+     `list-style-image`, `content`, `cursor`, `filter` and every other property. #920 adds only a
+     test case, `background: linear-gradient(var(--a), var(--b))` reported by `literal_declarations`;
+   - until #903 merges, the gap is real on `main`. #908 and #920 are blocked by #903.
+   Amendment (#921) point 3 stays: `currentcolor` is an allowed keyword (G2), so `pair_failures`
+   still fails it in every `background*` property.
+3. **No backslash in the raw asset.** `\` is added to `FORBIDDEN`, so it is checked on the whole raw
+   `chrome.html`: markup, `<style>` and script. This closes CSS escapes in property names and values
+   (`b\61ckground-color`, `4p\78`) and JavaScript escapes in strings and identifiers
+   (`el['\x73tyle']`, `el.\u0073tyle`, `'\163tyle'`, `\u{73}`). Today's asset has none (G3). A
+   future script that needs a newline in a string uses a template literal with a real line break.
+   This is simpler than parsing property names or escape forms, and it does not miss a form.
+4. **More sinks, in `FORBIDDEN`.** Added: `KeyframeEffect`, `getAnimations`, `setKeyframes` (Web
+   Animations without `.animate(`: an effect comes from a new `KeyframeEffect` or from an existing
+   animation, so `new Animation` is harmless without one, and it is not listed because the substring
+   `Animation` is in `requestAnimationFrame`), `setHTML` (covers `setHTMLUnsafe`), `parseHTML` (covers
+   `parseHTMLUnsafe`), `createAttribute` (covers `createAttributeNS`), `setAttributeNode` (covers
+   `setAttributeNodeNS`), `setNamedItem` (covers `setNamedItemNS`), `execCommand` (`insertHTML`),
+   `setAttributeNS` (point 5). None is in today's asset (G4).
+5. **`setAttributeNS` is forbidden outright**, not checked on its 2nd argument. Nothing uses it (G4),
+   and a namespaced attribute is never needed in the chrome. `setAttribute` and `toggleAttribute`
+   keep the rule of amendment (#921) point 4, made precise: each occurrence of the identifier must be
+   followed, spaces allowed, by `(` and a string literal (`"…"` or `'…'`) that starts with `aria-` or
+   equals `role`. Any other occurrence fails, including `setAttribute.call(`, `.apply(`, `[…]` and a
+   computed name.
+6. **One needle list.** `FORBIDDEN` in `chrome.rs` holds every fixed substring: the five already
+   there (G5), the amendment (#921) point 4 entries not yet in it (`cssText`, `insertRule`,
+   `replaceSync`, `DOMParser`, `.animate(`), and points 3 to 5 above. #908 extends it, and
+   `style_escapes` keeps only what a substring cannot express: the case-insensitive `style` check on
+   the script, the markup `style=` check, and the `setAttribute`/`toggleAttribute` name rule. No needle
+   is written in two places.
+7. **Text-painting properties.** In `pair_failures`, the text requirement (`NormalText` today,
+   `text_requirement(theme)` once ADR-0016 amendment point 6 lands) applies to `color` **and**
+   `-webkit-text-fill-color`, which paints glyphs over `color`. Every other foreground property keeps
+   `NonText`. `fill` and `stroke` stay `NonText`: the asset has no SVG (G6); an SVG with text first
+   needs an amendment. The property name is compared lowercased (amendment (#921) point 1).
+8. **Residual risk** (amendment (#921) point 5) becomes: a text scan cannot see computed access (`el[k]`
+   with `k` built at run time, for example from `String.fromCharCode`). Escapes are no longer part of
+   that risk (point 3). The guard still targets accidents in a first-party script pinned by its
+   `sha256` (ADR-0006).
+
+Owners: #908 implements points 1, 3, 4, 5 and 6; #920 implements points 2 (test case) and 7, with
+the rest of amendment (#921). Both are blocked by #903.
