@@ -34,7 +34,7 @@ Order from `VISION.md`: privacy > hostile web > secrets > robustness > performan
 **Not verified** (research stories below): how the OS light/dark preference is read on X11 and
 whether a change is seen while running (#927 fact 2); why the card cannot shrink and whether it does
 on a `gtk::Layout` (fact 4); whether a `draw` handler on a `gtk::Layout` paints under its children as
-on a `Fixed`.
+on a `Fixed` (fact 4 and the `Layout` draw handler: measured, see §7 amendment).
 
 ## Decision
 
@@ -64,7 +64,7 @@ A free colour picker is rejected by PO decision 2: only a closed set can be prov
 - `Tokens` gains `accent` (replaces `focus`: focus ring, active-tab indicator), `control`
   (the face of buttons, inputs, selects and textareas, so no control is left to the user agent:
   in Dark, a user-agent face would be light under light text), and `indicator_width`, `card_margin`,
-  `card_radius` (`Px`).
+  `card_radius` (`Px`; superseded, not built: see §7 amendment).
 - `Requirement` gains `EnhancedText` (7:1, SC 1.4.6). `pub fn contrast_pairs(theme, accent) ->
   Vec<ContrastPair>` declares the pairs for one combination; in `HighContrast` every `NormalText`
   pair is `EnhancedText`. The pair `accent on sidebar-bg` (`NonText`) is the declared active-tab
@@ -116,14 +116,14 @@ and its recovery rules, ADR-0008, are not a preference's); the keychain (not a s
 
 ### 5. Window surface: values through a port; gradient never under chrome text
 
-- Port `WindowSurface` in `vigie-app`: `paint(WindowBackground)` and `set_card(Card)`.
+- Port `WindowSurface` in `vigie-app`: `paint(WindowBackground)` only (`set_card(Card)` superseded, see §7 amendment).
   `WindowBackground { start: Rgb, end: Option<Rgb> }`, from `window_background(theme, accent,
-  backdrop)`; `Card = Square | Rounded(Px)`. Implemented by `ViewHost` in `vigie-adapter-wry`: a
-  `draw` handler on the host for the background, the C1 native window + X11 Shape for the corners.
+  backdrop)`; `Card = Square | Rounded(Px)` (superseded, see §7 amendment: no `Card` type). Implemented by `ViewHost` in `vigie-adapter-wry`: a
+  `draw` handler on the host for the background (the "native window + X11 Shape for the corners" clause is superseded, see §7 amendment).
   No GTK type crosses the port (ADR-0014 C2).
 - The card **margin** is layout: `layout::layout` takes the margin and insets the page area; the
   window background shows through it. Card off = margin 0, square.
-- If the Shape step fails (no X11 Shape, `ensure_native` returns `false`), the adapter shows a
+- (Superseded, see §7 amendment: no shape, no `ShapeUnavailable`.) If the Shape step fails (no X11 Shape, `ensure_native` returns `false`), the adapter shows a
   square card with the same margin and reports a typed `WindowSurfaceError::ShapeUnavailable` once;
   nothing panics (PO decision 5).
 - **Gradient classification** (ADR-0015 #921 point 6): the gradient is painted by GTK, outside the
@@ -169,19 +169,19 @@ The card ships rounded only if the research story shows, on the product's `gtk::
 window grows **and shrinks** with the corners kept, that a hostile page (`z-index: 2147483647`,
 fullscreen request) cannot paint the corners, margin or chrome with the card on, and that the shape
 survives an interface view recovery (ADR-0012) and a tab switch. Otherwise the card ships
-`Card::Square` with the margin (PO decision 5), and the board sees it in the weekly report.
+square with the margin (PO decision 5), and the board sees it in the weekly report.
 
-**Amendment (2026-12-18, #930): measured, the card ships `Card::Square` with the margin.** Prototype `spike/927-card-layout`
+**Amendment (2026-12-18, #930): measured, the card ships square with the margin.** Prototype `spike/927-card-layout`
 (`14b2b08ba0fcc5e1495fab5a4029316c3371035b`), notes in `docs/knowledge/design-spike/c1-layout.md`, on Xvfb and WebKitGTK 2.54.3:
 
-- The window grows and shrinks on the `Layout` and the page view follows: the "cannot shrink" doubt of ADR-0014 came from the `Fixed`.
+- The window grows and shrinks on the `Layout` and the page view follows: the "cannot shrink" doubt of ADR-0014 most likely came from the `Fixed` (not verified: the spike did not re-run the `Fixed` as a control).
 - Rounded corners are **not** kept: after a window resize or a tab switch the measured corners show the page's pixels again, although the X11 shape read back
   with `XShapeGetRectangles` is correct (`shrink` scenario; the `tabs` scenario's shape output is not quoted). Cause not established; seven repaint variants failed.
 - Held: a hostile page leaves the margin and chrome pixels unchanged; the corner held in the `hostile` run but is not deterministic at start (1 of 2 `tabs` runs read red) and is lost after a resize or tab switch; a chrome click reaches the chrome, the interface view recovery keeps
   the shape (without a resize), the `Layout` `draw` handler paints tint and gradient, startup and RSS are unchanged (272 vs 277 ms, 708,624 vs 711,848 KiB, about 692 vs 695 MiB).
 - Mechanism the product story uses: the margin stays in `layout::layout` (§5, app layer); the spike inset the view in `ViewHost::place` only to measure, and the
-  finding that matters is that the `Layout` does not block a shrink. The background is a `draw` handler on the `Layout`. **No shape**: `Card::Rounded`,
-  `card_radius` (§2) and `WindowSurfaceError::ShapeUnavailable` (§5) are not built; `Card` is `Square` only, or the story drops the type. If a later story wants rounded corners it must
+  finding that matters is that the `Layout` does not block a shrink. The background is a `draw` handler on the `Layout`. **No shape**: `Card::Rounded` (superseded),
+  `card_radius` (§2) and `WindowSurfaceError::ShapeUnavailable` (§5) are not built; There is no `Card` type: `Appearance.card: bool` selects the margin (§5); `WindowSurface` has `paint` only. If a later story wants rounded corners it must
   first find a mechanism that survives a resize and a tab switch, on this same test (`card-layout.sh`, scenarios `shrink` and `tabs`).
 - Not verified: Wayland, a real X server without Shape (Xvfb cannot disable SHAPE), a compositor, a window manager.
 

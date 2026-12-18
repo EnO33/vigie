@@ -17,17 +17,19 @@ ADR-0016 §7 therefore applies: the card ships square.
 
 The window itself **does shrink** on the `Layout`: it follows `XResizeWindow` 800x600 → 1500x900 → 1000x700 → 800x600 → 600x500, and the page view follows
 (`window_tree.py`: 476x576 → 1176x876 → 676x676 → 476x576 → 276x476). The `Layout` does not raise the minimum size (ADR-0011 amendment 1);
-`set_size_request(w, h)` of `ViewHost::place` did not prevent the shrink. The "cannot shrink" doubt of #860 came from the `Fixed`.
+`set_size_request(w, h)` of `ViewHost::place` did not prevent the shrink. The "cannot shrink" doubt of #860 most likely came from the `Fixed` (not verified: the spike did not re-run the `Fixed` as a control).
 
 The corners do **not** stay rounded. One run (default build, `shrink` scenario; `top-left` = pixel 312,12; tint `#CCD6EB`, page white):
 
 | Step | Window | top-left | top-right | bottom-right | margin right |
 |---|---|---|---|---|---|
-| start | 800x600 | `#CCD6EB` | `#CCD6EB` | `#CCD6EB` | `#CCD6EB` |
-| grow | 1500x900 | `#FFFFFF` | `#CCD6EB` | `#CCD6EB` | `#CCD6EB` |
-| shrink | 1000x700 | `#FFFFFF` | `#FFFFFF` | `#FFFFFF` | `#CCD6EB` |
-| back | 800x600 | `#FFFFFF` | `#FFFFFF` | `#FFFFFF` | `#CCD6EB` |
-| shrink | 600x500 | `#FFFFFF` | `#FFFFFF` | `#FFFFFF` | `#CCD6EB` |
+| start | 800x600 | `#CCD6EB` | `#CCD6EB` (787,12) | `#CCD6EB` (787,587) | `#CCD6EB` (794,300) |
+| grow | 1500x900 | `#FFFFFF` | `#CCD6EB` (1487,12) | `#CCD6EB` (1487,887) | `#CCD6EB` (1494,450) |
+| shrink | 1000x700 | `#FFFFFF` | `#FFFFFF` (987,12) | `#FFFFFF` (987,687) | `#CCD6EB` (994,350) |
+| back | 800x600 | `#FFFFFF` | `#FFFFFF` (787,12) | `#FFFFFF` (787,587) | `#CCD6EB` (794,300) |
+| shrink | 600x500 | `#FFFFFF` | `#FFFFFF` (587,12) | `#FFFFFF` (587,487) | `#CCD6EB` (594,250) |
+
+Coordinates are x,y in screen pixels, from the `corners` function of `tools/design-spike/card-layout.sh` on `spike/927-card-layout` (14b2b08): top-left `312,12`, top-right `W-13,12`, bottom-right `W-13,H-13`, margin right `W-6,H/2`, computed from the window size as the script does (the script prints them in its labels).
 
 The margin is always the tint and the page's last pixel is always white: only the corners fail. The right-hand corners after the grow changed from run to run
 (a timing effect).
@@ -90,7 +92,7 @@ only at the start (no resize yet); after a resize the corner is red, as in secti
 - `ensure_native` returning `false` (simulated: `VIGIE_SPIKE_NONATIVE` skips the call; it never returned `false` for real; the branch the product takes): the square card with its 12 px margin shows
   (corner `#FFFFFF`, margin `#CCD6EB`), no shape is applied, no panic, a resize to 1000x700 keeps the margin.
 - Shape unavailable: **not reproducible here.** `Xvfb -extension SHAPE` is accepted but SHAPE is not in the list of run-time disableable extensions (`Xvfb -help`),
-  and `XQueryExtension("SHAPE")` still returns true with or without the flag (shape applied, `supports_shapes=true`; `supports_shapes()==false` never ran). The product test must use the check the
+  and `XQueryExtension("SHAPE")` still returns true with or without the flag (shape applied, `supports_shapes=true`; `supports_shapes()==false` never ran). If a later story tries a shape again, its test must use the check the
   spike made: `gdk::Display::supports_shapes()` (`gdk-0.19.0/src/auto/display.rs` l. 287), taken before `ensure_native`, the same fallback branch as above.
   A real X server without Shape: not verified.
 - `ensure_native` returns `bool` (`gdk-0.19.0/src/auto/window.rs` l. 213); it was `true` in every run with the card on.
