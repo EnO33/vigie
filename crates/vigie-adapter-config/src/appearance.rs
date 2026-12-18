@@ -145,6 +145,10 @@ fn create_temp(dir: &Path, name: &OsStr, counter: &AtomicU64) -> io::Result<(Fil
     Err(last)
 }
 
+fn is_stale(age: Duration) -> bool {
+    age > STALE_AFTER
+}
+
 /// Removes the `<name>.*.tmp` regular files in `dir` last modified more than [`STALE_AFTER`]
 /// ago. Best effort: every error is ignored, the cleanup must never fail a save.
 fn remove_stale_temps(dir: &Path, name: &OsStr) {
@@ -157,7 +161,11 @@ fn remove_stale_temps(dir: &Path, name: &OsStr) {
     for entry in entries.flatten() {
         let file_name = entry.file_name();
         let bytes = file_name.as_encoded_bytes();
-        if !(bytes.starts_with(prefix) && bytes.ends_with(b".tmp")) {
+        // Stripping the prefix first keeps `<name>.tmp` out: prefix and suffix would share the dot.
+        let middle = bytes
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(b".tmp".as_slice()));
+        if middle.is_none_or(<[u8]>::is_empty) {
             continue;
         }
         let stale = entry.metadata().is_ok_and(|m| {
@@ -165,7 +173,7 @@ fn remove_stale_temps(dir: &Path, name: &OsStr) {
                 && m.modified()
                     .ok()
                     .and_then(|t| SystemTime::now().duration_since(t).ok())
-                    .is_some_and(|age| age > STALE_AFTER)
+                    .is_some_and(is_stale)
         });
         if stale {
             drop(fs::remove_file(entry.path()));
@@ -505,11 +513,12 @@ mod tests {
         let young = d.0.join("appearance.toml.1.1.tmp");
         let bak = d.0.join("appearance.toml.bak");
         let other = d.0.join("other.tmp");
-        for p in [&old, &young, &bak, &other] {
+        let bare = d.0.join("appearance.toml.tmp");
+        for p in [&old, &young, &bak, &other, &bare] {
             fs::write(p, b"x").expect("write");
         }
         let hour = Duration::from_hours(1);
-        for p in [&old, &bak, &other] {
+        for p in [&old, &bak, &other, &bare] {
             age(p, hour);
         }
         age(&young, Duration::from_mins(1));
@@ -521,14 +530,30 @@ mod tests {
                 "appearance.toml",
                 "appearance.toml.1.1.tmp",
                 "appearance.toml.bak",
+                "appearance.toml.tmp",
                 "other.tmp"
             ]
         );
     }
 
     #[test]
+    fn staleness_boundary_is_exclusive() {
+        assert!(!is_stale(STALE_AFTER));
+        assert!(is_stale(STALE_AFTER + Duration::from_nanos(1)));
+    }
+
+    struct RestoreCwd(PathBuf);
+
+    impl Drop for RestoreCwd {
+        fn drop(&mut self) {
+            drop(std::env::set_current_dir(&self.0));
+        }
+    }
+
+    #[test]
     fn a_bare_relative_path_round_trips() {
         let d = Dir::new("rel");
+        let _restore = RestoreCwd(std::env::current_dir().expect("cwd"));
         // Test-only: the current directory is process-wide, so this is the only test touching it.
         std::env::set_current_dir(&d.0).expect("chdir");
         let store = TomlAppearanceStore::at("appearance.toml");
