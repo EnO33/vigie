@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::appearance::Theme;
 use crate::layout::CHROME_WIDTH;
 
 /// Opaque sRGB colour, no alpha.
@@ -206,6 +207,8 @@ pub struct Tokens {
     pub focus: Rgb,
     /// `--user-turn`.
     pub user_turn: Rgb,
+    /// `--control`: the face of buttons, inputs, selects and textareas.
+    pub control: Rgb,
     // Typography.
     /// `--font-family`: the bundled private family, then [`Self::font_family_fallback`].
     pub font_family: &'static str,
@@ -264,14 +267,15 @@ pub struct Tokens {
 
 /// The design tokens.
 pub const TOKENS: Tokens = Tokens {
-    sidebar_bg: Rgb::new(0xf6, 0xf5, 0xf4),
-    surface: Rgb::new(0xff, 0xff, 0xff),
-    text: Rgb::new(0x22, 0x22, 0x22),
-    text_muted: Rgb::new(0x4a, 0x4a, 0x4a),
-    danger: Rgb::new(0x8a, 0x1c, 0x1c),
-    border: Rgb::new(0x6b, 0x6b, 0x6b),
-    focus: Rgb::new(0x0b, 0x57, 0xd0),
-    user_turn: Rgb::new(0xe8, 0xee, 0xfc),
+    sidebar_bg: LIGHT.sidebar_bg,
+    surface: LIGHT.surface,
+    text: LIGHT.text,
+    text_muted: LIGHT.text_muted,
+    danger: LIGHT.danger,
+    border: LIGHT.border,
+    focus: LIGHT.focus,
+    user_turn: LIGHT.user_turn,
+    control: LIGHT.control,
     font_family: "\"Vigie Inter\", var(--font-family-fallback)",
     font_family_fallback: "sans-serif",
     font_size_base: Px::new(14),
@@ -301,7 +305,7 @@ pub const TOKENS: Tokens = Tokens {
 impl Tokens {
     /// Every token as (CSS name without `--`, value), for the adapter to emit.
     #[must_use]
-    pub const fn entries(&self) -> [(&'static str, TokenValue); 32] {
+    pub const fn entries(&self) -> [(&'static str, TokenValue); 33] {
         use TokenValue::{Colour, Em, Keyword, Millis, Px, Weight};
         [
             ("sidebar-bg", Colour(self.sidebar_bg)),
@@ -312,6 +316,7 @@ impl Tokens {
             ("border", Colour(self.border)),
             ("focus", Colour(self.focus)),
             ("user-turn", Colour(self.user_turn)),
+            ("control", Colour(self.control)),
             ("font-family", Keyword(self.font_family)),
             ("font-family-fallback", Keyword(self.font_family_fallback)),
             ("font-size-base", Px(self.font_size_base)),
@@ -340,44 +345,139 @@ impl Tokens {
     }
 }
 
-const fn text_pair(name: &'static str, fg: Rgb, bg: Rgb) -> ContrastPair {
-    ContrastPair::new(name, fg, bg, Requirement::NormalText)
+/// The colours of one theme; everything else in [`Tokens`] is shared.
+struct Palette {
+    sidebar_bg: Rgb,
+    surface: Rgb,
+    text: Rgb,
+    text_muted: Rgb,
+    danger: Rgb,
+    border: Rgb,
+    focus: Rgb,
+    user_turn: Rgb,
+    control: Rgb,
 }
 
-const fn non_text_pair(name: &'static str, fg: Rgb, bg: Rgb) -> ContrastPair {
-    ContrastPair::new(name, fg, bg, Requirement::NonText)
+const LIGHT: Palette = Palette {
+    sidebar_bg: Rgb::new(0xf6, 0xf5, 0xf4),
+    surface: Rgb::new(0xff, 0xff, 0xff),
+    text: Rgb::new(0x22, 0x22, 0x22),
+    text_muted: Rgb::new(0x4a, 0x4a, 0x4a),
+    danger: Rgb::new(0x8a, 0x1c, 0x1c),
+    border: Rgb::new(0x6b, 0x6b, 0x6b),
+    focus: Rgb::new(0x0b, 0x57, 0xd0),
+    user_turn: Rgb::new(0xe8, 0xee, 0xfc),
+    control: Rgb::new(0xff, 0xff, 0xff),
+};
+
+const DARK: Palette = Palette {
+    sidebar_bg: Rgb::new(0x1b, 0x1c, 0x1f),
+    surface: Rgb::new(0x23, 0x24, 0x28),
+    text: Rgb::new(0xec, 0xec, 0xee),
+    text_muted: Rgb::new(0xb4, 0xb6, 0xbd),
+    danger: Rgb::new(0xff, 0x9b, 0x9b),
+    border: Rgb::new(0x8a, 0x8d, 0x96),
+    focus: Rgb::new(0x7f, 0xb0, 0xff),
+    user_turn: Rgb::new(0x2d, 0x35, 0x50),
+    control: Rgb::new(0x2c, 0x2d, 0x32),
+};
+
+const HIGH_CONTRAST: Palette = Palette {
+    sidebar_bg: Rgb::new(0x00, 0x00, 0x00),
+    surface: Rgb::new(0x00, 0x00, 0x00),
+    text: Rgb::new(0xff, 0xff, 0xff),
+    text_muted: Rgb::new(0xd0, 0xd0, 0xd0),
+    danger: Rgb::new(0xff, 0x9a, 0x9a),
+    border: Rgb::new(0xff, 0xff, 0xff),
+    focus: Rgb::new(0x6c, 0xb6, 0xff),
+    user_turn: Rgb::new(0x1c, 0x1c, 0x1c),
+    control: Rgb::new(0x00, 0x00, 0x00),
+};
+
+const SAGE: Palette = Palette {
+    sidebar_bg: Rgb::new(0xdf, 0xe6, 0xdc),
+    surface: Rgb::new(0xf8, 0xfa, 0xf6),
+    text: Rgb::new(0x1f, 0x2a, 0x1f),
+    text_muted: Rgb::new(0x43, 0x50, 0x43),
+    danger: Rgb::new(0x8a, 0x1c, 0x1c),
+    border: Rgb::new(0x5f, 0x6d, 0x5f),
+    focus: Rgb::new(0x0b, 0x57, 0xd0),
+    user_turn: Rgb::new(0xe3, 0xec, 0xd9),
+    control: Rgb::new(0xff, 0xff, 0xff),
+};
+
+const fn palette_of(theme: Theme) -> &'static Palette {
+    match theme {
+        Theme::Light => &LIGHT,
+        Theme::Dark => &DARK,
+        Theme::HighContrast => &HIGH_CONTRAST,
+        Theme::Sage => &SAGE,
+    }
 }
 
-/// Foreground/background pairs the interface draws.
+/// The design tokens of a theme.
+#[must_use]
+pub const fn tokens_for(theme: Theme) -> Tokens {
+    let p = palette_of(theme);
+    Tokens {
+        sidebar_bg: p.sidebar_bg,
+        surface: p.surface,
+        text: p.text,
+        text_muted: p.text_muted,
+        danger: p.danger,
+        border: p.border,
+        focus: p.focus,
+        user_turn: p.user_turn,
+        control: p.control,
+        ..TOKENS
+    }
+}
+
+/// Foreground/background pairs the interface draws, in `theme`.
 ///
 /// Not declared, on purpose (ADR-0015 §3): disabled controls (inactive, SC 1.4.3);
-/// user-agent buttons (SC 1.4.11 exception); active-tab background against the sidebar
-/// (1.09:1, the state is carried by the bold weight).
-pub const CONTRAST_PAIRS: &[ContrastPair] = &[
-    text_pair("text on sidebar-bg", TOKENS.text, TOKENS.sidebar_bg),
-    text_pair("text on surface", TOKENS.text, TOKENS.surface),
-    text_pair("text on user-turn", TOKENS.text, TOKENS.user_turn),
-    text_pair("danger on sidebar-bg", TOKENS.danger, TOKENS.sidebar_bg),
-    text_pair("danger on surface", TOKENS.danger, TOKENS.surface),
-    text_pair("danger on user-turn", TOKENS.danger, TOKENS.user_turn),
-    text_pair("text-muted on surface", TOKENS.text_muted, TOKENS.surface),
-    text_pair(
-        "text-muted on sidebar-bg",
-        TOKENS.text_muted,
-        TOKENS.sidebar_bg,
-    ),
-    text_pair(
-        "text-muted on user-turn",
-        TOKENS.text_muted,
-        TOKENS.user_turn,
-    ),
-    non_text_pair("focus on sidebar-bg", TOKENS.focus, TOKENS.sidebar_bg),
-    non_text_pair("focus on surface", TOKENS.focus, TOKENS.surface),
-    non_text_pair("focus on user-turn", TOKENS.focus, TOKENS.user_turn),
-    non_text_pair("border on surface", TOKENS.border, TOKENS.surface),
-    non_text_pair("border on sidebar-bg", TOKENS.border, TOKENS.sidebar_bg),
-    non_text_pair("border on user-turn", TOKENS.border, TOKENS.user_turn),
-];
+/// user-agent buttons (SC 1.4.11 exception) until the chrome paints controls with
+/// `--control` (#935); active-tab background against the sidebar (1.09:1, the state is
+/// carried by the bold weight).
+///
+/// In [`Theme::HighContrast`] text pairs need 7:1 (SC 1.4.6).
+#[must_use]
+pub fn contrast_pairs(theme: Theme) -> Vec<ContrastPair> {
+    let text = if theme == Theme::HighContrast {
+        Requirement::EnhancedText
+    } else {
+        Requirement::NormalText
+    };
+    pairs_of(&tokens_for(theme), text)
+}
+
+/// The pairs drawn with `t`, text pairs held to `text`.
+fn pairs_of(t: &Tokens, text: Requirement) -> Vec<ContrastPair> {
+    let ui = Requirement::NonText;
+    let on = ContrastPair::new;
+    vec![
+        on("text on sidebar-bg", t.text, t.sidebar_bg, text),
+        on("text on surface", t.text, t.surface, text),
+        on("text on user-turn", t.text, t.user_turn, text),
+        on("text on control", t.text, t.control, text),
+        on("danger on sidebar-bg", t.danger, t.sidebar_bg, text),
+        on("danger on surface", t.danger, t.surface, text),
+        on("danger on user-turn", t.danger, t.user_turn, text),
+        on("danger on control", t.danger, t.control, text),
+        on("text-muted on surface", t.text_muted, t.surface, text),
+        on("text-muted on sidebar-bg", t.text_muted, t.sidebar_bg, text),
+        on("text-muted on user-turn", t.text_muted, t.user_turn, text),
+        on("text-muted on control", t.text_muted, t.control, text),
+        on("focus on sidebar-bg", t.focus, t.sidebar_bg, ui),
+        on("focus on surface", t.focus, t.surface, ui),
+        on("focus on user-turn", t.focus, t.user_turn, ui),
+        on("focus on control", t.focus, t.control, ui),
+        on("border on surface", t.border, t.surface, ui),
+        on("border on sidebar-bg", t.border, t.sidebar_bg, ui),
+        on("border on user-turn", t.border, t.user_turn, ui),
+        on("border on control", t.border, t.control, ui),
+    ]
+}
 
 /// A WCAG contrast ratio, between 1 and 21; only built by [`contrast_ratio`] and [`Requirement::minimum`].
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -391,7 +491,7 @@ impl ContrastRatio {
     }
 }
 
-/// What a colour pair must reach (WCAG 2.2 SC 1.4.3 and 1.4.11).
+/// What a colour pair must reach (WCAG 2.2 SC 1.4.3, 1.4.6 and 1.4.11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requirement {
     /// Text under 18 pt (or 14 pt bold): 4.5:1.
@@ -400,6 +500,8 @@ pub enum Requirement {
     LargeText,
     /// Interface components and graphics: 3:1.
     NonText,
+    /// Text at the AAA level: 7:1 (SC 1.4.6).
+    EnhancedText,
 }
 
 impl Requirement {
@@ -407,6 +509,7 @@ impl Requirement {
     #[must_use]
     pub const fn minimum(self) -> ContrastRatio {
         match self {
+            Self::EnhancedText => ContrastRatio(7.0),
             Self::NormalText => ContrastRatio(4.5),
             Self::LargeText | Self::NonText => ContrastRatio(3.0),
         }
@@ -637,9 +740,69 @@ mod tests {
 
     #[test]
     fn all_declared_pairs_pass() {
-        for pair in CONTRAST_PAIRS {
+        for theme in Theme::ALL {
+            for pair in contrast_pairs(*theme) {
+                assert_eq!(pair.check(), Ok(()), "{}", theme.name());
+            }
+        }
+    }
+
+    #[test]
+    fn light_tokens_are_the_default_tokens() {
+        assert_eq!(tokens_for(Theme::Light), TOKENS);
+    }
+
+    #[test]
+    fn high_contrast_text_pairs_need_7_to_1() {
+        let pairs = contrast_pairs(Theme::HighContrast);
+        let texts: Vec<_> = pairs
+            .iter()
+            .filter(|p| {
+                ["text on", "danger on", "text-muted on"]
+                    .iter()
+                    .any(|prefix| p.name.starts_with(prefix))
+            })
+            .collect();
+        assert_ne!(texts.len(), 0);
+        for pair in texts {
+            assert_eq!(pair.requirement(), Requirement::EnhancedText);
             assert_eq!(pair.check(), Ok(()));
         }
+    }
+
+    #[test]
+    fn enhanced_text_boundary() {
+        let check = |grey: u8| {
+            ContrastPair::new(
+                "p",
+                Rgb::new(grey, grey, grey),
+                WHITE,
+                Requirement::EnhancedText,
+            )
+            .check()
+        };
+        assert_eq!(check(0x59), Ok(()));
+        assert!(check(0x5a).is_err());
+    }
+
+    #[test]
+    fn identical_text_and_surface_fail_naming_the_pair() {
+        let t = Tokens {
+            text: TOKENS.surface,
+            ..TOKENS
+        };
+        let pairs = pairs_of(&t, Requirement::NormalText);
+        let pair = pairs
+            .iter()
+            .find(|p| p.name == "text on surface")
+            .expect("pair derived");
+        assert!(matches!(
+            pair.check(),
+            Err(ContrastError::TooLow {
+                name: "text on surface",
+                ..
+            })
+        ));
     }
 
     #[test]

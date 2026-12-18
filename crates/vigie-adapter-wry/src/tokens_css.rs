@@ -19,8 +19,9 @@ pub(crate) fn root_block(tokens: &Tokens) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vigie_app::appearance::Theme;
     use vigie_app::design::{
-        CONTRAST_PAIRS, ContrastPair, Px, Requirement, Rgb, TOKENS, TokenValue,
+        ContrastPair, Px, Requirement, Rgb, TOKENS, TokenValue, contrast_pairs,
     };
 
     #[test]
@@ -240,7 +241,11 @@ mod tests {
     }
 
     fn failures_of(css: &str) -> Vec<String> {
-        pair_failures(&format!("<style>{css}</style>"), CONTRAST_PAIRS).2
+        pair_failures(
+            &format!("<style>{css}</style>"),
+            &contrast_pairs(Theme::Light),
+        )
+        .2
     }
 
     #[test]
@@ -329,7 +334,7 @@ mod tests {
 
     #[test]
     fn every_pair_the_chrome_draws_is_declared() {
-        let (fg, bg, failures) = pair_failures(CHROME, CONTRAST_PAIRS);
+        let (fg, bg, failures) = pair_failures(CHROME, &contrast_pairs(Theme::Light));
         assert!(
             fg > 0 && bg > 0,
             "vacuous: {fg} foregrounds, {bg} backgrounds"
