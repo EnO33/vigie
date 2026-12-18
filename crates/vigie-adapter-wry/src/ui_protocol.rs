@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::ai::{ApiKey, ApiKeyError, MessageText, MessageTextError, ProviderKind, Role};
 use vigie_app::ai_panel::{AiNotice, AiPanelView, TurnState};
-use vigie_app::appearance::{Accent, AppearanceCommand, BackdropStyle, ThemeChoice};
+use vigie_app::appearance::{Accent, AppearanceCommand, BackdropStyle, Theme, ThemeChoice};
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::{HistoryView, RecoveryOffer};
 use vigie_app::keys_view::{KeyNotice, KeyState, KeychainState, KeysView};
@@ -865,6 +865,17 @@ pub fn encode_ai_append(text: &str) -> Result<String, UiMessageError> {
     encode_call("aiAppend", &text)
 }
 
+/// Produces `vigie.setAppearance({"theme":"<name>","accent":"<name>"});`. Both names are fixed
+/// tokens of closed enums (`[a-z-]+`): no user text, nothing to escape.
+#[must_use]
+pub(crate) fn encode_appearance(theme: Theme, accent: Accent) -> String {
+    format!(
+        "vigie.setAppearance({{\"theme\":\"{}\",\"accent\":\"{}\"}});",
+        theme.name(),
+        accent.name()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1613,6 +1624,30 @@ mod tests {
         };
         let out = encode_call("x", &raw).unwrap();
         assert_eq!(out, r#"vigie.x({"label":"a\u2028b\u2029c"});"#);
+    }
+
+    #[test]
+    fn appearance_script_is_a_fixed_shape() {
+        assert_eq!(
+            encode_appearance(Theme::Dark, Accent::Teal),
+            r#"vigie.setAppearance({"theme":"dark","accent":"teal"});"#
+        );
+    }
+
+    #[test]
+    fn every_appearance_script_names_only_plain_tokens() {
+        for theme in Theme::ALL {
+            for accent in Accent::ALL {
+                let script = encode_appearance(*theme, *accent);
+                let names = format!("{} {}", theme.name(), accent.name());
+                assert!(
+                    names
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c == '-' || c == ' ')
+                );
+                assert_eq!(script.matches('"').count(), 8, "{script}");
+            }
+        }
     }
 
     const RAW: &str = "a\u{2028}b\u{2029}c";

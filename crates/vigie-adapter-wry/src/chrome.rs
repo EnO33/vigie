@@ -14,6 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai_panel::AiPanelView;
+use vigie_app::appearance::{Accent, Theme};
 use vigie_app::design::{FontWeight, TOKENS};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
@@ -27,8 +28,8 @@ use crate::engine::{ViewConfig, area_changed, bounds};
 use crate::environment::X11Environment;
 use crate::tokens_css;
 use crate::ui_protocol::{
-    InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_history,
-    encode_keys, encode_render,
+    InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_appearance,
+    encode_history, encode_keys, encode_render,
 };
 use crate::view_host::ViewHost;
 
@@ -64,19 +65,32 @@ fn font_face(weight: FontWeight, bytes: &[u8]) -> String {
 /// [`CHROME_HTML`] with the token marker replaced by the font faces and the `:root` block.
 fn compose(regular: &[u8], bold: &[u8]) -> String {
     let css = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         font_face(TOKENS.font_weight_regular, regular),
         font_face(TOKENS.font_weight_bold, bold),
-        tokens_css::root_block(&TOKENS)
+        tokens_css::root_block(&TOKENS),
+        tokens_css::class_blocks()
     );
     CHROME_HTML.replacen(tokens_css::MARKER, &css, 1)
 }
 
-/// The composed interface document, built once.
-fn chrome_document() -> &'static str {
+/// The composed interface document with `<html>` carrying the classes of `theme` and `accent`,
+/// so the first paint already has them. The composition is built once.
+fn chrome_document(theme: Theme, accent: Accent) -> String {
     static DOCUMENT: LazyLock<String> = LazyLock::new(|| compose(FONT_REGULAR, FONT_BOLD));
-    &DOCUMENT
+    DOCUMENT.replacen(
+        HTML_OPEN,
+        &format!(
+            "<html lang=\"fr\" class=\"theme-{} accent-{}\">",
+            theme.name(),
+            accent.name()
+        ),
+        1,
+    )
 }
+
+/// The `<html>` tag of the asset, which [`chrome_document`] gives its classes.
+const HTML_OPEN: &str = "<html lang=\"fr\">";
 
 /// Échec de la vue d'interface ; les raisons ne contiennent aucune donnée de page.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -149,6 +163,7 @@ impl InitialLoadOnly {
 /// Which script a pending slot holds. Slots are flushed in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Slot {
+    Appearance,
     Render,
     History,
     Keys,
@@ -318,6 +333,8 @@ pub struct WryChrome {
     host: ViewHost,
     /// Last area placed; tao resends `Resized` on window moves, which must not re-place the view.
     area: Cell<Option<PageArea>>,
+    /// Last appearance asked for: the document a reload loads starts with it.
+    appearance: Cell<(Theme, Accent)>,
 }
 
 impl WryChrome {
@@ -336,12 +353,14 @@ impl WryChrome {
         area: PageArea,
         sink: Sink,
         on_lost: OnLost,
+        theme: Theme,
+        accent: Accent,
     ) -> Result<Self, ChromeError> {
         let first_load = Rc::new(InitialLoadOnly::default());
         let loading = Rc::new(Loading::default());
         let gate = Rc::clone(&first_load);
         let view = WebViewBuilder::new()
-            .with_html(chrome_document())
+            .with_html(chrome_document(theme, accent))
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
@@ -392,6 +411,7 @@ impl WryChrome {
             first_load,
             host,
             area: Cell::new(Some(area)),
+            appearance: Cell::new((theme, accent)),
         })
     }
 
@@ -405,8 +425,9 @@ impl WryChrome {
     pub fn reload(&self) -> Result<(), ChromeError> {
         // The previous page stays `Loaded` while the new load may hang or never emit `Finished`.
         self.loading.restart();
+        let (theme, accent) = self.appearance.get();
         self.first_load
-            .rearm_for(|| self.view.load_html(chrome_document()))
+            .rearm_for(|| self.view.load_html(&chrome_document(theme, accent)))
             .map_err(|e| build_error(&e))
     }
 
@@ -430,6 +451,18 @@ impl WryChrome {
     #[must_use]
     pub fn is_loaded(&self) -> bool {
         self.loading.is_loaded()
+    }
+
+    /// Switches the open interface to `theme` and `accent`, without a reload. Before the page
+    /// has loaded, the last request is kept and sent first. A reload loads the document with
+    /// the last appearance asked for.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Script`] if wry fails.
+    pub fn set_appearance(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
+        self.appearance.set((theme, accent));
+        self.send(Slot::Appearance, encode_appearance(theme, accent))
     }
 
     /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement,
@@ -596,7 +629,7 @@ mod tests {
 
     #[test]
     fn composed_document_keeps_csp_and_script_bytes() {
-        let doc = chrome_document();
+        let doc = &chrome_document(Theme::Light, Accent::Blue);
         assert!(!doc.contains(tokens_css::MARKER));
         assert!(doc.contains(&tokens_css::root_block(&TOKENS)));
         let csp = |h: &str| {
@@ -688,7 +721,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-hvkXsmftZSUli9t+M8BNKQgp16O2UWQTplasbFb+/28='"
+             script-src 'sha256-JmAAPM2LCCnaF+LxwUgMXf3Hxcr3OG8FGIOOV9l6MNY='"
         );
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
     }
@@ -721,7 +754,7 @@ mod tests {
 
     #[test]
     fn composed_document_has_two_font_faces_and_only_those_urls() {
-        let doc = chrome_document();
+        let doc = &chrome_document(Theme::Light, Accent::Blue);
         assert_eq!(doc.matches("@font-face").count(), 2);
         assert_eq!(
             doc.matches("font-family:\"Vigie Inter\";font-weight:400;")
@@ -742,7 +775,7 @@ mod tests {
     #[test]
     fn composed_faces_decode_to_the_provenance_digests() {
         let table = between(PROVENANCE, "<!-- sha256:start -->", "<!-- sha256:end -->");
-        let doc = chrome_document();
+        let doc = &chrome_document(Theme::Light, Accent::Blue);
         let payloads: Vec<&str> = doc
             .split("url(data:font/woff2;base64,")
             .skip(1)
@@ -1003,6 +1036,49 @@ mod tests {
             &format!("{nested}, true);"),
             guard
         ));
+    }
+
+    /// The names inside the `[...]` literal of `const <name> = [...]` in the script.
+    fn script_list(name: &str) -> Vec<&'static str> {
+        let list = between(CHROME_HTML, &format!("const {name} = ["), "]");
+        list.split(',')
+            .map(|n| n.trim().trim_matches('"'))
+            .collect()
+    }
+
+    #[test]
+    fn script_allow_lists_equal_the_enums() {
+        let themes: Vec<_> = Theme::ALL.iter().map(|t| t.name()).collect();
+        let accents: Vec<_> = Accent::ALL.iter().map(|a| a.name()).collect();
+        assert_eq!(script_list("THEMES"), themes);
+        assert_eq!(script_list("ACCENTS"), accents);
+    }
+
+    #[test]
+    fn document_carries_every_block_and_the_requested_classes() {
+        let doc = chrome_document(Theme::Dark, Accent::Teal);
+        assert!(doc.contains(&tokens_css::class_blocks()));
+        assert_eq!(doc.matches("<html ").count(), 1);
+        assert!(doc.contains("<html lang=\"fr\" class=\"theme-dark accent-teal\">"));
+        assert_eq!(
+            doc.matches(":root.theme-").count(),
+            Theme::ALL.len() + Theme::ALL.len() * Accent::ALL.len()
+        );
+        let script = |h: &str| {
+            h.get(h.find("<script data-vigie>")?..h.find("</script>")?)
+                .map(str::to_owned)
+        };
+        assert_eq!(script(&doc), script(CHROME_HTML));
+    }
+
+    #[test]
+    fn appearance_is_kept_before_load_and_sent_first() {
+        let l = Loading::default();
+        assert_eq!(l.submit(Slot::Render, "r".into()), None);
+        assert_eq!(l.submit(Slot::Appearance, "a".into()), None);
+        assert_eq!(l.submit(Slot::Appearance, "b".into()), None);
+        l.start();
+        assert_eq!(l.finish(), vec!["b".to_owned(), "r".to_owned()]);
     }
 
     #[test]

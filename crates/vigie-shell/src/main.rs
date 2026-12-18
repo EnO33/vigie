@@ -33,6 +33,7 @@ use vigie_adapter_wry::{
     on_panel_toggle,
 };
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
+use vigie_app::appearance::{Accent, Theme};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::design::Px;
 use vigie_app::keys_view::KeysView;
@@ -643,6 +644,9 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         Rc::new(move || {
             forward(|e| lost_proxy.send_event(e), ShellEvent::ChromeLost, report);
         }),
+        // Today's look until the stored choice is wired in.
+        Theme::Light,
+        Accent::Blue,
     )?;
     chrome.render(&browser.tab_bar(), &browser.address_bar())?;
     let mut marker = ReadyMarker::new(args.ready_marker);

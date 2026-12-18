@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-hvkXsmftZSUli9t+M8BNKQgp16O2UWQTplasbFb+/28='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-JmAAPM2LCCnaF+LxwUgMXf3Hxcr3OG8FGIOOV9l6MNY='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -401,6 +401,17 @@ const restoreRowFocus = (was) => {
   const controls = rowsList.querySelectorAll("button." + was.kind);
   const target = controls[Math.min(was.index, controls.length - 1)] ?? query;
   target.focus();
+};
+const THEMES = ["light", "dark", "high-contrast", "sage"];
+const ACCENTS = ["blue", "teal", "violet", "magenta", "orange"];
+// Classes only; an unknown name changes nothing.
+window.vigie.setAppearance = (state) => {
+  if (!THEMES.includes(state?.theme) || !ACCENTS.includes(state?.accent)) return;
+  const list = document.documentElement.classList;
+  for (const name of [...list]) {
+    if (name.startsWith("theme-") || name.startsWith("accent-")) list.remove(name);
+  }
+  list.add(`theme-${state.theme}`, `accent-${state.accent}`);
 };
 window.vigie.renderHistory = (state) => {
   const was = focusedRowControl();
