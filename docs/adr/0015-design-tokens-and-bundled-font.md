@@ -8,6 +8,9 @@
   Amended: §2 by the #894 amendment below (base64 at start, licence distribution); §1 by #906;
   §2, §3 and §4 by #895 (contrast pairs derived from the CSS, `em` and `!important`);
   §4 and amendment #895 point 1 by #921 (gradients in `background`, script styling).
+  §1 and §3 by ADR-0016 §2 (`CONTRAST_PAIRS` replaced by `contrast_pairs(theme, accent)`, token
+  `focus` renamed `accent`, the §3 user-agent button exception removed by the `control` token);
+  amendment #921 point 6 settled by ADR-0016 §5 (gradient painted by GTK, outside the chrome CSS).
 
 ## Context
 
