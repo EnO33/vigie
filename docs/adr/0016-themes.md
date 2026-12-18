@@ -38,7 +38,7 @@ Order from `VISION.md`: privacy > hostile web > secrets > robustness > performan
 **Not verified** (research stories below): how the OS light/dark preference is read on X11 and
 whether a change is seen while running (#927 fact 2); why the card cannot shrink and whether it does
 on a `gtk::Layout` (fact 4); whether a `draw` handler on a `gtk::Layout` paints under its children as
-on a `Fixed` (fact 4 and the `Layout` draw handler: measured, see §7 amendment).
+on a `Fixed` (measured in the §7 amendment: the `Layout` shrinks and its `draw` handler paints under the children; still open: whether the `Fixed` caused the shrink failure (not verified) and why the corners are lost (not established)).
 
 ## Decision
 
@@ -131,7 +131,7 @@ and its recovery rules, ADR-0008, are not a preference's); the keychain (not a s
   No GTK type crosses the port (ADR-0014 C2).
 - The card **margin** is layout: `layout::layout` takes the margin and insets the page area; the
   window background shows through it. Card off = margin 0, square.
-- (Superseded, see §7 amendment: no shape, no `ShapeUnavailable`.) If the Shape step fails (no X11 Shape, `ensure_native` returns `false`), the adapter shows a
+- (Superseded, see §7 amendment and the decision on #951: no shape is built, `WindowSurfaceError` is gone with its only variant `ShapeUnavailable`, and `paint` returns no `Result`.) If the Shape step fails (no X11 Shape, `ensure_native` returns `false`), the adapter shows a
   square card with the same margin and reports a typed `WindowSurfaceError::ShapeUnavailable` once;
   nothing panics (PO decision 5).
 - **Gradient classification** (ADR-0015 #921 point 6): the gradient is painted by GTK, outside the
@@ -293,7 +293,7 @@ square with the margin (PO decision 5), and the board sees it in the weekly repo
   the shape (without a resize), the `Layout` `draw` handler paints tint and gradient, startup and RSS are unchanged (272 vs 277 ms, 708,624 vs 711,848 KiB, about 692 vs 695 MiB).
 - Mechanism the product story uses: the margin stays in `layout::layout` (§5, app layer); the spike inset the view in `ViewHost::place` only to measure, and the
   finding that matters is that the `Layout` does not block a shrink. The background is a `draw` handler on the `Layout`. **No shape**: `Card::Rounded` (superseded),
-  `card_radius` (§2) and `WindowSurfaceError::ShapeUnavailable` (§5) are not built; There is no `Card` type: `Appearance.card: bool` selects the margin (§5); `WindowSurface` has `paint` only. If a later story wants rounded corners it must
+  `card_radius` (§2) and `WindowSurfaceError::ShapeUnavailable` (§5) are not built. There is no `Card` type: `Appearance.card: bool` selects the margin (§5); `WindowSurface` has `paint` only. If a later story wants rounded corners it must
   first find a mechanism that survives a resize and a tab switch, on this same test (`card-layout.sh`, scenarios `shrink` and `tabs`).
 - Not verified: Wayland, a real X server without Shape (Xvfb cannot disable SHAPE), a compositor, a window manager.
 

@@ -7,7 +7,7 @@ handler on the `Layout` (tint, two-stop cairo gradient). Scripts on that branch:
 `shape_probe.py`, `fixtures/hostile-card.html`. Machine and conditions: as `baseline.md` (Xvfb 1600x1000, no window manager, no compositor, WebKitGTK 2.54.3),
 product shell 800x600 at start (chrome 0..300, page view at 312,12 with the margin). Screenshots: not committed (run `card-layout.sh`; `OUT=` sets the directory).
 
-## Verdict: the card ships **square** (`Card::Square` with the margin)
+## Verdict: the card ships **square** with the margin (no `Card` type, decided on #951)
 
 On the product's `Layout` the card is rounded only at the first paint. After the window is resized or a page view is hidden and shown again, the measured
 corners show the page's pixels again, although the X11 shape is correct (read back from the server). The cause was not established (below).
@@ -19,7 +19,7 @@ The window itself **does shrink** on the `Layout`: it follows `XResizeWindow` 80
 (`window_tree.py`: 476x576 → 1176x876 → 676x676 → 476x576 → 276x476). The `Layout` does not raise the minimum size (ADR-0011 amendment 1);
 `set_size_request(w, h)` of `ViewHost::place` did not prevent the shrink. The "cannot shrink" doubt of #860 most likely came from the `Fixed` (not verified: the spike did not re-run the `Fixed` as a control).
 
-The corners do **not** stay rounded. One run (default build, `shrink` scenario; `top-left` = pixel 312,12; tint `#CCD6EB`, page white):
+The corners do **not** stay rounded. One run (default build, `shrink` scenario; `top-left` = pixel 312,12; tint `#CCD6EB`, page white; coordinates are the `corners` formula of `card-layout.sh` (14b2b08 l. 38-48) applied to the **requested** window size, as the `shrink` scenario calls `corners "$1" "$2"` (l. 62); the window size was also read back with `window_tree.py` and matched (above)):
 
 | Step | Window | top-left | top-right | bottom-right | margin right |
 |---|---|---|---|---|---|
@@ -89,7 +89,7 @@ only at the start (no resize yet); after a resize the corner is red, as in secti
 
 ## 5. Fallback
 
-- `ensure_native` returning `false` (simulated: `VIGIE_SPIKE_NONATIVE` skips the call; it never returned `false` for real; the branch the product takes): the square card with its 12 px margin shows
+- `ensure_native` returning `false` (simulated: `VIGIE_SPIKE_NONATIVE` skips the call; it never returned `false` for real; the product builds no shape and never calls `ensure_native` (ADR-0016 §7), so this branch only shows what a square card with the margin looks like): the square card with its 12 px margin shows
   (corner `#FFFFFF`, margin `#CCD6EB`), no shape is applied, no panic, a resize to 1000x700 keeps the margin.
 - Shape unavailable: **not reproducible here.** `Xvfb -extension SHAPE` is accepted but SHAPE is not in the list of run-time disableable extensions (`Xvfb -help`),
   and `XQueryExtension("SHAPE")` still returns true with or without the flag (shape applied, `supports_shapes=true`; `supports_shapes()==false` never ran). If a later story tries a shape again, its test must use the check the
