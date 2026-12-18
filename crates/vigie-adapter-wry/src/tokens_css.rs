@@ -41,6 +41,15 @@ mod tests {
     }
 
     #[test]
+    fn default_tokens_render_the_pinned_block() {
+        // Pre-#934 block with `--focus` renamed `--accent` and `--indicator-width` added.
+        assert_eq!(
+            root_block(&TOKENS),
+            r#":root{--sidebar-bg:#f6f5f4;--surface:#ffffff;--text:#222222;--text-muted:#4a4a4a;--danger:#8a1c1c;--border:#6b6b6b;--accent:#0b57d0;--user-turn:#e8eefc;--control:#ffffff;--font-family:"Vigie Inter", var(--font-family-fallback);--font-family-fallback:sans-serif;--font-size-base:14px;--font-size-small:13px;--font-size-xsmall:12px;--font-weight-regular:400;--font-weight-bold:700;--status-line:1.2em;--prompt-min-height:4em;--space-1:2px;--space-2:4px;--space-3:6px;--space-4:8px;--border-width:1px;--focus-ring-width:2px;--focus-ring-offset:1px;--indicator-width:3px;--radius-control:4px;--sidebar-width:300px;--card-margin:12px;--elevation-flat:none;--duration-fade:150ms;--duration-slide:200ms;--easing-standard:ease-out;}"#
+        );
+    }
+
+    #[test]
     fn every_name_appears_exactly_once_in_order() {
         let css = root_block(&TOKENS);
         let mut from = 0;
