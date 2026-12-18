@@ -205,7 +205,10 @@ impl WryPageEngine {
             .build_gtk(self.host.layout())
             .map_err(|e| engine_error(&e))?;
         // wry leaves the bounds of a `Layout` child to the adapter (ADR-0011, amendment 1).
-        self.host.place(&view, bounds(self.area));
+        self.host.place_page(&view, bounds(self.area));
+        if ViewHost::card_on() {
+            let _ = ViewHost::enable_card(&view);
+        }
         // Hide afterwards: `with_visible(false)` left a black rectangle (#97).
         view.set_visible(false).map_err(|e| engine_error(&e))?;
         let webview = view.webview();
@@ -410,7 +413,7 @@ impl PageEngine for WryPageEngine {
         let rect = bounds(Some(area));
         let host = self.host.clone();
         for v in self.live_views().values() {
-            host.place(&v.webview, rect);
+            host.place_page(&v.webview, rect);
         }
         // Stored once placed.
         self.area = Some(area);
