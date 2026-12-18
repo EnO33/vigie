@@ -129,7 +129,7 @@ fn fit(
     episode: &mut Option<Discriminant<LayoutError>>,
     mut report: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<PanelState> {
-    match layout(size.width, size.height, state, Px::new(0)) {
+    match layout(size.width, size.height, state, CARD_MARGIN) {
         Ok(l) => {
             *episode = None;
             if let Err(error) = engine.set_page_area(l.pages) {
@@ -187,6 +187,8 @@ fn replay_interface(
 
 /// How long an interface being loaded may take to finish loading before it counts as lost.
 /// Not measured: the page is inline, so the time is a web process spawn (ADR-0012 §2).
+/// Card margin for every `layout` call, until #943 wires `TOKENS.card_margin`.
+const CARD_MARGIN: Px = Px::new(0);
 const RELOAD_DEADLINE: Duration = Duration::from_secs(10);
 
 /// What an event asks of the interface view.
@@ -591,7 +593,7 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         window.default_vbox().ok_or(ShellError::NoWindowBox)?,
     );
     let size = window.inner_size();
-    let areas = layout(size.width, size.height, PanelState::Closed, Px::new(0))?;
+    let areas = layout(size.width, size.height, PanelState::Closed, CARD_MARGIN)?;
     let (page_proxy, ui_proxy, lost_proxy) = (
         event_loop.create_proxy(),
         event_loop.create_proxy(),
