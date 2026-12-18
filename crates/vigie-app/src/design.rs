@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::appearance::Theme;
+use crate::appearance::{Accent, Theme};
 use crate::layout::CHROME_WIDTH;
 
 /// Opaque sRGB colour, no alpha.
@@ -203,8 +203,8 @@ pub struct Tokens {
     pub danger: Rgb,
     /// `--border`.
     pub border: Rgb,
-    /// `--focus`.
-    pub focus: Rgb,
+    /// `--accent`: the focus ring and the active-tab indicator.
+    pub accent: Rgb,
     /// `--user-turn`.
     pub user_turn: Rgb,
     /// `--control`: the face of buttons, inputs, selects and textareas.
@@ -243,6 +243,8 @@ pub struct Tokens {
     pub focus_ring_width: Px,
     /// `--focus-ring-offset`.
     pub focus_ring_offset: Px,
+    /// `--indicator-width`: the active-tab indicator.
+    pub indicator_width: Px,
     // Radius.
     /// `--radius-control`.
     pub radius_control: Px,
@@ -271,7 +273,7 @@ pub const TOKENS: Tokens = Tokens {
     text_muted: LIGHT.text_muted,
     danger: LIGHT.danger,
     border: LIGHT.border,
-    focus: LIGHT.focus,
+    accent: accent_colour(Accent::Blue, Theme::Light),
     user_turn: LIGHT.user_turn,
     control: LIGHT.control,
     font_family: "\"Vigie Inter\", var(--font-family-fallback)",
@@ -290,6 +292,7 @@ pub const TOKENS: Tokens = Tokens {
     border_width: Px::new(1),
     focus_ring_width: Px::new(2),
     focus_ring_offset: Px::new(1),
+    indicator_width: Px::new(3),
     radius_control: Px::new(4),
     sidebar_width: Px::new(CHROME_WIDTH),
     card_margin: Px::new(12),
@@ -302,7 +305,7 @@ pub const TOKENS: Tokens = Tokens {
 impl Tokens {
     /// Every token as (CSS name without `--`, value), for the adapter to emit.
     #[must_use]
-    pub const fn entries(&self) -> [(&'static str, TokenValue); 32] {
+    pub const fn entries(&self) -> [(&'static str, TokenValue); 33] {
         use TokenValue::{Colour, Em, Keyword, Millis, Px, Weight};
         [
             ("sidebar-bg", Colour(self.sidebar_bg)),
@@ -311,7 +314,7 @@ impl Tokens {
             ("text-muted", Colour(self.text_muted)),
             ("danger", Colour(self.danger)),
             ("border", Colour(self.border)),
-            ("focus", Colour(self.focus)),
+            ("accent", Colour(self.accent)),
             ("user-turn", Colour(self.user_turn)),
             ("control", Colour(self.control)),
             ("font-family", Keyword(self.font_family)),
@@ -330,6 +333,7 @@ impl Tokens {
             ("border-width", Px(self.border_width)),
             ("focus-ring-width", Px(self.focus_ring_width)),
             ("focus-ring-offset", Px(self.focus_ring_offset)),
+            ("indicator-width", Px(self.indicator_width)),
             ("radius-control", Px(self.radius_control)),
             ("sidebar-width", Px(self.sidebar_width)),
             ("card-margin", Px(self.card_margin)),
@@ -349,7 +353,6 @@ struct Palette {
     text_muted: Rgb,
     danger: Rgb,
     border: Rgb,
-    focus: Rgb,
     user_turn: Rgb,
     control: Rgb,
 }
@@ -361,7 +364,6 @@ const LIGHT: Palette = Palette {
     text_muted: Rgb::new(0x4a, 0x4a, 0x4a),
     danger: Rgb::new(0x8a, 0x1c, 0x1c),
     border: Rgb::new(0x6b, 0x6b, 0x6b),
-    focus: Rgb::new(0x0b, 0x57, 0xd0),
     user_turn: Rgb::new(0xe8, 0xee, 0xfc),
     control: Rgb::new(0xff, 0xff, 0xff),
 };
@@ -373,7 +375,6 @@ const DARK: Palette = Palette {
     text_muted: Rgb::new(0xb4, 0xb6, 0xbd),
     danger: Rgb::new(0xff, 0x9b, 0x9b),
     border: Rgb::new(0x8a, 0x8d, 0x96),
-    focus: Rgb::new(0x7f, 0xb0, 0xff),
     user_turn: Rgb::new(0x2d, 0x35, 0x50),
     control: Rgb::new(0x2c, 0x2d, 0x32),
 };
@@ -385,7 +386,6 @@ const HIGH_CONTRAST: Palette = Palette {
     text_muted: Rgb::new(0xd0, 0xd0, 0xd0),
     danger: Rgb::new(0xff, 0x9a, 0x9a),
     border: Rgb::new(0xff, 0xff, 0xff),
-    focus: Rgb::new(0x6c, 0xb6, 0xff),
     user_turn: Rgb::new(0x1c, 0x1c, 0x1c),
     control: Rgb::new(0x00, 0x00, 0x00),
 };
@@ -397,7 +397,6 @@ const SAGE: Palette = Palette {
     text_muted: Rgb::new(0x43, 0x50, 0x43),
     danger: Rgb::new(0x8a, 0x1c, 0x1c),
     border: Rgb::new(0x5f, 0x6d, 0x5f),
-    focus: Rgb::new(0x0b, 0x57, 0xd0),
     user_turn: Rgb::new(0xe3, 0xec, 0xd9),
     control: Rgb::new(0xff, 0xff, 0xff),
 };
@@ -411,9 +410,29 @@ const fn palette_of(theme: Theme) -> &'static Palette {
     }
 }
 
-/// The design tokens of a theme.
+/// The accent colour in a theme: one per theme, so it reaches 3:1 on every background of that theme.
 #[must_use]
-pub const fn tokens_for(theme: Theme) -> Tokens {
+pub const fn accent_colour(accent: Accent, theme: Theme) -> Rgb {
+    // Light and Sage share the dark-on-light colours; Dark and HighContrast the light-on-dark ones.
+    let on_light = matches!(theme, Theme::Light | Theme::Sage);
+    match (accent, theme) {
+        (Accent::Blue, Theme::Light | Theme::Sage) => Rgb::new(0x0b, 0x57, 0xd0),
+        (Accent::Blue, Theme::Dark) => Rgb::new(0x7f, 0xb0, 0xff),
+        (Accent::Blue, Theme::HighContrast) => Rgb::new(0x6c, 0xb6, 0xff),
+        (Accent::Teal, _) if on_light => Rgb::new(0x00, 0x69, 0x5c),
+        (Accent::Teal, _) => Rgb::new(0x4f, 0xd1, 0xc0),
+        (Accent::Violet, _) if on_light => Rgb::new(0x5b, 0x34, 0xb8),
+        (Accent::Violet, _) => Rgb::new(0xb6, 0x9c, 0xff),
+        (Accent::Magenta, _) if on_light => Rgb::new(0xb0, 0x17, 0x6f),
+        (Accent::Magenta, _) => Rgb::new(0xff, 0x8a, 0xcb),
+        (Accent::Orange, _) if on_light => Rgb::new(0xa3, 0x3e, 0x00),
+        (Accent::Orange, _) => Rgb::new(0xff, 0xa2, 0x4d),
+    }
+}
+
+/// The design tokens of a theme and an accent.
+#[must_use]
+pub const fn tokens(theme: Theme, accent: Accent) -> Tokens {
     let p = palette_of(theme);
     Tokens {
         sidebar_bg: p.sidebar_bg,
@@ -422,7 +441,7 @@ pub const fn tokens_for(theme: Theme) -> Tokens {
         text_muted: p.text_muted,
         danger: p.danger,
         border: p.border,
-        focus: p.focus,
+        accent: accent_colour(accent, theme),
         user_turn: p.user_turn,
         control: p.control,
         ..TOKENS
@@ -436,15 +455,20 @@ pub const fn tokens_for(theme: Theme) -> Tokens {
 /// `--control` (#935); active-tab background against the sidebar (1.09:1, the state is
 /// carried by the bold weight).
 ///
-/// In [`Theme::HighContrast`] text pairs need 7:1 (SC 1.4.6).
+/// In [`Theme::HighContrast`] text pairs need 7:1 (SC 1.4.6). `accent on sidebar-bg` is the
+/// active-tab indicator pair.
 #[must_use]
-pub fn contrast_pairs(theme: Theme) -> Vec<ContrastPair> {
-    let text = if theme == Theme::HighContrast {
-        Requirement::EnhancedText
-    } else {
-        Requirement::NormalText
-    };
-    pairs_of(&tokens_for(theme), text)
+pub fn contrast_pairs(theme: Theme, accent: Accent) -> Vec<ContrastPair> {
+    pairs_of(&tokens(theme, accent), text_requirement(theme))
+}
+
+/// What text pairs must reach in `theme`: 7:1 in high contrast, 4.5:1 elsewhere.
+#[must_use]
+pub const fn text_requirement(theme: Theme) -> Requirement {
+    match theme {
+        Theme::HighContrast => Requirement::EnhancedText,
+        Theme::Light | Theme::Dark | Theme::Sage => Requirement::NormalText,
+    }
 }
 
 /// The pairs drawn with `t`, text pairs held to `text`.
@@ -464,10 +488,16 @@ fn pairs_of(t: &Tokens, text: Requirement) -> Vec<ContrastPair> {
         on("text-muted on sidebar-bg", t.text_muted, t.sidebar_bg, text),
         on("text-muted on user-turn", t.text_muted, t.user_turn, text),
         on("text-muted on control", t.text_muted, t.control, text),
-        on("focus on sidebar-bg", t.focus, t.sidebar_bg, ui),
-        on("focus on surface", t.focus, t.surface, ui),
-        on("focus on user-turn", t.focus, t.user_turn, ui),
-        on("focus on control", t.focus, t.control, ui),
+        on("accent on sidebar-bg", t.accent, t.sidebar_bg, ui),
+        on("accent on surface", t.accent, t.surface, ui),
+        on("accent on user-turn", t.accent, t.user_turn, ui),
+        on("accent on control", t.accent, t.control, ui),
+        on(
+            "active-tab indicator: accent on sidebar-bg",
+            t.accent,
+            t.sidebar_bg,
+            ui,
+        ),
         on("border on surface", t.border, t.surface, ui),
         on("border on sidebar-bg", t.border, t.sidebar_bg, ui),
         on("border on user-turn", t.border, t.user_turn, ui),
@@ -737,20 +767,22 @@ mod tests {
     #[test]
     fn all_declared_pairs_pass() {
         for theme in Theme::ALL {
-            for pair in contrast_pairs(*theme) {
-                assert_eq!(pair.check(), Ok(()), "{}", theme.name());
+            for accent in Accent::ALL {
+                for pair in contrast_pairs(*theme, *accent) {
+                    assert_eq!(pair.check(), Ok(()), "{} {}", theme.name(), accent.name());
+                }
             }
         }
     }
 
     #[test]
     fn light_tokens_are_the_default_tokens() {
-        assert_eq!(tokens_for(Theme::Light), TOKENS);
+        assert_eq!(tokens(Theme::Light, Accent::Blue), TOKENS);
     }
 
     #[test]
     fn high_contrast_text_pairs_need_7_to_1() {
-        let pairs = contrast_pairs(Theme::HighContrast);
+        let pairs = contrast_pairs(Theme::HighContrast, Accent::Blue);
         let texts: Vec<_> = pairs
             .iter()
             .filter(|p| {
@@ -799,6 +831,51 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn accent_equal_to_sidebar_fails_naming_the_indicator_pair() {
+        let t = Tokens {
+            accent: TOKENS.sidebar_bg,
+            ..TOKENS
+        };
+        let failed: Vec<_> = pairs_of(&t, Requirement::NormalText)
+            .iter()
+            .filter_map(|p| p.check().err())
+            .collect();
+        assert!(failed.iter().any(|e| matches!(
+            e,
+            ContrastError::TooLow {
+                name: "active-tab indicator: accent on sidebar-bg",
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn indicator_pair_is_declared_for_every_combination() {
+        for theme in Theme::ALL {
+            for accent in Accent::ALL {
+                let pairs = contrast_pairs(*theme, *accent);
+                let p = pairs
+                    .iter()
+                    .find(|p| p.name == "active-tab indicator: accent on sidebar-bg")
+                    .expect("indicator pair");
+                assert_eq!(p.requirement(), Requirement::NonText);
+            }
+        }
+    }
+
+    #[test]
+    fn only_high_contrast_needs_enhanced_text() {
+        for theme in Theme::ALL {
+            let want = if *theme == Theme::HighContrast {
+                Requirement::EnhancedText
+            } else {
+                Requirement::NormalText
+            };
+            assert_eq!(text_requirement(*theme), want);
+        }
     }
 
     #[test]

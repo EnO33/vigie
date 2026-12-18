@@ -19,9 +19,10 @@ pub(crate) fn root_block(tokens: &Tokens) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vigie_app::appearance::Theme;
+    use vigie_app::appearance::{Accent, Theme};
     use vigie_app::design::{
-        ContrastPair, Px, Requirement, Rgb, TOKENS, TokenValue, contrast_pairs,
+        ContrastPair, Px, Requirement, Rgb, TOKENS, TokenValue, contrast_pairs, text_requirement,
+        tokens,
     };
 
     #[test]
@@ -181,8 +182,8 @@ mod tests {
             .collect()
     }
 
-    fn colour(name: &str) -> Option<Rgb> {
-        TOKENS.entries().into_iter().find_map(|(n, v)| match v {
+    fn colour(tokens: &Tokens, name: &str) -> Option<Rgb> {
+        tokens.entries().into_iter().find_map(|(n, v)| match v {
             TokenValue::Colour(c) if n == name => Some(c),
             TokenValue::Colour(_)
             | TokenValue::Px(_)
@@ -195,7 +196,12 @@ mod tests {
 
     /// Foregrounds, backgrounds and failures of the cross-product rule (ADR-0015 amendment 1).
     /// Returns `(foregrounds, backgrounds, failures)`.
-    fn pair_failures(html: &str, pairs: &[ContrastPair]) -> (usize, usize, Vec<String>) {
+    fn pair_failures(
+        html: &str,
+        tokens: &Tokens,
+        text: Requirement,
+        pairs: &[ContrastPair],
+    ) -> (usize, usize, Vec<String>) {
         let mut fg: Vec<(&str, Requirement)> = Vec::new();
         let mut bg: Vec<&str> = Vec::new();
         let mut failures = Vec::new();
@@ -210,7 +216,7 @@ mod tests {
                 failures.extend(vars.iter().map(|v| format!("{prop}: --{v} (unclassified)")));
             } else {
                 let need = if prop == "color" {
-                    Requirement::NormalText
+                    text
                 } else {
                     Requirement::NonText
                 };
@@ -228,8 +234,8 @@ mod tests {
         for (f, need) in &fg {
             for b in &bg {
                 let declared = pairs.iter().any(|p| {
-                    Some(p.foreground()) == colour(f)
-                        && Some(p.background()) == colour(b)
+                    Some(p.foreground()) == colour(tokens, f)
+                        && Some(p.background()) == colour(tokens, b)
                         && p.requirement().minimum() >= need.minimum()
                 });
                 if !declared {
@@ -243,7 +249,9 @@ mod tests {
     fn failures_of(css: &str) -> Vec<String> {
         pair_failures(
             &format!("<style>{css}</style>"),
-            &contrast_pairs(Theme::Light),
+            &TOKENS,
+            Requirement::NormalText,
+            &contrast_pairs(Theme::Light, Accent::Blue),
         )
         .2
     }
@@ -257,7 +265,7 @@ mod tests {
             Requirement::NormalText,
         )];
         let html = "<style>.x { color: var(--danger) } .y { background: var(--user-turn) }</style>";
-        let failures = pair_failures(html, &pairs).2;
+        let failures = pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2;
         assert_eq!(
             failures,
             vec!["--danger on --user-turn needs NormalText".to_owned()]
@@ -268,14 +276,14 @@ mod tests {
     fn outline_needs_a_non_text_pair_and_ignores_non_colour_vars() {
         let pairs = [ContrastPair::new(
             "a",
-            TOKENS.focus,
+            TOKENS.accent,
             TOKENS.surface,
             Requirement::NonText,
         )];
-        let html = "<style>a { outline: var(--focus-ring-width) solid var(--focus); border-radius: var(--radius-control) } b { background: var(--user-turn) }</style>";
+        let html = "<style>a { outline: var(--focus-ring-width) solid var(--accent); border-radius: var(--radius-control) } b { background: var(--user-turn) }</style>";
         assert_eq!(
-            pair_failures(html, &pairs).2,
-            vec!["--focus on --user-turn needs NonText".to_owned()]
+            pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2,
+            vec!["--accent on --user-turn needs NonText".to_owned()]
         );
     }
 
@@ -289,7 +297,7 @@ mod tests {
         )];
         let html = "<style>a { color: var(--danger); background: var(--surface) }</style>";
         assert_eq!(
-            pair_failures(html, &pairs).2,
+            pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2,
             vec!["--danger on --surface needs NormalText".to_owned()]
         );
     }
@@ -303,13 +311,20 @@ mod tests {
             Requirement::NonText,
         )];
         let html = "<style>a { border: 1 solid var(--border) } b { color: var(--border) } c { background: var(--surface) }</style>";
-        assert_eq!(pair_failures(html, &pairs).2.len(), 1);
+        assert_eq!(
+            pair_failures(html, &TOKENS, Requirement::NormalText, &pairs)
+                .2
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn other_foreground_properties_and_unclassified_backgrounds_fail() {
         let shadow = pair_failures(
             "<style>a { box-shadow: 0 0 0 2 var(--danger) } b { background: var(--user-turn) }</style>",
+            &TOKENS,
+            Requirement::NormalText,
             &[],
         );
         assert_eq!(
@@ -333,12 +348,38 @@ mod tests {
     }
 
     #[test]
-    fn every_pair_the_chrome_draws_is_declared() {
-        let (fg, bg, failures) = pair_failures(CHROME, &contrast_pairs(Theme::Light));
-        assert!(
-            fg > 0 && bg > 0,
-            "vacuous: {fg} foregrounds, {bg} backgrounds"
+    fn every_pair_the_chrome_draws_is_declared_in_every_theme_and_accent() {
+        for theme in Theme::ALL {
+            for accent in Accent::ALL {
+                let t = tokens(*theme, *accent);
+                let (fg, bg, failures) = pair_failures(
+                    CHROME,
+                    &t,
+                    text_requirement(*theme),
+                    &contrast_pairs(*theme, *accent),
+                );
+                assert!(
+                    fg > 0 && bg > 0,
+                    "vacuous: {fg} foregrounds, {bg} backgrounds"
+                );
+                assert_eq!(failures, Vec::<String>::new(), "{theme:?} {accent:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_pairs_declared_as_normal_text_fail() {
+        let t = tokens(Theme::HighContrast, Accent::Blue);
+        let pairs = [ContrastPair::new(
+            "a",
+            t.text,
+            t.surface,
+            Requirement::NormalText,
+        )];
+        let html = "<style>a { color: var(--text); background: var(--surface) }</style>";
+        assert_eq!(
+            pair_failures(html, &t, text_requirement(Theme::HighContrast), &pairs).2,
+            vec!["--text on --surface needs EnhancedText".to_owned()]
         );
-        assert_eq!(failures, Vec::<String>::new());
     }
 }
