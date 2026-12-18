@@ -262,6 +262,27 @@ mod tests {
         }
 
         #[test]
+        fn margin_inset_is_symmetric(
+            width in 301..=u32::MAX, height in 1..=u32::MAX, margin: u32, open: bool,
+        ) {
+            let panel = if open { PanelState::Open } else { PanelState::Closed };
+            let l = layout(width, height, panel, Px::new(margin)).unwrap();
+            let left = l.pages.x().saturating_sub(l.chrome.width());
+            let right = width
+                .saturating_sub(l.pages.x())
+                .saturating_sub(l.pages.width());
+            let bottom = height
+                .saturating_sub(l.pages.y())
+                .saturating_sub(l.pages.height());
+            prop_assert_eq!(left, right);
+            prop_assert_eq!(l.pages.y(), bottom);
+            let needed = margin.saturating_mul(2).saturating_add(MIN_PAGES_WIDTH);
+            if width.saturating_sub(l.chrome.width()) >= needed {
+                prop_assert_eq!(left, margin);
+            }
+        }
+
+        #[test]
         fn areas_tile_the_window(width in 301..=u32::MAX, height in 1..=u32::MAX, open: bool) {
             let panel = if open { PanelState::Open } else { PanelState::Closed };
             let l = layout(width, height, panel, Px::new(0)).unwrap();

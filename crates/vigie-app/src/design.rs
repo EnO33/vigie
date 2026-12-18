@@ -246,8 +246,6 @@ pub struct Tokens {
     // Radius.
     /// `--radius-control`.
     pub radius_control: Px,
-    /// `--card-radius`.
-    pub card_radius: Px,
     // Layout.
     /// `--sidebar-width`.
     pub sidebar_width: Px,
@@ -293,7 +291,6 @@ pub const TOKENS: Tokens = Tokens {
     focus_ring_width: Px::new(2),
     focus_ring_offset: Px::new(1),
     radius_control: Px::new(4),
-    card_radius: Px::new(10),
     sidebar_width: Px::new(CHROME_WIDTH),
     card_margin: Px::new(12),
     elevation_flat: "none",
@@ -305,7 +302,7 @@ pub const TOKENS: Tokens = Tokens {
 impl Tokens {
     /// Every token as (CSS name without `--`, value), for the adapter to emit.
     #[must_use]
-    pub const fn entries(&self) -> [(&'static str, TokenValue); 33] {
+    pub const fn entries(&self) -> [(&'static str, TokenValue); 32] {
         use TokenValue::{Colour, Em, Keyword, Millis, Px, Weight};
         [
             ("sidebar-bg", Colour(self.sidebar_bg)),
@@ -334,7 +331,6 @@ impl Tokens {
             ("focus-ring-width", Px(self.focus_ring_width)),
             ("focus-ring-offset", Px(self.focus_ring_offset)),
             ("radius-control", Px(self.radius_control)),
-            ("card-radius", Px(self.card_radius)),
             ("sidebar-width", Px(self.sidebar_width)),
             ("card-margin", Px(self.card_margin)),
             ("elevation-flat", Keyword(self.elevation_flat)),
@@ -851,7 +847,7 @@ mod tests {
         assert_eq!(css("elevation-flat").as_deref(), Some("none"));
         assert_eq!(css("sidebar-width").as_deref(), Some("300px"));
         assert_eq!(css("card-margin").as_deref(), Some("12px"));
-        assert_eq!(css("card-radius").as_deref(), Some("10px"));
+        assert_eq!(css("card-radius"), None);
     }
 
     proptest::proptest! {

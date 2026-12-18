@@ -129,7 +129,7 @@ fn fit(
     episode: &mut Option<Discriminant<LayoutError>>,
     mut report: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<PanelState> {
-    match layout(size.width, size.height, state, Px::new(0)) {
+    match layout(size.width, size.height, state, CARD_MARGIN) {
         Ok(l) => {
             *episode = None;
             if let Err(error) = engine.set_page_area(l.pages) {
@@ -184,6 +184,9 @@ fn replay_interface(
     refresh_tabs();
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
 }
+
+/// Card margin for every `layout` call, until #943 wires `TOKENS.card_margin`.
+const CARD_MARGIN: Px = Px::new(0);
 
 /// How long an interface being loaded may take to finish loading before it counts as lost.
 /// Not measured: the page is inline, so the time is a web process spawn (ADR-0012 §2).
@@ -591,7 +594,7 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         window.default_vbox().ok_or(ShellError::NoWindowBox)?,
     );
     let size = window.inner_size();
-    let areas = layout(size.width, size.height, PanelState::Closed, Px::new(0))?;
+    let areas = layout(size.width, size.height, PanelState::Closed, CARD_MARGIN)?;
     let (page_proxy, ui_proxy, lost_proxy) = (
         event_loop.create_proxy(),
         event_loop.create_proxy(),
@@ -1224,7 +1227,7 @@ mod tests {
             &mut None,
             |_| {},
         );
-        let l = layout(1024, 768, PanelState::Closed, Px::new(0)).unwrap();
+        let l = layout(1024, 768, PanelState::Closed, CARD_MARGIN).unwrap();
         assert_eq!(engine.0, [l.pages]);
         assert_eq!(chrome, Some(l.chrome));
     }
@@ -1240,7 +1243,7 @@ mod tests {
             PanelState::Open,
             &mut None,
         );
-        let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
+        let l = layout(1024, 768, PanelState::Open, CARD_MARGIN).unwrap();
         assert_eq!(applied, Some(PanelState::Open));
         assert_eq!(engine.0, [l.pages]);
         assert_eq!(chrome, Some(l.chrome));
@@ -1345,7 +1348,7 @@ mod tests {
             focus: Focus::Keep,
         };
         on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
-        let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
+        let l = layout(1024, 768, PanelState::Open, CARD_MARGIN).unwrap();
         let seen = seen.into_inner();
         assert_eq!(
             (seen.chrome, seen.drawn, seen.focused),
