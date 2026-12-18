@@ -138,6 +138,28 @@ mod tests {
     }
 
     #[test]
+    fn each_theme_block_declares_its_colour_scheme() {
+        let blocks = blocks();
+        for (theme, scheme) in [
+            (Theme::Light, "light"),
+            (Theme::Sage, "light"),
+            (Theme::Dark, "dark"),
+            (Theme::HighContrast, "dark"),
+        ] {
+            let sel = format!(":root.theme-{}", theme.name());
+            let body = &blocks
+                .iter()
+                .find(|(s, _)| *s == sel)
+                .expect("theme block")
+                .1;
+            assert!(
+                body.starts_with(&format!("color-scheme:{scheme};")),
+                "{sel}"
+            );
+        }
+    }
+
+    #[test]
     fn class_names_are_plain_lowercase() {
         for theme in Theme::ALL {
             assert!(
