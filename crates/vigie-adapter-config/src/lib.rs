@@ -2,16 +2,27 @@
 //! Le format TOML ne vit qu'ici.
 
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
-use std::ops::BitOr;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use vigie_app::ai::{ModelName, ProviderKind};
 use vigie_app::ports::{Settings, SettingsError};
 use vigie_domain::{OllamaEndpoint, SearchEngine};
+
+mod appearance;
+mod guard;
+
+pub use appearance::{TomlAppearanceStore, appearance_path};
+use guard::ReadError;
+
+impl From<ReadError> for SettingsError {
+    fn from(e: ReadError) -> Self {
+        match e {
+            ReadError::Unreadable => Self::Unreadable,
+            ReadError::TooLarge => Self::TooLarge,
+        }
+    }
+}
 
 /// Taille maximale du fichier : 64 Kio.
 const MAX_BYTES: u64 = 64 * 1024;
@@ -21,6 +32,11 @@ const MAX_BYTES: u64 = 64 * 1024;
 /// sinon `$HOME/.config` si `HOME` est absolu, sinon `None`.
 #[must_use]
 pub fn config_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    vigie_file(xdg, home, "config.toml")
+}
+
+/// `<XDG config base>/vigie/<name>`, same base rule as [`config_path`].
+fn vigie_file(xdg: Option<&OsStr>, home: Option<&OsStr>, name: &str) -> Option<PathBuf> {
     let base = xdg
         .map(Path::new)
         .filter(|p| p.is_absolute())
@@ -30,7 +46,7 @@ pub fn config_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf>
                 .filter(|h| h.is_absolute())
                 .map(|h| h.join(".config"))
         })?;
-    Some(base.join("vigie").join("config.toml"))
+    Some(base.join("vigie").join(name))
 }
 
 /// Lit la configuration dans un fichier TOML.
@@ -56,54 +72,6 @@ impl TomlSettings {
         Self {
             path: Some(path.into()),
         }
-    }
-
-    /// Contenu du fichier, `None` s'il n'existe pas.
-    fn read(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
-        // `stat` first: it never calls a driver's `open`, so a device is refused unopened when
-        // nothing races. A swap between this check and the open is only caught by the `fstat`
-        // in `read_open`: the driver's `open` has already run by then (ADR-0007 §3).
-        match fs::metadata(path) {
-            Ok(meta) if meta.is_file() => {
-                // Refuse an oversized file without opening it; the `fstat` below still checks.
-                if meta.len() > MAX_BYTES {
-                    return Err(SettingsError::TooLarge);
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            _ => return Err(SettingsError::Unreadable),
-        }
-        Self::read_open(path)
-    }
-
-    /// Open, `fstat` and bounded read: the part that survives a swap after the `stat`.
-    fn read_open(path: &Path) -> Result<Option<Vec<u8>>, SettingsError> {
-        // Single, non-blocking open: a FIFO swapped in for the file does not block `open`,
-        // and the checks below act on the descriptor (no race). `O_NOCTTY`: a tty swapped in
-        // for the file never becomes the controlling terminal.
-        // `bitor` as a method: the `|` operator mutant (`^`) is equivalent on disjoint bits.
-        let flags = libc::O_NONBLOCK.bitor(libc::O_NOCTTY);
-        let file = match OpenOptions::new().read(true).custom_flags(flags).open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(SettingsError::Unreadable),
-        };
-        let meta = file.metadata().map_err(|_| SettingsError::Unreadable)?;
-        if !meta.is_file() {
-            return Err(SettingsError::Unreadable);
-        }
-        if meta.len() > MAX_BYTES {
-            return Err(SettingsError::TooLarge);
-        }
-        // The file may grow after the fstat: the read stays bounded.
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|_| SettingsError::Unreadable)?;
-        if !u64::try_from(bytes.len()).is_ok_and(|n| n <= MAX_BYTES) {
-            return Err(SettingsError::TooLarge);
-        }
-        Ok(Some(bytes))
     }
 }
 
@@ -156,7 +124,7 @@ impl TomlSettings {
         let Some(path) = &self.path else {
             return Ok(None);
         };
-        let Some(bytes) = Self::read(path)? else {
+        let Some(bytes) = guard::read(path, MAX_BYTES)? else {
             return Ok(None);
         };
         // L'erreur de `toml` cite la ligne fautive : on ne la propage jamais.
@@ -224,6 +192,8 @@ impl Settings for TomlSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::{self, OpenOptions};
+    use std::os::unix::fs::OpenOptionsExt;
 
     fn os(s: &str) -> &OsStr {
         OsStr::new(s)
@@ -291,9 +261,9 @@ mod tests {
         let p = std::env::temp_dir().join(format!("vigie-cfg-unit-{}-big", std::process::id()));
         let len = usize::try_from(MAX_BYTES + 1).expect("fits usize");
         fs::write(&p, vec![b' '; len]).expect("write big file");
-        let got = TomlSettings::read_open(&p);
+        let got = guard::read_open(&p, MAX_BYTES);
         drop(fs::remove_file(&p));
-        assert_eq!(got, Err(SettingsError::TooLarge));
+        assert_eq!(got, Err(ReadError::TooLarge));
     }
 
     /// `/proc/<pid>/cmdline` reports `st_size` 0 but yields more than `MAX_BYTES`: only the
@@ -316,11 +286,11 @@ mod tests {
             }
             long
         });
-        let got = TomlSettings::read_open(&p);
+        let got = guard::read_open(&p, MAX_BYTES);
         drop(child.kill());
         drop(child.wait());
         assert!(ready, "child cmdline never exceeded MAX_BYTES");
-        assert_eq!(got, Err(SettingsError::TooLarge));
+        assert_eq!(got, Err(ReadError::TooLarge));
     }
 
     #[cfg(target_os = "linux")]
@@ -347,12 +317,12 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let path = p.clone();
         // Detached on purpose: a blocked thread must not hang the run.
-        std::thread::spawn(move || drop(tx.send(TomlSettings::read_open(&path))));
+        std::thread::spawn(move || drop(tx.send(guard::read_open(&path, MAX_BYTES))));
         let got = rx.recv_timeout(std::time::Duration::from_secs(5));
         drop(fs::remove_file(&p));
         assert_eq!(
             got.expect("read_open blocked on a FIFO"),
-            Err(SettingsError::Unreadable)
+            Err(ReadError::Unreadable)
         );
     }
 
@@ -418,8 +388,8 @@ mod tests {
             .expect("pty slave must open with O_NOCTTY");
         rustix::process::setsid().expect("setsid");
         assert_eq!(
-            TomlSettings::read_open(&slave),
-            Err(SettingsError::Unreadable)
+            guard::read_open(&slave, MAX_BYTES),
+            Err(ReadError::Unreadable)
         );
         let err = OpenOptions::new()
             .read(true)

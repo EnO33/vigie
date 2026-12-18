@@ -45,7 +45,10 @@ pub enum SecretStoreError {
     Failed,
 }
 
+pub mod appearance_store;
 pub mod clock;
+#[cfg(test)]
+pub(crate) mod fake_appearance_store;
 #[cfg(test)]
 pub(crate) mod fake_clock;
 #[cfg(test)]
@@ -66,6 +69,7 @@ pub mod page_engine;
 pub mod recovery;
 pub mod settings;
 
+pub use appearance_store::{AppearanceStore, AppearanceStoreError};
 pub use clock::Clock;
 pub use history::{History, HistoryError};
 pub use llm::{LlmError, LlmProvider, LlmRequest, StreamEnd};
