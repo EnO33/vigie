@@ -10,6 +10,7 @@
 pub mod address_bar;
 pub mod ai;
 pub mod ai_panel;
+pub mod appearance;
 pub mod browse;
 pub mod configure_provider;
 pub mod design;
