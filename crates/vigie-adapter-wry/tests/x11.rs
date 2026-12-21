@@ -1569,6 +1569,52 @@ fn run_chrome_font(env: &X11Environment) -> Result<(), String> {
     }
 }
 
+/// Active-tab indicator (story #937): the active row carries an inset accent bar of
+/// `--indicator-width`, the inactive row none, and the label does not move when the
+/// active tab changes. Computed style, not a pixel read: no screenshot API in this harness.
+fn run_chrome_active_indicator(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    let mut strip = TabStrip::new();
+    let mut rows = vec![row(&mut strip, "first")?, row(&mut strip, "second")?];
+    let t = tokens(Theme::Light, Accent::Blue);
+    let bar = format!(
+        "rgb({}, {}, {}) {}px 0px 0px 0px inset",
+        t.accent.r(),
+        t.accent.g(),
+        t.accent.b(),
+        t.indicator_width.get()
+    );
+    let probe = "[...document.querySelectorAll('li')].map(li => getComputedStyle(li).boxShadow).join('|') \
+                 + '#' + document.querySelector('li button.tab').getBoundingClientRect().left";
+    let mut left: Option<String> = None;
+    for active in [0, 1] {
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.active = i == active;
+        }
+        chrome
+            .render(&rows, &no_address())
+            .map_err(|e| e.to_string())?;
+        let expected = rows
+            .iter()
+            .map(|r| if r.active { bar.as_str() } else { "none" })
+            .collect::<Vec<_>>()
+            .join("|");
+        let expected = format!("\"{expected}#");
+        let mut got = String::new();
+        wait_until("indicator on the active row", || {
+            got = chrome_js(&chrome, probe)?;
+            Ok(got.starts_with(&expected))
+        })?;
+        let x = got.rsplit('#').next().unwrap_or_default().to_owned();
+        check(
+            left.as_ref().is_none_or(|l| *l == x),
+            "indicator moved the tab label",
+        )?;
+        left = Some(x);
+    }
+    Ok(())
+}
+
 /// Appearance (story #935): the switch recolours the open page, an unknown name changes
 /// nothing, and a reload keeps the last appearance.
 fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
@@ -4336,6 +4382,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_drop_order(&env))
             .and_then(|()| run_chrome_font(&env))
             .and_then(|()| run_chrome_appearance(&env))
+            .and_then(|()| run_chrome_active_indicator(&env))
             .and_then(|()| run_chrome_corrupt_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))
