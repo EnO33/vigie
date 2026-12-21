@@ -630,6 +630,34 @@ mod tests {
     use vigie_app::ai::ProviderKind;
 
     #[test]
+    fn appearance_radios_match_the_closed_enums() {
+        use vigie_app::appearance::{Accent, BackdropStyle, ThemeChoice};
+        let radio =
+            |group: &str, name: &str| format!(r#"name="appearance-{group}" value="{name}""#);
+        for v in ThemeChoice::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("theme", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+        for v in Accent::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("accent", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+        for v in BackdropStyle::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("backdrop", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+    }
+
+    #[test]
     fn asset_has_the_marker_once_inside_style() {
         assert_eq!(CHROME_HTML.matches(tokens_css::MARKER).count(), 1);
         let at = CHROME_HTML.find(tokens_css::MARKER).expect("marker");
@@ -732,7 +760,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-UeW3csnB/xiqW7xjwsEouv045BhVG366ADa5eQZFMYc='"
+             script-src 'sha256-76GpBKIgtRZG3cwHmfxSX4koNnbhs3SAQAtTaSU464g='"
         );
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
     }

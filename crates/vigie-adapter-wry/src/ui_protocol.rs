@@ -867,15 +867,13 @@ pub fn encode_ai_append(text: &str) -> Result<String, UiMessageError> {
     encode_call("aiAppend", &text)
 }
 
-/// Produces `vigie.renderAppearance(<json>);`: the choice as plain names, the section's open
-/// flag and a fixed notice code. No text from outside the closed enums travels.
+/// Produces `vigie.renderAppearance(<json>);`: the choice as plain names and a fixed notice code. No text from outside the closed enums travels.
 ///
 /// # Errors
 ///
 /// [`UiMessageError::Encode`] if serialisation fails.
 pub fn encode_appearance_view(view: &AppearanceView) -> Result<String, UiMessageError> {
     let wire = WireAppearanceView {
-        open: view.open,
         theme: view.choice.theme.name(),
         accent: view.choice.accent.name(),
         backdrop: view.choice.backdrop.name(),
@@ -891,7 +889,6 @@ pub fn encode_appearance_view(view: &AppearanceView) -> Result<String, UiMessage
 
 #[derive(Serialize)]
 struct WireAppearanceView {
-    open: bool,
     theme: &'static str,
     accent: &'static str,
     backdrop: &'static str,
@@ -1675,7 +1672,7 @@ mod tests {
         };
         assert_eq!(
             encode_appearance_view(&view).unwrap(),
-            r#"vigie.renderAppearance({"open":true,"theme":"high-contrast","accent":"orange","backdrop":"gradient","card":false,"notice":"choice_not_saved"});"#
+            r#"vigie.renderAppearance({"theme":"high-contrast","accent":"orange","backdrop":"gradient","card":false,"notice":"choice_not_saved"});"#
         );
         let none = AppearanceView {
             notice: None,
@@ -1691,22 +1688,41 @@ mod tests {
     #[test]
     fn appearance_view_names_round_trip_through_decode() {
         use vigie_app::appearance::Appearance;
-        for theme in ThemeChoice::ALL {
+        let round = |choice: Appearance, key: &str, name: &str, command: AppearanceCommand| {
             let view = AppearanceView {
-                choice: Appearance {
-                    theme: *theme,
-                    ..Appearance::default()
-                },
+                choice,
                 open: false,
                 notice: None,
             };
             let js = encode_appearance_view(&view).unwrap();
-            let name = view.choice.theme.name();
-            assert!(js.contains(&format!(r#""theme":"{name}""#)));
-            let raw = format!(r#"{{"cmd":"appearance_theme","value":"{name}"}}"#);
-            assert_eq!(
-                decode(&raw),
-                Ok(UiCommand::Appearance(AppearanceCommand::SetTheme(*theme)))
+            assert!(js.contains(&format!(r#""{key}":"{name}""#)));
+            let raw = format!(r#"{{"cmd":"appearance_{key}","value":"{name}"}}"#);
+            assert_eq!(decode(&raw), Ok(UiCommand::Appearance(command)));
+        };
+        for v in ThemeChoice::ALL {
+            let choice = Appearance {
+                theme: *v,
+                ..Appearance::default()
+            };
+            round(choice, "theme", v.name(), AppearanceCommand::SetTheme(*v));
+        }
+        for v in Accent::ALL {
+            let choice = Appearance {
+                accent: *v,
+                ..Appearance::default()
+            };
+            round(choice, "accent", v.name(), AppearanceCommand::SetAccent(*v));
+        }
+        for v in BackdropStyle::ALL {
+            let choice = Appearance {
+                backdrop: *v,
+                ..Appearance::default()
+            };
+            round(
+                choice,
+                "backdrop",
+                v.name(),
+                AppearanceCommand::SetBackdrop(*v),
             );
         }
     }

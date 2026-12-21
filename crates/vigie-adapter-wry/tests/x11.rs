@@ -3775,6 +3775,21 @@ fn appearance_section(ui: &Ui) -> Result<(), String> {
             "document.querySelector('input[name=appearance-theme]:checked').value",
         )? == "\"sage\"")
     })?;
+    // On screen: the section and the focused radio lie inside the chrome webview.
+    check(
+        chrome_js(
+            &ui.chrome,
+            "(() => { const inside = (e) => { const r = e.getBoundingClientRect(); \
+             return r.width > 0 && r.left >= 0 && r.right <= innerWidth; }; \
+             return inside(document.getElementById('appearance')) \
+             && inside(document.activeElement); })()",
+        )? == "true",
+        "appearance section and focused control inside the viewport",
+    )?;
+    check(
+        chrome_js(&ui.chrome, "document.activeElement.value")? == "\"sage\"",
+        "focus on the checked theme after the first render",
+    )?;
     check(
         chrome_js(
             &ui.chrome,
