@@ -7,7 +7,8 @@ use vigie_app::design::{TokenValue, Tokens, tokens};
 pub(crate) const MARKER: &str = "/* vigie:tokens */";
 
 /// `:root{--name:value;…color-scheme:<scheme>;}`, one declaration per token, in `Tokens::entries`
-/// order. Light + Blue: what the page shows before any class is set.
+/// order, with the `color-scheme` of those tokens (ADR-0016 amendment 4). Rendered with Light +
+/// Blue, it is what the page shows before any class is set.
 pub(crate) fn root_block(tokens: &Tokens) -> String {
     let declarations = tokens
         .entries()
@@ -26,7 +27,8 @@ pub(crate) fn root_block(tokens: &Tokens) -> String {
 /// Names come from the closed enums, so nothing here can break out of the style element.
 pub(crate) fn class_blocks() -> String {
     let themes = Theme::ALL.iter().map(|theme| {
-        let colours = tokens(*theme, Accent::Blue)
+        let t = tokens(*theme, Accent::Blue);
+        let colours = t
             .entries()
             .iter()
             .filter(|(name, value)| *name != "accent" && matches!(value, TokenValue::Colour(_)))
@@ -36,7 +38,7 @@ pub(crate) fn class_blocks() -> String {
         format!(
             ":root.theme-{}{{color-scheme:{};{colours}}}",
             theme.name(),
-            tokens(*theme, Accent::Blue).scheme.name()
+            t.scheme.name()
         )
     });
     let accents = Theme::ALL.iter().flat_map(|theme| {
@@ -83,25 +85,42 @@ mod tests {
         assert!(!css.contains("color-scheme:light"), "{css}");
     }
 
+    /// Every rule whose selector targets a form control (by tag, or by the id of one in the
+    /// body) paints its background with `--control`, nothing else (ADR-0016 §2).
     #[test]
     fn controls_take_their_face_from_the_control_token() {
-        let declared = |sel: &str| -> Vec<String> {
-            let css = CHROME.split("<style>").nth(1).unwrap_or_default();
-            css.split('}')
-                .filter_map(|b| b.split_once('{'))
-                .filter(|(s, _)| s.split(',').any(|s| s.trim().ends_with(sel)))
-                .flat_map(|(_, d)| d.split(';').map(|x| x.trim().to_owned()))
-                .filter(|d| d.starts_with("background"))
-                .collect()
+        const TAGS: [&str; 4] = ["button", "input", "select", "textarea"];
+        let body = CHROME.split("</style>").last().unwrap_or_default();
+        let ids: Vec<&str> = body
+            .split('<')
+            .filter(|t| TAGS.iter().any(|tag| t.starts_with(tag)))
+            .filter_map(|t| t.split_once("id=\"")?.1.split('"').next())
+            .collect();
+        let targets = |selector: &str| {
+            selector.split(',').any(|s| {
+                let last = s.split_whitespace().last().unwrap_or_default();
+                let name = last.split([':', '.', '[']).next().unwrap_or_default();
+                TAGS.contains(&name) || ids.iter().any(|id| name == format!("#{id}"))
+            })
         };
-        for sel in ["button", "input", "select", "textarea"] {
-            assert!(
-                declared(sel)
-                    .iter()
-                    .any(|d| d == "background: var(--control)"),
-                "{sel}"
-            );
+        let rules = style_rules(CHROME);
+        let mut faces = 0;
+        for (selector, decls) in rules.iter().filter(|(s, _)| targets(s)) {
+            for (p, v) in decls.iter().filter(|(p, _)| p.starts_with("background")) {
+                assert_eq!(
+                    (p.as_str(), v.as_str()),
+                    ("background", "var(--control)"),
+                    "{selector}"
+                );
+                faces += 1;
+            }
         }
+        assert!(faces >= 1, "no control rule sets a background");
+        assert!(
+            ids.contains(&"address") && ids.contains(&"ai-provider"),
+            "{ids:?}"
+        );
+        assert!(targets("#ai-provider") && targets("button.tab") && !targets("#tabs li"));
     }
 
     #[test]
@@ -227,8 +246,9 @@ mod tests {
         }
     }
 
-    /// Declarations `(property, value)` inside every `<style>` element of `html`.
-    fn style_declarations(html: &str) -> Vec<(String, String)> {
+    /// Rules `(selector, [(property, value)])` of every `<style>` element of `html`, comments
+    /// removed.
+    fn style_rules(html: &str) -> Vec<(String, Vec<(String, String)>)> {
         let mut out = Vec::new();
         for element in html.split("<style>").skip(1) {
             let body = element.split("</style>").next().unwrap_or_default();
@@ -239,15 +259,21 @@ mod tests {
             }
             // Declarations sit between `{` and `}`; selectors precede a `{`.
             for block in css.split('}') {
-                let decls = block.rsplit_once('{').map_or(block, |(_, d)| d);
-                for d in decls.split(';') {
-                    if let Some((p, v)) = d.split_once(':') {
-                        out.push((p.trim().to_owned(), v.trim().to_owned()));
-                    }
-                }
+                let (selector, decls) = block.rsplit_once('{').unwrap_or(("", block));
+                let decls = decls
+                    .split(';')
+                    .filter_map(|d| d.split_once(':'))
+                    .map(|(p, v)| (p.trim().to_owned(), v.trim().to_owned()))
+                    .collect();
+                out.push((selector.trim().to_owned(), decls));
             }
         }
         out
+    }
+
+    /// Declarations `(property, value)` inside every `<style>` element of `html`.
+    fn style_declarations(html: &str) -> Vec<(String, String)> {
+        style_rules(html).into_iter().flat_map(|(_, d)| d).collect()
     }
 
     fn has_unit(value: &str) -> bool {
