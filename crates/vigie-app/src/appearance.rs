@@ -62,7 +62,7 @@ named_enum!(
 );
 
 named_enum!(
-    /// The operating system's colour scheme.
+    /// A colour scheme: the operating system's, and the CSS `color-scheme` keyword of a theme's tokens.
     ColorScheme, UnknownTheme,
     { Light => "light", Dark => "dark" }
 );
