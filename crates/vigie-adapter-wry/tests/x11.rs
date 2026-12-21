@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gtk::gdk::prelude::GdkContextExt;
 use gtk::glib::prelude::ObjectExt;
 use gtk::prelude::{Cast, ContainerExt};
 use tao::event_loop::EventLoop;
@@ -21,13 +22,14 @@ use vigie_adapter_wry::{
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::{ProviderKind, Role};
 use vigie_app::ai_panel::{AiPanelView, TurnState, TurnView};
-use vigie_app::appearance::{Accent, Theme};
+use vigie_app::appearance::{Accent, Theme, WindowBackground};
 use vigie_app::browse::HistoryStatus;
-use vigie_app::design::tokens;
+use vigie_app::design::{Rgb, TOKENS, tokens};
 use vigie_app::history_view::{HistoryLabel, HistoryRow, HistoryView};
 use vigie_app::keys_view::{KeyNotice, KeyRow, KeyState, KeychainState, KeysView};
+use vigie_app::layout::{PanelState, layout};
 use vigie_app::ports::{
-    HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
+    HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind, WindowSurface,
 };
 use vigie_app::tab_bar::{TabLabel, TabRow};
 use vigie_app::ui_command::{ApiKeyInput, KeyCommand, UiCommand};
@@ -2129,6 +2131,95 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
     check(
         chrome_js(&ui.chrome, "location.href")? == "\"about:blank\"",
         "the reloaded page navigated",
+    )
+}
+
+/// One pixel of the toplevel as an `Rgb`, read from the X window.
+fn pixel(window: &Window, x: i32, y: i32) -> Result<Rgb, String> {
+    let gdk = gtk::prelude::WidgetExt::window(window.gtk_window()).ok_or("window not realized")?;
+    let mut surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::Rgb24, 1, 1)
+        .map_err(|e| e.to_string())?;
+    {
+        let cr = gtk::cairo::Context::new(&surface).map_err(|e| e.to_string())?;
+        cr.set_source_window(&gdk, -f64::from(x), -f64::from(y));
+        cr.paint().map_err(|e| e.to_string())?;
+    }
+    surface.flush();
+    let data = surface.data().map_err(|e| e.to_string())?;
+    // Rgb24 is native-endian 0x00RRGGBB: bytes B, G, R on little-endian.
+    match data.get(..3) {
+        Some(&[blue, green, red]) => Ok(Rgb::new(red, green, blue)),
+        _ => Err("short surface".to_owned()),
+    }
+}
+
+fn near(got: Rgb, want: Rgb) -> bool {
+    got.r().abs_diff(want.r()) <= 2
+        && got.g().abs_diff(want.g()) <= 2
+        && got.b().abs_diff(want.b()) <= 2
+}
+
+/// The window background (story #941): tint and gradient show in the card margin, a second
+/// `paint` replaces the first, and the chrome pixels do not change.
+fn run_window_surface(env: &X11Environment) -> Result<(), String> {
+    let event_loop = EventLoop::new();
+    let window = Rc::new(
+        WindowBuilder::new()
+            .build(&event_loop)
+            .map_err(|err| err.to_string())?,
+    );
+    let size = window.inner_size();
+    let areas = layout(
+        size.width,
+        size.height,
+        PanelState::Closed,
+        TOKENS.card_margin,
+    )
+    .map_err(|e| e.to_string())?;
+    let host = host_of(env, &window)?;
+    let _chrome = WryChrome::new(
+        env.clone(),
+        host.clone(),
+        areas.chrome,
+        Rc::new(|_| {}),
+        Rc::new(|| {}),
+        Theme::Light,
+        Accent::Blue,
+    )
+    .map_err(|e| e.to_string())?;
+    let margin = i32::try_from(TOKENS.card_margin.get()).map_err(|e| e.to_string())?;
+    let chrome_width = i32::try_from(areas.chrome.width()).map_err(|e| e.to_string())?;
+    let height = i32::try_from(size.height).map_err(|e| e.to_string())?;
+    // Left margin of the pages area, at the top and at the bottom of the window.
+    let (x, top, bottom) = (
+        chrome_width.saturating_add(margin / 2),
+        0,
+        height.saturating_sub(1),
+    );
+    let chrome_probe = (chrome_width / 2, height / 2);
+    let settle = || pump(Duration::from_millis(300), || false);
+    let tint = Rgb::new(0x20, 0x80, 0xc0);
+    host.paint(WindowBackground {
+        start: tint,
+        end: None,
+    });
+    settle();
+    check(near(pixel(&window, x, top)?, tint), "tint at the top")?;
+    check(near(pixel(&window, x, bottom)?, tint), "tint at the bottom")?;
+    let chrome_before = pixel(&window, chrome_probe.0, chrome_probe.1)?;
+    let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
+    host.paint(WindowBackground {
+        start,
+        end: Some(end),
+    });
+    settle();
+    let (got_top, got_bottom) = (pixel(&window, x, top)?, pixel(&window, x, bottom)?);
+    check(got_top != got_bottom, "gradient ends differ")?;
+    check(near(got_top, start), "gradient start")?;
+    check(near(got_bottom, end), "gradient end")?;
+    check(
+        pixel(&window, chrome_probe.0, chrome_probe.1)? == chrome_before,
+        "chrome pixel changed by paint",
     )
 }
 
@@ -4383,6 +4474,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_font(&env))
             .and_then(|()| run_chrome_appearance(&env))
             .and_then(|()| run_chrome_active_indicator(&env))
+            .and_then(|()| run_window_surface(&env))
             .and_then(|()| run_chrome_corrupt_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))

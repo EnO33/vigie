@@ -63,11 +63,14 @@ pub(crate) mod fake_page_engine;
 pub(crate) mod fake_secret_store;
 #[cfg(test)]
 pub(crate) mod fake_settings;
+#[cfg(test)]
+pub(crate) mod fake_window_surface;
 pub mod history;
 pub mod llm;
 pub mod page_engine;
 pub mod recovery;
 pub mod settings;
+pub mod window_surface;
 
 pub use appearance_store::{AppearanceStore, AppearanceStoreError};
 pub use clock::Clock;
@@ -78,3 +81,4 @@ pub use page_engine::{
 };
 pub use recovery::{HistoryRecovery, OldDatabase, Recovered, RecoveryError};
 pub use settings::{Settings, SettingsError};
+pub use window_surface::WindowSurface;
