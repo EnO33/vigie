@@ -6,7 +6,7 @@ use vigie_app::design::{TokenValue, Tokens, tokens};
 /// The placeholder in `assets/chrome.html` that [`chrome_document`](crate::chrome) replaces.
 pub(crate) const MARKER: &str = "/* vigie:tokens */";
 
-/// `:root{--name:value;…color-scheme:light;}`, one declaration per token, in `Tokens::entries`
+/// `:root{--name:value;…color-scheme:<scheme>;}`, one declaration per token, in `Tokens::entries`
 /// order. Light + Blue: what the page shows before any class is set.
 pub(crate) fn root_block(tokens: &Tokens) -> String {
     let declarations = tokens
@@ -15,15 +15,10 @@ pub(crate) fn root_block(tokens: &Tokens) -> String {
         .map(|(name, value)| format!("--{name}:{value};"))
         .collect::<Vec<_>>()
         .concat();
-    format!(":root{{{declarations}color-scheme:light;}}")
-}
-
-/// What the engine draws itself (scrollbars, popups) follows the theme (ADR-0016 amendment 4).
-const fn scheme_of(theme: Theme) -> &'static str {
-    match theme {
-        Theme::Light | Theme::Sage => "light",
-        Theme::Dark | Theme::HighContrast => "dark",
-    }
+    format!(
+        ":root{{{declarations}color-scheme:{};}}",
+        tokens.scheme.name()
+    )
 }
 
 /// One `:root.theme-<t>` block per theme (`color-scheme` and the colours that do not depend on
@@ -41,7 +36,7 @@ pub(crate) fn class_blocks() -> String {
         format!(
             ":root.theme-{}{{color-scheme:{};{colours}}}",
             theme.name(),
-            scheme_of(*theme)
+            tokens(*theme, Accent::Blue).scheme.name()
         )
     });
     let accents = Theme::ALL.iter().flat_map(|theme| {
@@ -79,6 +74,34 @@ mod tests {
         assert!(css.contains("--text:#222222;"), "{css}");
         assert!(css.contains("--sidebar-width:300px;"), "{css}");
         assert!(css.contains("--duration-fade:150ms;"), "{css}");
+    }
+
+    #[test]
+    fn root_block_renders_the_scheme_of_its_tokens() {
+        let css = root_block(&tokens(Theme::Dark, Accent::Blue));
+        assert!(css.contains("color-scheme:dark;"), "{css}");
+        assert!(!css.contains("color-scheme:light"), "{css}");
+    }
+
+    #[test]
+    fn controls_take_their_face_from_the_control_token() {
+        let declared = |sel: &str| -> Vec<String> {
+            let css = CHROME.split("<style>").nth(1).unwrap_or_default();
+            css.split('}')
+                .filter_map(|b| b.split_once('{'))
+                .filter(|(s, _)| s.split(',').any(|s| s.trim().ends_with(sel)))
+                .flat_map(|(_, d)| d.split(';').map(|x| x.trim().to_owned()))
+                .filter(|d| d.starts_with("background"))
+                .collect()
+        };
+        for sel in ["button", "input", "select", "textarea"] {
+            assert!(
+                declared(sel)
+                    .iter()
+                    .any(|d| d == "background: var(--control)"),
+                "{sel}"
+            );
+        }
     }
 
     #[test]
