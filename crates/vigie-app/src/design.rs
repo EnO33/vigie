@@ -655,6 +655,18 @@ impl ContrastPair {
 mod tests {
     use super::*;
 
+    #[test]
+    fn dark_themes_draw_engine_parts_dark() {
+        for (theme, scheme) in [
+            (Theme::Light, ColorScheme::Light),
+            (Theme::Dark, ColorScheme::Dark),
+            (Theme::HighContrast, ColorScheme::Dark),
+            (Theme::Sage, ColorScheme::Light),
+        ] {
+            assert_eq!(tokens(theme, Accent::Blue).scheme, scheme, "{theme:?}");
+        }
+    }
+
     const BLACK: Rgb = Rgb::new(0, 0, 0);
     const WHITE: Rgb = Rgb::new(255, 255, 255);
 
