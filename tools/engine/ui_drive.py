@@ -234,8 +234,8 @@ def mark_driven():
 
 
 def active_row(height):
-    """Centre (y) of the active row: contiguous range of #fff pixels at x = 8 (row padding, right of the indicator bar)."""
-    image = read_image(ORIGIN[0] + 8, ORIGIN[1], 1, height)
+    """Centre (y) of the active row: contiguous range of #fff pixels at x = 14 (row padding: right of the bar and its rounded tails, left of the label button)."""
+    image = read_image(ORIGIN[0] + 14, ORIGIN[1], 1, height)
     if not image:
         return None, None
     try:

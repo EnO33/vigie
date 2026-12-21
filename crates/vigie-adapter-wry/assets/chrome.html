@@ -9,8 +9,9 @@
   body { margin: 0; display: flex; font-size: var(--font-size-base); font-family: var(--font-family); background: var(--sidebar-bg); color: var(--text); }
   #main { flex: 0 0 var(--sidebar-width); min-width: 0; }
   ul { list-style: none; margin: 0; padding: var(--space-2); }
-  li { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1); padding-left: calc(var(--indicator-width) + var(--space-4)); border-radius: var(--radius-control); }
-  li.active { background: var(--surface); font-weight: var(--font-weight-bold); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
+  li { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1); border-radius: var(--radius-control); }
+  #tabs li { padding-left: calc(var(--indicator-width) + var(--space-4)); }
+  #tabs li.active { background: var(--surface); font-weight: var(--font-weight-bold); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
   button { font-family: inherit; font-size: inherit; font-weight: inherit; font-style: inherit; line-height: inherit; cursor: pointer; }
   button.tab { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   form { margin: 0; padding: var(--space-4) var(--space-4) 0; }

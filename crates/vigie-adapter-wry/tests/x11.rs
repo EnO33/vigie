@@ -1586,7 +1586,7 @@ fn run_chrome_active_indicator(env: &X11Environment) -> Result<(), String> {
     );
     let probe = "[...document.querySelectorAll('li')].map(li => getComputedStyle(li).boxShadow).join('|') \
                  + '#' + document.querySelector('li button.tab').getBoundingClientRect().left";
-    let mut left = String::new();
+    let mut left: Option<String> = None;
     for active in [0, 1] {
         for (i, r) in rows.iter_mut().enumerate() {
             r.active = i == active;
@@ -1607,10 +1607,10 @@ fn run_chrome_active_indicator(env: &X11Environment) -> Result<(), String> {
         })?;
         let x = got.rsplit('#').next().unwrap_or_default().to_owned();
         check(
-            left.is_empty() || left == x,
+            left.as_ref().is_none_or(|l| *l == x),
             "indicator moved the tab label",
         )?;
-        left = x;
+        left = Some(x);
     }
     Ok(())
 }
