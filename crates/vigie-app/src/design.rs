@@ -455,7 +455,7 @@ pub const fn tokens(theme: Theme, accent: Accent) -> Tokens {
 /// `--control` (#935); active-tab background against the sidebar (1.09:1: the state is
 /// carried by the bold weight and the accent indicator bar, declared below).
 ///
-/// In [`Theme::HighContrast`] text pairs need 7:1 (SC 1.4.6). `accent on sidebar-bg` is the
+/// In [`Theme::HighContrast`] text pairs need 7:1 (SC 1.4.6). `accent on surface` is the
 /// active-tab indicator pair.
 #[must_use]
 pub fn contrast_pairs(theme: Theme, accent: Accent) -> Vec<ContrastPair> {

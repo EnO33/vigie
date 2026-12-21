@@ -1576,12 +1576,13 @@ fn run_chrome_active_indicator(env: &X11Environment) -> Result<(), String> {
     let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
     let mut strip = TabStrip::new();
     let mut rows = vec![row(&mut strip, "first")?, row(&mut strip, "second")?];
-    let accent = tokens(Theme::Light, Accent::Blue).accent;
+    let t = tokens(Theme::Light, Accent::Blue);
     let bar = format!(
-        "rgb({}, {}, {}) 3px 0px 0px 0px inset",
-        accent.r(),
-        accent.g(),
-        accent.b()
+        "rgb({}, {}, {}) {}px 0px 0px 0px inset",
+        t.accent.r(),
+        t.accent.g(),
+        t.accent.b(),
+        t.indicator_width.get()
     );
     let probe = "[...document.querySelectorAll('li')].map(li => getComputedStyle(li).boxShadow).join('|') \
                  + '#' + document.querySelector('li button.tab').getBoundingClientRect().left";
@@ -1593,15 +1594,17 @@ fn run_chrome_active_indicator(env: &X11Environment) -> Result<(), String> {
         chrome
             .render(&rows, &no_address())
             .map_err(|e| e.to_string())?;
-        let expected = if active == 0 {
-            format!("\"{bar}|none")
-        } else {
-            format!("\"none|{bar}")
-        };
+        let expected = rows
+            .iter()
+            .map(|r| if r.active { bar.as_str() } else { "none" })
+            .collect::<Vec<_>>()
+            .join("|");
+        let expected = format!("\"{expected}#");
+        let mut got = String::new();
         wait_until("indicator on the active row", || {
-            Ok(chrome_js(&chrome, probe)?.starts_with(&expected))
+            got = chrome_js(&chrome, probe)?;
+            Ok(got.starts_with(&expected))
         })?;
-        let got = chrome_js(&chrome, probe)?;
         let x = got.rsplit('#').next().unwrap_or_default().to_owned();
         check(
             left.is_empty() || left == x,

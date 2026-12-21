@@ -290,9 +290,18 @@ mod tests {
 
     #[test]
     fn chrome_active_row_draws_the_accent_indicator() {
-        assert!(CHROME.contains(
-            "li.active { background: var(--surface); font-weight: var(--font-weight-bold); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }"
-        ));
+        let bar = style_declarations(CHROME).into_iter().any(|(p, v)| {
+            p == "box-shadow" && v.contains("var(--indicator-width)") && v.contains("var(--accent)")
+        });
+        assert!(bar);
+    }
+
+    #[test]
+    fn chrome_rows_leave_room_for_the_indicator() {
+        let room = style_declarations(CHROME)
+            .into_iter()
+            .any(|(p, v)| p == "padding-left" && v.contains("var(--indicator-width)"));
+        assert!(room);
     }
 
     #[test]
