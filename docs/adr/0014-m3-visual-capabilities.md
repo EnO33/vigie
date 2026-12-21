@@ -47,16 +47,20 @@ Paths are relative to `docs/knowledge/design-spike/`; "l." is the line in that f
 Mechanisms 1 to 3 (GTK CSS `border-radius`, a cairo clip in the parent, `shape_combine_region`
 without a native window) left the corner pixel `#FFFFFF`; only the native window plus Shape gave the
 tint colour `#CCD6EB` (`c1-c2-card.md` l. 24-27). Why 1 to 3 fail is **not verified**. The mask is on the
-view, so a hostile page cannot paint its corner (l. 61) (superseded by ADR-0016 §7: no shape is built; #930 also measured this claim false after a resize or a tab switch, `c1-layout.md` hostile and tabs sections). The card follows a window growth
+view, so a hostile page cannot paint its corner (l. 61) (superseded by ADR-0016 §7: no shape is
+built; #930 also measured this claim false after a resize or a tab switch, `c1-layout.md` hostile
+and tabs sections). The card follows a window growth
 (l. 64-68). **Not feasible yet**: shrinking the window with the card on; the corners came back square
 and the width stuck (l. 77-80, cause not established). (Amended by ADR-0016 §7, #930: shrink works on the product `Layout`, but the corners do not stay rounded; the card ships square.)
 
 - Fallback, no X11 or no Shape: square card with the same margin (margin = bounds, no shape needed).
-  The RGBA-visual / compositor fallback is never triggered: the mechanism worked with
-  `composited=false` (l. 41-43). A truly transparent window was not tried: **not verified**.
-- Lives in: `vigie-adapter-wry` (`ViewHost`: bounds and shape on every resize). `vigie-app` knows only
-  a card margin and radius as numbers (superseded by ADR-0016 §5 and §7: no shape is built and
-  `card_radius` was removed in #954; `vigie-app` knows only the card margin, through `layout::layout`).
+  (Superseded by ADR-0016 §7: the square card with the margin is the only path, not a fallback; no
+  shape is built.) The RGBA-visual / compositor fallback is never triggered: the mechanism worked
+  with `composited=false` (l. 41-43). A truly transparent window was not tried: **not verified**.
+- Lives in: `vigie-adapter-wry` (`ViewHost`: bounds and shape on every resize). `vigie-app` knows
+  only a card margin and radius as numbers (superseded by ADR-0016 §5 and §7: no shape is built and
+  `card_radius` was added in #953 and removed in #958 (closes #954); `vigie-app` knows only the card
+  margin, through `layout::layout`).
 
 ### C2 — tint, gradient
 
@@ -139,7 +143,10 @@ C3 and C4 must keep the chrome's visible state and size in step with the page an
   (`c1-c2-card.md` l. 15; `c3-compact.md` l. 142). Not verified.
 - **Windows and macOS**: nothing measured. The prototype uses GTK, X11 Shape and WebKitGTK, which exist on neither. Not verified.
 - A compositing manager, HiDPI, real hardware, GPU paths (`combined.md` l. 82); a transparent window and anti-aliased card corners (`c1-c2-card.md` l. 43, 109).
-- **Card with tab fade**: the fade re-adds the page view (`c4-motion.md` l. 43) and tabs were never combined with the card (`combined.md` l. 19, 82). Whether the re-add keeps C1's native window and Shape mask is not verified.
+- **Card with tab fade**: the fade re-adds the page view (`c4-motion.md` l. 43) and tabs were never
+  combined with the card (`combined.md` l. 19, 82) (superseded by #930: a tab switch with the card
+  on was measured, `c1-layout.md` §4, and the corner is lost). Whether the fade itself keeps a shape
+  is not verified, and the question is moot since ADR-0016 §7 builds no shape.
 - Other window managers than openbox; IME and non-QWERTY layouts (`c3-compact.md` l. 140-148).
 
 ## Inputs for the next epics (`docs/ROADMAP.md` items 10 to 14)
