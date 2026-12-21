@@ -19,7 +19,7 @@ The window itself **does shrink** on the `Layout`: it follows `XResizeWindow` 80
 (`window_tree.py`: 476x576 → 1176x876 → 676x676 → 476x576 → 276x476). The `Layout` does not raise the minimum size (ADR-0011 amendment 1);
 `set_size_request(w, h)` of `ViewHost::place` did not prevent the shrink. The "cannot shrink" doubt of #860 most likely came from the `Fixed` (not verified: the spike did not re-run the `Fixed` as a control).
 
-The corners do **not** stay rounded. One run (default build, `shrink` scenario; `top-left` = pixel 312,12; tint `#CCD6EB`, page white; coordinates are the `corners` formula of `card-layout.sh` (14b2b08 l. 38-48) applied to the **requested** window size, as the `shrink` scenario calls `corners "$1" "$2"` (l. 62); the window size was also read back with `window_tree.py` and matched (above)):
+The corners do **not** stay rounded. One run (default build, `shrink` scenario; `top-left` = pixel 312,12; tint `#CCD6EB`, page white):
 
 | Step | Window | top-left | top-right | bottom-right | margin right |
 |---|---|---|---|---|---|
@@ -29,7 +29,7 @@ The corners do **not** stay rounded. One run (default build, `shrink` scenario; 
 | back | 800x600 | `#FFFFFF` | `#FFFFFF` (787,12) | `#FFFFFF` (787,587) | `#CCD6EB` (794,300) |
 | shrink | 600x500 | `#FFFFFF` | `#FFFFFF` (587,12) | `#FFFFFF` (587,487) | `#CCD6EB` (594,250) |
 
-Coordinates are x,y in screen pixels, from the `corners` function of `tools/design-spike/card-layout.sh` on `spike/927-card-layout` (14b2b08): top-left `312,12`, top-right `W-13,12`, bottom-right `W-13,H-13`, margin right `W-6,H/2`, computed from the window size as the script does (the script prints them in its labels).
+Coordinates are x,y in screen pixels, from the `corners` function of `tools/design-spike/card-layout.sh` on `spike/927-card-layout` (14b2b08 l. 38-48): top-left `312,12`, top-right `W-13,12`, bottom-right `W-13,H-13`, margin right `W-6,H/2`, computed from the window size as the script does (the script prints them in its labels). The `shrink` scenario calls `corners "$1" "$2"` (l. 62), so the coordinates use the **requested** window size; the size read back with `window_tree.py` matched (above).
 
 The margin is always the tint and the page's last pixel is always white: only the corners fail. The right-hand corners after the grow changed from run to run
 (a timing effect).
