@@ -8,7 +8,9 @@ use std::marker::PhantomData;
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::ai::{ApiKey, ApiKeyError, MessageText, MessageTextError, ProviderKind, Role};
 use vigie_app::ai_panel::{AiNotice, AiPanelView, TurnState};
-use vigie_app::appearance::{Accent, AppearanceCommand, BackdropStyle, Theme, ThemeChoice};
+use vigie_app::appearance::{
+    Accent, AppearanceCommand, AppearanceNotice, AppearanceView, BackdropStyle, Theme, ThemeChoice,
+};
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::{HistoryView, RecoveryOffer};
 use vigie_app::keys_view::{KeyNotice, KeyState, KeychainState, KeysView};
@@ -865,6 +867,38 @@ pub fn encode_ai_append(text: &str) -> Result<String, UiMessageError> {
     encode_call("aiAppend", &text)
 }
 
+/// Produces `vigie.renderAppearance(<json>);`: the choice as plain names, the section's open
+/// flag and a fixed notice code. No text from outside the closed enums travels.
+///
+/// # Errors
+///
+/// [`UiMessageError::Encode`] if serialisation fails.
+pub fn encode_appearance_view(view: &AppearanceView) -> Result<String, UiMessageError> {
+    let wire = WireAppearanceView {
+        open: view.open,
+        theme: view.choice.theme.name(),
+        accent: view.choice.accent.name(),
+        backdrop: view.choice.backdrop.name(),
+        card: view.choice.card,
+        notice: view.notice.map(|n| match n {
+            AppearanceNotice::StoredChoiceUnreadable => "stored_choice_unreadable",
+            AppearanceNotice::ChoiceNotSaved => "choice_not_saved",
+            AppearanceNotice::SystemSchemeUnavailable => "system_scheme_unavailable",
+        }),
+    };
+    encode_call("renderAppearance", &wire)
+}
+
+#[derive(Serialize)]
+struct WireAppearanceView {
+    open: bool,
+    theme: &'static str,
+    accent: &'static str,
+    backdrop: &'static str,
+    card: bool,
+    notice: Option<&'static str>,
+}
+
 /// Produces `vigie.setAppearance({"theme":"<name>","accent":"<name>"});`. Both names are fixed
 /// tokens of closed enums (`[a-z-]+`): no user text, nothing to escape.
 #[must_use]
@@ -1624,6 +1658,57 @@ mod tests {
         };
         let out = encode_call("x", &raw).unwrap();
         assert_eq!(out, r#"vigie.x({"label":"a\u2028b\u2029c"});"#);
+    }
+
+    #[test]
+    fn appearance_view_script_is_fixed_shape() {
+        use vigie_app::appearance::Appearance;
+        let view = AppearanceView {
+            choice: Appearance {
+                theme: ThemeChoice::Fixed(Theme::HighContrast),
+                accent: Accent::Orange,
+                backdrop: BackdropStyle::Gradient,
+                card: false,
+            },
+            open: true,
+            notice: Some(AppearanceNotice::ChoiceNotSaved),
+        };
+        assert_eq!(
+            encode_appearance_view(&view).unwrap(),
+            r#"vigie.renderAppearance({"open":true,"theme":"high-contrast","accent":"orange","backdrop":"gradient","card":false,"notice":"choice_not_saved"});"#
+        );
+        let none = AppearanceView {
+            notice: None,
+            ..view
+        };
+        assert!(
+            encode_appearance_view(&none)
+                .unwrap()
+                .ends_with(r#""notice":null});"#)
+        );
+    }
+
+    #[test]
+    fn appearance_view_names_round_trip_through_decode() {
+        use vigie_app::appearance::Appearance;
+        for theme in ThemeChoice::ALL {
+            let view = AppearanceView {
+                choice: Appearance {
+                    theme: *theme,
+                    ..Appearance::default()
+                },
+                open: false,
+                notice: None,
+            };
+            let js = encode_appearance_view(&view).unwrap();
+            let name = view.choice.theme.name();
+            assert!(js.contains(&format!(r#""theme":"{name}""#)));
+            let raw = format!(r#"{{"cmd":"appearance_theme","value":"{name}"}}"#);
+            assert_eq!(
+                decode(&raw),
+                Ok(UiCommand::Appearance(AppearanceCommand::SetTheme(*theme)))
+            );
+        }
     }
 
     #[test]

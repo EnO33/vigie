@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai_panel::AiPanelView;
-use vigie_app::appearance::{Accent, Theme};
+use vigie_app::appearance::{Accent, AppearanceView, Theme};
 use vigie_app::design::{FontWeight, TOKENS};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
@@ -29,7 +29,7 @@ use crate::environment::X11Environment;
 use crate::tokens_css;
 use crate::ui_protocol::{
     InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_appearance,
-    encode_history, encode_keys, encode_render,
+    encode_appearance_view, encode_history, encode_keys, encode_render,
 };
 use crate::view_host::ViewHost;
 
@@ -167,6 +167,7 @@ enum Slot {
     Render,
     History,
     Keys,
+    AppearanceView,
     Ai,
 }
 
@@ -499,6 +500,16 @@ impl WryChrome {
         self.send(Slot::Keys, encode_keys(view, opening)?)
     }
 
+    /// Renders the "Appearance" section: the checked controls and the notice. Before the page
+    /// has loaded, the last view is kept and sent then.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Encode`] or [`ChromeError::Script`].
+    pub fn render_appearance(&self, view: &AppearanceView) -> Result<(), ChromeError> {
+        self.send(Slot::AppearanceView, encode_appearance_view(view)?)
+    }
+
     /// Renders the whole AI panel. Before the page has loaded, the last panel is kept and sent
     /// then, after the keys view.
     ///
@@ -721,7 +732,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-JmAAPM2LCCnaF+LxwUgMXf3Hxcr3OG8FGIOOV9l6MNY='"
+             script-src 'sha256-UeW3csnB/xiqW7xjwsEouv045BhVG366ADa5eQZFMYc='"
         );
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
     }

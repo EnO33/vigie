@@ -22,7 +22,10 @@ use vigie_adapter_wry::{
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::{ProviderKind, Role};
 use vigie_app::ai_panel::{AiPanelView, TurnState, TurnView};
-use vigie_app::appearance::{Accent, Theme, WindowBackground};
+use vigie_app::appearance::{
+    Accent, Appearance, AppearanceCommand, AppearanceNotice, AppearanceView, Theme, ThemeChoice,
+    WindowBackground,
+};
 use vigie_app::browse::HistoryStatus;
 use vigie_app::design::{Rgb, TOKENS, tokens};
 use vigie_app::history_view::{HistoryLabel, HistoryRow, HistoryView};
@@ -2240,6 +2243,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     history_panel(&ui)?;
     history_rendering(&ui)?;
     keys_view(&ui)?;
+    appearance_section(&ui)?;
     focus_with_both_panels(&ui)?;
     let rows = close_click(&mut ui)?;
     malformed_and_navigation(&ui, &rows)?;
@@ -3738,6 +3742,77 @@ fn focus_with_both_panels(ui: &Ui) -> Result<(), String> {
     check(
         chrome_js(&ui.chrome, active)? == "\"history-open\"",
         "focus on history opener",
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
+/// The "Appearance" section: opening puts focus on a theme radio, a change posts one command,
+/// a render sets the checked controls and a fixed notice, closing gives focus back to the opener.
+fn appearance_section(ui: &Ui) -> Result<(), String> {
+    let active = "document.activeElement.id";
+    ui.received.borrow_mut().clear();
+    eval_ok(ui, "document.getElementById('appearance-open').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::Open))],
+        "appearance_open",
+    )?;
+    let view = AppearanceView {
+        choice: Appearance {
+            theme: ThemeChoice::Fixed(Theme::Sage),
+            ..Appearance::default()
+        },
+        open: true,
+        notice: Some(AppearanceNotice::ChoiceNotSaved),
+    };
+    ui.chrome
+        .render_appearance(&view)
+        .map_err(|e| e.to_string())?;
+    wait_until("checked theme after render", || {
+        Ok(chrome_js(
+            &ui.chrome,
+            "document.querySelector('input[name=appearance-theme]:checked').value",
+        )? == "\"sage\"")
+    })?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('appearance-notice').textContent",
+        )? == "\"The change could not be saved. It stays applied until you quit.\"",
+        "fixed notice text",
+    )?;
+    eval_ok(
+        ui,
+        "vigie.renderAppearance({theme:'light',notice:'<b>x</b>'}); 1",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('appearance-notice').textContent",
+        )? == "\"\"",
+        "unknown notice code shows nothing",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelector('input[name=appearance-theme][value=dark]').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::SetTheme(
+            ThemeChoice::Fixed(Theme::Dark),
+        )))],
+        "one appearance_theme",
+    )?;
+    eval_ok(ui, "document.getElementById('appearance-close').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::Close))],
+        "appearance_close",
+    )?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"appearance-open\"",
+        "focus back on the opener",
     )?;
     ui.received.borrow_mut().clear();
     Ok(())
