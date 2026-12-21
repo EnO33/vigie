@@ -1,6 +1,14 @@
 //! `ViewHost`: the one `gtk::Layout` that holds the interface view and every page view (ADR-0011).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gtk::cairo::{Context, LinearGradient};
+use gtk::glib::Propagation;
 use gtk::prelude::{BoxExt, LayoutExt, WidgetExt};
+use vigie_app::appearance::WindowBackground;
+use vigie_app::design::Rgb;
+use vigie_app::ports::WindowSurface;
 use wry::{Rect, WebView, WebViewExtUnix};
 
 use crate::environment::X11Environment;
@@ -10,7 +18,7 @@ use crate::environment::X11Environment;
 /// A `Layout` (not a `Fixed`) so that the views' size requests do not raise the window's
 /// minimum size (ADR-0011, amendment 1).
 #[derive(Debug, Clone)]
-pub struct ViewHost(gtk::Layout);
+pub struct ViewHost(gtk::Layout, Rc<Cell<Option<WindowBackground>>>);
 
 impl ViewHost {
     /// Packs a new `Layout` in `window_box` (tao's `default_vbox`). The [`X11Environment`] token
@@ -20,7 +28,15 @@ impl ViewHost {
         let layout = gtk::Layout::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         window_box.pack_start(&layout, true, true, 0);
         layout.show();
-        Self(layout)
+        let background = Rc::new(Cell::new(None));
+        let current = Rc::clone(&background);
+        layout.connect_draw(move |widget, cr| {
+            if let Some(shown) = current.get() {
+                fill(cr, shown, f64::from(widget.allocated_height()));
+            }
+            Propagation::Proceed
+        });
+        Self(layout, background)
     }
 
     pub(crate) fn layout(&self) -> &gtk::Layout {
@@ -36,4 +52,35 @@ impl ViewHost {
         widget.set_size_request(width, height);
         self.0.move_(&widget, x, y);
     }
+}
+
+impl WindowSurface for ViewHost {
+    fn paint(&self, background: WindowBackground) {
+        self.1.set(Some(background));
+        self.0.queue_draw();
+    }
+}
+
+fn channels(colour: Rgb) -> (f64, f64, f64) {
+    let unit = |c: u8| f64::from(c) / 255.0;
+    (unit(colour.r()), unit(colour.g()), unit(colour.b()))
+}
+
+/// Fills the clip with the tint, or with a top-to-bottom gradient of `height`.
+fn fill(cr: &Context, background: WindowBackground, height: f64) {
+    let (r, g, b) = channels(background.start);
+    match background.end {
+        None => cr.set_source_rgb(r, g, b),
+        Some(end) => {
+            let gradient = LinearGradient::new(0.0, 0.0, 0.0, height);
+            gradient.add_color_stop_rgb(0.0, r, g, b);
+            let (er, eg, eb) = channels(end);
+            gradient.add_color_stop_rgb(1.0, er, eg, eb);
+            if cr.set_source(&gradient).is_err() {
+                return;
+            }
+        }
+    }
+    // A cairo error leaves the window unpainted this frame; the next draw retries.
+    cr.paint().ok();
 }

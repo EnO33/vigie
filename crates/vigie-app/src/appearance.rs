@@ -1,6 +1,7 @@
 //! Appearance vocabulary: closed enums with stable names for storage and the chrome protocol
 //! (ADR-0016 §1). Pure: no I/O.
 
+use crate::design::{Rgb, accent_colour, tokens};
 use crate::ports::AppearanceStoreError;
 use thiserror::Error;
 
@@ -344,6 +345,61 @@ const fn resolve(choice: Appearance, scheme: ColorScheme) -> Shown {
     }
 }
 
+/// What the window shows behind the views: one colour, or two stops of a vertical gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowBackground {
+    /// The colour, or the top stop of the gradient.
+    pub start: Rgb,
+    /// The bottom stop of the gradient; `None` for a plain tint.
+    pub end: Option<Rgb>,
+}
+
+/// `from` moved towards `to` by `delta / 2^shift`, per channel. Never leaves `[from, to]`.
+const fn toward(from: u8, to: u8, shift: u32) -> u8 {
+    let step = from.abs_diff(to) >> shift;
+    if to >= from {
+        from.saturating_add(step)
+    } else {
+        from.saturating_sub(step)
+    }
+}
+
+const fn mix(from: Rgb, to: Rgb, shift: u32) -> Rgb {
+    Rgb::new(
+        toward(from.r(), to.r(), shift),
+        toward(from.g(), to.g(), shift),
+        toward(from.b(), to.b(), shift),
+    )
+}
+
+/// The window background behind the views (ADR-0016 §5), from the theme's `sidebar_bg` and the accent.
+///
+/// - [`BackdropStyle::Tint`]: `sidebar_bg` moved 1/8 of the way to the accent.
+/// - [`BackdropStyle::Gradient`]: from `sidebar_bg` at the top to `sidebar_bg` moved 1/4 of the
+///   way to the accent at the bottom.
+///
+/// The chrome document is opaque over its whole area, so no text sits on this background and it has
+/// no contrast pair.
+#[must_use]
+pub const fn window_background(
+    theme: Theme,
+    accent: Accent,
+    backdrop: BackdropStyle,
+) -> WindowBackground {
+    let base = tokens(theme, accent).sidebar_bg;
+    let accent = accent_colour(accent, theme);
+    match backdrop {
+        BackdropStyle::Tint => WindowBackground {
+            start: mix(base, accent, 3),
+            end: None,
+        },
+        BackdropStyle::Gradient => WindowBackground {
+            start: base,
+            end: Some(mix(base, accent, 2)),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,6 +415,46 @@ mod tests {
         for &t in Theme::ALL {
             for &s in ColorScheme::ALL {
                 assert_eq!(ThemeChoice::Fixed(t).resolve(s), t);
+            }
+        }
+    }
+
+    #[test]
+    fn window_background_table() {
+        let light = |accent, backdrop| window_background(Theme::Light, accent, backdrop);
+        // Light sidebar_bg f6f5f4, Blue accent 0b57d0.
+        assert_eq!(
+            light(Accent::Blue, BackdropStyle::Tint),
+            WindowBackground {
+                start: Rgb::new(0xd9, 0xe2, 0xf0),
+                end: None
+            }
+        );
+        assert_eq!(
+            light(Accent::Blue, BackdropStyle::Gradient),
+            WindowBackground {
+                start: Rgb::new(0xf6, 0xf5, 0xf4),
+                end: Some(Rgb::new(0xbc, 0xce, 0xeb))
+            }
+        );
+        // Dark sidebar_bg 1b1c1f, Orange accent ffa24d.
+        assert_eq!(
+            window_background(Theme::Dark, Accent::Orange, BackdropStyle::Tint),
+            WindowBackground {
+                start: Rgb::new(0x37, 0x2c, 0x24),
+                end: None
+            }
+        );
+    }
+
+    #[test]
+    fn window_background_shape_for_every_combination() {
+        for &theme in Theme::ALL {
+            for &accent in Accent::ALL {
+                let tint = window_background(theme, accent, BackdropStyle::Tint);
+                assert_eq!(tint.end, None);
+                let gradient = window_background(theme, accent, BackdropStyle::Gradient);
+                assert!(gradient.end.is_some_and(|end| end != gradient.start));
             }
         }
     }
