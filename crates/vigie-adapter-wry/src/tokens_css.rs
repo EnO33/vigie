@@ -289,6 +289,13 @@ mod tests {
     }
 
     #[test]
+    fn chrome_active_row_draws_the_accent_indicator() {
+        assert!(CHROME.contains(
+            "li.active { background: var(--surface); font-weight: var(--font-weight-bold); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }"
+        ));
+    }
+
+    #[test]
     fn every_var_in_chrome_is_a_token() {
         let known: Vec<&str> = TOKENS.entries().iter().map(|(n, _)| *n).collect();
         let mut used = 0;

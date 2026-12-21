@@ -234,8 +234,8 @@ def mark_driven():
 
 
 def active_row(height):
-    """Centre (y) de la ligne active : plage contiguë de pixels #fff à x = 5 (marge de la ligne)."""
-    image = read_image(ORIGIN[0] + 5, ORIGIN[1], 1, height)
+    """Centre (y) de la ligne active : plage contiguë de pixels #fff à x = CHROME_WIDTH - 5 (marge droite de la ligne, hors de la barre d'indicateur gauche)."""
+    image = read_image(ORIGIN[0] + CHROME_WIDTH - 5, ORIGIN[1], 1, height)
     if not image:
         return None, None
     try:

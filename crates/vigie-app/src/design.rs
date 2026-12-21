@@ -452,8 +452,8 @@ pub const fn tokens(theme: Theme, accent: Accent) -> Tokens {
 ///
 /// Not declared, on purpose (ADR-0015 §3): disabled controls (inactive, SC 1.4.3);
 /// user-agent buttons (SC 1.4.11 exception) until the chrome paints controls with
-/// `--control` (#935); active-tab background against the sidebar (1.09:1, the state is
-/// carried by the bold weight).
+/// `--control` (#935); active-tab background against the sidebar (1.09:1: the state is
+/// carried by the bold weight and the accent indicator bar, declared below).
 ///
 /// In [`Theme::HighContrast`] text pairs need 7:1 (SC 1.4.6). `accent on sidebar-bg` is the
 /// active-tab indicator pair.
