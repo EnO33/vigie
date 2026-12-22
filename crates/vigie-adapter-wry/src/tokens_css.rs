@@ -108,7 +108,7 @@ mod tests {
         let mut faces = 0;
         for (selector, decls) in rules.iter().filter(|(s, _)| targets(s)) {
             // The pressed state (story #995) is the one declared exception to the control face.
-            let face = if selector.contains(":active") {
+            let face = if selector.starts_with("button:active") {
                 "var(--user-turn)"
             } else {
                 "var(--control)"

@@ -1714,8 +1714,14 @@ fn run_chrome_select_popup(env: &X11Environment) -> Result<(), String> {
     chrome
         .set_appearance(Theme::Dark, Accent::Blue)
         .map_err(|e| e.to_string())?;
-    let accent = tokens(Theme::Dark, Accent::Blue).accent;
-    let accent = format!("rgb({}, {}, {})", accent.r(), accent.g(), accent.b());
+    let t = tokens(Theme::Dark, Accent::Blue);
+    let bar = format!(
+        "rgb({}, {}, {}) {}px 0px 0px 0px inset",
+        t.accent.r(),
+        t.accent.g(),
+        t.accent.b(),
+        t.indicator_width.get()
+    );
     // Options are appended once, before the loop: the probe must not grow the select on each poll.
     chrome_js(
         &chrome,
@@ -1736,10 +1742,7 @@ fn run_chrome_select_popup(env: &X11Environment) -> Result<(), String> {
             parts.next().unwrap_or_default(),
             parts.next().unwrap_or_default(),
         );
-        Ok(appearance == "base-select"
-            && option == face
-            && picker == face
-            && checked.contains(&accent))
+        Ok(appearance == "base-select" && option == face && picker == face && checked == bar)
     })
 }
 
@@ -1766,7 +1769,7 @@ fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
         )
         .map(|v| v.trim_matches('"').to_owned())
     };
-    let centre = |id: &str| -> Result<(String, String), String> {
+    let centre = |id: &str| -> Result<(i32, i32), String> {
         let c = chrome_js(
             &chrome,
             &format!(
@@ -1775,18 +1778,17 @@ fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
             ),
         )?;
         let (x, y) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
-        let at = |v: &str, o: i32| -> Result<String, String> {
+        let at = |v: &str, o: i32| -> Result<i32, String> {
             Ok(v.parse::<i32>()
                 .map_err(|e| e.to_string())?
-                .saturating_add(o)
-                .to_string())
+                .saturating_add(o))
         };
         Ok((at(x, ox)?, at(y, oy)?))
     };
     let rest = state("new")?;
     check(rest.starts_with(&border), "button at rest keeps the border")?;
     let (x, y) = centre("new")?;
-    xtest(&["move", &x, &y])?;
+    xtest(&["move", &x.to_string(), &y.to_string()])?;
     wait_until("hovered button border is the accent", || {
         Ok(state("new")?.starts_with(&accent))
     })?;
@@ -1798,16 +1800,11 @@ fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
     held?;
     chrome_js(&chrome, "document.getElementById('new').disabled = true; 1")?;
     let (dx, dy) = centre("new")?;
-    let nudged = dx
-        .parse::<i32>()
-        .map_err(|e| e.to_string())?
-        .saturating_add(1);
-    xtest(&["move", &nudged.to_string(), &dy])?;
+    xtest(&["move", &dx.saturating_add(1).to_string(), &dy.to_string()])?;
     pump(Duration::from_millis(300), || false);
-    check(
-        state("new")?.starts_with(&border),
-        "disabled button keeps its border under the pointer",
-    )
+    let kept = state("new")?.starts_with(&border);
+    xtest(&["move", "0", "0"])?; // park the pointer: later chrome windows must not open under it
+    check(kept, "disabled button keeps its border under the pointer")
 }
 
 /// Corrupt font (story #894), method: the two product `@font-face` rules are deleted from the live

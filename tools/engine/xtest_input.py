@@ -1,7 +1,7 @@
 """Clics et frappes XTest vers l'affichage courant (libX11/libXtst via ctypes), pour les sondes de focus.
 
   xtest_input.py click X Y            déplace le pointeur à (X, Y) de la racine et clique (bouton 1)
-  xtest_input.py move X Y             déplace le pointeur à (X, Y) de la racine, sans cliquer
+  xtest_input.py move X Y             moves the pointer to root (X, Y) without clicking
   xtest_input.py down | up            presses | releases button 1 at the current pointer position
   xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ./:] ; Maj n'est appuyée que pour « : »), une touche toutes les 20 ms
   xtest_input.py chord MODS KEY       presses KEY (a letter a-z) with MODS held (ctrl, shift, super, comma-separated; "-" for none)
@@ -21,10 +21,9 @@ display = xlib.open_display()
 
 
 def click(x, y):
-    xtst.XTestFakeMotionEvent(display, -1, x, y, 0)
-    xtst.XTestFakeButtonEvent(display, 1, 1, 0)
-    xtst.XTestFakeButtonEvent(display, 1, 0, 0)
-    x11.XFlush(display)
+    move(x, y)
+    button(1)
+    button(0)
 
 
 def move(x, y):
