@@ -37,11 +37,9 @@ fn follow_returns_the_first_value_when_fast() {
     let bus = Bus::start();
     let _portal = serve(&bus.address, FakePortal::replying(1));
     let (sink, rx) = channel_sink(None);
-    // The 50 ms bound is generous for a local read; a miss would return None and the sink
-    // still gets the value, so only the sink is asserted strictly.
-    let first = Box::new(source(&bus)).follow(sink);
+    // The 50 ms bound is generous for a local read.
+    assert_eq!(Box::new(source(&bus)).follow(sink), Some(Ok(Dark)));
     assert_eq!(next(&rx), Some(Ok(Dark)));
-    assert!(matches!(first, Some(Ok(Dark)) | None));
 }
 
 #[test]
@@ -110,10 +108,12 @@ fn missing_bus_is_unavailable_and_the_worker_ends() {
 fn break_ends_the_worker() {
     let bus = Bus::start();
     let portal = serve(&bus.address, FakePortal::replying(1));
-    let (sink, rx) = channel_sink(Some(1));
+    let (sink, rx) = channel_sink(Some(2));
     Box::new(source(&bus)).follow(sink);
     assert_eq!(next(&rx), Some(Ok(Dark)));
     emit(&portal, 2);
+    assert_eq!(next(&rx), Some(Ok(Light)));
+    emit(&portal, 1);
     assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
 }
 
@@ -133,7 +133,7 @@ fn serve_activated_fake_portal() {
 fn portal_is_activated_by_start_service_by_name() {
     let exe = std::env::current_exe().expect("test exe");
     let exec = format!(
-        "{} --exact serve_activated_fake_portal --nocapture",
+        "\"{}\" --exact serve_activated_fake_portal --nocapture",
         exe.display()
     );
     let bus = Bus::start_with_service(Some(&exec));

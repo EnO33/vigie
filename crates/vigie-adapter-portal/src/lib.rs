@@ -232,11 +232,47 @@ mod tests {
         assert_eq!(scheme_from(value(1i32)), unknown);
     }
 
+    fn method_error(name: &str) -> zbus::Error {
+        let call = zbus::Message::method_call("/", "M")
+            .and_then(|b| b.build(&()))
+            .expect("call");
+        let reply = zbus::Message::error(&call.header(), name)
+            .and_then(|b| b.build(&()))
+            .expect("error reply");
+        zbus::Error::from(reply)
+    }
+
     #[test]
     fn map_error_maps_timeout_and_names() {
-        let timed_out =
-            zbus::Error::InputOutput(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
-        assert_eq!(map_error(&timed_out), ColorSchemeError::Timeout);
+        let io = |kind| zbus::Error::InputOutput(std::io::Error::from(kind).into());
+        assert_eq!(
+            map_error(&io(std::io::ErrorKind::TimedOut)),
+            ColorSchemeError::Timeout
+        );
+        assert_eq!(
+            map_error(&io(std::io::ErrorKind::BrokenPipe)),
+            ColorSchemeError::Unavailable
+        );
+        for (name, expected) in [
+            (
+                "org.freedesktop.portal.Error.NotFound",
+                ColorSchemeError::SettingNotFound,
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                ColorSchemeError::Unsupported,
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownInterface",
+                ColorSchemeError::Unsupported,
+            ),
+            (
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+                ColorSchemeError::Unavailable,
+            ),
+        ] {
+            assert_eq!(map_error(&method_error(name)), expected, "{name}");
+        }
         assert_eq!(
             map_error(&zbus::Error::Unsupported),
             ColorSchemeError::Unavailable
