@@ -106,12 +106,7 @@ impl Bus {
 impl Drop for Bus {
     fn drop(&mut self) {
         // Best effort: the daemon may already be gone.
-        match self.child.kill() {
-            Ok(()) | Err(_) => {}
-        }
-        match self.child.wait() {
-            Ok(_) | Err(_) => {}
-        }
+        self.kill();
         match std::fs::remove_dir_all(&self.dir) {
             Ok(()) | Err(_) => {}
         }

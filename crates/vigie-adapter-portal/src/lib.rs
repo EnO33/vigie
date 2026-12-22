@@ -141,11 +141,10 @@ fn subscribe(
             body,
         )
     };
-    // `ServiceUnknown` means no service file: the portal may still own the name (checked on a
-    // private bus), so `GetNameOwner` decides; with no owner it fails and the worker ends.
+    // A bus refusal (e.g. `ServiceUnknown`: no service file, yet the portal may own the name,
+    // checked on a private bus) is not fatal: `GetNameOwner` decides. I/O errors still map.
     match bus("StartServiceByName", &(PORTAL, 0)) {
-        Err(zbus::Error::MethodError(name, _, _))
-            if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" => {}
+        Err(zbus::Error::MethodError(..)) => {}
         other => {
             other.map_err(|e| map_error(&e))?;
         }

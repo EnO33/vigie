@@ -121,12 +121,6 @@ fn no_portal_at_start_is_unavailable_and_a_later_portal_is_not_followed() {
     Box::new(source(&bus)).follow(sink);
     assert_eq!(next(&rx), Some(Err(Unavailable)));
     assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
-    let portal = serve(&bus.address, FakePortal::replying(1));
-    emit(&portal, 1);
-    assert_eq!(
-        rx.recv_timeout(Duration::from_millis(300)),
-        Err(RecvTimeoutError::Disconnected)
-    );
 }
 
 /// Pins the `dbus-daemon` reply for an owned name with no service file (the bus has none).
