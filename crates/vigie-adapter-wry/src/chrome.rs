@@ -677,12 +677,8 @@ mod tests {
         };
         assert!(csp(CHROME_HTML).is_some());
         assert_eq!(csp(doc), csp(CHROME_HTML));
-        let script = |h: &str| {
-            let s = h.find("<script data-vigie>").expect("script");
-            let e = h.find("</script>").expect("end");
-            h.get(s..e).map(str::to_owned)
-        };
-        assert_eq!(script(doc), script(CHROME_HTML));
+        assert!(script_body(CHROME_HTML).is_some());
+        assert_eq!(script_body(doc), script_body(CHROME_HTML));
     }
 
     #[test]
@@ -719,12 +715,12 @@ mod tests {
 
     /// Forbidden DOM/CSSOM constructions (ADR-0006 §3, ADR-0015 amendments #926, #968).
     /// Written without whitespace: the asset is matched with all of it removed.
-    const FORBIDDEN: [&str; 36] = [
+    const FORBIDDEN: [&str; 39] = [
         "innerHTML",
         "outerHTML",
         "insertAdjacentHTML",
         "document.write",
-        "eval(",
+        "eval",
         "newFunction",
         "<iframe",
         "createContextualFragment",
@@ -733,7 +729,7 @@ mod tests {
         "insertRule",
         "replaceSync",
         "DOMParser",
-        ".animate(",
+        "animate",
         "KeyframeEffect",
         "getAnimations",
         "setKeyframes",
@@ -756,26 +752,35 @@ mod tests {
         "fromCharCode",
         "fromCodePoint",
         "TextDecoder",
+        "Function(",
+        "Reflect",
+        ".write(",
     ];
 
     fn without_whitespace(s: &str) -> String {
-        s.chars()
-            .filter(|c| !matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0c'))
-            .collect()
+        s.chars().filter(|c| !c.is_ascii_whitespace()).collect()
+    }
+
+    /// Body of the `<script data-vigie>` element, without the tags.
+    fn script_body(html: &str) -> Option<&str> {
+        html.split_once("<script data-vigie>")
+            .and_then(|(_, t)| t.split_once("</script>"))
+            .map(|(body, _)| body)
     }
 
     /// Violations in a chrome document: forbidden needles and string-keyed brackets.
     fn dangerous_dom_api(html: &str) -> Vec<String> {
-        let script = html
-            .split_once("<script data-vigie>")
-            .and_then(|(_, t)| t.split_once("</script>"))
-            .map_or("", |(body, _)| body);
-        let script = without_whitespace(script);
+        let doc = without_whitespace(html);
         let mut found: Vec<String> = FORBIDDEN
             .iter()
-            .filter(|n| script.contains(**n) || without_whitespace(html).contains(**n))
+            .filter(|n| doc.contains(**n))
             .map(|n| (*n).to_owned())
             .collect();
+        // Fail closed: without the marker the bracket rule would scan nothing.
+        let Some(script) = script_body(html).map(without_whitespace) else {
+            found.push("script marker".to_owned());
+            return found;
+        };
         for key in ["[\"", "['", "[`"] {
             if script.contains(key) {
                 found.push(key.to_owned());
@@ -796,6 +801,22 @@ mod tests {
     }
 
     #[test]
+    fn dangerous_dom_api_names_needles_outside_the_script() {
+        for needle in ["<iframe", "\\"] {
+            let html = format!("<style>a{needle}b</style><script data-vigie>x</script>");
+            assert!(
+                dangerous_dom_api(&html).contains(&needle.to_owned()),
+                "{needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_dom_api_fails_closed_without_the_marker() {
+        assert!(dangerous_dom_api("<script>x</script>").contains(&"script marker".to_owned()));
+    }
+
+    #[test]
     fn dangerous_dom_api_catches_adversarial_forms() {
         for body in [
             "eval (x)",
@@ -806,6 +827,13 @@ mod tests {
             "el[\"animate\"](x)",
             "el[`style`]",
             "a.sheet.cssRules",
+            "eval?.(x)",
+            "(0,eval)(x)",
+            "window.eval.call(0,x)",
+            "document?.write(x)",
+            "Function(\"code\")()",
+            "el.animate.call(el,{})",
+            "Reflect.get(el,\"x\")",
         ] {
             let html = format!("<script data-vigie>{body}</script>");
             assert!(!dangerous_dom_api(&html).is_empty(), "{body}");
@@ -1195,11 +1223,8 @@ mod tests {
             doc.matches(":root.theme-").count(),
             Theme::ALL.len() + Theme::ALL.len() * Accent::ALL.len()
         );
-        let script = |h: &str| {
-            h.get(h.find("<script data-vigie>")?..h.find("</script>")?)
-                .map(str::to_owned)
-        };
-        assert_eq!(script(&doc), script(CHROME_HTML));
+        assert!(script_body(CHROME_HTML).is_some());
+        assert_eq!(script_body(&doc), script_body(CHROME_HTML));
     }
 
     #[test]
@@ -1216,13 +1241,7 @@ mod tests {
     fn csp_hash_matches_script() {
         use base64::Engine as _;
         use sha2::{Digest, Sha256};
-        let open = "<script data-vigie>";
-        let start = CHROME_HTML.find(open).map(|i| i + open.len());
-        let end = CHROME_HTML.find("</script>");
-        let script = start
-            .zip(end)
-            .and_then(|(s, e)| CHROME_HTML.get(s..e))
-            .unwrap_or_default();
+        let script = script_body(CHROME_HTML).unwrap_or_default();
         let digest = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script));
         assert!(
             CHROME_HTML.contains(&format!("script-src 'sha256-{digest}'")),
