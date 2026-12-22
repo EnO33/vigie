@@ -47,10 +47,13 @@ pub enum SecretStoreError {
 
 pub mod appearance_store;
 pub mod clock;
+pub mod color_scheme;
 #[cfg(test)]
 pub(crate) mod fake_appearance_store;
 #[cfg(test)]
 pub(crate) mod fake_clock;
+#[cfg(test)]
+pub(crate) mod fake_color_scheme;
 #[cfg(test)]
 pub(crate) mod fake_history;
 #[cfg(test)]
@@ -74,6 +77,7 @@ pub mod window_surface;
 
 pub use appearance_store::{AppearanceStore, AppearanceStoreError};
 pub use clock::Clock;
+pub use color_scheme::{ColorSchemeError, ColorSchemeSource, SchemeSink};
 pub use history::{History, HistoryError};
 pub use llm::{LlmError, LlmProvider, LlmRequest, StreamEnd};
 pub use page_engine::{

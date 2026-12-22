@@ -2,7 +2,7 @@
 //! (ADR-0016 §1). Pure: no I/O.
 
 use crate::design::{Rgb, accent_colour, tokens};
-use crate::ports::AppearanceStoreError;
+use crate::ports::{AppearanceStoreError, ColorSchemeError};
 use thiserror::Error;
 
 /// A name that is not part of the vocabulary. Carries no part of the input.
@@ -154,14 +154,6 @@ impl Default for Appearance {
             card: true,
         }
     }
-}
-
-/// The OS colour scheme cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum ColorSchemeError {
-    /// No scheme is available from the system.
-    #[error("system colour scheme unavailable")]
-    Unavailable,
 }
 
 /// What the user can ask of the appearance settings.
@@ -644,6 +636,22 @@ mod tests {
     fn ignore(_effects: AppearanceEffects) {}
 
     const ERR: Result<ColorScheme, ColorSchemeError> = Err(ColorSchemeError::Unavailable);
+
+    #[test]
+    fn every_scheme_error_shows_light_with_notice() {
+        for err in [
+            ColorSchemeError::Unavailable,
+            ColorSchemeError::SettingNotFound,
+            ColorSchemeError::Unsupported,
+            ColorSchemeError::Timeout,
+            ColorSchemeError::UnknownValue,
+        ] {
+            let mut s = session(ColorScheme::Dark);
+            let e = s.on_scheme(Err(err));
+            assert_eq!(e.show.map(|x| x.theme), Some(Theme::Light));
+            assert_eq!(s.view().notice, SCHEME_NOTICE);
+        }
+    }
     const SCHEME_NOTICE: Option<AppearanceNotice> = Some(AppearanceNotice::SystemSchemeUnavailable);
     const UNSAVED: Option<AppearanceNotice> = Some(AppearanceNotice::ChoiceNotSaved);
 
