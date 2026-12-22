@@ -940,6 +940,16 @@ mod tests {
     }
 
     #[test]
+    fn scheme_readings_are_routed_before_the_browser() {
+        for reading in [Ok(ColorScheme::Dark), Err(ColorSchemeError::Unavailable)] {
+            assert!(matches!(
+                appearance_step(ShellEvent::Scheme(reading)),
+                Ok(LookStep::Scheme(r)) if r == reading
+            ));
+        }
+    }
+
+    #[test]
     fn refresh_all_reports_failures() {
         let (mut engine, mut shown) = (Fake, Shown::default());
         let mut browser = Browser::new();

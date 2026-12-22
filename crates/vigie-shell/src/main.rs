@@ -603,15 +603,21 @@ struct Shell {
 }
 
 /// Starts following the OS scheme and returns the first reading. Every result also reaches the
-/// loop as `ShellEvent::Scheme`.
+/// loop as `ShellEvent::Scheme`, the first one included: applying the same reading twice is a
+/// no-op for the session.
 fn follow_scheme(proxy: EventLoopProxy<ShellEvent>) -> Result<ColorScheme, ColorSchemeError> {
     let first = Box::new(PortalColorScheme::new(CALL_BOUND)).follow(Box::new(move |r| {
-        match proxy.send_event(ShellEvent::Scheme(r)) {
-            Ok(()) => std::ops::ControlFlow::Continue(()),
-            Err(_) => std::ops::ControlFlow::Break(()), // the loop is gone
-        }
+        follow_flow(&proxy.send_event(ShellEvent::Scheme(r)))
     }));
     initial_scheme(first)
+}
+
+/// Keep following while the loop takes the readings; stop once it is gone.
+fn follow_flow<E>(sent: &Result<(), E>) -> std::ops::ControlFlow<()> {
+    match sent {
+        Ok(()) => std::ops::ControlFlow::Continue(()),
+        Err(_) => std::ops::ControlFlow::Break(()),
+    }
 }
 
 /// A missed startup wait is Light without a notice; only an `Err` earns one (ADR-0016 §6).
@@ -916,6 +922,13 @@ mod tests {
             initial_scheme(Some(Err(ColorSchemeError::Unavailable))),
             Err(ColorSchemeError::Unavailable)
         );
+    }
+
+    #[test]
+    fn following_stops_only_when_the_loop_is_gone() {
+        use std::ops::ControlFlow;
+        assert_eq!(follow_flow(&Ok::<(), ()>(())), ControlFlow::Continue(()));
+        assert_eq!(follow_flow(&Err(())), ControlFlow::Break(()));
     }
 
     #[test]
