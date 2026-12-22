@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::appearance::{Accent, Theme};
+use crate::appearance::{Accent, ColorScheme, Theme};
 use crate::layout::CHROME_WIDTH;
 
 /// Opaque sRGB colour, no alpha.
@@ -209,6 +209,8 @@ pub struct Tokens {
     pub user_turn: Rgb,
     /// `--control`: the face of buttons, inputs, selects and textareas.
     pub control: Rgb,
+    /// The `color-scheme` the engine draws its own parts in (popups, scrollbars). Not a CSS token.
+    pub scheme: ColorScheme,
     // Typography.
     /// `--font-family`: the bundled private family, then [`Self::font_family_fallback`].
     pub font_family: &'static str,
@@ -276,6 +278,7 @@ pub const TOKENS: Tokens = Tokens {
     accent: accent_colour(Accent::Blue, Theme::Light),
     user_turn: LIGHT.user_turn,
     control: LIGHT.control,
+    scheme: LIGHT.scheme,
     font_family: "\"Vigie Inter\", var(--font-family-fallback)",
     font_family_fallback: "sans-serif",
     font_size_base: Px::new(14),
@@ -355,6 +358,7 @@ struct Palette {
     border: Rgb,
     user_turn: Rgb,
     control: Rgb,
+    scheme: ColorScheme,
 }
 
 const LIGHT: Palette = Palette {
@@ -366,6 +370,7 @@ const LIGHT: Palette = Palette {
     border: Rgb::new(0x6b, 0x6b, 0x6b),
     user_turn: Rgb::new(0xe8, 0xee, 0xfc),
     control: Rgb::new(0xff, 0xff, 0xff),
+    scheme: ColorScheme::Light,
 };
 
 const DARK: Palette = Palette {
@@ -377,6 +382,7 @@ const DARK: Palette = Palette {
     border: Rgb::new(0x8a, 0x8d, 0x96),
     user_turn: Rgb::new(0x2d, 0x35, 0x50),
     control: Rgb::new(0x2c, 0x2d, 0x32),
+    scheme: ColorScheme::Dark,
 };
 
 const HIGH_CONTRAST: Palette = Palette {
@@ -388,6 +394,7 @@ const HIGH_CONTRAST: Palette = Palette {
     border: Rgb::new(0xff, 0xff, 0xff),
     user_turn: Rgb::new(0x1c, 0x1c, 0x1c),
     control: Rgb::new(0x00, 0x00, 0x00),
+    scheme: ColorScheme::Dark,
 };
 
 const SAGE: Palette = Palette {
@@ -399,6 +406,7 @@ const SAGE: Palette = Palette {
     border: Rgb::new(0x5f, 0x6d, 0x5f),
     user_turn: Rgb::new(0xe3, 0xec, 0xd9),
     control: Rgb::new(0xff, 0xff, 0xff),
+    scheme: ColorScheme::Light,
 };
 
 const fn palette_of(theme: Theme) -> &'static Palette {
@@ -444,6 +452,7 @@ pub const fn tokens(theme: Theme, accent: Accent) -> Tokens {
         accent: accent_colour(accent, theme),
         user_turn: p.user_turn,
         control: p.control,
+        scheme: p.scheme,
         ..TOKENS
     }
 }
@@ -451,8 +460,7 @@ pub const fn tokens(theme: Theme, accent: Accent) -> Tokens {
 /// Foreground/background pairs the interface draws, in `theme`.
 ///
 /// Not declared, on purpose (ADR-0015 §3): disabled controls (inactive, SC 1.4.3);
-/// user-agent buttons (SC 1.4.11 exception) until the chrome paints controls with
-/// `--control` (#935); active-tab background against the sidebar (1.09:1: the state is
+/// active-tab background against the sidebar (1.09:1: the state is
 /// carried by the bold weight and the accent indicator bar, declared below).
 ///
 /// In [`Theme::HighContrast`] text pairs need 7:1 (SC 1.4.6). `accent on surface` is the
@@ -646,6 +654,18 @@ impl ContrastPair {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_themes_draw_engine_parts_dark() {
+        for (theme, scheme) in [
+            (Theme::Light, ColorScheme::Light),
+            (Theme::Dark, ColorScheme::Dark),
+            (Theme::HighContrast, ColorScheme::Dark),
+            (Theme::Sage, ColorScheme::Light),
+        ] {
+            assert_eq!(tokens(theme, Accent::Blue).scheme, scheme, "{theme:?}");
+        }
+    }
 
     const BLACK: Rgb = Rgb::new(0, 0, 0);
     const WHITE: Rgb = Rgb::new(255, 255, 255);
