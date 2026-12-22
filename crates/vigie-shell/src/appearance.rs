@@ -1,19 +1,21 @@
-//! Appearance wiring: runs a user command through the session, applies what changed, saves it.
+//! Appearance wiring: runs a user command or an OS scheme reading through the session, applies
+//! what changed, and saves a user command's result (never a scheme reading).
 
 use vigie_adapter_config::TomlAppearanceStore;
 use vigie_adapter_wry::{ChromeError, ViewHost};
 use vigie_app::appearance::{
-    Accent, Appearance, AppearanceCommand, AppearanceSession, AppearanceView, Shown, Theme,
-    window_background,
+    Accent, Appearance, AppearanceCommand, AppearanceSession, AppearanceView, ColorScheme, Shown,
+    Theme, window_background,
 };
 use vigie_app::design::{Px, TOKENS};
-use vigie_app::ports::{AppearanceStore, AppearanceStoreError, WindowSurface};
+use vigie_app::ports::{AppearanceStore, AppearanceStoreError, ColorSchemeError, WindowSurface};
 
 use std::io::{self, Write};
 use std::mem::Discriminant;
 
 use vigie_app::layout::LayoutError;
 
+use crate::events::LookStep;
 use crate::ready::LINE_PREFIX;
 use crate::report;
 
@@ -62,8 +64,42 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
             .unwrap_or_else(|e| report(&e));
     }
 
+    /// The OS scheme changed (or could not be read): shows and repaints what the session says,
+    /// never saves. The card is not touched, so the layout does not move.
+    fn scheme(
+        &mut self,
+        set: impl FnOnce(Theme, Accent) -> Sent,
+        render: impl FnOnce(AppearanceView) -> Sent,
+        scheme: Result<ColorScheme, ColorSchemeError>,
+    ) {
+        let page = recovery_look(&self.session);
+        let effects = self.session.on_scheme(scheme);
+        if let Some(now) = effects.show {
+            show(&self.host, page, set, now);
+        }
+        if effects.repaint {
+            render(self.session.view()).unwrap_or_else(|e| report(&e));
+        }
+    }
+
+    /// Runs one step. Returns whether the layout margin changed: only a command can move it.
+    pub(crate) fn step(
+        &mut self,
+        set: impl FnOnce(Theme, Accent) -> Sent,
+        render: impl FnOnce(AppearanceView) -> Sent,
+        step: LookStep,
+    ) -> bool {
+        match step {
+            LookStep::Command(command) => self.command(set, render, command),
+            LookStep::Scheme(scheme) => {
+                self.scheme(set, render, scheme);
+                false
+            }
+        }
+    }
+
     /// Runs a user command. Returns whether the layout margin changed: the pages must follow.
-    pub(crate) fn command(
+    fn command(
         &mut self,
         set: impl FnOnce(Theme, Accent) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
@@ -76,18 +112,26 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
             &self.store,
             command,
             &mut io::stderr(),
-            |now| {
-                paint(&self.host, now);
-                // The card changes nothing the page's colours show.
-                if (now.theme, now.accent) != page {
-                    set(now.theme, now.accent).unwrap_or_else(|e| report(&e));
-                }
-            },
+            |now| show(&self.host, page, set, now),
             |view| {
                 render(*view).unwrap_or_else(|e| report(&e));
             },
         );
         self.margin() != before
+    }
+}
+
+/// Paints `now`, and sends `set` only if the page's theme or accent differ: the card changes
+/// nothing the page's colours show.
+fn show(
+    host: &impl WindowSurface,
+    page: (Theme, Accent),
+    set: impl FnOnce(Theme, Accent) -> Sent,
+    now: Shown,
+) {
+    paint(host, now);
+    if (now.theme, now.accent) != page {
+        set(now.theme, now.accent).unwrap_or_else(|e| report(&e));
     }
 }
 
@@ -211,7 +255,7 @@ mod tests {
     }
 
     fn cmd(look: &mut Look<Surface, Store>, chrome: &Chrome, c: AppearanceCommand) -> bool {
-        look.command(
+        look.step(
             |t, a| {
                 chrome.log("set", Some((t, a)));
                 Ok(())
@@ -220,7 +264,7 @@ mod tests {
                 chrome.log("render", None);
                 Ok(())
             },
-            c,
+            LookStep::Command(c),
         )
     }
 
@@ -279,6 +323,60 @@ mod tests {
         assert!(cmd(&mut look, &chrome, AppearanceCommand::SetCard(false)));
         assert_eq!(look.host.0.get(), 2);
         assert!(cmd(&mut look, &chrome, AppearanceCommand::SetCard(true)));
+    }
+
+    fn scheme(
+        look: &mut Look<Surface, Store>,
+        chrome: &Chrome,
+        r: Result<ColorScheme, ColorSchemeError>,
+    ) {
+        let moved = look.step(
+            |t, a| {
+                chrome.log("set", Some((t, a)));
+                Ok(())
+            },
+            |_| {
+                chrome.log("render", None);
+                Ok(())
+            },
+            LookStep::Scheme(r),
+        );
+        assert!(!moved, "a scheme reading never moves the layout");
+    }
+
+    #[test]
+    fn system_choice_follows_the_os_scheme_without_saving() {
+        let (mut look, chrome) = (look(), Chrome::default());
+        scheme(&mut look, &chrome, Ok(ColorScheme::Dark));
+        assert_eq!(look.host.0.get(), 1);
+        assert_eq!(
+            *chrome.calls.borrow(),
+            [("set", Some((Theme::Dark, recovery_look(&look.session).1)))]
+        );
+        assert!(look.store.saved.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_scheme_shows_the_notice_and_never_saves() {
+        let (mut look, chrome) = (look(), Chrome::default());
+        scheme(&mut look, &chrome, Err(ColorSchemeError::Unavailable));
+        assert_eq!(*chrome.calls.borrow(), [("render", None)]);
+        assert!(look.store.saved.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_fixed_theme_ignores_the_os_scheme() {
+        let (mut look, chrome) = (look(), Chrome::default());
+        cmd(
+            &mut look,
+            &chrome,
+            AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Sage)),
+        );
+        chrome.calls.borrow_mut().clear();
+        let painted = look.host.0.get();
+        scheme(&mut look, &chrome, Ok(ColorScheme::Dark));
+        assert!(chrome.calls.borrow().is_empty());
+        assert_eq!(look.host.0.get(), painted);
     }
 
     #[test]

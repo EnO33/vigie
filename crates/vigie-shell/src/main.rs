@@ -28,6 +28,7 @@ use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
 use vigie_adapter_config::{TomlAppearanceStore, TomlSettings};
 use vigie_adapter_keyring::KeyringStore;
+use vigie_adapter_portal::{CALL_BOUND, PortalColorScheme};
 use vigie_adapter_sqlite::data_path;
 use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
@@ -39,7 +40,9 @@ use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::design::Px;
 use vigie_app::keys_view::KeysView;
 use vigie_app::layout::{LayoutError, PanelState, layout};
-use vigie_app::ports::{PageArea, PageEngine, PageEngineError, Settings};
+use vigie_app::ports::{
+    ColorSchemeError, ColorSchemeSource, PageArea, PageEngine, PageEngineError, Settings,
+};
 use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
@@ -291,6 +294,7 @@ fn reload_wanted(
         | ShellEvent::PanelKeys(_)
         | ShellEvent::KeysStopped
         | ShellEvent::Ai(_)
+        | ShellEvent::Scheme(_)
         | ShellEvent::Shutdown => Recovery::NotChrome,
     }
 }
@@ -598,6 +602,31 @@ struct Shell {
     history_path: Option<std::path::PathBuf>,
 }
 
+/// Starts following the OS scheme and returns the first reading. Every result also reaches the
+/// loop as `ShellEvent::Scheme`, the first one included: applying the same reading twice is a
+/// no-op for the session.
+fn follow_scheme(proxy: EventLoopProxy<ShellEvent>) -> Result<ColorScheme, ColorSchemeError> {
+    let first = Box::new(PortalColorScheme::new(CALL_BOUND)).follow(Box::new(move |r| {
+        follow_flow(&proxy.send_event(ShellEvent::Scheme(r)))
+    }));
+    initial_scheme(first)
+}
+
+/// Keep following while the loop takes the readings; stop once it is gone.
+fn follow_flow<E>(sent: &Result<(), E>) -> std::ops::ControlFlow<()> {
+    match sent {
+        Ok(()) => std::ops::ControlFlow::Continue(()),
+        Err(_) => std::ops::ControlFlow::Break(()),
+    }
+}
+
+/// A missed startup wait is Light without a notice; only an `Err` earns one (ADR-0016 §6).
+fn initial_scheme(
+    first: Option<Result<ColorScheme, ColorSchemeError>>,
+) -> Result<ColorScheme, ColorSchemeError> {
+    first.unwrap_or(Ok(ColorScheme::Light))
+}
+
 fn start(args: &Args) -> Result<Shell, ShellError> {
     // Avant `EventLoop::new()` : tao panique sans display.
     let env = X11Environment::check()?;
@@ -627,11 +656,10 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         env.clone(),
         window.default_vbox().ok_or(ShellError::NoWindowBox)?,
     );
-    // The OS scheme reader is a later story: light until then.
     let store = TomlAppearanceStore::from_env();
     let session = AppearanceSession::new(
         appearance::load_logged(&store, &mut io::stderr()),
-        Ok(ColorScheme::Light),
+        follow_scheme(event_loop.create_proxy()),
     );
     let first = session.shown();
     let size = logical_size(&window);
@@ -825,8 +853,8 @@ fn run_window(args: &Args) -> ExitCode {
         } else if let Event::UserEvent(event) = event {
             log_ai_event(ai_lines, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
             let event = match appearance_step(event) {
-                Ok(command) => {
-                    if look.command(set_look, render_look, command) {
+                Ok(step) => {
+                    if look.step(set_look, render_look, step) {
                         on_window_resized(surface!(engine, browser, chrome, window, look), &mut ai);
                     }
                     return;
@@ -882,6 +910,26 @@ mod tests {
     use vigie_domain::{TabId, WebUrl};
 
     use super::*;
+
+    #[test]
+    fn a_missed_startup_wait_is_light_and_an_error_is_kept() {
+        assert_eq!(initial_scheme(None), Ok(ColorScheme::Light));
+        assert_eq!(
+            initial_scheme(Some(Ok(ColorScheme::Dark))),
+            Ok(ColorScheme::Dark)
+        );
+        assert_eq!(
+            initial_scheme(Some(Err(ColorSchemeError::Unavailable))),
+            Err(ColorSchemeError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn following_stops_only_when_the_loop_is_gone() {
+        use std::ops::ControlFlow;
+        assert_eq!(follow_flow(&Ok::<(), ()>(())), ControlFlow::Continue(()));
+        assert_eq!(follow_flow(&Err(())), ControlFlow::Break(()));
+    }
 
     #[test]
     fn a_scale_2_window_lays_out_in_logical_pixels() {

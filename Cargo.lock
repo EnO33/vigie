@@ -3194,6 +3194,7 @@ dependencies = [
  "vigie-adapter-config",
  "vigie-adapter-keyring",
  "vigie-adapter-llm",
+ "vigie-adapter-portal",
  "vigie-adapter-sqlite",
  "vigie-adapter-wry",
  "vigie-app",

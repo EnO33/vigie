@@ -76,6 +76,7 @@ pub(crate) fn dock_step(
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
+        | ShellEvent::Scheme(_)
         | ShellEvent::Shutdown) => Err(other),
     }
 }
