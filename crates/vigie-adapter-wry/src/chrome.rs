@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-IcmcYSp1aenIz5p+hUyrXLDL31lvNnbb50dA8qcrrNs='"
+             script-src 'sha256-6+UPtQBkeYm/40FZJ2oVkN8XVmDU/YdyHFs17BEQuJQ='"
         );
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
     }

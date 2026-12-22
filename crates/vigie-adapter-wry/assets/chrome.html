@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-IcmcYSp1aenIz5p+hUyrXLDL31lvNnbb50dA8qcrrNs='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-6+UPtQBkeYm/40FZJ2oVkN8XVmDU/YdyHFs17BEQuJQ='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -712,7 +712,8 @@ aiPrompt.addEventListener("keydown", (event) => {
   if (!aiSending && !event.repeat) aiSendButton.onclick();
 });
 aiPanel.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !composing(event) && aiSending) post({ cmd: "ai_stop" });
+  // Escape in the open provider picker only closes it: a menu key must not stop the answer.
+  if (event.key === "Escape" && !composing(event) && aiSending && !aiSelect.matches(":open")) post({ cmd: "ai_stop" });
 });
 aiSendButton.onclick = () => {
   const text = aiPrompt.value;
@@ -804,6 +805,7 @@ window.vigie.renderAi = (state) => {
   const sending = state.sending === true;
   const opening = aiPanel.hidden && open; // starts hidden, so a first open render or a rebuilt page counts
   const held = document.activeElement; // read before the buttons below are disabled
+  const heldInPanel = aiPanel.contains(held); // read before the rebuild below detaches an option
   aiPanel.hidden = !open;
   const turns = state.turns ?? [];
   const grew = turns.length > aiCount;
@@ -876,6 +878,8 @@ window.vigie.renderAi = (state) => {
   aiSendButton.disabled = sending;
   aiStopButton.disabled = !sending;
   // A disabled or hidden control loses the focus: keep it in the panel so Escape still reaches `#ai`.
+  // The same when the rebuilt select dropped the focused option: the focus falls to `body`, back to the select.
+  if (open && heldInPanel && !aiPanel.contains(document.activeElement)) (aiSelect.disabled ? aiPrompt : aiSelect).focus();
   if (open && aiPanel.contains(held) && (held.disabled || held.closest("[hidden]") !== null)) aiPrompt.focus();
   // After the status line and keys button: they can shrink `#ai-turns`.
   aiStick = stick || grew;
