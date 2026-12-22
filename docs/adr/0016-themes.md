@@ -289,10 +289,12 @@ amendment where they differ (point 2: the trait doc comment, spawn failure is no
 
 1. **Opening the connection stays unbounded; wording fixed** (review point 1). Unbounded steps: connect, SASL, `Hello` (Z5) and the
    `GetNameOwner` of the subscription (Z1). A bus that accepts the socket and then stops answering, or a stuck `GetNameOwner`,
-   blocks the worker before `ReadOne`: the app stays on **Light, with no notice, for the life of the process**. This replaces
+   blocks the worker before `ReadOne`: the app stays on **Light, with no notice, for the life of the process** (with theme System; an explicit Light or Dark ignores the scheme). This covers a *stuck* bus; a slow bus still delivers later. This replaces
    "a late theme" in point 4 of the #949 amendment. First paint is not blocked (the 50 ms wait is bounded independently of the worker).
    Not bounded because: the case is a broken local daemon, reachable only by a process of the same user, which can already do
-   worse; bounding needs a new direct timer dependency (no new crate in the tree, Z6) or a watchdog that shares the sink across threads, for a case with no
+   worse; bounding needs a new direct timer dependency (no new crate in the tree, Z6), a watchdog that shares the sink across threads, or a
+   helper thread that opens the connection while the worker waits with std `mpsc::recv_timeout` (the pattern of the 50 ms wait: no new
+   edge, no shared sink, but a stuck helper thread leaks), for a case with no
    privacy or security effect. Revisit if a user report shows it.
 2. **Spawn failure** (review point 2). `thread::Builder::spawn` takes the closure by value, so on `Err` the sink inside it is
    already dropped (std source not read: rust-src is not installed; not verified). `follow` returns `Some(Err(Unavailable))` and does **not** give it to the sink; the shell shows the notice
@@ -306,11 +308,13 @@ amendment where they differ (point 2: the trait doc comment, spawn failure is no
    fails the `OwnedValue` deserialization itself (`SignatureMismatch`, wrapped as `zbus::Error::Variant`) and is `Unavailable`:
    it needs a portal that breaks the spec, and the outcome is still safe (Light and a notice). It never deserializes directly to `u32`
    (that error would be `zbus::Error::Variant`, caught by `_ => Unavailable`). Not verified: whether a real portal nests a second
-   variant; the adapter test with a non-`u32` reply pins the behaviour of the fake.
+   variant; the adapter tests of point 5 (non-`u32` reply, non-`v` reply body) pin the behaviour of the fake. A `SettingChanged` whose body is not
+   `(ssv)` (the bus filter checks arg0 and arg1 as strings only) is `Unavailable`, and following goes on.
 5. **Tests added to point 11** (review point 5): `UnknownInterface` → `Unsupported`; subscribe (`AddMatch`) `TimedOut` → `Timeout`,
    covered by a unit test of the error-mapping function only: `AddMatch` is answered by `dbus-daemon`, not by the fake portal, so
    an integration test probably cannot delay it, and the unit test does not show that the worker ends; the connection lost while
-   following (fake portal's private bus killed) → `Unavailable` and the worker ends (sink dropped). Every row of the point 5 table
+   following (fake portal's private bus killed) → `Unavailable` and the worker ends (sink dropped); a non-`u32` reply and a non-`v` reply body → `UnknownValue` and `Unavailable`; a
+   `SettingChanged` with a body that is not `(ssv)` → `Unavailable`, following goes on. Every row of the point 5 table
    has at least one test.
 6. **`ControlFlow` name** (review point 6). `vigie-shell` already imports `tao::event_loop::ControlFlow`. The shell writes the
    port's type as `std::ops::ControlFlow` (full path) in the sink; no alias. The port and the adapter have no clash and import it
@@ -327,8 +331,16 @@ amendment where they differ (point 2: the trait doc comment, spawn failure is no
    Light and Dark, repeatedly, and show any fixed `ColorSchemeError` notice (`UnknownValue`, `SettingNotFound`, `Unsupported`,
    `Timeout`, `Unavailable`), repeatedly: "report once" resets when a value arrives, so a spoofer alternating a value and an
    error gets a notice each cycle, and nothing bounds the flicker. It cannot carry text
-   to the UI (fixed sentences, no bus text), cannot change the stored appearance (the portal value is never written to
-   `appearance.toml`), and cannot reach anything but `ColorScheme`. Any later change that lets a portal value do more (a string,
+   to the UI (fixed sentences, no bus text) and cannot change the stored appearance (the portal value is never written to
+   `appearance.toml`); through the values and notices it reaches only `ColorScheme`.
+   **Second accepted limit** (forged `NameOwnerChanged`): during the subscribe step `receive_signal_with_args` calls
+   `.expect("`NameOwnerChanged` signal has no args")` on the first signal that passes the filter (`zbus-5.19.0/src/proxy/mod.rs`
+   l. 1202-1203). The sender `org.freedesktop.DBus` is not checked on the client side (Z7) and the filter checks only arg0 as a
+   string, so a unicast signal from a same-user process with a body such as `("org.freedesktop.portal.Desktop")` can make zbus
+   panic. The workspace sets `panic = "abort"` in release, so the whole browser would exit, not only the worker. Window: from the
+   creation of the stream until the `GetNameOwner` reply. Accepted: the same user can already `kill` the process (same reasoning as
+   point 1). Not mitigated: the `for_match_rule` path would skip this code but was rejected above, and `abort` rules out catching
+   it at the thread boundary. Not verified: whether `dbus-daemon` delivers such a unicast signal. Any later change that lets a portal value do more (a string,
    a stored setting, an accent) must revisit this point first.
 
 ### 7. Card shrink: measured before the card ships rounded
