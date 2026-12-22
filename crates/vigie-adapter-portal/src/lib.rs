@@ -141,7 +141,14 @@ fn subscribe(
             body,
         )
     };
-    bus("StartServiceByName", &(PORTAL, 0)).map_err(|e| map_error(&e))?;
+    // A bus refusal (e.g. `ServiceUnknown`: no service file, yet the portal may own the name,
+    // checked on a private bus) is not fatal: `GetNameOwner` decides. I/O errors still map.
+    match bus("StartServiceByName", &(PORTAL, 0)) {
+        Err(zbus::Error::MethodError(..)) => {}
+        other => {
+            other.map_err(|e| map_error(&e))?;
+        }
+    }
     let owner: String = connection
         .call_method(
             Some("org.freedesktop.DBus"),

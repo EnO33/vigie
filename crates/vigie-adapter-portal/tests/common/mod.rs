@@ -37,7 +37,18 @@ impl Bus {
         Self::start_with_service(None)
     }
 
-    /// `service_exec`: a D-Bus service file that activates `PORTAL` with this command line.
+    /// Kills the daemon: every client sees the connection close.
+    pub(crate) fn kill(&mut self) {
+        match self.child.kill() {
+            Ok(()) | Err(_) => {}
+        }
+        match self.child.wait() {
+            Ok(_) | Err(_) => {}
+        }
+    }
+
+    /// `service_exec`: a D-Bus service file that activates `PORTAL` with this command line;
+    /// `None`: no service file at all.
     pub(crate) fn start_with_service(service_exec: Option<&str>) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "vigie-portal-{}-{}",
@@ -46,14 +57,13 @@ impl Bus {
         ));
         let services = dir.join("services");
         std::fs::create_dir_all(&services).expect("create bus dir");
-        // `StartServiceByName` fails with `ServiceUnknown` for a name that has no service file,
-        // even when it is owned (checked on this bus), so the fake always has one.
-        let exec = service_exec.unwrap_or("/bin/false");
-        std::fs::write(
-            services.join("portal.service"),
-            format!("[D-BUS Service]\nName={PORTAL}\nExec={exec}\n"),
-        )
-        .expect("write service file");
+        if let Some(exec) = service_exec {
+            std::fs::write(
+                services.join("portal.service"),
+                format!("[D-BUS Service]\nName={PORTAL}\nExec={exec}\n"),
+            )
+            .expect("write service file");
+        }
         let address = format!("unix:path={}", dir.join("bus").display());
         let config = dir.join("bus.conf");
         std::fs::write(
@@ -96,12 +106,7 @@ impl Bus {
 impl Drop for Bus {
     fn drop(&mut self) {
         // Best effort: the daemon may already be gone.
-        match self.child.kill() {
-            Ok(()) | Err(_) => {}
-        }
-        match self.child.wait() {
-            Ok(_) | Err(_) => {}
-        }
+        self.kill();
         match std::fs::remove_dir_all(&self.dir) {
             Ok(()) | Err(_) => {}
         }
@@ -114,6 +119,75 @@ pub(crate) struct FakePortal {
     pub(crate) delay: Duration,
     /// Emitted as a `SettingChanged` before the reply: a change between subscribe and read.
     pub(crate) emit_before_reply: Option<u32>,
+    pub(crate) outcome: Outcome,
+}
+
+/// What `ReadOne` answers.
+#[derive(Clone, Copy)]
+pub(crate) enum Outcome {
+    /// A `v` holding `value`.
+    Value,
+    /// A `v` holding a string.
+    Text,
+    /// Never replies.
+    Hang,
+    NotFound,
+    UnknownMethod,
+    UnknownInterface,
+}
+
+#[derive(zbus::DBusError, Debug)]
+#[zbus(prefix = "org.freedesktop", impl_display = true)]
+enum Failure {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    #[zbus(name = "portal.Error.NotFound")]
+    NotFound,
+    #[zbus(name = "DBus.Error.UnknownMethod")]
+    UnknownMethod,
+    #[zbus(name = "DBus.Error.UnknownInterface")]
+    UnknownInterface,
+}
+
+/// A portal whose `ReadOne` reply is a bare `u32`, not a `v`.
+pub(crate) struct BareReplyPortal {
+    value: u32,
+}
+
+#[zbus::interface(name = "org.freedesktop.portal.Settings")]
+impl BareReplyPortal {
+    fn read_one(&self, namespace: &str, key: &str) -> u32 {
+        assert_eq!(
+            (namespace, key),
+            ("org.freedesktop.appearance", "color-scheme")
+        );
+        self.value
+    }
+}
+
+/// Owns `PORTAL` on `address` and answers `ReadOne` with a bare `u32`.
+pub(crate) fn serve_bare(address: &str) -> Connection {
+    Builder::address(address)
+        .expect("address")
+        .name(PORTAL)
+        .expect("name")
+        .serve_at(PATH, BareReplyPortal { value: 1 })
+        .expect("serve")
+        .build()
+        .expect("serve connection")
+}
+
+/// Emits a `SettingChanged` whose body is `(ssu)`, not `(ssv)`.
+pub(crate) fn emit_bare(connection: &Connection, value: u32) {
+    connection
+        .emit_signal(
+            None::<&str>,
+            PATH,
+            INTERFACE,
+            "SettingChanged",
+            &("org.freedesktop.appearance", "color-scheme", value),
+        )
+        .expect("emit signal");
 }
 
 impl FakePortal {
@@ -122,6 +196,7 @@ impl FakePortal {
             value,
             delay: Duration::ZERO,
             emit_before_reply: None,
+            outcome: Outcome::Value,
         }
     }
 }
@@ -137,11 +212,18 @@ impl FakePortal {
         namespace: String,
         key: String,
         #[zbus(connection)] connection: &zbus::Connection,
-    ) -> OwnedValue {
+    ) -> Result<OwnedValue, Failure> {
         assert_eq!(
             (namespace.as_str(), key.as_str()),
             ("org.freedesktop.appearance", "color-scheme")
         );
+        match self.outcome {
+            Outcome::Hang => std::future::pending::<()>().await,
+            Outcome::NotFound => return Err(Failure::NotFound),
+            Outcome::UnknownMethod => return Err(Failure::UnknownMethod),
+            Outcome::UnknownInterface => return Err(Failure::UnknownInterface),
+            Outcome::Value | Outcome::Text => {}
+        }
         std::thread::sleep(self.delay);
         if let Some(value) = self.emit_before_reply {
             connection
@@ -159,7 +241,14 @@ impl FakePortal {
                 .await
                 .expect("emit");
         }
-        owned(self.value)
+        Ok(match self.outcome {
+            Outcome::Text => OwnedValue::try_from(Value::from("dark")).expect("owned value"),
+            Outcome::Value
+            | Outcome::Hang
+            | Outcome::NotFound
+            | Outcome::UnknownMethod
+            | Outcome::UnknownInterface => owned(self.value),
+        })
     }
 }
 

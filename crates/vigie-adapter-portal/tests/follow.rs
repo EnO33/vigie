@@ -1,5 +1,5 @@
 //! Main-path tests of `PortalColorScheme` on a private bus with a fake portal.
-#![allow(clippy::expect_used, missing_docs, reason = "tests")]
+#![allow(clippy::expect_used, missing_docs, dead_code, reason = "tests")]
 
 mod common;
 
