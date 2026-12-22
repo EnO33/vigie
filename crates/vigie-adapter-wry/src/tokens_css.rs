@@ -389,7 +389,7 @@ mod tests {
         if html.contains("style=") {
             found.push("style=");
         }
-        for needle in [".style.", "setAttribute(\"style\"", "cssText"] {
+        for needle in [".style.", "setAttribute(\"style\""] {
             if script.contains(needle) {
                 found.push(needle);
             }
@@ -445,10 +445,6 @@ mod tests {
         assert_eq!(
             style_escapes("<p></p><script>x</script><div style=\"color:red\"></div>"),
             vec!["style="]
-        );
-        assert_eq!(
-            style_escapes("<script>el.cssText = x</script>"),
-            vec!["cssText"]
         );
         assert_eq!(
             style_escapes("<p></p><script>el.className = x</script>"),

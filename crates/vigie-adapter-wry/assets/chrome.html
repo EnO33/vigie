@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-6+UPtQBkeYm/40FZJ2oVkN8XVmDU/YdyHFs17BEQuJQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-mUjAz83RHcC9iNCr91gcvJ6WEkUXo6QebkqOIN2GeJU='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -452,8 +452,8 @@ const restoreRowFocus = (was) => {
   const target = controls[Math.min(was.index, controls.length - 1)] ?? query;
   target.focus();
 };
-const THEMES = ["light", "dark", "high-contrast", "sage"];
-const ACCENTS = ["blue", "teal", "violet", "magenta", "orange"];
+const THEMES = Array.of("light", "dark", "high-contrast", "sage");
+const ACCENTS = Array.of("blue", "teal", "violet", "magenta", "orange");
 // Classes only; an unknown name changes nothing.
 window.vigie.setAppearance = (state) => {
   if (!THEMES.includes(state?.theme) || !ACCENTS.includes(state?.accent)) return;
@@ -748,7 +748,7 @@ appearancePanel.addEventListener("change", (event) => {
 });
 // WebKit does not match :focus-visible on the radio an arrow key moves the focus to (observed under Xvfb, #997):
 // the ring is carried by a panel class while the last input event anywhere was a (non-modifier) key.
-const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph"]);
+const MODIFIER_KEYS = new Set(Array.of("Shift", "Control", "Alt", "Meta", "AltGraph"));
 document.addEventListener("keydown", (event) => {
   if (!MODIFIER_KEYS.has(event.key)) appearancePanel.classList.add("kbd-focus");
 }, true);
