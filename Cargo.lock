@@ -3129,6 +3129,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vigie-adapter-portal"
+version = "0.1.0"
+dependencies = [
+ "vigie-app",
+ "zbus",
+]
+
+[[package]]
 name = "vigie-adapter-sqlite"
 version = "0.1.0"
 dependencies = [
