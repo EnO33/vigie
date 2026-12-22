@@ -51,10 +51,18 @@ ended_line() { { grep -a 'ai send .* ended: ' "$1" 2>/dev/null | tail -1; } || t
 wait_ended() { poll "$2" ended_seen "$1"; }
 ended_seen() { [ -n "$(ended_line "$1")" ]; }
 
+# card_off <config home> : stores "no card" so the pages fill their area edge to edge; the pixel probes of the
+# scenarios read the window corners and assume it (the default card inset is a story of its own).
+card_off() {
+  mkdir -p "$1/vigie"
+  printf 'theme = "light"\naccent = "blue"\nbackdrop = "tint"\ncard = false\n' >"$1/vigie/appearance.toml"
+}
+
 # temp_home : fresh HOME and XDG dirs under $T (the caller owns $T and its cleanup).
 temp_home() {
   mkdir -p "$T"/{home,data,config,run}; chmod 700 "$T/run"
   export HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_RUNTIME_DIR="$T/run"
+  card_off "$XDG_CONFIG_HOME"
 }
 
 # drive <ui_drive.py args> : needs $ROOT, $T and $LABEL (the shell's stderr file is $T/$LABEL.err).

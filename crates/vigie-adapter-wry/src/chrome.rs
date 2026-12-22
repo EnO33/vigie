@@ -334,8 +334,6 @@ pub struct WryChrome {
     host: ViewHost,
     /// Last area placed; tao resends `Resized` on window moves, which must not re-place the view.
     area: Cell<Option<PageArea>>,
-    /// Last appearance asked for: the document a reload loads starts with it.
-    appearance: Cell<(Theme, Accent)>,
 }
 
 impl WryChrome {
@@ -412,21 +410,20 @@ impl WryChrome {
             first_load,
             host,
             area: Cell::new(Some(area)),
-            appearance: Cell::new((theme, accent)),
         })
     }
 
-    /// Loads the interface document again, after the web process died. Renders requested
+    /// Loads the interface document again, after the web process died, in `theme` and `accent`
+    /// (the session's choice: the adapter keeps none). Renders requested
     /// since the death are sent once the page has loaded. The page still cannot navigate by
     /// itself: one admission per successful call is added, and every navigation attempt consumes one.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Build`] if wry fails.
-    pub fn reload(&self) -> Result<(), ChromeError> {
+    pub fn reload(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
         // The previous page stays `Loaded` while the new load may hang or never emit `Finished`.
         self.loading.restart();
-        let (theme, accent) = self.appearance.get();
         self.first_load
             .rearm_for(|| self.view.load_html(&chrome_document(theme, accent)))
             .map_err(|e| build_error(&e))
@@ -439,10 +436,10 @@ impl WryChrome {
     /// # Errors
     ///
     /// [`ChromeError::Build`] if wry fails.
-    pub fn restart(&self) -> Result<(), ChromeError> {
+    pub fn restart(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
         self.termination_requested.set(true);
         self.view.webview().terminate_web_process();
-        self.reload()
+        self.reload(theme, accent)
     }
 
     /// Whether the interface page has finished loading: `false` from construction, from a
@@ -455,14 +452,12 @@ impl WryChrome {
     }
 
     /// Switches the open interface to `theme` and `accent`, without a reload. Before the page
-    /// has loaded, the last request is kept and sent first. A reload loads the document with
-    /// the last appearance asked for.
+    /// has loaded, the last request is kept and sent first.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Script`] if wry fails.
     pub fn set_appearance(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
-        self.appearance.set((theme, accent));
         self.send(Slot::Appearance, encode_appearance(theme, accent))
     }
 
