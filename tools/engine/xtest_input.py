@@ -1,6 +1,8 @@
 """Clics et frappes XTest vers l'affichage courant (libX11/libXtst via ctypes), pour les sondes de focus.
 
   xtest_input.py click X Y            déplace le pointeur à (X, Y) de la racine et clique (bouton 1)
+  xtest_input.py move X Y             déplace le pointeur à (X, Y) de la racine, sans cliquer
+  xtest_input.py down | up            presses | releases button 1 at the current pointer position
   xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ./:] ; Maj n'est appuyée que pour « : »), une touche toutes les 20 ms
   xtest_input.py chord MODS KEY       presses KEY (a letter a-z) with MODS held (ctrl, shift, super, comma-separated; "-" for none)
   xtest_input.py enter                appuie sur Entrée
@@ -22,6 +24,16 @@ def click(x, y):
     xtst.XTestFakeMotionEvent(display, -1, x, y, 0)
     xtst.XTestFakeButtonEvent(display, 1, 1, 0)
     xtst.XTestFakeButtonEvent(display, 1, 0, 0)
+    x11.XFlush(display)
+
+
+def move(x, y):
+    xtst.XTestFakeMotionEvent(display, -1, x, y, 0)
+    x11.XFlush(display)
+
+
+def button(is_press):
+    xtst.XTestFakeButtonEvent(display, 1, is_press, 0)
     x11.XFlush(display)
 
 
@@ -68,6 +80,10 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "click" and len(sys.argv) == 4:
         click(int(sys.argv[2]), int(sys.argv[3]))
+    elif cmd == "move" and len(sys.argv) == 4:
+        move(int(sys.argv[2]), int(sys.argv[3]))
+    elif cmd in ("down", "up") and len(sys.argv) == 2:
+        button(cmd == "down")
     elif cmd == "type" and len(sys.argv) == 3:
         for char in sys.argv[2]:
             check(char)  # whole text validated before the first key event; press() does not re-check
