@@ -360,6 +360,10 @@ Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::s
      ADR-0015 F5). #936 links Xvfb screenshots of each theme with the `#ai-provider` popup open, a
      scrolled list and a selected text. If a theme shows an unreadable popup, scrollbar or selection,
      #936 opens a follow-up story instead of styling it in passing.
+   - **Update (#989): the `<select>` popup is themed.** Measured on WebKitGTK 2.54.3 under Xvfb: `option`
+     colours, `color-scheme` and a GTK `CssProvider` leave the popup white, but `appearance: base-select`
+     (with `::picker(select)`) makes the engine draw it from CSS. `chrome.html` uses it for `#ai-provider`
+     with declared pairs only: `text on control`, and `text on user-turn` for the hovered or checked option.
 5. **`control` in Light** (§2). "Today's look does not change" means the Light + Blue colour values.
    The controls do change: #936 replaces the user-agent faces of buttons and selects with
    `--control`. #936's PR links before/after screenshots of Light + Blue.
