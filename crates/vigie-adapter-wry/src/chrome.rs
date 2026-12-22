@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai_panel::AiPanelView;
-use vigie_app::appearance::{Accent, Theme};
+use vigie_app::appearance::{Accent, AppearanceView, Theme};
 use vigie_app::design::{FontWeight, TOKENS};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
@@ -29,7 +29,7 @@ use crate::environment::X11Environment;
 use crate::tokens_css;
 use crate::ui_protocol::{
     InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_appearance,
-    encode_history, encode_keys, encode_render,
+    encode_appearance_view, encode_history, encode_keys, encode_render,
 };
 use crate::view_host::ViewHost;
 
@@ -167,6 +167,7 @@ enum Slot {
     Render,
     History,
     Keys,
+    AppearanceView,
     Ai,
 }
 
@@ -499,6 +500,16 @@ impl WryChrome {
         self.send(Slot::Keys, encode_keys(view, opening)?)
     }
 
+    /// Renders the "Appearance" section: the checked controls and the notice. Before the page
+    /// has loaded, the last view is kept and sent then.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Encode`] or [`ChromeError::Script`].
+    pub fn render_appearance(&self, view: &AppearanceView) -> Result<(), ChromeError> {
+        self.send(Slot::AppearanceView, encode_appearance_view(view)?)
+    }
+
     /// Renders the whole AI panel. Before the page has loaded, the last panel is kept and sent
     /// then, after the keys view.
     ///
@@ -619,6 +630,34 @@ mod tests {
     use vigie_app::ai::ProviderKind;
 
     #[test]
+    fn appearance_radios_match_the_closed_enums() {
+        use vigie_app::appearance::{Accent, BackdropStyle, ThemeChoice};
+        let radio =
+            |group: &str, name: &str| format!(r#"name="appearance-{group}" value="{name}""#);
+        for v in ThemeChoice::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("theme", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+        for v in Accent::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("accent", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+        for v in BackdropStyle::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("backdrop", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+    }
+
+    #[test]
     fn asset_has_the_marker_once_inside_style() {
         assert_eq!(CHROME_HTML.matches(tokens_css::MARKER).count(), 1);
         let at = CHROME_HTML.find(tokens_css::MARKER).expect("marker");
@@ -721,7 +760,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-JmAAPM2LCCnaF+LxwUgMXf3Hxcr3OG8FGIOOV9l6MNY='"
+             script-src 'sha256-76GpBKIgtRZG3cwHmfxSX4koNnbhs3SAQAtTaSU464g='"
         );
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
     }

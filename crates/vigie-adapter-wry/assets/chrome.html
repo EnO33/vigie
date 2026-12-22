@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-JmAAPM2LCCnaF+LxwUgMXf3Hxcr3OG8FGIOOV9l6MNY='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-76GpBKIgtRZG3cwHmfxSX4koNnbhs3SAQAtTaSU464g='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -57,6 +57,13 @@
   #ai :focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #ai-actions { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
   #ai-actions button { flex: 1; padding: var(--space-2) var(--space-4); }
+  #appearance { padding: 0 var(--space-2) var(--space-2); }
+  #appearance-head { display: flex; justify-content: flex-end; padding: var(--space-2) 0; }
+  #appearance fieldset { margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); }
+  #appearance label { display: block; padding: var(--space-1) 0; }
+  #appearance input { accent-color: var(--accent); }
+  #appearance input:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
+  #appearance-notice { margin: 0; padding: var(--space-1) var(--space-2); min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
   button:disabled, #keys-rows input:disabled { cursor: not-allowed; opacity: 0.6; }
 </style>
 </head>
@@ -70,6 +77,7 @@
 <button id="new" type="button">Nouvel onglet</button>
 <button id="history-open" type="button">Historique</button>
 <button id="keys-open" type="button">Clés IA</button>
+<button id="appearance-open" type="button">Appearance</button>
 <button id="ai-open" type="button">AI</button>
 <section id="history" aria-label="Historique" hidden>
 <div id="history-head">
@@ -87,6 +95,31 @@
 <p id="keys-banner" role="status"></p>
 <p id="keys-notice" role="status"></p>
 <ul id="keys-rows"></ul>
+</section>
+<section id="appearance" aria-label="Appearance" hidden>
+<div id="appearance-head"><button id="appearance-close" type="button">Close</button></div>
+<fieldset><legend>Theme</legend>
+<label><input type="radio" name="appearance-theme" value="system"> System</label>
+<label><input type="radio" name="appearance-theme" value="light"> Light</label>
+<label><input type="radio" name="appearance-theme" value="dark"> Dark</label>
+<label><input type="radio" name="appearance-theme" value="high-contrast"> High contrast</label>
+<label><input type="radio" name="appearance-theme" value="sage"> Sage</label>
+</fieldset>
+<fieldset><legend>Accent</legend>
+<label><input type="radio" name="appearance-accent" value="blue"> Blue</label>
+<label><input type="radio" name="appearance-accent" value="teal"> Teal</label>
+<label><input type="radio" name="appearance-accent" value="violet"> Violet</label>
+<label><input type="radio" name="appearance-accent" value="magenta"> Magenta</label>
+<label><input type="radio" name="appearance-accent" value="orange"> Orange</label>
+</fieldset>
+<fieldset><legend>Background</legend>
+<label><input type="radio" name="appearance-backdrop" value="tint"> Tint</label>
+<label><input type="radio" name="appearance-backdrop" value="gradient"> Gradient</label>
+</fieldset>
+<fieldset><legend>Card</legend>
+<label><input type="checkbox" id="appearance-card"> Show pages on a card</label>
+</fieldset>
+<p id="appearance-notice" role="status"></p>
 </section>
 </div>
 <section id="ai" aria-label="AI" hidden>
@@ -221,6 +254,8 @@ const twoStep = (idleText) => {
 };
 // After a panel closes: back to its opener if visible, else to the close button of the panel still shown.
 const refocus = (opener, otherClose) => (opener.hidden ? otherClose : opener).focus();
+// The Close button of the panel that is showing: where focus falls when its opener is hidden.
+const visibleClose = () => document.getElementById(appearanceShown ? "appearance-close" : keysShown ? "keys-close" : "history-close");
 // Fixed texts chosen from closed codes; an unknown code gets the generic text, never the raw code.
 const REASONS = {
   unavailable: "Historique indisponible",
@@ -245,9 +280,14 @@ const keysOpenButton = document.getElementById("keys-open");
 const aiOpenButton = document.getElementById("ai-open");
 let keysShown = false;
 let keysOpening = 0;
+const appearancePanel = document.getElementById("appearance");
+const appearanceOpenButton = document.getElementById("appearance-open");
+let appearanceShown = false;
 const layout = () => {
-  const covered = !panel.hidden || keysShown;
+  const covered = !panel.hidden || keysShown || appearanceShown;
   keysPanel.hidden = !keysShown;
+  appearancePanel.hidden = !appearanceShown;
+  appearanceOpenButton.hidden = covered;
   tabsList.hidden = covered;
   newButton.hidden = covered;
   openButton.hidden = covered;
@@ -259,7 +299,7 @@ const showPanel = (open) => {
   panel.hidden = !open;
   layout();
   // The focused element was just hidden: give focus back to the button that opened the panel.
-  if (!open && wasOpen) refocus(openButton, document.getElementById("keys-close"));
+  if (!open && wasOpen) refocus(openButton, visibleClose());
 };
 // Last status written by renderHistory: the shell skips unchanged views, so restore it ourselves.
 let shownStatus = "";
@@ -537,7 +577,7 @@ document.getElementById("keys-close").onclick = () => {
   keysNotice.textContent = "";
   keysShown = false;
   layout();
-  refocus(keysOpenButton, document.getElementById("history-close"));
+  refocus(keysOpenButton, visibleClose());
   post({ cmd: "keys_close" });
 };
 window.vigie.renderKeys = (state) => {
@@ -648,12 +688,13 @@ aiOpenButton.onclick = () => post({ cmd: "ai_open" });
 document.getElementById("ai-close").onclick = () => {
   post({ cmd: "ai_close" });
   // The Close button had the focus: hand it back to the control that opened the panel.
-  refocus(aiOpenButton, document.getElementById(keysShown ? "keys-close" : "history-close"));
+  refocus(aiOpenButton, visibleClose());
 };
 document.getElementById("ai-new").onclick = () => post({ cmd: "ai_new" });
 aiStopButton.onclick = () => post({ cmd: "ai_stop" });
 aiKeys.onclick = () => {
   if (!panel.hidden) closeHistory(); // history and keys must not stack
+  if (appearanceShown) appearanceClose.onclick();
   keysOpenButton.onclick();
 };
 aiSelect.onchange = () => { if (aiSelect.value !== "") post({ cmd: "ai_select", provider: aiSelect.value }); };
@@ -678,6 +719,51 @@ aiSendButton.onclick = () => {
   clearTimeout(aiSentTimer);
   aiSentTimer = setTimeout(() => { aiSent = false; }, SENT_MS);
   post({ cmd: "ai_send", text: text.toWellFormed() });
+};
+// "Appearance" section. A change of one control posts one command; the shell answers with `renderAppearance`.
+const APPEARANCE_GROUPS = { "appearance-theme": "appearance_theme", "appearance-accent": "appearance_accent", "appearance-backdrop": "appearance_backdrop" };
+const APPEARANCE_NOTICES = {
+  stored_choice_unreadable: "The saved appearance could not be read. Defaults are in use.",
+  choice_not_saved: "The change could not be saved. It stays applied until you quit.",
+  system_scheme_unavailable: "The system colour scheme is unavailable. Light is used.",
+};
+const appearanceCard = document.getElementById("appearance-card");
+const appearanceNotice = document.getElementById("appearance-notice");
+const appearanceClose = document.getElementById("appearance-close");
+let appearanceOpening = false; // the first render after opening moves focus to the checked theme
+appearancePanel.addEventListener("change", (event) => {
+  const target = event.target;
+  if (target === appearanceCard) post({ cmd: "appearance_card", value: appearanceCard.checked });
+  else if (target.type === "radio" && known(APPEARANCE_GROUPS, target.name)) {
+    post({ cmd: known(APPEARANCE_GROUPS, target.name), value: target.value });
+  }
+});
+appearanceOpenButton.onclick = () => {
+  appearanceShown = true;
+  layout();
+  post({ cmd: "appearance_open" });
+  appearanceOpening = true;
+  (appearancePanel.querySelector('input[name="appearance-theme"]:checked')
+    ?? appearancePanel.querySelector('input[name="appearance-theme"]') ?? appearanceClose).focus();
+};
+appearanceClose.onclick = () => {
+  appearanceShown = false;
+  layout();
+  refocus(appearanceOpenButton, visibleClose());
+  post({ cmd: "appearance_close" });
+};
+window.vigie.renderAppearance = (state) => {
+  for (const name of Object.keys(APPEARANCE_GROUPS)) {
+    for (const radio of appearancePanel.querySelectorAll('input[name="' + name + '"]')) {
+      radio.checked = radio.value === state?.[name.slice("appearance-".length)];
+    }
+  }
+  appearanceCard.checked = state?.card === true;
+  appearanceNotice.textContent = known(APPEARANCE_NOTICES, state?.notice) ?? "";
+  if (appearanceOpening && appearanceShown) {
+    appearanceOpening = false;
+    appearancePanel.querySelector('input[name="appearance-theme"]:checked')?.focus();
+  }
 };
 // Tells the shell once the opened panel has its full box in the viewport (the resize may arrive after the
 // script), plus one frame. Gives up after 10 s (the driver waits 5 s): no message, so the driver fails visibly.
