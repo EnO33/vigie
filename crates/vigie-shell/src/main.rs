@@ -749,6 +749,19 @@ fn failed(error: &ShellError) -> ExitCode {
     error.exit_code()
 }
 
+/// The two chrome calls the appearance wiring needs: set the theme and accent, repaint the section.
+/// A macro, not a function: closures are not mutated, and `run_window` is at the line limit.
+macro_rules! look_io {
+    ($chrome:expr) => {
+        (
+            |t, a| $chrome.set_appearance(t, a),
+            |v| $chrome.render_appearance(&v),
+        )
+    };
+}
+
+type Guards = (KeysGate, RebuildBudget, ReloadWatch);
+
 fn run_window(args: &Args) -> ExitCode {
     let Shell {
         event_loop,
@@ -768,8 +781,7 @@ fn run_window(args: &Args) -> ExitCode {
     };
     // The first render is already out, and an opening failure of the history was already logged.
     let mut shown = Shown::recorded(&browser, window_title);
-    let (mut keys_gate, mut budget, mut watch) =
-        <(KeysGate, RebuildBudget, ReloadWatch)>::default();
+    let (mut keys_gate, mut budget, mut watch) = Guards::default();
     // The first load is guarded like any reload: a hang is recovered by the same path.
     let start_timer = arm(&event_loop, &window, &mut watch);
     let (mut default_read, ai_lines) = (false, args.ready_marker); // 'static closure: no borrow of `args`
@@ -780,6 +792,7 @@ fn run_window(args: &Args) -> ExitCode {
         *flow = ControlFlow::Wait;
         let render_keys = |view: &_, n| chrome.render_keys(view, n).unwrap_or_else(|e| report(&e));
         let render_ai = |v: &AiPanelView<'_>| chrome.render_ai(v);
+        let (set_look, render_look) = look_io!(chrome);
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
             // Dropping the worker cancels a running send; do it before the loop exits.
             ai_worker = None;
@@ -788,11 +801,11 @@ fn run_window(args: &Args) -> ExitCode {
             reload_wanted(&event, &mut watch, || chrome.is_loaded()),
             &mut budget,
             &mut watch,
-            || look.reload(&chrome),
-            || look.restart(&chrome),
+            || look.reload(|t, a| chrome.reload(t, a)),
+            || look.restart(|t, a| chrome.restart(t, a)),
             &start_timer,
             || {
-                look.resend(&chrome);
+                look.resend(set_look, render_look);
                 keys_gate.reloaded();
                 shown.reset();
                 replay_interface(
@@ -810,7 +823,7 @@ fn run_window(args: &Args) -> ExitCode {
             log_ai_event(ai_lines, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
             let event = match appearance_step(event) {
                 Ok(command) => {
-                    if look.command(&chrome, command) {
+                    if look.command(set_look, render_look, command) {
                         on_window_resized(surface!(engine, browser, chrome, window, look), &mut ai);
                     }
                     return;

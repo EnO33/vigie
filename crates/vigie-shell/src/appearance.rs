@@ -1,7 +1,7 @@
 //! Appearance wiring: runs a user command through the session, applies what changed, saves it.
 
 use vigie_adapter_config::TomlAppearanceStore;
-use vigie_adapter_wry::{ChromeError, ViewHost, WryChrome};
+use vigie_adapter_wry::{ChromeError, ViewHost};
 use vigie_app::appearance::{
     Accent, AppearanceCommand, AppearanceSession, AppearanceView, Shown, Theme, window_background,
 };
@@ -14,28 +14,7 @@ use vigie_app::layout::LayoutError;
 
 use crate::report;
 
-/// The interface document, as far as the appearance is concerned (a seam for tests).
-pub(crate) trait Interface {
-    fn reload(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError>;
-    fn restart(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError>;
-    fn set_appearance(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError>;
-    fn render_appearance(&self, view: AppearanceView) -> Result<(), ChromeError>;
-}
-
-impl Interface for WryChrome {
-    fn reload(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
-        Self::reload(self, theme, accent)
-    }
-    fn restart(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
-        Self::restart(self, theme, accent)
-    }
-    fn set_appearance(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
-        Self::set_appearance(self, theme, accent)
-    }
-    fn render_appearance(&self, view: AppearanceView) -> Result<(), ChromeError> {
-        Self::render_appearance(self, &view)
-    }
-}
+type Sent = Result<(), ChromeError>;
 
 /// What the window needs to show and keep the appearance: the session (the one owner of the
 /// choice), its file, and the window background.
@@ -63,28 +42,36 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
     }
 
     /// Reloads the interface document in the session's theme and accent (ADR-0016).
-    pub(crate) fn reload(&self, chrome: &impl Interface) -> Result<(), ChromeError> {
+    pub(crate) fn reload(&self, load: impl FnOnce(Theme, Accent) -> Sent) -> Sent {
         let (theme, accent) = recovery_look(&self.session);
-        chrome.reload(theme, accent)
+        load(theme, accent)
     }
 
     /// Restarts the interface web process, then loads it in the session's theme and accent.
-    pub(crate) fn restart(&self, chrome: &impl Interface) -> Result<(), ChromeError> {
+    pub(crate) fn restart(&self, restart: impl FnOnce(Theme, Accent) -> Sent) -> Sent {
         let (theme, accent) = recovery_look(&self.session);
-        chrome.restart(theme, accent)
+        restart(theme, accent)
     }
 
     /// First batch after a recovery: idempotent with the document's own theme.
-    pub(crate) fn resend(&self, chrome: &impl Interface) {
+    pub(crate) fn resend(
+        &self,
+        set: impl FnOnce(Theme, Accent) -> Sent,
+        render: impl FnOnce(AppearanceView) -> Sent,
+    ) {
         let (theme, accent) = recovery_look(&self.session);
-        chrome
-            .set_appearance(theme, accent)
-            .and_then(|()| chrome.render_appearance(self.session.view()))
+        set(theme, accent)
+            .and_then(|()| render(self.session.view()))
             .unwrap_or_else(|e| report(&e));
     }
 
     /// Runs a user command. Returns whether the layout margin changed: the pages must follow.
-    pub(crate) fn command(&mut self, chrome: &impl Interface, command: AppearanceCommand) -> bool {
+    pub(crate) fn command(
+        &mut self,
+        set: impl FnOnce(Theme, Accent) -> Sent,
+        render: impl FnOnce(AppearanceView) -> Sent,
+        command: AppearanceCommand,
+    ) -> bool {
         let before = self.margin();
         run(
             &mut self.session,
@@ -92,14 +79,10 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
             command,
             |now| {
                 paint(&self.host, now);
-                chrome
-                    .set_appearance(now.theme, now.accent)
-                    .unwrap_or_else(|e| report(&e));
+                set(now.theme, now.accent).unwrap_or_else(|e| report(&e));
             },
             |view| {
-                chrome
-                    .render_appearance(*view)
-                    .unwrap_or_else(|e| report(&e));
+                render(*view).unwrap_or_else(|e| report(&e));
             },
         );
         self.margin() != before
@@ -195,25 +178,6 @@ mod tests {
         }
     }
 
-    impl Interface for Chrome {
-        fn reload(&self, t: Theme, a: Accent) -> Result<(), ChromeError> {
-            self.log("reload", Some((t, a)));
-            Ok(())
-        }
-        fn restart(&self, t: Theme, a: Accent) -> Result<(), ChromeError> {
-            self.log("restart", Some((t, a)));
-            Ok(())
-        }
-        fn set_appearance(&self, t: Theme, a: Accent) -> Result<(), ChromeError> {
-            self.log("set", Some((t, a)));
-            Ok(())
-        }
-        fn render_appearance(&self, _: AppearanceView) -> Result<(), ChromeError> {
-            self.log("render", None);
-            Ok(())
-        }
-    }
-
     #[derive(Default)]
     struct Surface(Cell<u32>);
 
@@ -223,6 +187,20 @@ mod tests {
         }
     }
 
+    fn cmd(look: &mut Look<Surface, Store>, chrome: &Chrome, c: AppearanceCommand) -> bool {
+        look.command(
+            |t, a| {
+                chrome.log("set", Some((t, a)));
+                Ok(())
+            },
+            |_| {
+                chrome.log("render", None);
+                Ok(())
+            },
+            c,
+        )
+    }
+
     fn look() -> Look<Surface, Store> {
         Look::new(session(), Store::default(), Surface::default())
     }
@@ -230,16 +208,31 @@ mod tests {
     #[test]
     fn recovery_replays_the_session_after_a_failed_set_appearance() {
         let (mut look, chrome) = (look(), Chrome::default());
-        look.command(
+        cmd(
+            &mut look,
             &chrome,
             AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Dark)),
         );
-        look.command(&chrome, AppearanceCommand::SetAccent(Accent::Violet));
+        cmd(
+            &mut look,
+            &chrome,
+            AppearanceCommand::SetAccent(Accent::Violet),
+        );
         chrome.calls.borrow_mut().clear();
         let dark_violet = Some((Theme::Dark, Accent::Violet));
-        assert!(look.reload(&chrome).is_ok());
-        assert!(look.restart(&chrome).is_ok());
-        look.resend(&chrome);
+        let at = |name, t, a| {
+            chrome.log(name, Some((t, a)));
+            Ok(())
+        };
+        assert!(look.reload(|t, a| at("reload", t, a)).is_ok());
+        assert!(look.restart(|t, a| at("restart", t, a)).is_ok());
+        look.resend(
+            |t, a| at("set", t, a),
+            |_| {
+                chrome.log("render", None);
+                Ok(())
+            },
+        );
         assert_eq!(
             *chrome.calls.borrow(),
             [
@@ -254,11 +247,15 @@ mod tests {
     #[test]
     fn only_the_card_moves_the_layout_and_every_change_is_painted() {
         let (mut look, chrome) = (look(), Chrome::default());
-        assert!(!look.command(&chrome, AppearanceCommand::SetAccent(Accent::Violet)));
+        assert!(!cmd(
+            &mut look,
+            &chrome,
+            AppearanceCommand::SetAccent(Accent::Violet)
+        ));
         assert_eq!(look.host.0.get(), 1);
-        assert!(look.command(&chrome, AppearanceCommand::SetCard(false)));
+        assert!(cmd(&mut look, &chrome, AppearanceCommand::SetCard(false)));
         assert_eq!(look.host.0.get(), 2);
-        assert!(look.command(&chrome, AppearanceCommand::SetCard(true)));
+        assert!(cmd(&mut look, &chrome, AppearanceCommand::SetCard(true)));
     }
 
     #[test]
