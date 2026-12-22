@@ -7,7 +7,7 @@ use crate::appearance::ColorScheme;
 /// Why the OS colour scheme could not be read. Fixed sentences: no source, no bus text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ColorSchemeError {
-    /// The desktop service does not answer.
+    /// The session bus or the portal cannot be reached, or another error occurred.
     #[error("system colour scheme service unavailable")]
     Unavailable,
     /// The service has no colour-scheme setting.
@@ -31,8 +31,8 @@ pub type SchemeSink =
 /// A source of the OS colour scheme.
 pub trait ColorSchemeSource {
     /// Starts following. Returns the first result if it is known within the startup bound,
-    /// `None` otherwise. Every result, the first included, is also given to `sink`;
-    /// following stops when `sink` returns `Break`.
+    /// `None` otherwise. Every result, the first included, is also given to `sink`, except a
+    /// spawn failure, which is only returned; following stops when `sink` returns `Break`.
     fn follow(self: Box<Self>, sink: SchemeSink) -> Option<Result<ColorScheme, ColorSchemeError>>;
 }
 
