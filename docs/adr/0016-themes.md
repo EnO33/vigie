@@ -9,7 +9,7 @@
   Amends: ADR-0015 §1 and §3 (`CONTRAST_PAIRS` becomes `contrast_pairs(theme, accent)`, `focus`
   becomes `accent`, the §3 user-agent button exception goes with `control`) and ADR-0015 amendment
   #921 point 6 (gradient classification, §5).
-  Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #963 amendment (review of PR #961).
+  Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #949 and #963 amendments (reviews of PR #948 and #961), consolidated by #1005 (review of PR #975).
 
 ## Context
 
@@ -146,208 +146,183 @@ and its recovery rules, ADR-0008, are not a preference's); the keychain (not a s
   gradient: the #921 rule (an image in `background` fails) stays as it is, and the CSP is not widened.
   Grain stays out (epic "Out of scope").
 
-### 6. Following the OS colour scheme: port now, mechanism by measurement
+### 6. Following the OS colour scheme: XDG portal, unique-name subscription
 
-- Port `ColorSchemeSource` in `vigie-app`: `current() -> Result<ColorScheme, ColorSchemeError>`
-  (superseded by the #949 amendment: `follow`, no `current`);
-  changes reach the shell as an event on its existing loop. On any error the resolved scheme is
-  `Light` and the error is reported once (epic acceptance criterion).
-- The mechanism is chosen by the research story, against these criteria, in this order: no network
-  (local D-Bus or X settings only, 0 `AF_INET`/`AF_INET6` under `strace`); does not block startup
-  (bounded wait); sees a change while running; testable without a desktop (Xvfb, private bus);
-  no second `zbus` major (G6, G7). Candidates: the XDG portal `org.freedesktop.appearance
-  color-scheme` through `zbus` 5 already in the tree; the GTK `Settings` (G5); `ashpd` (G7, last).
-  The research story records the choice as an amendment to this section.
+Consolidated text (#1005). It replaces the base text and the #949 and #963 amendments, which it merges and partly
+reverses (point 1: the subscription now targets the portal's unique name; review of PR #975). History: story #929
+chose the mechanism (measured in `docs/knowledge/design-system/color-scheme.md`); #949 set the adapter design (review
+of PR #948); #963 followed up (review of PR #961); #1005 consolidated it (review of PR #975). Earlier wordings are in
+the git history of this file.
 
-**Amendment (story #929, research, 2026-12-17): mechanism chosen.** Measured in `docs/knowledge/design-system/color-scheme.md`.
+#### Mechanism (story #929)
 
-- **Mechanism**: the XDG portal `org.freedesktop.portal.Settings`, `ReadOne("org.freedesktop.appearance", "color-scheme")`
-  (`0` no preference, `1` dark, `2` light) for the first value, and the `SettingChanged` signal for changes, through `zbus 5.19.0`
-  (`cargo info zbus`: MIT, MSRV 1.87; zbus 6 is not used because of G7, see the #949 amendment). Features `default-features = false`,
-  `["blocking-api", "async-io"]`: the set the keyring already enables, so `cargo tree` gains no crate besides the adapter's own edge.
-  `ashpd` (G7) is not needed. GTK `Settings` is the fallback to **not** use: under Xvfb it reports `Adwaita`, `prefer-dark = false`,
-  never the OS preference, and its change notification was not verified.
-- **Where**: one new adapter crate or module in an adapter (`area:adapter`), the only place that names `zbus`. No D-Bus type crosses the port.
-  (Settled by the #949 amendment: crate `vigie-adapter-portal`.)
-- **Types** (superseded by the #949 amendment): `vigie-app` / `vigie-domain` `ColorScheme { Light, Dark }` (portal `0` and `2` map to `Light`).
-  `ColorSchemeError { Unavailable, Timeout, UnknownValue }`: `Unavailable` = no session bus (`Failed to connect`) or no portal
-  (`ServiceUnknown`); `Timeout` = no answer within the bound; `UnknownValue` = a reply that is not a `u32` or is above `2`.
-  On any error the scheme is `Light` and the error is reported once.
-- **Startup bound** (the read-then-subscribe order and the two connections are superseded by the #949 amendment): the first read runs on a worker thread and the caller waits at most **50 ms** (`mpsc::recv_timeout`). Measured: failure
-  in 0.7 ms with no bus, 2.3 ms with a bus and no portal, a read in about 10 ms with a portal. Following changes runs on a worker thread
-  that sends an event to the shell loop.
-- **Test harness**: `dbus-daemon` is in the factory image (`/usr/bin/dbus-daemon`); an integration test starts a private
-  `dbus-daemon --session`, serves a fake `org.freedesktop.portal.Desktop` with `zbus`, and needs no desktop and no Xvfb.
+The XDG portal `org.freedesktop.portal.Settings`: `ReadOne("org.freedesktop.appearance", "color-scheme")` (`0` no
+preference, `1` dark, `2` light) for the first value, the `SettingChanged` signal for changes, through `zbus 5.19.0`.
+Chosen against these criteria, in this order: no network (local D-Bus only, 0 `AF_INET`/`AF_INET6` under `strace`);
+does not block startup (bounded wait); sees a change while running; testable without a desktop (private bus); no
+second `zbus` major (G6, G7). Rejected: GTK `Settings` (under Xvfb it reports `Adwaita`, `prefer-dark = false`, never
+the OS preference; change notification not verified); `ashpd` (G7, not needed). Measured by #929 for a single read:
+failure in 0.7 ms with no bus, 2.3 ms with a bus and no portal, about 10 ms with a portal.
 
-**Amendment (2026-12-18, #949): adapter design, after the review of PR #948.** Supersedes the "Where", "Types" and
-"Startup bound" bullets above where they differ. Facts read in `zbus-5.19.0` (registry source, 2026-12-18):
+#### Facts read in the registry source
 
 | # | Fact | Proof |
 |---|---|---|
-| Z1 | `blocking::connection::Builder::method_timeout(Duration)` bounds `Connection::call_method`, which wraps the reply in `timeout(..)`; on expiry it returns `zbus::Error::InputOutput` of kind `TimedOut`. **Bounded**: `Connection::call_method`, `Proxy::call_method` and `Proxy::call` (both call `conn.call_method`), and the `AddMatch` of a subscription (`add_match` calls `call_method`). **Not bounded** (`Connection::call_method_raw`): `Proxy::call_with_flags` and the `GetNameOwner` inside `receive_signal_with_args`. With no call to `method_timeout`, the bound is `None`. | `src/blocking/connection/builder.rs` l. 295-301; `src/connection/mod.rs` l. 81, 262-272 (`call_method`), 286 (`call_method_raw`); `src/proxy/mod.rs` l. 818-834 (`Proxy::call_method`), 842-851 (`Proxy::call`), 862-890 (`call_with_flags`, `call_method_raw` at l. 880), l. 1179 (`GetNameOwner`); `src/connection/mod.rs` l. 998-1006 (`AddMatch` via `call_method`); `src/message_stream.rs` l. 134 |
-| Z2 | `blocking::Proxy::receive_signal_with_args` adds the match rule on the bus before it returns (`MessageStream::for_match_rule(..).await?` inside `block_on`); string-argument filters run on the bus side. | `src/blocking/proxy/mod.rs` l. 300-309; `src/proxy/mod.rs` l. 1133-1160 |
-| Z3 | For a well-known destination with no owner yet (portal not started), the subscription still succeeds: the failed `GetNameOwner` is logged and the stream follows `NameOwnerChanged` for the name. | `src/proxy/mod.rs` l. 1160-1220 |
-| Z4 | An error **reply message**, whatever its name, becomes `zbus::Error::MethodError(name, detail, message)` (`From<Message> for Error`). `zbus::Error::FDO(..)` is built only by `From<fdo::Error>`, i.e. from a typed proxy method that returns `fdo::Result`. So a plain `call_method` for `ReadOne` yields `MethodError("org.freedesktop.DBus.Error.UnknownMethod", ..)`, never `FDO(UnknownMethod)`. `zbus::Error` is `#[non_exhaustive]`. | `src/error.rs` l. 12-15 (`non_exhaustive`), 22, 40, 48, 253-259 (`From<fdo::Error>`), 269-287 (`From<Message>`); `src/connection/socket_reader.rs` l. 135 |
+| Z1 | `blocking::connection::Builder::method_timeout(Duration)` bounds `Connection::call_method`, which wraps the reply in `timeout(..)`; on expiry it returns `zbus::Error::InputOutput` of kind `TimedOut`. Bounded: `Connection::call_method`, `Proxy::call_method`, `Proxy::call`, and the `AddMatch` of a subscription. Not bounded (`Connection::call_method_raw`): `Proxy::call_with_flags` and the `GetNameOwner` that a subscription on a **well-known** name sends. With no call to `method_timeout`, the bound is `None`. | `zbus-5.19.0`: `src/blocking/connection/builder.rs` l. 295-301; `src/connection/mod.rs` l. 81, 262-272, 286, 998-1006; `src/proxy/mod.rs` l. 818-834, 842-851, 862-890; `src/message_stream.rs` l. 134 |
+| Z2 | `blocking::Proxy::receive_signal_with_args` adds the match rule on the bus before it returns; string-argument filters run on the bus side. | `src/blocking/proxy/mod.rs` l. 300-312; `src/proxy/mod.rs` l. 1133-1160 |
+| Z3 | `SignalStream::new` has two branches. **Well-known** destination: it subscribes to `NameOwnerChanged` from `org.freedesktop.DBus`, sends an unbounded `GetNameOwner`, waits in a join loop that also breaks on a `NameOwnerChanged` for the name, and calls `.expect("`NameOwnerChanged` signal has no args")` on it; later it adopts any `new_owner` of a `NameOwnerChanged` that passes the filter. **Unique** destination: one `MessageStream::for_match_rule` on the signal rule, no `NameOwnerChanged` stream, no `GetNameOwner`, no `.expect`, and the stream keeps that unique name for its life. | `src/proxy/mod.rs` l. 1153-1159 (unique), 1160-1260 (well-known: `call_method_raw` at l. 1179-1189, join loop l. 1191-1231, `.expect` l. 1203), l. 1268-1281 (`filter`) |
+| Z4 | An error reply message, whatever its name, becomes `zbus::Error::MethodError(name, detail, message)`. `zbus::Error::FDO(..)` comes only from a typed proxy method returning `fdo::Result`, so a plain `call_method` yields `MethodError("org.freedesktop.DBus.Error.UnknownMethod", ..)`, never `FDO(UnknownMethod)`. `zbus::Error` is `#[non_exhaustive]`. | `src/error.rs` l. 12-15, 22, 40, 48, 253-259, 269-287; `src/connection/socket_reader.rs` l. 135 |
+| Z5 | `method_timeout` reaches the connection only after `connect()` returns; SASL and the `Hello` reply are read inside `connect()`. Opening the connection is **not bounded**. | `src/connection/builder.rs` l. 595, 603; `src/connection/handshake/client.rs` l. 202-205 |
+| Z6 | zbus has no public timeout helper (`timeout` is `pub(crate)`; `block_on` is public but `#[doc(hidden)]`). | `src/abstractions/timeout.rs` l. 36; `src/utils.rs` l. 33, 39 |
+| Z7 | A match rule's `sender` is checked on the client side only when it is a **unique** name ("We can't match against a well-known name"). The socket reader applies `MatchRule::matches` to every message before it reaches a stream. A message's sender field is set by the bus, so a unique-name sender cannot be forged by another client. | `src/match_rule/mod.rs` l. 205-228; `src/connection/socket_reader.rs` l. 78-90; D-Bus specification, "Message Bus Specification" (sender set by the bus): not re-read for this text |
+| Z8 | `zvariant 5.15.1` (resolved in `Cargo.lock`) has `TryFrom<OwnedValue> for u32`. | `zvariant-5.15.1/src/owned_value.rs` l. 38-46, 67 |
+| Z9 | A proxy's default `CacheProperties` is `Lazily`: the cache starts only on the first property read; `cache_properties(CacheProperties::No)` disables it. | `src/proxy/builder.rs` l. 11-20, 126-136; `src/proxy/mod.rs` l. 689-703; `src/blocking/proxy/builder.rs` l. 42 |
 
-Not verified: whether a real `xdg-desktop-portal` sends `NotFound` or `UnknownMethod` in the cases below (no portal in the
-image; the error names come from the review of #948, not from a run or from the portal specification); the real portal's cold-start time.
+Not verified: whether a real `xdg-desktop-portal` sends `NotFound` or `UnknownMethod` in the cases of point 5 (no portal
+in the image; the names come from the review of #948); whether it nests a second variant in the `ReadOne` reply; its
+cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that is already owned but has no service file
+(the adapter tests pin it on the private bus).
 
-1. **One connection, one worker, subscribe before read** (review point 1). The worker thread opens **one** session-bus
-   connection (`Builder::session()?.method_timeout(CALL_BOUND)`), subscribes to `SettingChanged` filtered on
-   `(0, "org.freedesktop.appearance"), (1, "color-scheme")` (Z2), **then** calls `ReadOne` through `Connection::call_method` (bounded, Z1; the `Proxy` exists only for the subscription). The `ReadOne` result is delivered
-   first, then the queued and later signals in arrival order. A change between subscribe and read is therefore never lost;
-   a stale value may show for an instant, but the last value delivered is always the current one (the portal's messages
-   reach one connection in order).
-2. **Port** `vigie_app::ports::color_scheme` (replaces `current()`):
+#### Decision
+
+1. **Unique-name subscription, every bus step but the open bounded** (#1005, review of PR #975, design point 1). The worker
+   thread opens **one** session-bus connection (`Builder::session()?.method_timeout(call_bound)`), then, in this order, each
+   through `Connection::call_method` (bounded, Z1) unless stated:
+   1. `StartServiceByName("org.freedesktop.portal.Desktop", 0)` on `org.freedesktop.DBus`: activates a D-Bus-activated
+      portal that is not running yet; a name with no owner and no service file fails with
+      `org.freedesktop.DBus.Error.ServiceUnknown`.
+   2. `GetNameOwner("org.freedesktop.portal.Desktop")`: the portal's unique name.
+   3. Subscribe: a `blocking::Proxy` built with that **unique** name as destination, `/org/freedesktop/portal/desktop`,
+      `org.freedesktop.portal.Settings` and `CacheProperties::No` (Z9), then `receive_signal_with_args("SettingChanged",
+      &[(0, "org.freedesktop.appearance"), (1, "color-scheme")])` (Z2). Unique destination: Z3 unique branch (its only bus
+      call, `AddMatch`, is bounded).
+   4. `ReadOne` sent to the same unique name.
+
+   The `ReadOne` result is delivered first, then the queued and later signals in arrival order: a change between subscribe
+   and read is never lost; a stale value may show for an instant, but the last value delivered is the current one.
+   Every step after the open is bounded; the zbus `.expect` of the well-known branch (Z3) is never reached, so no message
+   from another client can make zbus panic (`panic = "abort"` in release would end the whole browser; VISION "0 `panic` in
+   production"); only the portal's own connection can send a signal the stream accepts (Z7).
+   **Cost, accepted**: the stream is tied to the owner found at step 2. A portal started after step 1 failed, or a portal
+   that exits and restarts while Vigie runs, is **not** followed: the app keeps the last value delivered (or Light after a
+   startup error) until Vigie restarts, with no new notice. A portal is normally running for the whole session or
+   activated by step 1. Revisit if a user report shows it.
+   **Rejected**: (a) the well-known `Proxy` subscription (the #949 and #963 design): it follows a later portal (Z3), but it
+   keeps an unbounded `GetNameOwner`, accepts a forged `NameOwnerChanged` from any same-user client (Z7) and holds a zbus
+   `.expect` reachable by such a message; (b) a single `MessageStream::for_match_rule` with the well-known name as sender:
+   the sender is not checked on the client side (Z7), so any client can send the signal.
+2. **Port** `vigie_app::ports::color_scheme` (in code since #1002):
 
    ```rust
+   pub type SchemeSink =
+       Box<dyn FnMut(Result<ColorScheme, ColorSchemeError>) -> ControlFlow<()> + Send>;
+
    pub trait ColorSchemeSource {
-       /// Starts following. Returns the first result if it is known within the startup bound, `None` otherwise.
-       /// Every result, the first included, is also given to `sink`, except a spawn failure, which is only returned
-       /// (#963 amendment, point 2); following stops when `sink` returns `Break`.
-       fn follow(
-           self: Box<Self>,
-           sink: Box<dyn FnMut(Result<ColorScheme, ColorSchemeError>) -> ControlFlow<()> + Send>,
-       ) -> Option<Result<ColorScheme, ColorSchemeError>>;
+       /// Starts following. Returns the first result if it is known within the startup bound,
+       /// `None` otherwise. Every result, the first included, is also given to `sink`, except a
+       /// spawn failure, which is only returned; following stops when `sink` returns `Break`.
+       fn follow(self: Box<Self>, sink: SchemeSink) -> Option<Result<ColorScheme, ColorSchemeError>>;
    }
    ```
 
-   `ControlFlow` is `std::ops::ControlFlow`: no new type. The first result goes to **both** the startup wait and the sink,
-   so a reply that misses the wait is never lost and there is no handoff race; the shell applies the same scheme twice
-   at worst (idempotent `setAppearance`), and "report once" removes the duplicate notice. A fake `FakeColorSchemeSource`
-   sits beside the port, like the other fakes.
-3. **Startup bound and late reply** (review points 2 and 3). `STARTUP_BOUND = 50 ms` in the adapter: `follow` waits on an
-   `mpsc` channel with `recv_timeout(STARTUP_BOUND)`. `None` means "no answer yet", **not** an error: the shell shows Light with
-   no notice, and the late value arrives through the sink as an ordinary event. Cold start of a D-Bus-activated portal is
-   accepted as **Light, then an event** (not measured: no portal in the image; the 50 ms rests on read-only timings, and subscribe-first adds round trips, `AddMatch` twice and `GetNameOwner`, that were not measured either); subscribing first (Z3) means a portal started
-   by our own `ReadOne` is followed without a second subscription.
-4. **Call bound** (review point 5). `CALL_BOUND = 10 s` through `method_timeout`; which steps it bounds is Z1. `ReadOne` is
-   bounded, so a portal that never answers ends as `Timeout`, not a blocked worker, and nothing leaks (no thread plus
-   `recv_timeout`). `AddMatch` is bounded too: a slow bus can make the subscribe step fail with `Timeout`, which ends the
-   worker (point 6). Only `GetNameOwner` is unbounded; a stuck one costs a worker thread and a late theme, never the first
-   paint, because the startup wait does not depend on it (point 3). 10 s leaves room for D-Bus activation; it is a bound, not
-   a measurement. The adapter takes the bound as a constructor argument so the test can use a short one; the shell passes
-   `CALL_BOUND`.
-5. **Errors** (review points 4 and 10). `ColorSchemeError` in `vigie_app::ports::color_scheme`, fixed sentences, no bus text:
+   `ControlFlow` is `std::ops::ControlFlow`. `vigie-shell` already imports `tao::event_loop::ControlFlow`, so the shell
+   writes the port's type as `std::ops::ControlFlow` (full path), no alias. The first result goes to both the startup wait
+   and the sink, so a reply that misses the wait is never lost and there is no handoff race; the shell may apply the same
+   scheme twice (idempotent `setAppearance`) and "report once" (point 6) removes the duplicate notice. A
+   `FakeColorSchemeSource` sits beside the port. `ColorScheme` stays in `vigie_app::appearance` (§1); the error and the
+   port live in `vigie_app::ports::color_scheme`; nothing goes to `vigie-domain`.
+3. **Startup bound and late reply.** `STARTUP_BOUND = 50 ms` in the adapter: `follow` waits on an `mpsc` channel with
+   `recv_timeout(STARTUP_BOUND)`. `None` means "no answer yet", not an error: the shell shows Light with no notice and the
+   late value arrives through the sink as an ordinary event. The four steps of point 1 add round trips that were not
+   measured (the 50 ms rests on #929's single-read timings), and a D-Bus-activated portal's cold start is not measured
+   either: both end as **Light, then an event**. After `follow` returns `None` its `Receiver` is dropped; the worker
+   matches the result of the startup-channel send explicitly (no `?`, no `let _ =`, which the workspace denies), still
+   gives the value to the sink, and never ends because of that `SendError`.
+4. **Call bound.** `CALL_BOUND = 10 s` through `method_timeout`; it bounds steps 1 to 4 of point 1 (Z1). A portal or bus
+   that never answers one of them ends as `Timeout` (point 6), not as a blocked worker. 10 s leaves room for D-Bus
+   activation; it is a bound, not a measurement. The adapter takes the bound as a constructor argument
+   (`PortalColorScheme::new(call_bound)`) so tests can use a short one; the shell passes `CALL_BOUND`.
+   **Opening the connection stays unbounded** (Z5): a bus that accepts the socket and stops answering during SASL or
+   `Hello` blocks the worker before any value: with theme System the app stays on **Light, with no notice, for the life of
+   the process** (an explicit Light or Dark ignores the scheme). First paint is not blocked (point 3). A slow bus still
+   delivers later. Not bounded because the case is a broken local daemon reachable only by a process of the same user,
+   which can already do worse, with no privacy or security effect, and bounding it needs one of: a new direct timer
+   dependency (no new crate in the tree, but a new edge, Z6); a watchdog thread that shares the sink across threads; a
+   helper thread that opens the connection while the worker waits with `mpsc::recv_timeout` (no new edge, no shared sink;
+   a stuck helper would never be joined, as the worker already is not, point 7, so that is not a reason against it). None
+   is worth it for this case. Revisit if a user report shows it.
+5. **Errors.** `ColorSchemeError` in `vigie_app::ports::color_scheme` (in code since #1002), fixed sentences, no bus text:
 
    | Variant | Cause (explicit `match` arm in the adapter) |
    |---|---|
-   | `Unavailable` | the session bus cannot be reached or the connection is lost; `MethodError` named `org.freedesktop.DBus.Error.ServiceUnknown` (no portal); any other error (see below) |
+   | `Unavailable` | the session bus cannot be reached or the connection is lost; `MethodError` named `org.freedesktop.DBus.Error.ServiceUnknown` (no portal, step 1); any other error, `NameHasNoOwner` at step 2 included (see below) |
    | `SettingNotFound` | `MethodError` named `org.freedesktop.portal.Error.NotFound` (portal without an appearance backend) |
-   | `Unsupported` | `MethodError` named `org.freedesktop.DBus.Error.UnknownMethod` or `...UnknownInterface` (portal without `Settings.ReadOne`; no fallback to the older `Read`) |
-   | `Timeout` | `InputOutput` of kind `TimedOut` (Z1) |
-   | `UnknownValue` | a value that is not a `u32`, or a `u32` above `2`, in the reply or in a signal |
+   | `Unsupported` | `MethodError` named `org.freedesktop.DBus.Error.UnknownMethod` or `org.freedesktop.DBus.Error.UnknownInterface` (portal without `Settings.ReadOne`; no fallback to the older `Read`) |
+   | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), at any of steps 1 to 4 |
+   | `UnknownValue` | in the `ReadOne` reply or in a `SettingChanged` signal: a value that is not a `u32`, a `u32` above `2`, or a body of the wrong D-Bus type (reply body not `v`, signal body not `(ssv)`) |
 
-   The adapter matches `MethodError` by its error **name** (Z4), a string comparison, not an enum arm. `zbus::Error` is
-   `#[non_exhaustive]` (Z4), so a match on it outside zbus needs one `_ => Unavailable` arm for the variants of later zbus
-   versions; the workspace denies `clippy::wildcard_enum_match_arm`, so that arm carries `#[expect(clippy::wildcard_enum_match_arm,
-   reason = "zbus::Error is non_exhaustive")]` (whether the lint fires on a foreign non-exhaustive enum: not verified). The
-   current variants that mean "bus unreachable or connection lost" are listed as their own arms before it. Every other
-   error maps to `Unavailable`, the safe answer (Light, notice).
-
-   There is no `Other` variant carrying a source. `Timeout` and `UnknownValue` were not exercised by the #929 prototype; the
-   adapter story's tests must exercise every variant.
-6. **After an error, following goes on** (review point 2). A read error is delivered to the sink and the worker keeps its
-   subscription: a portal that appears later and emits `SettingChanged` is followed. An `UnknownValue` in a signal is delivered
-   and following goes on. Only a connection that cannot be opened, a `receive_signal_with_args` that fails (before `ReadOne`), or a signal
-   iterator that ends (connection closed), ends the worker, after delivering the error mapped by the table of point 5 (a subscribe
-   `TimedOut` is `Timeout`; the iterator ending is `Unavailable`). A portal that appears after a
-   startup error and changes nothing is **not** followed (`SignalStream` swallows `NameOwnerChanged` for the caller): the
-   app stays on Light until the next `SettingChanged`. Accepted; no new `ReadOne` on owner change. "Report once" means a
-   notice is shown only when the error differs from the last one shown, and the last-shown error is reset when a value arrives, so a
-   later `Unavailable` after a working period is shown again. (Applies to every "reported once" above.) If the worker thread cannot be
-   spawned (`thread::Builder::spawn` fails), `follow` returns `Some(Err(Unavailable))` and gives it to the sink.
-7. **Stopping** (review point 6). The worker exits when the sink returns `Break` (the shell's sink returns it when
+   One private `map_error(&zbus::Error) -> ColorSchemeError`. It matches `MethodError` by its error **name** (Z4), a string
+   comparison. `zbus::Error` is `#[non_exhaustive]`, so the match needs one `_ => Unavailable` arm; the workspace denies
+   `clippy::wildcard_enum_match_arm`, so that arm carries `#[expect(clippy::wildcard_enum_match_arm, reason = "zbus::Error
+   is non_exhaustive")]` (whether the lint fires on a foreign non-exhaustive enum: not verified; the PR says). The current
+   variants that mean "bus unreachable or connection lost" are their own arms before it. No `Other` variant carrying a source.
+   **Values**: one private `scheme_from(OwnedValue) -> Result<ColorScheme, ColorSchemeError>` for the reply and the signal:
+   the reply body and the signal's value argument are deserialized to `zbus::zvariant::OwnedValue` (no direct `zvariant`
+   dependency), then `u32::try_from` (Z8): `0 | 2 → Light`, `1 → Dark`, anything else `UnknownValue`. Never deserialized
+   directly to `u32`. **Wrong body type** (PO decision, #1005 point 5): a body that fails to deserialize (`zbus::Error::Variant`
+   and the like) is mapped to `UnknownValue` by the reply and signal code itself, before `map_error`, because the bus works
+   and the notice must say what happened; `map_error` keeps `Variant` under `_ => Unavailable` for every other step.
+6. **After an error.** A `ReadOne` error (after step 3) is delivered to the sink and the worker keeps its subscription:
+   a later `SettingChanged` from the same portal is followed. An `UnknownValue` in a signal is delivered and following goes
+   on. The worker **ends**, after delivering the error mapped by point 5, when: the connection cannot be opened; step 1, 2
+   or 3 fails (no subscription exists yet: no portal at start is `Unavailable` and the worker ends, point 1 cost); or the
+   signal iterator ends (connection closed: `Unavailable`). **Report once**: a notice is shown only when the error differs
+   from the last one shown, and the last-shown error is reset when a value arrives, so a later error after a working period
+   is shown again. This applies to every "reported once" in this ADR. **Spawn failure**: `thread::Builder::spawn` takes the
+   closure by value, so on `Err` the sink is already dropped (std source not read, rust-src not installed: not verified);
+   `follow` returns `Some(Err(Unavailable))` and does not give it to the sink; the shell shows the notice from the return
+   value.
+7. **Stopping.** The worker exits when the sink returns `Break` (the shell's sink returns it when
    `EventLoopProxy::send_event` fails: the loop is gone) or when the iterator ends. Blocked in the iterator, it sees a closed
-   sink only at the next signal; it is not joined at exit and holds the `AF_UNIX` socket, the connection's executor thread (`internal_executor: true` and the `async-io` backend spawn an OS thread: `src/connection/builder.rs` l. 653, 785-791) and the worker itself. Closing the
-   connection from another thread to wake it is not used (not verified that it ends a blocking `SignalIterator`).
-8. **Type location** (review point 7). `ColorScheme` stays in `vigie_app::appearance` (§1, already there); the error and the
-   port live in `vigie_app::ports::color_scheme`. Nothing goes to `vigie-domain`.
-9. **Crate** (review point 8). New adapter crate **`vigie-adapter-portal`** (XDG desktop portal), the only crate that names
-   `zbus`. Dependencies: `vigie-app`, `thiserror`, and `zbus = { version = "=5.19.0", default-features = false, features =
-   ["blocking-api", "async-io"] }` in `[workspace.dependencies]`, pinned to the version the keyring already resolves. It does
-   not depend on `vigie-adapter-keyring` (adapters do not depend on each other) and only the shell wires it. `cargo xtask arch`
-   needs no change: `vigie-adapter-*` is an adapter, whose external dependencies are free and checked by `cargo deny`. Rejected:
-   a module in `vigie-adapter-keyring` (mixes two external systems in one crate and makes the keyring's D-Bus failure modes and
-   the theme's share code for no gain); a module in `vigie-adapter-wry` (puts a second runtime next to GTK in the largest
-   adapter).
-10. **zbus 5, not 6** (review point 9). The eligible newest is 6.6.0 per G6 (not re-verified here; `cargo info zbus` shows 6.7.0 as latest), but the reason to stay on 5 is G7: no second
-    `zbus` major beside `secret-service` 5 (#509). When the keyring moves to zbus 6, this crate moves in the same PR. The
-    `deny.toml` exceptions for zbus 5 (RUSTSEC-2026-0370/0371/0372, review by 2027-01-31) name only the keyring path in
-    their reasons; this crate adds a second path to the same crates (protected file: board follow-up).
-11. **Tests the adapter story must have**, on a private `dbus-daemon --session` with a fake portal served by `zbus`: reply `1`
-    then `2` → `Dark`, `Light`; signal emitted between subscribe and read is delivered; reply delayed past 50 ms → `follow`
-    returns `None` and the value reaches the sink; no reply with a 100 ms call bound → `Timeout`; `NotFound` →
-    `SettingNotFound`; `UnknownMethod` → `Unsupported`; reply `3` and a signal `3` → `UnknownValue` and following goes on;
-    no portal, then the portal starts and emits → `Unavailable` then the value; no bus → `Unavailable` and the worker ends;
-    sink returns `Break`, one more signal → the worker ends (observed by the sink being dropped). Plus the `strace` run of #944.
-
-**Amendment (2026-12-18, #963): follow-ups from the review of PR #961.** Supersedes points 2, 3, 4, 5, 6, 7 and 11 of the #949
-amendment where they differ (point 2: the trait doc comment, spawn failure is not given to the sink; point 5: the
-`UnknownValue` row follows point 4 below). Facts read in the registry source (2026-12-18):
-
-| # | Fact | Proof |
-|---|---|---|
-| Z5 | `method_timeout` reaches the connection only after `connect()` returns; the SASL handshake and the `Hello` reply are read inside `connect()`. Opening the connection is therefore **not bounded** by `method_timeout`. | `zbus-5.19.0/src/connection/builder.rs` l. 595 (`connect`), 603 (`Connection::new(.., self.method_timeout)`); `src/connection/handshake/client.rs` l. 202-205 (`receive_hello_response`) |
-| Z6 | zbus has no public timeout helper: `timeout` is `pub(crate)`; only `block_on` is public. Bounding the open step would need a timer as a direct dependency (`async-io`/`futures-lite` are already in `Cargo.lock` through zbus, so no new crate, but a new direct edge), or a watchdog thread. `block_on` is `#[doc(hidden)]`. | `src/abstractions/timeout.rs` l. 36; `src/utils.rs` l. 33, 39 |
-| Z7 | A match rule's `sender` that is a well-known name is **ignored on the client side** ("We can't match against a well-known name"); only a unique-name sender is checked. The sender filter of `Proxy::receive_signal_with_args` works because it resolves the unique name first (`GetNameOwner`). | `src/match_rule/mod.rs` l. 205-228 |
-| Z8 | `zvariant 5.15.1` (resolved in `Cargo.lock`) has `TryFrom<OwnedValue> for u32`. | `zvariant-5.15.1/src/owned_value.rs` l. 67, `ov_try_from!(u32)` (macro at l. 38-46) |
-
-1. **Opening the connection stays unbounded; wording fixed** (review point 1). Unbounded steps: connect, SASL, `Hello` (Z5) and the
-   `GetNameOwner` of the subscription (Z1). A bus that accepts the socket and then stops answering, or a stuck `GetNameOwner`,
-   blocks the worker before `ReadOne`: the app stays on **Light, with no notice, for the life of the process** (with theme System; an explicit Light or Dark ignores the scheme). This covers a *stuck* bus; a slow bus still delivers later. This replaces
-   "a late theme" in point 4 of the #949 amendment. First paint is not blocked (the 50 ms wait is bounded independently of the worker).
-   Not bounded because: the case is a broken local daemon, reachable only by a process of the same user, which can already do
-   worse; bounding needs a new direct timer dependency (no new crate in the tree, Z6), a watchdog that shares the sink across threads, or a
-   helper thread that opens the connection while the worker waits with std `mpsc::recv_timeout` (the pattern of the 50 ms wait: no new
-   edge, no shared sink, but a stuck helper thread leaks), for a case with no
-   privacy or security effect. Revisit if a user report shows it.
-2. **Spawn failure** (review point 2). `thread::Builder::spawn` takes the closure by value, so on `Err` the sink inside it is
-   already dropped (std source not read: rust-src is not installed; not verified). `follow` returns `Some(Err(Unavailable))` and does **not** give it to the sink; the shell shows the notice
-   from the return value. ("and gives it to the sink" in point 6 of the #949 amendment is withdrawn.)
-3. **Late reply and the startup channel** (review point 3). After `follow` returns `None` its `Receiver` is dropped. The worker
-   treats a failed send on the startup channel as normal: it matches the `Result` explicitly (no `?`, no `let _ =`, which the
-   workspace denies), and still gives the value to the sink. A `SendError` there never ends the worker.
-4. **Reply body** (review point 4). `ReadOne` returns a variant. The adapter deserializes the reply body, and the value argument of
-   `SettingChanged`, to `zbus::zvariant::OwnedValue` (no direct `zvariant` dependency, #949 point 9), then converts with `u32::try_from` (Z8) and checks `<= 2`. A failed conversion or a
-   value above `2` is `UnknownValue`, by the same function for the reply and the signal. A reply body whose signature is not `v`
-   fails the `OwnedValue` deserialization itself (`SignatureMismatch`, wrapped as `zbus::Error::Variant`) and is `Unavailable`:
-   it needs a portal that breaks the spec, and the outcome is still safe (Light and a notice). It never deserializes directly to `u32`
-   (that error would be `zbus::Error::Variant`, caught by `_ => Unavailable`). Not verified: whether a real portal nests a second
-   variant; the adapter tests of point 5 (non-`u32` reply, non-`v` reply body) pin the behaviour of the fake. A `SettingChanged` whose body is not
-   `(ssv)` (the bus filter checks arg0 and arg1 as strings only) is `Unavailable`, and following goes on.
-5. **Tests added to point 11** (review point 5): `UnknownInterface` → `Unsupported`; subscribe (`AddMatch`) `TimedOut` → `Timeout`,
-   covered by a unit test of the error-mapping function only: `AddMatch` is answered by `dbus-daemon`, not by the fake portal, so
-   an integration test probably cannot delay it, and the unit test does not show that the worker ends; the connection lost while
-   following (fake portal's private bus killed) → `Unavailable` and the worker ends (sink dropped); a non-`u32` reply and a non-`v` reply body → `UnknownValue` and `Unavailable`; a
-   `SettingChanged` with a body that is not `(ssv)` → `Unavailable`, following goes on. Every row of the point 5 table
-   has at least one test.
-6. **`ControlFlow` name** (review point 6). `vigie-shell` already imports `tao::event_loop::ControlFlow`. The shell writes the
-   port's type as `std::ops::ControlFlow` (full path) in the sink; no alias. The port and the adapter have no clash and import it
-   normally.
-7. **Sender filter kept; spoofing limit written down** (review point 7). Rejected: a single `MessageStream::for_match_rule`
-   without `GetNameOwner`. A well-known `sender` in that rule is not checked on the client side (Z7) and whether `dbus-daemon`
-   enforces it was not verified. Removing `GetNameOwner` would not remove the unbounded step either (connect stays unbounded,
-   point 1). The `Proxy` subscription stays, but it is not a proof against spoofing: it also matches `NameOwnerChanged` from the
-   well-known `org.freedesktop.DBus`, which the client does not check (Z7), and `SignalStream::filter` adopts any `new_owner`
-   (`zbus-5.19.0/src/proxy/mod.rs` l. 1163-1170, 1276-1284), so a forged unicast `NameOwnerChanged` could defeat the filter (not
-   verified: `dbus-daemon` behaviour for a unicast signal with a forged member). Also, when no portal runs any same-user client
-   can own `org.freedesktop.portal.Desktop` (Z3 follows the new owner). Spoofing is therefore accepted in every design.
-   **Accepted limit** (PO condition, #963): a spoofed or hostile `SettingChanged` or `ReadOne` reply can switch the theme between
-   Light and Dark, repeatedly, and show any fixed `ColorSchemeError` notice (`UnknownValue`, `SettingNotFound`, `Unsupported`,
-   `Timeout`, `Unavailable`), repeatedly: "report once" resets when a value arrives, so a spoofer alternating a value and an
-   error gets a notice each cycle, and nothing bounds the flicker. It cannot carry text
-   to the UI (fixed sentences, no bus text) and cannot change the stored appearance (the portal value is never written to
-   `appearance.toml`); through the values and notices it reaches only `ColorScheme`.
-   **Second accepted limit** (forged `NameOwnerChanged`): during the subscribe step `receive_signal_with_args` calls
-   `.expect("`NameOwnerChanged` signal has no args")` on the first signal that passes the filter (`zbus-5.19.0/src/proxy/mod.rs`
-   l. 1202-1203). The sender `org.freedesktop.DBus` is not checked on the client side (Z7) and the filter checks only arg0 as a
-   string, so a unicast signal from a same-user process with a body such as `("org.freedesktop.portal.Desktop")` can make zbus
-   panic. The workspace sets `panic = "abort"` in release, so the whole browser would exit, not only the worker. Window: from the
-   creation of the stream until the `GetNameOwner` reply. Accepted: the same user can already `kill` the process (same reasoning as
-   point 1). Not mitigated: the `for_match_rule` path would skip this code but was rejected above, and `abort` rules out catching
-   it at the thread boundary. Not verified: whether `dbus-daemon` delivers such a unicast signal. Any later change that lets a portal value do more (a string,
-   a stored setting, an accent) must revisit this point first.
+   sink only at the next signal; it is not joined at exit and holds the `AF_UNIX` socket, the connection's executor thread
+   (`internal_executor: true` with the `async-io` backend spawns an OS thread: `src/connection/builder.rs` l. 653, 785-791)
+   and the worker itself. Closing the connection from another thread to wake it is not used (not verified that it ends a
+   blocking `SignalIterator`).
+8. **Crate.** New adapter crate **`vigie-adapter-portal`**, the only crate that names `zbus`; no D-Bus type in a public
+   signature. Dependencies: `vigie-app`, `thiserror`, and `zbus = { version = "=5.19.0", default-features = false, features
+   = ["blocking-api", "async-io"] }` in `[workspace.dependencies]`, the set the keyring already enables, so `cargo tree`
+   gains no crate besides the new crate's edges. It does not depend on `vigie-adapter-keyring`; only the shell wires it.
+   `cargo xtask arch` needs no change. Rejected: a module in `vigie-adapter-keyring` (two external systems in one crate);
+   a module in `vigie-adapter-wry` (a second runtime next to GTK in the largest adapter).
+9. **zbus 5, not 6.** The reason is G7: no second `zbus` major beside `secret-service` 5 (#509). When the keyring moves to
+   zbus 6, this crate moves in the same PR. The `deny.toml` exceptions for zbus 5 (RUSTSEC-2026-0370/0371/0372) name only
+   the keyring path in their reasons; this crate adds a second path to the same crates (protected file: board follow-up,
+   #962).
+10. **Accepted limits** (PO condition, #963; narrowed by point 1).
+    1. *Portal owner.* The process that owns `org.freedesktop.portal.Desktop` at step 2 can switch the theme between Light
+       and Dark repeatedly, and can show `UnknownValue` repeatedly (a bad value or body, then a good one: "report once"
+       resets on each value). Nothing bounds that flicker. `SettingNotFound`, `Unsupported` and `Timeout` come only from the
+       single startup `ReadOne` (or steps 1 to 3), so each shows at most once per process; `Unavailable` after startup only
+       ends the worker. It cannot carry text to the UI (fixed sentences) and cannot change the stored appearance (the portal
+       value is never written to `appearance.toml`); it reaches only `ColorScheme`.
+    2. *Squatter.* When no portal runs and none is activatable, any same-user client can own the name before step 1 and is
+       then the owner of limit 1. Accepted: the same user can already `kill` the process.
+    3. *Other clients.* Any other client is ignored (Z7, point 1): it cannot change the theme, show a notice or reach the
+       zbus `.expect` of the well-known branch.
+    Any later change that lets a portal value do more (a string, a stored setting, an accent) must revisit this point first.
+11. **Tests the adapter stories must have**, on a private `dbus-daemon --session` (`/usr/bin/dbus-daemon`, in the image)
+    with a fake `org.freedesktop.portal.Desktop` served by `zbus`, no desktop, no Xvfb, never the real session bus:
+    reply `1` then signal `2` → `Dark`, `Light`; a signal emitted between subscribe and read is delivered after the read
+    value; reply delayed past 50 ms → `follow` returns `None` and the value reaches the sink; no reply with a 100 ms call
+    bound → `Timeout`, following goes on; `NotFound` → `SettingNotFound`; `UnknownMethod` and `UnknownInterface` →
+    `Unsupported`; reply `3` and a signal `3` → `UnknownValue` and following goes on; a non-`u32` reply, a non-`v` reply
+    body and a non-`(ssv)` signal → `UnknownValue`, following goes on; a signal with the right path, interface, member and
+    arguments sent by a **second client** (not the owner) → not delivered; no portal at start → `Unavailable` and the worker
+    ends (sink dropped); the fake portal already running → `StartServiceByName` succeeds and the value is read; no bus →
+    `Unavailable` and the worker ends; the private bus killed while following → `Unavailable` and the worker ends; sink
+    returns `Break`, one more signal → the worker ends (sink dropped); `TimedOut` at a subscribe step → `Timeout` (unit test
+    of `map_error` if no fake can delay `AddMatch`, which `dbus-daemon` answers). Every row of the point 5 table has at
+    least one test. Plus the `strace` run (0 `AF_INET`/`AF_INET6`).
 
 ### 7. Card shrink: measured before the card ships rounded
 
@@ -398,7 +373,7 @@ Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::s
    changes, so the script bytes and the CSP hash do not move. The `LazyLock` keeps the class-free
    document; the replacement costs one copy of the document per load, at start and on recovery. The
    shell still sends `setAppearance` in the first batch; it is idempotent. With `System` and no OS
-   answer within the startup bound, the first frame is Light, as the #949 amendment point 3 already
+   answer within the startup bound, the first frame is Light, as §6 point 3 already
    accepts. Stories: #935 (adapter), #943 (passes the resolved appearance).
 2. **Atomic write** (§4). Already settled in code by #938 (H5). The §4 "Write" bullet reads: the
    temporary file has a unique name per attempt (process id and a counter), is created exclusively
@@ -406,8 +381,8 @@ Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::s
    with mode `0700` if it is missing. A leftover is not deleted later: at most 4 KiB per crash during
    a save. Accepted.
 3. **Malformed file** (§4). `load` returns `Malformed` (or `Unreadable`, `TooLarge`) once, at start.
-   The shell turns it into the `StoredChoiceUnreadable` notice under the "report once" rule of the
-   #949 amendment point 6; nothing repeats it on later renders. Trade-off, accepted: the file is not
+   The shell turns it into the `StoredChoiceUnreadable` notice under the "report once" rule of §6
+   point 6; nothing repeats it on later renders. Trade-off, accepted: the file is not
    rewritten on load, but the next save writes the four fields of the current `Appearance` and
    nothing else. Fields the old file still held (a valid field beside a bad one, or a key from a later
    version) are lost. Merging would need format-preserving editing for a file Vigie alone writes; not
@@ -479,6 +454,6 @@ Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::s
 - `vigie-adapter-wry` gains the class blocks, `setAppearance`, the token-faced controls, the
   appearance section of the chrome and the window surface on `ViewHost`.
 - The CSP directives are unchanged; only the `script-src` hash moves (#947 point 12). No new crate is decided here; the
-  OS-scheme research may add one, through an amendment with `cargo info` proof. (Decided by the #949 amendment:
+  OS-scheme research may add one, through an amendment with `cargo info` proof. (Decided in §6 point 8:
   `vigie-adapter-portal`, `zbus` 5.19.0 already in the tree.)
 - Each PR that changes the look links Xvfb screenshots of each theme (ADR-0014 "Screenshots").
