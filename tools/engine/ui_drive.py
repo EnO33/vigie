@@ -589,6 +589,13 @@ def ring_now(box, colours):
     return "yes" if all(s & set(colours) for s in seen) else "no"
 
 
+def dot_now(box, colours):
+    """"yes" when the centre of the box shows the accent (a checked radio), "no" when not, "unknown" when unreadable."""
+    x, y, w, h = box
+    seen = colours_in((x + w // 2 - 2, y + h // 2 - 2, 5, 5))
+    return "unknown" if seen is None else "yes" if seen & set(colours) else "no"
+
+
 def ring_state(box, colours, timeout=1.0):
     """ring_now, polled: the paint reaches X after the key; a ring that never shows costs the whole timeout."""
     state = ring_now(box, colours)
@@ -614,9 +621,11 @@ def appearance_walk(out_dir, theme, width, height):
     def snap(group, n, box, accent_index, verified=True):
         colours = [accent_rgb(t, accent_index) for t in (("light", "dark") if shown[0] == "system" else (shown[0],))]
         state = ring_state(box, colours)
+        # Proof that focus is on this control: its ring, or (a radio is checked by the arrow) the accent dot in it.
+        reached = state if state == "yes" else dot_now(box, colours)
         path = os.path.join(out_dir, f"{theme}-{group}-{n}.png")
         shot(path, width, height)
-        print(f"shot {path} ring={state if verified else 'unknown'}", flush=True)
+        print(f"shot {path} ring={state if verified else 'unknown'} reached={reached if verified else 'unknown'}", flush=True)
 
     first = None
     for presses in range(1, TAB_LIMIT + 1):

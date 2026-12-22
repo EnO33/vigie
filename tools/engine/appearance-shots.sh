@@ -30,14 +30,11 @@ expected_shots() {
   echo $((5 + up + 5 + 2 + 1))
 }
 
-# ring_count <walk output> <yes|no|unknown> : `shot FILE ring=<v>` lines of the walk output (0 for a missing file).
-ring_count() { local n; n=$(grep -ac "^shot .* ring=$2\$" "$1" 2>/dev/null || true); echo "${n:-0}"; }
+# shot_count <walk output> <ring|reached> <yes|no|unknown> : `shot FILE ring=<v> reached=<v>` lines with that value (0 for a missing file).
+shot_count() { local n; n=$(grep -ac "^shot .* $2=$3\( \|\$\)" "$1" 2>/dev/null || true); echo "${n:-0}"; }
 
 # value <walk output> <key> : the value of the `key=value` line (empty when absent).
 value() { { grep -a "^$2=" "$1" 2>/dev/null | tail -n1; } | cut -d= -f2- || true; }
-
-# png_count <dir> <theme> : PNGs of the theme in the directory.
-png_count() { local n; n=$(find "$1" -maxdepth 1 -name "$2-*.png" 2>/dev/null | wc -l); echo "$n"; }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
@@ -81,12 +78,15 @@ for theme in $THEMES; do
   sed 's/^/  /' "$T/walk-$theme.out" "$T/walk-$theme.msg"
   stop
   want=$(expected_shots "$theme")
-  have=$(png_count "$OUT" "$theme")
-  yes=$(ring_count "$T/walk-$theme.out" yes); no=$(ring_count "$T/walk-$theme.out" no); unknown=$(ring_count "$T/walk-$theme.out" unknown)
-  row "$theme-reach" "$([ "$ok" = 1 ] && [ "$have" -ge "$want" ] && echo 1 || echo 0)" "$ok" "walk_ok=$ok opener_tabs=$(value "$T/walk-$theme.out" opener_tabs) png=$have (want $want)"
-  observed=$(value "$T/walk-$theme.out" theme_observed)
+  w="$T/walk-$theme.out"
+  have=$(grep -ac '^shot ' "$w" || true) # the walk's own shot lines: stale PNGs of older runs do not count
+  yes=$(shot_count "$w" ring yes); no=$(shot_count "$w" ring no); unknown=$(shot_count "$w" ring unknown)
+  r_yes=$(shot_count "$w" reached yes); r_no=$(shot_count "$w" reached no)
+  # reach: every shot carries a proof that the focus was on that control (ring, or the checked dot of a radio); no proof is NOT-VERIFIED
+  row "$theme-reach" "$([ "$ok" = 1 ] && [ "$have" = "$want" ] && [ "$r_no" = 0 ] && echo 1 || echo 0)" "$([ "$r_yes" = "$want" ] && echo 1 || echo 0)" "walk_ok=$ok opener_tabs=$(value "$w" opener_tabs) shots=$have (want $want) reached_yes=$r_yes reached_no=$r_no (want yes=$want)"
+  observed=$(value "$w" theme_observed)
   row "$theme-ring" "$([ "$no" = 0 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$unknown" = 0 ] && [ "$yes" = "$want" ] && [ "$observed" = "$theme" ] && echo 1 || echo 0)" "ring_yes=$yes ring_no=$no ring_unknown=$unknown (want yes=$want) theme_observed=$observed (want $theme)"
-  closed=$(value "$T/walk-$theme.out" closed_focus_on_opener); reopened=$(value "$T/walk-$theme.out" reopened)
+  closed=$(value "$w" closed_focus_on_opener); reopened=$(value "$w" reopened)
   row "$theme-close" "$([ "$closed" != no ] && [ "$reopened" != no ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$closed" = yes ] && [ "$reopened" = yes ] && echo 1 || echo 0)" "closed_focus_on_opener=$closed reopened=$reopened (want yes yes)"
 done
 
