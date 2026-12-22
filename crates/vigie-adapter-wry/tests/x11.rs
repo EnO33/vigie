@@ -1669,6 +1669,25 @@ fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
     })
 }
 
+/// Select popup (story #989): `#ai-provider` uses `appearance: base-select` (the engine then draws
+/// the popup from CSS, not as a user-agent menu) and its options take the Dark `control` face.
+fn run_chrome_select_popup(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    let control = tokens(Theme::Dark, Accent::Blue).control;
+    let face = format!("rgb({}, {}, {})", control.r(), control.g(), control.b());
+    chrome
+        .set_appearance(Theme::Dark, Accent::Blue)
+        .map_err(|e| e.to_string())?;
+    let probe = "(() => { const s = document.getElementById('ai-provider'); \
+                 s.appendChild(new Option('x', 'x')); s.appendChild(new Option('y', 'y')); \
+                 return getComputedStyle(s).appearance + '|' + \
+                 getComputedStyle(s.options[1]).backgroundColor; })()";
+    let expected = format!("\"base-select|{face}\"");
+    wait_until("Dark select popup themed", || {
+        Ok(chrome_js(&chrome, probe)? == expected)
+    })
+}
+
 /// Corrupt font (story #894), method: the two product `@font-face` rules are deleted from the live
 /// document and a `FontFace("Vigie Inter", garbage)` is added, whose load must end in `error`.
 /// Then the fallback must draw text (width > 0), and a tab click must still reach the sink.
@@ -4581,6 +4600,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_font(&env))
             .and_then(|()| run_chrome_appearance(&env))
             .and_then(|()| run_chrome_control_faces(&env))
+            .and_then(|()| run_chrome_select_popup(&env))
             .and_then(|()| run_chrome_active_indicator(&env))
             .and_then(|()| run_window_surface(&env))
             .and_then(|()| run_chrome_corrupt_font(&env))

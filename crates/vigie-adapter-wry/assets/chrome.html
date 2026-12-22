@@ -47,6 +47,11 @@
   #ai { flex: 1; min-width: 0; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; padding: var(--space-2); border-left: var(--border-width) solid var(--border); }
   #ai-head { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
   #ai-provider { flex: 1; min-width: 0; }
+  /* base-select: the engine draws the popup as a styleable list instead of a user-agent menu; only declared pairs (text on control, text on user-turn). */
+  #ai-provider, #ai-provider::picker(select) { appearance: base-select; }
+  #ai-provider::picker(select) { background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); }
+  #ai-provider option { background: var(--control); color: var(--text); }
+  #ai-provider option:hover, #ai-provider option:checked { background: var(--user-turn); color: var(--text); }
   #ai-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 0; }
   #ai-turns li { display: block; padding: var(--space-2); margin-bottom: var(--space-2); background: var(--surface); }
   #ai-turns li.user { background: var(--user-turn); }
