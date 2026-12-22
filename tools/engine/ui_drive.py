@@ -33,6 +33,9 @@
   ui_drive.py appearance-walk OUT_DIR THEME   keyboard only: Tab to "Appearance", Enter, arrow through the four groups with one PNG per focused control
                                        (OUT_DIR/THEME-GROUP-N.png), close, check the focus is back on the opener. Prints one `shot FILE ring=yes|no|unknown`
                                        line per PNG, then `opener_tabs=`, `theme_observed=`, `closed_focus_on_opener=` and `reopened=`; THEME: light|dark|high-contrast|sage
+  ui_drive.py cue-shots OUT_DIR THEME  story #1001: THEME chosen in the Appearance section by keys, then in the AI panel `THEME-select-closed.png`, `THEME-option-hover.png`
+                                       (pointer on an option of the open provider popup) and `THEME-button-hover.png` (pointer on an enabled button);
+                                       prints `theme_observed=`, `panel_observed=`, `popup_observed=` and one `<cue>_pixel=#rrggbb` (`none` when unread) per cue
   ui_drive.py ai-chord                 Ctrl+Shift+A
   ui_drive.py ai-wait-panel [SECONDS]  waits for the panel pixels, no click (panel opened by a key or a replay)
   ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 3 when it stays empty (1 or other: the driver failed)
@@ -684,6 +687,90 @@ def appearance_walk(out_dir, theme, width, height):
     print(f"reopened={ring_state(option_box('theme', wanted), [accent_rgb(theme, 4)], timeout=5.0)}")
 
 
+# Chrome cues (story #1001). Positions measured on an 800x600 window, AI panel open, one tab.
+CUE_AI_OPEN = (261, 139)  # "AI" button of the interface column (AI_OPEN is the older layout: it hits "Appearance" now)
+CUE_SELECT_FACE = (500, 21)  # inside the closed #ai-provider, off its border and text
+CUE_POPUP_AREA = (305, 36, 316, 160)  # where the popup list is drawn under the select
+CUE_OPTION = (306, 60)  # window position of an option row: x is its left edge (indicator column)
+CUE_BUTTON = (365, 570)  # centre of an enabled button of the panel
+CUE_BUTTON_BORDER = (305, 570)  # a pixel of that button's border, on its left edge
+
+
+def hex_pixel(x, y):
+    c = pixel(x, y)
+    return "none" if c < 0 else f"#{c:06x}"
+
+
+def move_root(x, y):
+    xtst.XTestFakeMotionEvent(display, -1, x, y, 0)
+    x11.XFlush(display)
+
+
+def hover(x, y):
+    """Pointer to (x, y) of the window, with a 1 px nudge first so the engine sees a motion into the spot."""
+    move_root(ORIGIN[0] + x + 1, ORIGIN[1] + y)
+    time.sleep(0.1)
+    move_root(ORIGIN[0] + x, ORIGIN[1] + y)
+    time.sleep(0.5)
+
+
+def choose_theme(theme, height):
+    """Tab to #appearance-open, Enter, arrow to THEME, Shift+Tab to the close button, Enter. Returns the theme observed after."""
+    wait_row(height, None, timeout=20.0, failure="cue-shots: the interface was not drawn within 20 s")
+    shown = observed_theme(height) or "light"
+    for _ in range(TAB_LIMIT):
+        key(KEY_NAMES["tab"])
+        if ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown, 0)], timeout=0.3) == "yes":
+            break
+    else:
+        sys.exit(f"cue-shots: #appearance-open not reached within {TAB_LIMIT} Tab presses")
+    key(KEY_NAMES["enter"])
+    focused = lambda: next((i + 1 for i in range(len(THEMES)) if ring_now(option_box("theme", i), [accent_rgb(shown, 0)]) == "yes"), None)
+    start = wait_until(focused, 5.0)  # 1-based: 0 would be falsy
+    if not start:
+        sys.exit("cue-shots: the section did not open with the focus on a theme radio")
+    wanted = THEMES.index(theme)
+    for _ in range(abs(wanted - (start - 1))):
+        key(KEY_NAMES["down"] if wanted > start - 1 else KEY_NAMES["up"])
+        time.sleep(0.3)
+    observed = wait_until(lambda: observed_theme(height) == theme and theme, 3.0) or observed_theme(height)
+    for _ in range(TAB_LIMIT):  # the close button comes before the groups in the document
+        key_with((SHIFT,), KEY_NAMES["tab"])
+        if ring_state(APPEARANCE_CLOSE_BOX, [accent_rgb(theme, 0)], timeout=0.3) == "yes":
+            key(KEY_NAMES["enter"])
+            break
+    else:
+        sys.exit(f"cue-shots: the close button was not reached within {TAB_LIMIT} Shift+Tab presses")
+    time.sleep(0.5)
+    return observed
+
+
+def cue_shots(out_dir, theme, width, height):
+    if theme not in THEMES[1:]:
+        sys.exit(f"cue-shots: THEME must be one of {', '.join(THEMES[1:])}, got {theme!r}")
+    os.makedirs(out_dir, exist_ok=True)
+    print(f"theme_observed={choose_theme(theme, height)}", flush=True)
+    before = region_bytes(AI_MESSAGES)
+    click(*CUE_AI_OPEN)
+    panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
+    print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
+    print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)
+    shot(os.path.join(out_dir, f"{theme}-select-closed.png"), width, height)
+    closed = region_bytes(CUE_POPUP_AREA)
+    click(*AI_SELECT)
+    time.sleep(0.5)
+    opened = wait_until(lambda: region_bytes(CUE_POPUP_AREA) != closed, 3.0)
+    print(f"popup_observed={'yes' if opened else 'no'}", flush=True)
+    hover(*CUE_OPTION)
+    print(f"option_hover_pixel={hex_pixel(*CUE_OPTION)}", flush=True)
+    shot(os.path.join(out_dir, f"{theme}-option-hover.png"), width, height)
+    key(KEY_NAMES["escape"])
+    time.sleep(0.5)
+    hover(*CUE_BUTTON)
+    print(f"button_hover_pixel={hex_pixel(*CUE_BUTTON_BORDER)}", flush=True)
+    shot(os.path.join(out_dir, f"{theme}-button-hover.png"), width, height)
+
+
 def keys_view_check(row):
     """`configured=yes|no field_text=yes|no` of the provider row of the open keys view."""
     dy = row * KEYS_ROW_STEP
@@ -821,6 +908,9 @@ def main():
         mark_driven()
     elif cmd == "appearance-walk":
         appearance_walk(sys.argv[2], sys.argv[3], width, height)
+        mark_driven()
+    elif cmd == "cue-shots":
+        cue_shots(sys.argv[2], sys.argv[3], width, height)
         mark_driven()
     elif cmd == "ai-key":
         # Keyboard only, no click: shows where the focus is (Enter in the field, Escape, Tab from the field reaches Send).
