@@ -308,6 +308,8 @@ mod tests {
         "stretch",
         "wrap",
         "anywhere",
+        "inset",
+        "base-select",
     ];
 
     fn is_number(t: &str) -> bool {
