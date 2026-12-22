@@ -206,12 +206,15 @@ pub struct Shown {
 }
 
 /// What the shell must do after an event.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AppearanceEffects {
     /// Appearance to persist.
     pub save: Option<Appearance>,
     /// Resolved appearance to display, only when it changed.
     pub show: Option<Shown>,
+    /// [`AppearanceSession::view`] changed (choice, open state or notice): repaint the section.
+    pub repaint: bool,
 }
 
 /// What the chrome section shows.
@@ -232,7 +235,18 @@ pub struct AppearanceSession {
     scheme: ColorScheme,
     shown: Shown,
     open: bool,
-    notice: Option<AppearanceNotice>,
+    faults: Faults,
+}
+
+/// What can raise a notice, kept apart from the visible notice (ADR-0016 §6 point 6).
+#[derive(Debug, Clone, Copy)]
+struct Faults {
+    /// The stored choice could not be read at start; cleared by the first changing `Set*`.
+    unreadable: bool,
+    /// The last scheme read failed.
+    scheme_error: bool,
+    /// The save of the current choice failed and no later save of it succeeded.
+    not_saved: bool,
 }
 
 impl AppearanceSession {
@@ -243,23 +257,22 @@ impl AppearanceSession {
         loaded: Result<Option<Appearance>, AppearanceStoreError>,
         scheme: Result<ColorScheme, ColorSchemeError>,
     ) -> Self {
-        let (choice, mut notice) = match loaded {
-            Ok(found) => (found.unwrap_or_default(), None),
-            Err(_) => (
-                Appearance::default(),
-                Some(AppearanceNotice::StoredChoiceUnreadable),
-            ),
+        let (choice, unreadable) = match loaded {
+            Ok(found) => (found.unwrap_or_default(), false),
+            Err(_) => (Appearance::default(), true),
         };
-        let scheme = scheme.unwrap_or_else(|_| {
-            notice = notice.or(Some(AppearanceNotice::SystemSchemeUnavailable));
-            ColorScheme::Light
-        });
+        let scheme_error = scheme.is_err();
+        let scheme = scheme.unwrap_or(ColorScheme::Light);
         Self {
             choice,
             scheme,
             shown: resolve(choice, scheme),
             open: false,
-            notice,
+            faults: Faults {
+                unreadable,
+                scheme_error,
+                not_saved: false,
+            },
         }
     }
 
@@ -275,13 +288,28 @@ impl AppearanceSession {
         AppearanceView {
             choice: self.choice,
             open: self.open,
-            notice: self.notice,
+            notice: self.notice(),
         }
     }
 
-    /// Applies a user command.
+    /// One notice at a time, none lost: a save failure first, then an unreadable store, then the
+    /// scheme error (shown once the others are cleared, and only while the theme follows the
+    /// system).
+    const fn notice(&self) -> Option<AppearanceNotice> {
+        if self.faults.not_saved {
+            Some(AppearanceNotice::ChoiceNotSaved)
+        } else if self.faults.unreadable {
+            Some(AppearanceNotice::StoredChoiceUnreadable)
+        } else if self.faults.scheme_error && matches!(self.choice.theme, ThemeChoice::System) {
+            Some(AppearanceNotice::SystemSchemeUnavailable)
+        } else {
+            None
+        }
+    }
+
+    /// Applies a user command. Sending the same `Set*` again after a failed save retries it.
     pub fn apply(&mut self, cmd: AppearanceCommand) -> AppearanceEffects {
-        let before = self.choice;
+        let before = self.view();
         match cmd {
             AppearanceCommand::Open => self.open = true,
             AppearanceCommand::Close => self.open = false,
@@ -290,13 +318,17 @@ impl AppearanceSession {
             AppearanceCommand::SetBackdrop(backdrop) => self.choice.backdrop = backdrop,
             AppearanceCommand::SetCard(card) => self.choice.card = card,
         }
-        if self.choice == before {
-            return AppearanceEffects::default();
+        let changed = self.choice != before.choice;
+        let retry = self.faults.not_saved
+            && !matches!(cmd, AppearanceCommand::Open | AppearanceCommand::Close);
+        if changed {
+            self.faults.unreadable = false;
+            self.faults.not_saved = false;
         }
-        self.notice = None;
         AppearanceEffects {
-            save: Some(self.choice),
+            save: (changed || retry).then_some(self.choice),
             show: self.refresh(),
+            repaint: self.view() != before,
         }
     }
 
@@ -305,26 +337,37 @@ impl AppearanceSession {
         &mut self,
         scheme: Result<ColorScheme, ColorSchemeError>,
     ) -> AppearanceEffects {
-        if let Ok(scheme) = scheme {
-            self.scheme = scheme;
-            if self.notice == Some(AppearanceNotice::SystemSchemeUnavailable) {
-                self.notice = None;
-            }
-        } else {
-            self.scheme = ColorScheme::Light;
-            if self.notice.is_none() {
-                self.notice = Some(AppearanceNotice::SystemSchemeUnavailable);
-            }
-        }
+        let before = self.view();
+        self.faults.scheme_error = scheme.is_err();
+        self.scheme = scheme.unwrap_or(ColorScheme::Light);
         AppearanceEffects {
             save: None,
             show: self.refresh(),
+            repaint: self.view() != before,
         }
     }
 
-    /// The shell could not save the last requested appearance; the choice stays applied.
-    pub fn save_failed(&mut self) {
-        self.notice = Some(AppearanceNotice::ChoiceNotSaved);
+    /// The shell could not save `attempted`. A failure of an appearance that is no longer the
+    /// current choice is ignored: the later save reports for itself.
+    pub fn save_failed(&mut self, attempted: Appearance) -> AppearanceEffects {
+        self.save_result(attempted, true)
+    }
+
+    /// The shell saved `saved`. Clears the notice only if it is still the current choice.
+    pub fn save_succeeded(&mut self, saved: Appearance) -> AppearanceEffects {
+        self.save_result(saved, false)
+    }
+
+    fn save_result(&mut self, attempted: Appearance, failed: bool) -> AppearanceEffects {
+        let before = self.view();
+        if attempted == self.choice {
+            self.faults.not_saved = failed;
+        }
+        AppearanceEffects {
+            save: None,
+            show: None,
+            repaint: self.view() != before,
+        }
     }
 
     fn refresh(&mut self) -> Option<Shown> {
@@ -579,7 +622,7 @@ mod tests {
         let e = s.on_scheme(Ok(ColorScheme::Dark));
         assert_eq!(e.save, None);
         assert_eq!(e.show.map(|x| x.theme), Some(Theme::Dark));
-        s.apply(AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Sage)));
+        ignore(s.apply(AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Sage))));
         assert_eq!(
             s.on_scheme(Ok(ColorScheme::Light)),
             AppearanceEffects::default()
@@ -591,36 +634,150 @@ mod tests {
         let mut s = session(ColorScheme::Dark);
         let e = s.on_scheme(Err(ColorSchemeError::Unavailable));
         assert_eq!(e.show.map(|x| x.theme), Some(Theme::Light));
-        assert_eq!(
-            s.view().notice,
-            Some(AppearanceNotice::SystemSchemeUnavailable)
-        );
+        assert_eq!(s.view().notice, SCHEME_NOTICE);
         assert_eq!(
             s.on_scheme(Err(ColorSchemeError::Unavailable)),
             AppearanceEffects::default()
         );
     }
 
+    fn ignore(_effects: AppearanceEffects) {}
+
+    const ERR: Result<ColorScheme, ColorSchemeError> = Err(ColorSchemeError::Unavailable);
+    const SCHEME_NOTICE: Option<AppearanceNotice> = Some(AppearanceNotice::SystemSchemeUnavailable);
+    const UNSAVED: Option<AppearanceNotice> = Some(AppearanceNotice::ChoiceNotSaved);
+
     #[test]
     fn scheme_recovery_clears_only_its_own_notice() {
         let mut s = session(ColorScheme::Dark);
-        s.on_scheme(Err(ColorSchemeError::Unavailable));
-        s.on_scheme(Ok(ColorScheme::Dark));
+        ignore(s.on_scheme(ERR));
+        assert_eq!(s.view().notice, SCHEME_NOTICE);
+        ignore(s.on_scheme(Ok(ColorScheme::Dark)));
         assert_eq!(s.view().notice, None);
 
-        s.save_failed();
-        s.on_scheme(Ok(ColorScheme::Light));
-        assert_eq!(s.view().notice, Some(AppearanceNotice::ChoiceNotSaved));
+        let a = s.view().choice;
+        ignore(s.save_failed(a));
+        ignore(s.on_scheme(Ok(ColorScheme::Light)));
+        assert_eq!(s.view().notice, UNSAVED);
+    }
+
+    #[test]
+    fn scheme_notice_survives_a_set_that_keeps_system() {
+        let mut s = session(ColorScheme::Dark);
+        ignore(s.on_scheme(ERR));
+        ignore(s.apply(AppearanceCommand::SetAccent(Accent::Teal)));
+        assert_eq!(s.view().notice, SCHEME_NOTICE);
+    }
+
+    #[test]
+    fn scheme_error_and_unreadable_store_are_both_kept() {
+        let mut s =
+            AppearanceSession::new(Err(AppearanceStoreError::Malformed), Ok(ColorScheme::Dark));
+        ignore(s.on_scheme(ERR));
+        assert_eq!(
+            s.view().notice,
+            Some(AppearanceNotice::StoredChoiceUnreadable)
+        );
+        ignore(s.apply(AppearanceCommand::SetCard(false)));
+        assert_eq!(s.view().notice, SCHEME_NOTICE);
+    }
+
+    #[test]
+    fn scheme_error_is_reported_once_per_error() {
+        let mut s = session(ColorScheme::Dark);
+        ignore(s.on_scheme(ERR));
+        ignore(s.apply(AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Sage))));
+        assert_eq!(s.view().notice, None);
+        // The same first result again: nothing new while the theme is fixed.
+        assert_eq!(s.on_scheme(ERR), AppearanceEffects::default());
+        // A value, then a new error: shown again once the theme follows the system.
+        ignore(s.on_scheme(Ok(ColorScheme::Dark)));
+        ignore(s.on_scheme(ERR));
+        ignore(s.apply(AppearanceCommand::SetTheme(ThemeChoice::System)));
+        assert_eq!(s.view().notice, SCHEME_NOTICE);
+        // Already shown: a repeat changes nothing.
+        assert_eq!(s.on_scheme(ERR), AppearanceEffects::default());
+    }
+
+    #[test]
+    fn no_scheme_notice_for_a_fixed_theme_until_system_is_picked() {
+        let mut s = session(ColorScheme::Dark);
+        ignore(s.apply(AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Dark))));
+        assert!(!s.on_scheme(ERR).repaint);
+        assert_eq!(s.view().notice, None);
+        assert!(
+            s.apply(AppearanceCommand::SetTheme(ThemeChoice::System))
+                .repaint
+        );
+        assert_eq!(s.view().notice, SCHEME_NOTICE);
+    }
+
+    #[test]
+    fn same_set_after_failed_save_retries() {
+        let mut s = session(ColorScheme::Light);
+        let cmd = AppearanceCommand::SetCard(false);
+        let a = s.apply(cmd).save;
+        assert!(a.is_some());
+        ignore(s.save_failed(s.view().choice));
+        assert_eq!(s.apply(cmd).save, a);
+        // Open and Close are not retries.
+        assert_eq!(s.apply(AppearanceCommand::Open).save, None);
+        // Without a failure, the same Set does nothing.
+        ignore(s.save_succeeded(s.view().choice));
+        assert_eq!(s.apply(cmd), AppearanceEffects::default());
+    }
+
+    #[test]
+    fn later_successful_save_clears_not_saved() {
+        let mut s = session(ColorScheme::Light);
+        let a = s.apply(AppearanceCommand::SetCard(false)).save;
+        ignore(s.save_failed(a.unwrap_or_default()));
+        assert_eq!(s.view().notice, UNSAVED);
+        let b = s.apply(AppearanceCommand::SetAccent(Accent::Teal)).save;
+        assert_eq!(s.view().notice, None);
+        let repaint = s.save_succeeded(b.unwrap_or_default()).repaint;
+        assert_eq!(s.view().notice, None);
+        assert!(!repaint);
+    }
+
+    #[test]
+    fn stale_save_result_does_not_touch_the_notice() {
+        let mut s = session(ColorScheme::Light);
+        let a = s.apply(AppearanceCommand::SetCard(false)).save;
+        let b = s.apply(AppearanceCommand::SetAccent(Accent::Teal)).save;
+        ignore(s.save_failed(b.unwrap_or_default()));
+        assert!(!s.save_succeeded(a.unwrap_or_default()).repaint);
+        assert_eq!(s.view().notice, UNSAVED);
+        // A stale failure is ignored too.
+        ignore(s.save_succeeded(b.unwrap_or_default()));
+        assert_eq!(s.view().notice, None);
+        assert!(!s.save_failed(a.unwrap_or_default()).repaint);
+        assert_eq!(s.view().notice, None);
+        assert!(s.save_failed(b.unwrap_or_default()).repaint);
+    }
+
+    #[test]
+    fn repaint_flags_every_view_change() {
+        let mut s = session(ColorScheme::Light);
+        assert!(s.apply(AppearanceCommand::Open).repaint);
+        assert!(!s.apply(AppearanceCommand::Open).repaint);
+        assert!(s.apply(AppearanceCommand::SetCard(false)).repaint);
+        // Light already shown, notice appears: no `show`, but repaint.
+        let e = s.on_scheme(ERR);
+        assert_eq!(e.show, None);
+        assert!(e.repaint);
+        assert!(s.on_scheme(Ok(ColorScheme::Light)).repaint);
+        assert!(s.apply(AppearanceCommand::Close).repaint);
     }
 
     #[test]
     fn save_failure_keeps_choice_and_flags_notice() {
         let mut s = session(ColorScheme::Light);
-        s.apply(AppearanceCommand::SetCard(false));
-        s.save_failed();
+        ignore(s.apply(AppearanceCommand::SetCard(false)));
+        ignore(s.save_failed(s.view().choice));
         let v = s.view();
         assert!(!v.choice.card);
-        assert_eq!(v.notice, Some(AppearanceNotice::ChoiceNotSaved));
+        assert_eq!(v.notice, UNSAVED);
     }
 
     #[test]
@@ -628,10 +785,13 @@ mod tests {
         let mut s = session(ColorScheme::Light);
         assert_eq!(
             s.apply(AppearanceCommand::Open),
-            AppearanceEffects::default()
+            AppearanceEffects {
+                repaint: true,
+                ..AppearanceEffects::default()
+            }
         );
         assert!(s.view().open);
-        s.apply(AppearanceCommand::Close);
+        ignore(s.apply(AppearanceCommand::Close));
         assert!(!s.view().open);
     }
 
@@ -654,6 +814,10 @@ mod tests {
                 let before = s.view().choice;
                 let e = s.apply(cmd);
                 let after = s.view().choice;
+                if let Some(saved) = e.save {
+                    ignore(s.save_succeeded(saved));
+                    prop_assert_ne!(s.view().notice, Some(AppearanceNotice::ChoiceNotSaved));
+                }
                 prop_assert_eq!(e.save.is_some(), before != after);
                 prop_assert_eq!(e.save, (before != after).then_some(after));
                 if let Some(shown) = e.show {
