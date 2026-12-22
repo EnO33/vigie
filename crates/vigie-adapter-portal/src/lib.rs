@@ -200,9 +200,6 @@ fn map_error(error: &zbus::Error) -> ColorSchemeError {
             | "org.freedesktop.DBus.Error.UnknownInterface" => ColorSchemeError::Unsupported,
             _ => ColorSchemeError::Unavailable,
         },
-        zbus::Error::InputOutput(_) | zbus::Error::Connection(..) | zbus::Error::Address(_) => {
-            ColorSchemeError::Unavailable
-        }
         _ => ColorSchemeError::Unavailable,
     }
 }
