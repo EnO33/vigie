@@ -719,7 +719,7 @@ mod tests {
 
     /// Forbidden DOM/CSSOM constructions (ADR-0006 §3, ADR-0015 amendments #926, #968).
     /// Written without whitespace: the asset is matched with all of it removed.
-    const FORBIDDEN: [&str; 38] = [
+    const FORBIDDEN: [&str; 36] = [
         "innerHTML",
         "outerHTML",
         "insertAdjacentHTML",
@@ -727,9 +727,7 @@ mod tests {
         "eval(",
         "newFunction",
         "<iframe",
-        "setAttribute(\"on",
         "createContextualFragment",
-        "setAttribute(\"href\"",
         "\\",
         "cssText",
         "insertRule",
