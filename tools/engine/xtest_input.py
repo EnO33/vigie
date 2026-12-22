@@ -6,6 +6,7 @@
   xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ./:] ; Maj n'est appuyée que pour « : »), une touche toutes les 20 ms
   xtest_input.py chord MODS KEY       presses KEY (a letter a-z) with MODS held (ctrl, shift, super, comma-separated; "-" for none)
   xtest_input.py enter                appuie sur Entrée
+  xtest_input.py escape               presses Escape
   xtest_input.py type-for SECONDES    tape « a » toutes les 100 ms pendant SECONDES, sans jamais appuyer sur Entrée
 """
 
@@ -93,6 +94,8 @@ def main():
         chord(sys.argv[2], sys.argv[3])
     elif cmd == "enter" and len(sys.argv) == 2:
         press_keysym(0xFF0D, "Return")
+    elif cmd == "escape" and len(sys.argv) == 2:
+        press_keysym(0xFF1B, "Escape")
     elif cmd == "type-for" and len(sys.argv) == 3:
         end = time.monotonic() + float(sys.argv[2])
         while time.monotonic() < end:

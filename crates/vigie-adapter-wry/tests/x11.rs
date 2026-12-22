@@ -35,7 +35,7 @@ use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind, WindowSurface,
 };
 use vigie_app::tab_bar::{TabLabel, TabRow};
-use vigie_app::ui_command::{ApiKeyInput, KeyCommand, UiCommand};
+use vigie_app::ui_command::{AiCommand, ApiKeyInput, KeyCommand, UiCommand};
 use vigie_domain::{
     AddressInput, HistoryEntryId, HistoryQuery, PageTitle, TabId, TabStrip, WebUrl,
 };
@@ -2434,7 +2434,8 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
     abandoned_draft(&ui)?;
     // Last: its turn adds a `li`, which the row counts above would see.
-    ai_rendering(&ui)
+    ai_rendering(&ui)?;
+    ai_picker_keys(&ui)
 }
 
 /// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real `XTest` keys on the toplevel.
@@ -3807,6 +3808,61 @@ fn ai_rendering(ui: &Ui) -> Result<(), String> {
     wait_until("AI panel not replayed", || {
         Ok(chrome_js(&ui.chrome, turns)? == "\"again\"")
     })
+}
+
+/// Story #1009, with a real `XTest` Escape: while an answer streams, Escape in the open provider
+/// picker closes the picker only; Escape outside it stops the answer. A re-render with the picker
+/// open leaves the focus inside `#ai`.
+fn ai_picker_keys(ui: &Ui) -> Result<(), String> {
+    let view = AiPanelView {
+        open: true,
+        selected: None,
+        providers: ProviderKind::ALL.map(|p| (p, KeyState::NotConfigured)),
+        turns: vec![],
+        sending: true,
+        notice: None,
+    };
+    ui.chrome.render_ai(&view).map_err(|e| e.to_string())?;
+    wait_until("AI panel not sending", || {
+        Ok(chrome_js(&ui.chrome, "String(aiSending)")? == "\"true\"")
+    })?;
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    ui.received.borrow_mut().clear();
+    let open = "document.getElementById('ai-provider').matches(':open')";
+    eval_ok(ui, "document.getElementById('ai-provider').focus(); 1")?;
+    xtest(&["type", " "])?;
+    wait_until("picker not open", || {
+        Ok(chrome_js(&ui.chrome, open)? == "true")
+    })?;
+    xtest(&["escape"])?;
+    wait_until("picker not closed", || {
+        Ok(chrome_js(&ui.chrome, open)? == "false")
+    })?;
+    no_message(ui, "Escape in the open picker posted a message")?;
+    // Re-render with the picker open: the focus must stay in the panel.
+    eval_ok(ui, "document.getElementById('ai-provider').focus(); 1")?;
+    xtest(&["type", " "])?;
+    wait_until("picker not reopened", || {
+        Ok(chrome_js(&ui.chrome, open)? == "true")
+    })?;
+    ui.chrome.render_ai(&view).map_err(|e| e.to_string())?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.getElementById('ai').contains(document.activeElement))",
+        )? == "\"true\"",
+        "focus left the AI panel after a re-render",
+    )?;
+    // Picker closed, focus in the panel: Escape still stops the answer.
+    xtest(&["escape"])?;
+    wait_until("picker not closed again", || {
+        Ok(chrome_js(&ui.chrome, open)? == "false")
+    })?;
+    no_message(ui, "Escape in the reopened picker posted a message")?;
+    eval_ok(ui, "document.getElementById('ai-prompt').focus(); 1")?;
+    xtest(&["escape"])?;
+    expect_sent(ui, &[Ok(UiCommand::Ai(AiCommand::Stop))], "ai_stop")
 }
 
 const WITNESS: &str = "sk-vigie-witness-0123456789";
