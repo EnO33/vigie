@@ -3,15 +3,18 @@
 use vigie_adapter_config::TomlAppearanceStore;
 use vigie_adapter_wry::{ChromeError, ViewHost};
 use vigie_app::appearance::{
-    Accent, AppearanceCommand, AppearanceSession, AppearanceView, Shown, Theme, window_background,
+    Accent, Appearance, AppearanceCommand, AppearanceSession, AppearanceView, Shown, Theme,
+    window_background,
 };
 use vigie_app::design::{Px, TOKENS};
-use vigie_app::ports::{AppearanceStore, WindowSurface};
+use vigie_app::ports::{AppearanceStore, AppearanceStoreError, WindowSurface};
 
+use std::io::{self, Write};
 use std::mem::Discriminant;
 
 use vigie_app::layout::LayoutError;
 
+use crate::ready::LINE_PREFIX;
 use crate::report;
 
 type Sent = Result<(), ChromeError>;
@@ -41,16 +44,10 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         card_margin(self.session.shown().card)
     }
 
-    /// Reloads the interface document in the session's theme and accent (ADR-0016).
-    pub(crate) fn reload(&self, load: impl FnOnce(Theme, Accent) -> Sent) -> Sent {
+    /// Reloads or restarts the interface in the session's theme and accent (ADR-0016).
+    pub(crate) fn recover(&self, load: impl FnOnce(Theme, Accent) -> Sent) -> Sent {
         let (theme, accent) = recovery_look(&self.session);
         load(theme, accent)
-    }
-
-    /// Restarts the interface web process, then loads it in the session's theme and accent.
-    pub(crate) fn restart(&self, restart: impl FnOnce(Theme, Accent) -> Sent) -> Sent {
-        let (theme, accent) = recovery_look(&self.session);
-        restart(theme, accent)
     }
 
     /// First batch after a recovery: idempotent with the document's own theme.
@@ -73,13 +70,18 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         command: AppearanceCommand,
     ) -> bool {
         let before = self.margin();
+        let page = recovery_look(&self.session);
         run(
             &mut self.session,
             &self.store,
             command,
+            &mut io::stderr(),
             |now| {
                 paint(&self.host, now);
-                set(now.theme, now.accent).unwrap_or_else(|e| report(&e));
+                // The card changes nothing the page's colours show.
+                if (now.theme, now.accent) != page {
+                    set(now.theme, now.accent).unwrap_or_else(|e| report(&e));
+                }
             },
             |view| {
                 render(*view).unwrap_or_else(|e| report(&e));
@@ -106,6 +108,23 @@ pub(crate) fn paint(surface: &impl WindowSurface, shown: Shown) {
     surface.paint(window_background(shown.theme, shown.accent, shown.backdrop));
 }
 
+/// Loads the saved appearance; a failure is logged by kind before the session falls back.
+pub(crate) fn load_logged(
+    store: &impl AppearanceStore,
+    log: &mut impl Write,
+) -> Result<Option<Appearance>, AppearanceStoreError> {
+    let loaded = store.load();
+    if let Err(error) = &loaded {
+        log_store_error(log, "load", *error);
+    }
+    loaded
+}
+
+/// Logs the failure kind, never a path or content (the error carries neither).
+fn log_store_error(log: &mut impl Write, action: &str, error: AppearanceStoreError) {
+    writeln!(log, "{LINE_PREFIX}appearance {action}: {error:?}").ok(); // nowhere to report a failed write
+}
+
 /// Applies `command`: shows what changed through `show`, then saves a changed choice. A failed
 /// save does not undo the change: the session turns it into a notice. `render` repaints the
 /// section once, after both.
@@ -115,6 +134,7 @@ pub(crate) fn run(
     session: &mut AppearanceSession,
     store: &impl AppearanceStore,
     command: AppearanceCommand,
+    log: &mut impl Write,
     show: impl FnOnce(Shown),
     render: impl FnOnce(&AppearanceView),
 ) {
@@ -126,7 +146,10 @@ pub(crate) fn run(
     if let Some(choice) = effects.save {
         let after = match store.save(&choice) {
             Ok(()) => session.save_succeeded(choice),
-            Err(_) => session.save_failed(choice),
+            Err(error) => {
+                log_store_error(log, "save", error);
+                session.save_failed(choice)
+            }
         };
         repaint |= after.repaint;
     }
@@ -224,8 +247,8 @@ mod tests {
             chrome.log(name, Some((t, a)));
             Ok(())
         };
-        assert!(look.reload(|t, a| at("reload", t, a)).is_ok());
-        assert!(look.restart(|t, a| at("restart", t, a)).is_ok());
+        assert!(look.recover(|t, a| at("reload", t, a)).is_ok());
+        assert!(look.recover(|t, a| at("restart", t, a)).is_ok());
         look.resend(
             |t, a| at("set", t, a),
             |_| {
@@ -275,7 +298,14 @@ mod tests {
         c: AppearanceCommand,
     ) -> (Vec<Shown>, Vec<AppearanceView>) {
         let (mut shown, mut views) = (vec![], vec![]);
-        run(s, store, c, |x| shown.push(x), |v| views.push(*v));
+        run(
+            s,
+            store,
+            c,
+            &mut Vec::new(),
+            |x| shown.push(x),
+            |v| views.push(*v),
+        );
         (shown, views)
     }
 
@@ -356,5 +386,94 @@ mod tests {
                 card: false
             })
         );
+    }
+
+    struct Failing(AppearanceStoreError);
+
+    impl AppearanceStore for Failing {
+        fn load(&self) -> Result<Option<Appearance>, AppearanceStoreError> {
+            Err(self.0)
+        }
+        fn save(&self, _: &Appearance) -> Result<(), AppearanceStoreError> {
+            Err(self.0)
+        }
+    }
+
+    fn text(out: Vec<u8>) -> String {
+        String::from_utf8(out).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_failed_load_logs_its_kind_only() {
+        for kind in [
+            AppearanceStoreError::Unreadable,
+            AppearanceStoreError::TooLarge,
+            AppearanceStoreError::Malformed,
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(load_logged(&Failing(kind), &mut out), Err(kind));
+            assert_eq!(
+                text(out),
+                format!("{LINE_PREFIX}appearance load: {kind:?}\n")
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_save_logs_its_kind_and_keeps_the_notice() {
+        let mut s = session();
+        let mut out = Vec::new();
+        let mut views = vec![];
+        run(
+            &mut s,
+            &Failing(AppearanceStoreError::Unwritable),
+            AppearanceCommand::SetAccent(Accent::Violet),
+            &mut out,
+            |_| {},
+            |v| views.push(*v),
+        );
+        assert_eq!(
+            text(out),
+            format!("{LINE_PREFIX}appearance save: Unwritable\n")
+        );
+        assert_eq!(
+            views.last().and_then(|v| v.notice),
+            Some(AppearanceNotice::ChoiceNotSaved)
+        );
+    }
+
+    #[test]
+    fn success_logs_nothing() {
+        let mut out = Vec::new();
+        assert!(load_logged(&Store::default(), &mut out).is_ok());
+        let mut s = session();
+        run(
+            &mut s,
+            &Store::default(),
+            AppearanceCommand::SetCard(false),
+            &mut out,
+            |_| {},
+            |_| {},
+        );
+        assert_eq!(text(out), "");
+    }
+
+    #[test]
+    fn set_appearance_is_sent_only_when_theme_or_accent_changes() {
+        let (mut look, chrome) = (look(), Chrome::default());
+        cmd(&mut look, &chrome, AppearanceCommand::SetCard(false));
+        assert!(chrome.calls.borrow().iter().all(|c| c.0 != "set"));
+        cmd(
+            &mut look,
+            &chrome,
+            AppearanceCommand::SetAccent(Accent::Violet),
+        );
+        let sets = chrome
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.0 == "set")
+            .count();
+        assert_eq!(sets, 1);
     }
 }

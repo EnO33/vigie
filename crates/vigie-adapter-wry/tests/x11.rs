@@ -1621,7 +1621,7 @@ fn run_chrome_active_indicator(env: &X11Environment) -> Result<(), String> {
 }
 
 /// Appearance (story #935): the switch recolours the open page, an unknown name changes
-/// nothing, and a reload keeps the last appearance.
+/// nothing, and a reload loads the theme and accent it is given.
 fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
     let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
     let bg = || {

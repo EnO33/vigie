@@ -39,7 +39,7 @@ use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::design::Px;
 use vigie_app::keys_view::KeysView;
 use vigie_app::layout::{LayoutError, PanelState, layout};
-use vigie_app::ports::{AppearanceStore, PageArea, PageEngine, PageEngineError, Settings};
+use vigie_app::ports::{PageArea, PageEngine, PageEngineError, Settings};
 use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
@@ -629,7 +629,10 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
     );
     // The OS scheme reader is a later story: light until then.
     let store = TomlAppearanceStore::from_env();
-    let session = AppearanceSession::new(store.load(), Ok(ColorScheme::Light));
+    let session = AppearanceSession::new(
+        appearance::load_logged(&store, &mut io::stderr()),
+        Ok(ColorScheme::Light),
+    );
     let first = session.shown();
     let size = logical_size(&window);
     let areas = layout(
@@ -801,8 +804,8 @@ fn run_window(args: &Args) -> ExitCode {
             reload_wanted(&event, &mut watch, || chrome.is_loaded()),
             &mut budget,
             &mut watch,
-            || look.reload(|t, a| chrome.reload(t, a)),
-            || look.restart(|t, a| chrome.restart(t, a)),
+            || look.recover(|t, a| chrome.reload(t, a)),
+            || look.recover(|t, a| chrome.restart(t, a)),
             &start_timer,
             || {
                 look.resend(set_look, render_look);
