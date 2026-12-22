@@ -534,7 +534,7 @@ def layout_failure(w, h):
     return None
 
 
-# Appearance section (story #988). Positions measured on an 800x600 window, one tab, no keychain (same basis as KEYS_OPEN).
+# Appearance section (story #988). Positions measured on an 800x600 window, one tab (same basis as KEYS_OPEN).
 THEMES = ("system", "light", "dark", "high-contrast", "sage")
 ACCENTS = ("blue", "teal", "violet", "magenta", "orange")
 BACKDROPS = ("tint", "gradient")
@@ -629,11 +629,11 @@ def appearance_walk(out_dir, theme, width, height):
     print(f"opener_tabs={first}")
     key(KEY_NAMES["enter"])
     # The focus lands on the checked theme radio (the saved choice, System by default): find it, then go back up to the first option.
-    start = wait_until(lambda: next((i for i in range(len(THEMES)) if ring_now(option_box("theme", i), [accent_rgb(shown[0], 0)]) == "yes"), None), 5.0)
+    start = wait_until(lambda: next((i + 1 for i in range(len(THEMES)) if ring_now(option_box("theme", i), [accent_rgb(shown[0], 0)]) == "yes"), None), 5.0)
     if start is None:
         shot(os.path.join(out_dir, f"{theme}-not-open.png"), width, height)  # diagnostics
         sys.exit("appearance-walk: the section did not open with the focus on a theme radio")
-    for _ in range(start):
+    for _ in range(start - 1):  # start is the 1-based index: 0 is falsy for wait_until
         key(KEY_NAMES["up"])
         time.sleep(0.3)
 
@@ -673,6 +673,13 @@ def appearance_walk(out_dir, theme, width, height):
     print(f"closed_focus_on_opener={ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(theme, 4)], timeout=3.0)}")
     key(KEY_NAMES["enter"])
     print(f"reopened={ring_state(option_box('theme', wanted), [accent_rgb(theme, 4)], timeout=5.0)}")
+
+
+def keys_view_check(row):
+    """`configured=yes|no field_text=yes|no` of the provider row of the open keys view."""
+    dy = row * KEYS_ROW_STEP
+    probe = lambda r: "yes" if region_has((r[0], r[1] + dy, r[2], r[3]), dark) else "no"
+    return f"configured={probe(KEYS_REMOVE_AREA)} field_text={probe(KEYS_FIELD_AREA)}"
 
 
 def main():
@@ -755,9 +762,7 @@ def main():
         keys_set(int(sys.argv[2]), sys.argv[3])
         mark_driven()
     elif cmd == "keys-view-check":
-        dy = int(sys.argv[2]) * KEYS_ROW_STEP
-        shifted = lambda r: (r[0], r[1] + dy, r[2], r[3])
-        print(f"configured={'yes' if region_has(shifted(KEYS_REMOVE_AREA), dark) else 'no'} field_text={'yes' if region_has(shifted(KEYS_FIELD_AREA), dark) else 'no'}")
+        print(keys_view_check(int(sys.argv[2])))
     elif cmd == "keys-remove":
         keys_remove(int(sys.argv[2]))
         mark_driven()
@@ -813,13 +818,13 @@ def main():
         # enter2: two Enters 30 ms apart (a double press).
         name = sys.argv[2]
         if name == "enter2":
-            key(0xFF0D)
+            key(KEY_NAMES["enter"])
             time.sleep(0.03)
-            key(0xFF0D)
+            key(KEY_NAMES["enter"])
         elif name == "shift-tab":
-            key_with((SHIFT,), 0xFF09)
+            key_with((SHIFT,), KEY_NAMES["tab"])
         elif name == "enter-repeat":
-            repeat_key(0xFF0D, 1.0)
+            repeat_key(KEY_NAMES["enter"], 1.0)
         elif name in KEY_NAMES:
             key(KEY_NAMES[name])
         else:

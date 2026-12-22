@@ -41,15 +41,17 @@ png_count() { local n; n=$(find "$1" -maxdepth 1 -name "$2-*.png" 2>/dev/null | 
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
+CALLER=$PWD
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 SELF="$ROOT/tools/engine/appearance-shots.sh"
 BIN="${BIN:-$ROOT/target/release/vigie-shell}"
 PASSWORD=throwaway-password
-OUT=${2:-${1:-}}
+OUT=${2:-}
 if [ "${1:-}" != --inner ]; then
   [ -n "${1:-}" ] || { echo "usage: appearance-shots.sh OUT_DIR" >&2; exit 2; }
   [ -x "$BIN" ] || { echo "missing $BIN: cargo build --release -p vigie-shell" >&2; exit 1; }
+  case $1 in /*) ;; *) set -- "$CALLER/$1" ;; esac # relative to the caller, not to the repo root
   mkdir -p "$1"
   # 24-bit screen: the driver reads BGRX pixels; the positions of ui_drive.py are measured on an 800x600 window
   exec xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- "$SELF" --inner "$(cd "$1" && pwd)"
@@ -72,6 +74,7 @@ LABEL=
 for theme in $THEMES; do
   echo "=== $theme: Appearance section with the keyboard alone"
   card_off "$XDG_CONFIG_HOME" # the walk saves its choices (Orange accent...): every theme starts from the same stored state
+  rm -f "$OUT/$theme"-*.png # stale shots of an older run must not count
   start "w-$theme"
   ok=1
   drive appearance-walk "$OUT" "$theme" >"$T/walk-$theme.out" 2>"$T/walk-$theme.msg" || ok=0
@@ -88,12 +91,13 @@ for theme in $THEMES; do
 done
 
 echo "=== keys: AI keys view with one saved test key"
+card_off "$XDG_CONFIG_HOME" # same stored state as the walks started from, not the last walk
 start keys
 ok=1
 drive keys-open && drive keys-set 0 sk-vigie-shot-key || ok=0
 drive shot "$OUT/keys-view.png" || ok=0
-view=$(drive keys-view-check 0 2>&1) || ok=0
-echo "  $view"
+view=$(drive keys-view-check 0 2>"$T/view.msg") || ok=0
+echo "  $view"; sed 's/^/  /' "$T/view.msg"
 stop
 row keys "$([ "$view" = "configured=yes field_text=no" ] && echo 1 || echo 0)" "$ok" "driven=$ok $view (want configured=yes field_text=no); review $OUT/keys-view.png by hand before linking it"
 

@@ -294,9 +294,30 @@ lines = buf.getvalue().splitlines()
 shots = [l for l in lines if l.startswith("shot ")]
 assert len(shots) == 15, shots  # 5 down + 2 up + 5 accents + 2 backdrops + 1 card
 assert "opener_tabs=7" in lines and "theme_observed=dark" in lines, lines
-assert "closed_focus_on_opener=yes" in lines and "reopened=" in " ".join(lines), lines
+assert "closed_focus_on_opener=yes" in lines and "reopened=yes" in lines, lines
+rings = {l.split()[1].rsplit("/", 1)[1]: l.split("ring=")[1] for l in shots}
+tab_reached = {"dark-theme-1.png", "dark-accent-1.png", "dark-backdrop-1.png", "dark-card-1.png"}  # Enter or Tab draws the ring
+assert {n for n, r in rings.items() if r == "yes"} == tab_reached, rings
+assert all(r == "no" for n, r in rings.items() if n not in tab_reached), rings  # arrow-reached: ring hidden, reported not passed
 names = sorted(l.split()[1].rsplit("/", 1)[1] for l in shots)
 assert "dark-theme-1.png" in names and "dark-theme-7.png" in names and "dark-card-1.png" in names, names
+PY
+
+  # keys-view-check: the row shifts both probes, the line has the exact format.
+  python3 -I -B - <<PY || fail "keys-view-check"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+seen = []
+def run(answers):
+    seen.clear()
+    u.region_has = lambda rect, test: (seen.append(rect), answers[len(seen) - 1])[1]
+    return u.keys_view_check(1)
+rm, fd = u.KEYS_REMOVE_AREA, u.KEYS_FIELD_AREA
+step = u.KEYS_ROW_STEP
+for answers, want in (((True, False), "configured=yes field_text=no"), ((False, True), "configured=no field_text=yes"), ((True, True), "configured=yes field_text=yes"), ((False, False), "configured=no field_text=no")):
+    assert run(answers) == want, (answers, want)
+    assert seen == [(rm[0], rm[1] + step, rm[2], rm[3]), (fd[0], fd[1] + step, fd[2], fd[3])], seen
 PY
 
   # repeat_key: sets the rate, proves it by read-back, restores the previous state on every exit path.
