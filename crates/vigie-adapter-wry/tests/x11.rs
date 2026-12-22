@@ -1654,6 +1654,40 @@ fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
     })
 }
 
+/// Recovery after a failed `setAppearance` (story #943): the chrome is built Light/Blue and gets
+/// no `set_appearance` (the failed one). `reload` and `restart` take the session's Dark/Violet:
+/// the document must come back with that className and the Dark sidebar background.
+fn run_chrome_recovery_appearance(env: &X11Environment) -> Result<(), String> {
+    let sidebar = tokens(Theme::Dark, Accent::Violet).sidebar_bg;
+    let expected = format!(
+        "\"rgb({}, {}, {})|theme-dark accent-violet\"",
+        sidebar.r(),
+        sidebar.g(),
+        sidebar.b()
+    );
+    for restart in [false, true] {
+        let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+        let bg = || {
+            chrome_js(
+                &chrome,
+                "getComputedStyle(document.body).backgroundColor + '|' + document.documentElement.className",
+            )
+        };
+        wait_until("first load", || Ok(chrome.is_loaded()))?;
+        check(bg()? != expected, "chrome started already Dark/Violet")?;
+        if restart {
+            chrome.restart(Theme::Dark, Accent::Violet)
+        } else {
+            chrome.reload(Theme::Dark, Accent::Violet)
+        }
+        .map_err(|e| e.to_string())?;
+        wait_until("session appearance after recovery", || {
+            Ok(chrome.is_loaded() && bg()? == expected)
+        })?;
+    }
+    Ok(())
+}
+
 /// Control faces (story #936): under Dark, `#new`, `#address`, `#ai-provider` and `#ai-prompt`
 /// compute a background equal to the Dark `control` token, not a user-agent face.
 fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
@@ -4619,6 +4653,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_drop_order(&env))
             .and_then(|()| run_chrome_font(&env))
             .and_then(|()| run_chrome_appearance(&env))
+            .and_then(|()| run_chrome_recovery_appearance(&env))
             .and_then(|()| run_chrome_control_faces(&env))
             .and_then(|()| run_chrome_select_popup(&env))
             .and_then(|()| run_chrome_active_indicator(&env))

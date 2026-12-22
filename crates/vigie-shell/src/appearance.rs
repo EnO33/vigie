@@ -3,7 +3,7 @@
 use vigie_adapter_config::TomlAppearanceStore;
 use vigie_adapter_wry::{ChromeError, ViewHost, WryChrome};
 use vigie_app::appearance::{
-    AppearanceCommand, AppearanceSession, AppearanceView, Shown, window_background,
+    Accent, AppearanceCommand, AppearanceSession, AppearanceView, Shown, Theme, window_background,
 };
 use vigie_app::design::{Px, TOKENS};
 use vigie_app::ports::{AppearanceStore, WindowSurface};
@@ -45,28 +45,28 @@ impl Look {
 
     /// Reloads the interface document in the session's theme and accent (ADR-0016).
     pub(crate) fn reload(&self, chrome: &WryChrome) -> Result<(), ChromeError> {
-        let now = self.session.shown();
-        chrome.reload(now.theme, now.accent)
+        let (theme, accent) = recovery_look(&self.session);
+        chrome.reload(theme, accent)
     }
 
     /// Restarts the interface web process, then loads it in the session's theme and accent.
     pub(crate) fn restart(&self, chrome: &WryChrome) -> Result<(), ChromeError> {
-        let now = self.session.shown();
-        chrome.restart(now.theme, now.accent)
+        let (theme, accent) = recovery_look(&self.session);
+        chrome.restart(theme, accent)
     }
 
     /// First batch after a recovery: idempotent with the document's own theme.
     pub(crate) fn resend(&self, chrome: &WryChrome) {
-        let now = self.session.shown();
+        let (theme, accent) = recovery_look(&self.session);
         chrome
-            .set_appearance(now.theme, now.accent)
+            .set_appearance(theme, accent)
             .and_then(|()| chrome.render_appearance(&self.session.view()))
             .unwrap_or_else(|e| report(&e));
     }
 
-    /// Runs a user command. Returns whether the display changed: the layout must follow.
+    /// Runs a user command. Returns whether the layout margin changed: the pages must follow.
     pub(crate) fn command(&mut self, chrome: &WryChrome, command: AppearanceCommand) -> bool {
-        let mut changed = false;
+        let before = self.margin();
         run(
             &mut self.session,
             &self.store,
@@ -76,7 +76,6 @@ impl Look {
                 chrome
                     .set_appearance(now.theme, now.accent)
                     .unwrap_or_else(|e| report(&e));
-                changed = true;
             },
             |view| {
                 chrome
@@ -84,8 +83,15 @@ impl Look {
                     .unwrap_or_else(|e| report(&e));
             },
         );
-        changed
+        self.margin() != before
     }
+}
+
+/// The theme and accent a recovered interface document must load in: the session's, shown or not
+/// yet shown by the page (a failed `setAppearance` must not lose them).
+pub(crate) fn recovery_look(session: &AppearanceSession) -> (Theme, Accent) {
+    let now = session.shown();
+    (now.theme, now.accent)
 }
 
 /// The margin the layout leaves around the pages: the card's, or none without a card.
@@ -132,7 +138,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use vigie_app::appearance::{
-        Accent, Appearance, AppearanceNotice, BackdropStyle, ColorScheme, Theme, ThemeChoice,
+        Appearance, AppearanceNotice, BackdropStyle, ColorScheme, Theme, ThemeChoice,
     };
     use vigie_app::ports::AppearanceStoreError;
 
@@ -184,6 +190,19 @@ mod tests {
         assert_eq!(store.saved.borrow().len(), 1);
         assert_eq!(views.len(), 1);
         assert_eq!(views[0].notice, None);
+    }
+
+    #[test]
+    fn recovery_uses_the_session_choice_after_a_failed_save() {
+        let (mut s, store) = (session(), Store::default());
+        store.fail.set(true);
+        go(
+            &mut s,
+            &store,
+            AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Dark)),
+        );
+        go(&mut s, &store, AppearanceCommand::SetAccent(Accent::Violet));
+        assert_eq!(recovery_look(&s), (Theme::Dark, Accent::Violet));
     }
 
     #[test]

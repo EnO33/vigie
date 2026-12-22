@@ -157,7 +157,6 @@ pub(crate) enum KeysStep {
     Ignore,
 }
 
-/// Splits the "AI keys" events off and decides them; anything else comes back for [`apply`].
 /// Routes an appearance command out of the event stream, before the browser sees it (it would
 /// be `NotABrowseCommand` there). Any other event comes back unchanged.
 pub(crate) fn appearance_step(event: ShellEvent) -> Result<AppearanceCommand, ShellEvent> {
@@ -167,6 +166,8 @@ pub(crate) fn appearance_step(event: ShellEvent) -> Result<AppearanceCommand, Sh
     Err(event)
 }
 
+/// Splits the "AI keys" events off and decides them; anything else comes back for [`apply`].
+///
 /// Tracks the opening of the view, so a late worker answer cannot reopen a closed view or
 /// overwrite a newer one. `Close` never reaches the worker: the view script hides and empties
 /// itself.
