@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-y0yYPBEukOT9BQ0yfrQslnvNu34uKqWy3ZlMH0nnTQQ='"
+             script-src 'sha256-IcmcYSp1aenIz5p+hUyrXLDL31lvNnbb50dA8qcrrNs='"
         );
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
     }
@@ -976,10 +976,9 @@ mod tests {
     fn appearance_radios_keep_their_ring_after_an_arrow_key() {
         // WebKit skips :focus-visible on the radio an arrow key focuses (#997): a class carries the ring.
         for needle in [
-            "#appearance input.kbd-focus { outline",
-            r#"toggle("kbd-focus", appearanceKeyed)"#,
-            r#"remove("kbd-focus")"#,
-            "appearanceKeyed = false;",
+            "#appearance.kbd-focus input:focus { outline",
+            r#"appearancePanel.classList.add("kbd-focus")"#,
+            r#"document.addEventListener("pointerdown", () => { appearancePanel.classList.remove("kbd-focus"); }, true);"#,
         ] {
             assert!(CHROME_HTML.contains(needle), "{needle}");
         }

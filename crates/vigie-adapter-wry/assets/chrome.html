@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-y0yYPBEukOT9BQ0yfrQslnvNu34uKqWy3ZlMH0nnTQQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-IcmcYSp1aenIz5p+hUyrXLDL31lvNnbb50dA8qcrrNs='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -67,7 +67,7 @@
   #appearance fieldset { margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); }
   #appearance label { display: block; padding: var(--space-1) 0; }
   #appearance input { accent-color: var(--accent); }
-  #appearance input:focus-visible, #appearance input.kbd-focus { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
+  #appearance input:focus-visible, #appearance.kbd-focus input:focus { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #appearance-notice { margin: 0; padding: var(--space-1) var(--space-2); min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
   button:hover:enabled { border-color: var(--accent); }
   button:active:enabled { background: var(--user-turn); border-color: var(--accent); }
@@ -746,12 +746,12 @@ appearancePanel.addEventListener("change", (event) => {
   }
 });
 // WebKit does not match :focus-visible on the radio an arrow key moves the focus to (observed under Xvfb, #997):
-// the ring is carried by a class while the last input event was a key.
-let appearanceKeyed = false;
-appearancePanel.addEventListener("keydown", () => { appearanceKeyed = true; }, true);
-appearancePanel.addEventListener("pointerdown", () => { appearanceKeyed = false; }, true);
-appearancePanel.addEventListener("focusin", (event) => { event.target.classList.toggle("kbd-focus", appearanceKeyed); });
-appearancePanel.addEventListener("focusout", (event) => { event.target.classList.remove("kbd-focus"); });
+// the ring is carried by a panel class while the last input event anywhere was a (non-modifier) key.
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph"]);
+document.addEventListener("keydown", (event) => {
+  if (!MODIFIER_KEYS.has(event.key)) appearancePanel.classList.add("kbd-focus");
+}, true);
+document.addEventListener("pointerdown", () => { appearancePanel.classList.remove("kbd-focus"); }, true);
 appearanceOpenButton.onclick = () => {
   appearanceShown = true;
   layout();
