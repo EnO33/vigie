@@ -265,10 +265,10 @@ mod tests {
             // Declarations sit between `{` and `}`; selectors precede a `{`.
             for block in css.split('}') {
                 let (selector, decls) = block.rsplit_once('{').unwrap_or(("", block));
-                let decls = decls
+                let decls: Vec<(String, String)> = decls
                     .split(';')
                     .filter_map(|d| d.split_once(':'))
-                    .map(|(p, v)| (p.trim().to_owned(), v.trim().to_owned()))
+                    .map(|(p, v)| (p.trim().to_ascii_lowercase(), v.trim().to_owned()))
                     .collect();
                 out.push((selector.trim().to_owned(), decls));
             }
@@ -315,7 +315,9 @@ mod tests {
     ];
 
     fn is_number(t: &str) -> bool {
-        !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+        t.chars().any(|c| c.is_ascii_digit())
+            && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && t.matches('.').count() <= 1
     }
 
     /// `0`, a unitless number, `N%`, `Nvh`.
@@ -369,30 +371,84 @@ mod tests {
 
     /// Declarations whose value is not on the allow-list; `font` only accepts `inherit`.
     fn literal_declarations(html: &str) -> Vec<String> {
-        style_declarations(html)
-            .into_iter()
-            .filter(|(p, v)| {
-                if p == "font" {
+        let mut out = Vec::new();
+        for (selector, decls) in style_rules(html) {
+            // The head holds another `{`: a nested block, never allowed.
+            if selector.contains('{') {
+                out.push(format!("{{: {selector}"));
+            }
+            for (p, v) in decls {
+                let bad = if p == "font" {
                     v != "inherit"
                 } else {
-                    !value_allowed(v)
+                    !value_allowed(&v)
+                };
+                if bad {
+                    out.push(format!("{p}: {v}"));
                 }
-            })
-            .map(|(p, v)| format!("{p}: {v}"))
-            .collect()
+            }
+        }
+        out
     }
 
-    /// Inline and script styles in the raw asset: `style=` anywhere, script style writes.
+    /// Whether `html` holds exactly one `<style>` element, written with the exact bytes
+    /// `<style>` and `</style>`.
+    fn one_style_element(html: &str) -> bool {
+        let lower = html.to_ascii_lowercase();
+        lower.matches("<style").count() == 1
+            && lower.matches("</style").count() == 1
+            && html.matches("<style>").count() == 1
+            && html.matches("</style>").count() == 1
+            && html.find("<style>") < html.find("</style>")
+    }
+
+    /// Whether every `setAttribute` / `toggleAttribute` of `script` is called with a literal
+    /// name that starts with `aria-` or is `role`.
+    fn attribute_names_ok(script: &str) -> bool {
+        ["setAttribute", "toggleAttribute"].iter().all(|api| {
+            script.split(api).skip(1).all(|rest| {
+                let Some(rest) = rest.trim_start().strip_prefix('(') else {
+                    return false;
+                };
+                let rest = rest.trim_start();
+                let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+                    return false;
+                };
+                let literal = rest.get(1..).unwrap_or_default();
+                let literal = literal.split(quote).next().unwrap_or_default();
+                let name_ok = literal.starts_with("aria-") || literal == "role";
+                // The literal must be the whole argument, not the start of an expression.
+                let after = rest.get(1..).unwrap_or_default();
+                let after = after.split_once(quote).map_or("", |(_, a)| a.trim_start());
+                name_ok && after.starts_with([',', ')'])
+            })
+        })
+    }
+
+    /// Inline and script styles in the raw asset, a style element that is not unique, and
+    /// attribute writes that are not ARIA.
     fn style_escapes(html: &str) -> Vec<&'static str> {
+        let lower = html.to_ascii_lowercase();
         let (_, script) = html.split_once("<script").unwrap_or((html, ""));
         let mut found = Vec::new();
-        if html.contains("style=") {
+        if !one_style_element(html) {
+            found.push("style element");
+        }
+        let inline = lower
+            .split("style")
+            .skip(1)
+            .any(|after| after.trim_start().starts_with('='));
+        if inline {
             found.push("style=");
         }
-        for needle in [".style.", "setAttribute(\"style\""] {
-            if script.contains(needle) {
-                found.push(needle);
-            }
+        if lower
+            .split_once("<script")
+            .is_some_and(|(_, s)| s.contains("style"))
+        {
+            found.push("style in script");
+        }
+        if !attribute_names_ok(script) {
+            found.push("attribute name");
         }
         found
     }
@@ -431,24 +487,112 @@ mod tests {
         assert_eq!(literal_declarations(html), vec!["color: red".to_owned()]);
     }
 
+    /// A document with one style element and the given script body.
+    fn doc(body: &str, script: &str) -> String {
+        format!("<style>p {{ margin: 0 }}</style>{body}<script data-vigie>{script}</script>")
+    }
+
     #[test]
     fn scanner_flags_style_escapes() {
-        assert_eq!(style_escapes("<p style=\"color:red\"></p>"), vec!["style="]);
         assert_eq!(
-            style_escapes("<p></p><script>el.style.color='red'</script>"),
-            vec![".style."]
+            style_escapes(&doc("", "el.className = x")),
+            Vec::<&str>::new()
         );
         assert_eq!(
-            style_escapes("<script>el.setAttribute(\"style\", x)</script>"),
-            vec!["setAttribute(\"style\""]
-        );
-        assert_eq!(
-            style_escapes("<p></p><script>x</script><div style=\"color:red\"></div>"),
+            style_escapes(&doc("<p style=\"color:red\"></p>", "")),
             vec!["style="]
         );
+        // Markup `style=` after the script: the scan runs to the end of the asset.
+        assert!(style_escapes("<style>p{margin:0}</style><script data-vigie>x</script><div style=\"color:red\"></div>").contains(&"style="));
+        for markup in ["<p STYLE=\"x\">", "<p style = \"x\">", "<p style\n=\"x\">"] {
+            assert_eq!(style_escapes(&doc(markup, "")), vec!["style="], "{markup}");
+        }
+        for script in [
+            "el.Style.color = x",
+            "el.style = x",
+            "Object.assign(el.style, x)",
+            "el.setAttribute('style', x)",
+            "el.STYLE",
+        ] {
+            assert!(
+                style_escapes(&doc("", script)).contains(&"style in script"),
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn scanner_requires_exactly_one_plain_style_element() {
+        let css = "p { margin: 0 }";
+        for html in [
+            format!("<STYLE>{css}</STYLE>"),
+            format!("<style media=\"all\">{css}</style>"),
+            format!("<style>{css}</style><style>{css}</style>"),
+            format!("<style>{css}"),
+            format!("<style>{css}</STYLE>"),
+            format!("<style>{css}</style ><p>"),
+            format!("</style><style>{css}"),
+            String::new(),
+        ] {
+            assert!(style_escapes(&html).contains(&"style element"), "{html}");
+        }
+        assert!(!style_escapes(&format!("<style>{css}</style>")).contains(&"style element"));
+    }
+
+    #[test]
+    fn scanner_restricts_attribute_names_to_aria_and_role() {
+        for script in [
+            "b.setAttribute(\"aria-label\", x)",
+            "b.setAttribute( 'role', x)",
+            "b.toggleAttribute(\"aria-hidden\")",
+            "b.setAttribute (\"aria-busy\", \"true\")",
+        ] {
+            assert_eq!(
+                style_escapes(&doc("", script)),
+                Vec::<&str>::new(),
+                "{script}"
+            );
+        }
+        for script in [
+            "b.setAttribute(\"onclick\", x)",
+            "b.setAttribute(\"href\", x)",
+            "b.setAttribute(name, x)",
+            "b.setAttribute.call(el, \"role\", x)",
+            "b.setAttribute.apply(el, [x])",
+            "b.setAttribute",
+            "b.setAttribute(\"roles\", x)",
+            "b.setAttribute(`role`, x)",
+            "b.toggleAttribute(name)",
+            "b.setAttribute(\"aria-x\"&&\"onclick\", f)",
+            "b.setAttribute(\"role\"&&\"sty\"+\"le\", \"color:red\")",
+            "b.setAttribute(\"role\"+n, x)",
+            "b.setAttribute(\"aria-label\", x); b.setAttribute(n, x)",
+        ] {
+            assert_eq!(
+                style_escapes(&doc("", script)),
+                vec!["attribute name"],
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn scanner_flags_font_case_nesting_and_bad_numbers() {
+        for css in [
+            "p { Font: 150% sans-serif }",
+            "p { FONT: 12px a }",
+            "#a { color: red; &:hover { margin: 0 } }",
+            "#a { margin: 0; &:hover { margin: 0 } }",
+            "p { margin: . }",
+            "p { margin: .. }",
+            "p { margin: 1.2.3 }",
+        ] {
+            let html = format!("<style>{css}</style>");
+            assert!(!literal_declarations(&html).is_empty(), "{css}");
+        }
         assert_eq!(
-            style_escapes("<p></p><script>el.className = x</script>"),
-            Vec::<&str>::new()
+            literal_declarations("<style>p { a: 1; b: 4px }</style>"),
+            vec!["b: 4px".to_owned()]
         );
     }
 
