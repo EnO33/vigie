@@ -249,9 +249,6 @@ mod tests {
         }
     }
 
-    /// Pseudo-property reported for a nested block.
-    const NESTED: &str = "{";
-
     /// Rules `(selector, [(property, value)])` of every `<style>` element of `html`, comments
     /// removed.
     fn style_rules(html: &str) -> Vec<(String, Vec<(String, String)>)> {
@@ -268,15 +265,11 @@ mod tests {
             // Declarations sit between `{` and `}`; selectors precede a `{`.
             for block in css.split('}') {
                 let (selector, decls) = block.rsplit_once('{').unwrap_or(("", block));
-                let mut decls: Vec<(String, String)> = decls
+                let decls: Vec<(String, String)> = decls
                     .split(';')
                     .filter_map(|d| d.split_once(':'))
                     .map(|(p, v)| (p.trim().to_ascii_lowercase(), v.trim().to_owned()))
                     .collect();
-                // The head holds another `{`: a nested block, never allowed.
-                if selector.contains('{') {
-                    decls.push((NESTED.to_owned(), selector.trim().to_owned()));
-                }
                 out.push((selector.trim().to_owned(), decls));
             }
         }
@@ -378,19 +371,24 @@ mod tests {
 
     /// Declarations whose value is not on the allow-list; `font` only accepts `inherit`.
     fn literal_declarations(html: &str) -> Vec<String> {
-        style_declarations(html)
-            .into_iter()
-            .filter(|(p, v)| {
-                if p == NESTED {
-                    true
-                } else if p == "font" {
+        let mut out = Vec::new();
+        for (selector, decls) in style_rules(html) {
+            // The head holds another `{`: a nested block, never allowed.
+            if selector.contains('{') {
+                out.push(format!("{{: {selector}"));
+            }
+            for (p, v) in decls {
+                let bad = if p == "font" {
                     v != "inherit"
                 } else {
-                    !value_allowed(v)
+                    !value_allowed(&v)
+                };
+                if bad {
+                    out.push(format!("{p}: {v}"));
                 }
-            })
-            .map(|(p, v)| format!("{p}: {v}"))
-            .collect()
+            }
+        }
+        out
     }
 
     /// Whether `html` holds exactly one `<style>` element, written with the exact bytes
@@ -418,7 +416,11 @@ mod tests {
                 };
                 let literal = rest.get(1..).unwrap_or_default();
                 let literal = literal.split(quote).next().unwrap_or_default();
-                literal.starts_with("aria-") || literal == "role"
+                let name_ok = literal.starts_with("aria-") || literal == "role";
+                // The literal must be the whole argument, not the start of an expression.
+                let after = rest.get(1..).unwrap_or_default();
+                let after = after.split_once(quote).map_or("", |(_, a)| a.trim_start());
+                name_ok && after.starts_with([',', ')'])
             })
         })
     }
@@ -426,8 +428,8 @@ mod tests {
     /// Inline and script styles in the raw asset, a style element that is not unique, and
     /// attribute writes that are not ARIA.
     fn style_escapes(html: &str) -> Vec<&'static str> {
-        let (_, script) = html.split_once("<script").unwrap_or((html, ""));
         let lower = html.to_ascii_lowercase();
+        let (_, script) = html.split_once("<script").unwrap_or((html, ""));
         let mut found = Vec::new();
         if !one_style_element(html) {
             found.push("style element");
@@ -439,7 +441,10 @@ mod tests {
         if inline {
             found.push("style=");
         }
-        if script.to_ascii_lowercase().contains("style") {
+        if lower
+            .split_once("<script")
+            .is_some_and(|(_, s)| s.contains("style"))
+        {
             found.push("style in script");
         }
         if !attribute_names_ok(script) {
@@ -497,6 +502,8 @@ mod tests {
             style_escapes(&doc("<p style=\"color:red\"></p>", "")),
             vec!["style="]
         );
+        // Markup `style=` after the script: the scan runs to the end of the asset.
+        assert!(style_escapes("<style>p{margin:0}</style><script data-vigie>x</script><div style=\"color:red\"></div>").contains(&"style="));
         for markup in ["<p STYLE=\"x\">", "<p style = \"x\">", "<p style\n=\"x\">"] {
             assert_eq!(style_escapes(&doc(markup, "")), vec!["style="], "{markup}");
         }
@@ -556,6 +563,9 @@ mod tests {
             "b.setAttribute(\"roles\", x)",
             "b.setAttribute(`role`, x)",
             "b.toggleAttribute(name)",
+            "b.setAttribute(\"aria-x\"&&\"onclick\", f)",
+            "b.setAttribute(\"role\"&&\"sty\"+\"le\", \"color:red\")",
+            "b.setAttribute(\"role\"+n, x)",
             "b.setAttribute(\"aria-label\", x); b.setAttribute(n, x)",
         ] {
             assert_eq!(
