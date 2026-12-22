@@ -4,6 +4,7 @@ use std::path::Path;
 
 use vigie_adapter_wry::UiMessageError;
 use vigie_app::address_bar::AddressBar;
+use vigie_app::appearance::AppearanceCommand;
 use vigie_app::browse::{BrowseError, Browser, HistoryStatus};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
@@ -157,6 +158,15 @@ pub(crate) enum KeysStep {
 }
 
 /// Splits the "AI keys" events off and decides them; anything else comes back for [`apply`].
+/// Routes an appearance command out of the event stream, before the browser sees it (it would
+/// be `NotABrowseCommand` there). Any other event comes back unchanged.
+pub(crate) fn appearance_step(event: ShellEvent) -> Result<AppearanceCommand, ShellEvent> {
+    if let ShellEvent::Ui(Ok(UiCommand::Appearance(command))) = event {
+        return Ok(command);
+    }
+    Err(event)
+}
+
 /// Tracks the opening of the view, so a late worker answer cannot reopen a closed view or
 /// overwrite a newer one. `Close` never reaches the worker: the view script hides and empties
 /// itself.
@@ -896,6 +906,16 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(titles.get(), 1);
+    }
+
+    #[test]
+    fn appearance_commands_are_routed_before_the_browser() {
+        let event = ShellEvent::Ui(Ok(UiCommand::Appearance(AppearanceCommand::Open)));
+        assert!(matches!(
+            appearance_step(event),
+            Ok(AppearanceCommand::Open)
+        ));
+        assert!(appearance_step(ShellEvent::Ui(Ok(UiCommand::NewTab))).is_err());
     }
 
     #[test]

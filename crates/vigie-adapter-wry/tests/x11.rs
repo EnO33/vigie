@@ -1646,7 +1646,9 @@ fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
         "window.vigie.setAppearance({theme: 'evil', accent: 'teal'}); 1",
     )?;
     check(bg()? == dark, "unknown theme changed the page")?;
-    chrome.reload().map_err(|e| e.to_string())?;
+    chrome
+        .reload(Theme::Dark, Accent::Teal)
+        .map_err(|e| e.to_string())?;
     wait_until("last appearance after reload", || {
         Ok(chrome.is_loaded() && bg()? == dark)
     })
@@ -1949,12 +1951,16 @@ fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
     kill_new_web_process(&mut known)?;
     check(pump(TIMEOUT, || lost.get() == 1), "first ChromeLost")?;
     replay(&mut ui, "a")?;
-    ui.chrome.reload().map_err(|e| e.to_string())?;
+    ui.chrome
+        .reload(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     // The reloaded process dies at once, possibly before `Finished`.
     kill_new_web_process(&mut known)?;
     check(pump(TIMEOUT, || lost.get() == 2), "second ChromeLost")?;
     replay(&mut ui, "a")?;
-    ui.chrome.reload().map_err(|e| e.to_string())?;
+    ui.chrome
+        .reload(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     wait_until("state replayed after two crashes", || replayed(&ui))
 }
 
@@ -1964,7 +1970,9 @@ fn run_chrome_restart(env: &X11Environment) -> Result<(), String> {
     replay(&mut ui, "a")?;
     wait_until("state replayed", || replayed(&ui))?;
     let before = web_pids()?;
-    ui.chrome.restart().map_err(|e| e.to_string())?;
+    ui.chrome
+        .restart(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     replay(&mut ui, "a")?;
     wait_until("state replayed after restart", || replayed(&ui))?;
     check(
@@ -2007,11 +2015,19 @@ fn double_load(
 }
 
 fn run_chrome_double_restart_reload(env: &X11Environment) -> Result<(), String> {
-    double_load(env, WryChrome::restart, WryChrome::reload)
+    double_load(
+        env,
+        |c| c.restart(Theme::Light, Accent::Blue),
+        |c| c.reload(Theme::Light, Accent::Blue),
+    )
 }
 
 fn run_chrome_double_reload(env: &X11Environment) -> Result<(), String> {
-    double_load(env, WryChrome::reload, WryChrome::reload)
+    double_load(
+        env,
+        |c| c.reload(Theme::Light, Accent::Blue),
+        |c| c.reload(Theme::Light, Accent::Blue),
+    )
 }
 
 /// #576: no `web-process-terminated` handler disconnect is needed for the interface view. Run
@@ -2073,7 +2089,9 @@ fn run_chrome_history_query_recovery(env: &X11Environment) -> Result<(), String>
     ui.chrome
         .render_history(Some(&panel))
         .map_err(|e| e.to_string())?;
-    ui.chrome.reload().map_err(|e| e.to_string())?;
+    ui.chrome
+        .reload(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     wait_until("query restored after the rebuild", || shown(&ui))
 }
 
@@ -2148,7 +2166,9 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
         ui.chrome.evaluate_with_callback("1", |_| {}).is_err(),
         "evaluate refused while the page is gone",
     )?;
-    ui.chrome.reload().map_err(|e| e.to_string())?;
+    ui.chrome
+        .reload(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     wait_until("state replayed after the reload", || replayed(&ui))?;
     check(
         chrome_js(&ui.chrome, "typeof window.oldPage")? == "\"undefined\"",
