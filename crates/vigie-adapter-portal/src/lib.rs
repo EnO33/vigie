@@ -141,7 +141,15 @@ fn subscribe(
             body,
         )
     };
-    bus("StartServiceByName", &(PORTAL, 0)).map_err(|e| map_error(&e))?;
+    // `ServiceUnknown` means no service file: the portal may still own the name (checked on a
+    // private bus), so `GetNameOwner` decides; with no owner it fails and the worker ends.
+    match bus("StartServiceByName", &(PORTAL, 0)) {
+        Err(zbus::Error::MethodError(name, _, _))
+            if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" => {}
+        other => {
+            other.map_err(|e| map_error(&e))?;
+        }
+    }
     let owner: String = connection
         .call_method(
             Some("org.freedesktop.DBus"),
