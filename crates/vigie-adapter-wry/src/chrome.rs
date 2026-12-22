@@ -717,25 +717,112 @@ mod tests {
         assert!(!out.contains("witness") && !out.contains("evil.example"));
     }
 
-    /// Les constructions de DOM interdites par ADR-0006 §3 et la story #94.
-    const FORBIDDEN: [&str; 10] = [
+    /// Forbidden DOM/CSSOM constructions (ADR-0006 §3, ADR-0015 amendments #926, #968).
+    /// Written without whitespace: the asset is matched with all of it removed.
+    const FORBIDDEN: [&str; 38] = [
         "innerHTML",
         "outerHTML",
         "insertAdjacentHTML",
         "document.write",
         "eval(",
-        "new Function",
+        "newFunction",
         "<iframe",
         "setAttribute(\"on",
         "createContextualFragment",
         "setAttribute(\"href\"",
+        "\\",
+        "cssText",
+        "insertRule",
+        "replaceSync",
+        "DOMParser",
+        ".animate(",
+        "KeyframeEffect",
+        "getAnimations",
+        "setKeyframes",
+        "setHTML",
+        "parseHTML",
+        "createAttribute",
+        "setAttributeNode",
+        "setNamedItem",
+        "execCommand",
+        "setAttributeNS",
+        "sheet",
+        "cssRules",
+        "selectorText",
+        "mediaText",
+        "deleteRule",
+        "appendRule",
+        "atob",
+        "decodeURI",
+        "unescape",
+        "fromCharCode",
+        "fromCodePoint",
+        "TextDecoder",
     ];
+
+    fn without_whitespace(s: &str) -> String {
+        s.chars()
+            .filter(|c| !matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0c'))
+            .collect()
+    }
+
+    /// Violations in a chrome document: forbidden needles and string-keyed brackets.
+    fn dangerous_dom_api(html: &str) -> Vec<String> {
+        let script = html
+            .split_once("<script data-vigie>")
+            .and_then(|(_, t)| t.split_once("</script>"))
+            .map_or("", |(body, _)| body);
+        let script = without_whitespace(script);
+        let mut found: Vec<String> = FORBIDDEN
+            .iter()
+            .filter(|n| script.contains(**n) || without_whitespace(html).contains(**n))
+            .map(|n| (*n).to_owned())
+            .collect();
+        for key in ["[\"", "['", "[`"] {
+            if script.contains(key) {
+                found.push(key.to_owned());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn dangerous_dom_api_names_every_needle() {
+        for needle in FORBIDDEN {
+            let html = format!("<script data-vigie>x.{needle}y</script>");
+            assert!(
+                dangerous_dom_api(&html).contains(&needle.to_owned()),
+                "{needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_dom_api_catches_adversarial_forms() {
+        for body in [
+            "eval (x)",
+            "el.animate ({})",
+            "document . write(x)",
+            "new  Function",
+            "el['\\x73tyle']",
+            "el[\"animate\"](x)",
+            "el[`style`]",
+            "a.sheet.cssRules",
+        ] {
+            let html = format!("<script data-vigie>{body}</script>");
+            assert!(!dangerous_dom_api(&html).is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn dangerous_dom_api_allows_numeric_indexing() {
+        let html = "<script data-vigie>rows[i]; rows[0]</script>";
+        assert_eq!(dangerous_dom_api(html), Vec::<String>::new());
+    }
 
     #[test]
     fn asset_has_no_dangerous_dom_api() {
-        for word in FORBIDDEN {
-            assert!(!CHROME_HTML.contains(word), "{word}");
-        }
+        assert_eq!(dangerous_dom_api(CHROME_HTML), Vec::<String>::new());
     }
 
     #[test]
@@ -755,7 +842,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-6+UPtQBkeYm/40FZJ2oVkN8XVmDU/YdyHFs17BEQuJQ='"
+             script-src 'sha256-mUjAz83RHcC9iNCr91gcvJ6WEkUXo6QebkqOIN2GeJU='"
         );
         assert_eq!(CHROME_HTML.matches("<script").count(), 1);
     }
@@ -1084,9 +1171,9 @@ mod tests {
         ));
     }
 
-    /// The names inside the `[...]` literal of `const <name> = [...]` in the script.
+    /// The names inside the `Array.of(...)` call of `const <name> = Array.of(...)` in the script.
     fn script_list(name: &str) -> Vec<&'static str> {
-        let list = between(CHROME_HTML, &format!("const {name} = ["), "]");
+        let list = between(CHROME_HTML, &format!("const {name} = Array.of("), ")");
         list.split(',')
             .map(|n| n.trim().trim_matches('"'))
             .collect()
