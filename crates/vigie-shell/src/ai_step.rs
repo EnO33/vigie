@@ -95,6 +95,7 @@ pub(crate) fn ai_step(
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
+        | ShellEvent::Scheme(_)
         | ShellEvent::Shutdown) => return Err(other),
     })
 }
