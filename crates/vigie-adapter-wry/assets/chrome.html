@@ -51,7 +51,7 @@
   #ai-provider, #ai-provider::picker(select) { appearance: base-select; }
   #ai-provider::picker(select) { background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); }
   #ai-provider option { background: var(--control); color: var(--text); }
-  #ai-provider option:hover, #ai-provider option:checked { background: var(--user-turn); color: var(--text); }
+  #ai-provider option:hover, #ai-provider option:checked { background: var(--user-turn); color: var(--text); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
   #ai-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 0; }
   #ai-turns li { display: block; padding: var(--space-2); margin-bottom: var(--space-2); background: var(--surface); }
   #ai-turns li.user { background: var(--user-turn); }
@@ -69,6 +69,8 @@
   #appearance input { accent-color: var(--accent); }
   #appearance input:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #appearance-notice { margin: 0; padding: var(--space-1) var(--space-2); min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
+  button:hover:enabled { border-color: var(--accent); }
+  button:active:enabled { background: var(--user-turn); border-color: var(--accent); }
   button:disabled, #keys-rows input:disabled { cursor: not-allowed; opacity: 0.6; }
 </style>
 </head>

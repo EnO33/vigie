@@ -1714,14 +1714,97 @@ fn run_chrome_select_popup(env: &X11Environment) -> Result<(), String> {
     chrome
         .set_appearance(Theme::Dark, Accent::Blue)
         .map_err(|e| e.to_string())?;
+    let t = tokens(Theme::Dark, Accent::Blue);
+    let bar = format!(
+        "rgb({}, {}, {}) {}px 0px 0px 0px inset",
+        t.accent.r(),
+        t.accent.g(),
+        t.accent.b(),
+        t.indicator_width.get()
+    );
+    // Options are appended once, before the loop: the probe must not grow the select on each poll.
+    chrome_js(
+        &chrome,
+        "(() => { const s = document.getElementById('ai-provider'); \
+         s.appendChild(new Option('x', 'x')); s.appendChild(new Option('y', 'y')); return 1; })()",
+    )?;
     let probe = "(() => { const s = document.getElementById('ai-provider'); \
-                 s.appendChild(new Option('x', 'x')); s.appendChild(new Option('y', 'y')); \
                  return getComputedStyle(s).appearance + '|' + \
-                 getComputedStyle(s.options[1]).backgroundColor; })()";
-    let expected = format!("\"base-select|{face}\"");
+                 getComputedStyle(s.options[1]).backgroundColor + '|' + \
+                 getComputedStyle(s, '::picker(select)').backgroundColor + '|' + \
+                 getComputedStyle(s.options[s.selectedIndex]).boxShadow; })()";
     wait_until("Dark select popup themed", || {
-        Ok(chrome_js(&chrome, probe)? == expected)
+        let seen = chrome_js(&chrome, probe)?;
+        let mut parts = seen.trim_matches('"').splitn(4, '|');
+        let (appearance, option, picker, checked) = (
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        );
+        Ok(appearance == "base-select" && option == face && picker == face && checked == bar)
     })
+}
+
+/// Button cues (story #995), with a real `XTest` pointer: hovered, the border is the accent;
+/// pressed, the background is `user-turn`; a disabled button keeps its border.
+fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
+    let (chrome, window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    chrome
+        .set_appearance(Theme::Dark, Accent::Blue)
+        .map_err(|e| e.to_string())?;
+    let t = tokens(Theme::Dark, Accent::Blue);
+    let rgb = |c: Rgb| format!("rgb({}, {}, {})", c.r(), c.g(), c.b());
+    let (accent, border, pressed) = (rgb(t.accent), rgb(t.border), rgb(t.user_turn));
+    let (_, ox, oy) = gtk::prelude::WidgetExt::window(window.gtk_window())
+        .ok_or("window not realized")?
+        .origin();
+    let state = |id: &str| {
+        chrome_js(
+            &chrome,
+            &format!(
+                "(() => {{ const s = getComputedStyle(document.getElementById('{id}')); \
+                 return s.borderTopColor + '|' + s.backgroundColor; }})()"
+            ),
+        )
+        .map(|v| v.trim_matches('"').to_owned())
+    };
+    let centre = |id: &str| -> Result<(i32, i32), String> {
+        let c = chrome_js(
+            &chrome,
+            &format!(
+                "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); \
+                 return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); }})()"
+            ),
+        )?;
+        let (x, y) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
+        let at = |v: &str, o: i32| -> Result<i32, String> {
+            Ok(v.parse::<i32>()
+                .map_err(|e| e.to_string())?
+                .saturating_add(o))
+        };
+        Ok((at(x, ox)?, at(y, oy)?))
+    };
+    let rest = state("new")?;
+    check(rest.starts_with(&border), "button at rest keeps the border")?;
+    let (x, y) = centre("new")?;
+    xtest(&["move", &x.to_string(), &y.to_string()])?;
+    wait_until("hovered button border is the accent", || {
+        Ok(state("new")?.starts_with(&accent))
+    })?;
+    xtest(&["down"])?;
+    let held = wait_until("pressed button takes the user-turn face", || {
+        Ok(state("new")?.ends_with(&pressed))
+    });
+    xtest(&["up"])?;
+    held?;
+    chrome_js(&chrome, "document.getElementById('new').disabled = true; 1")?;
+    let (dx, dy) = centre("new")?;
+    xtest(&["move", &dx.saturating_add(1).to_string(), &dy.to_string()])?;
+    pump(Duration::from_millis(300), || false);
+    let kept = state("new")?.starts_with(&border);
+    xtest(&["move", "0", "0"])?; // park the pointer: later chrome windows must not open under it
+    check(kept, "disabled button keeps its border under the pointer")
 }
 
 /// Corrupt font (story #894), method: the two product `@font-face` rules are deleted from the live
@@ -4656,6 +4739,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_recovery_appearance(&env))
             .and_then(|()| run_chrome_control_faces(&env))
             .and_then(|()| run_chrome_select_popup(&env))
+            .and_then(|()| run_chrome_button_cues(&env))
             .and_then(|()| run_chrome_active_indicator(&env))
             .and_then(|()| run_window_surface(&env))
             .and_then(|()| run_chrome_corrupt_font(&env))

@@ -107,12 +107,14 @@ mod tests {
         let rules = style_rules(CHROME_HTML);
         let mut faces = 0;
         for (selector, decls) in rules.iter().filter(|(s, _)| targets(s)) {
+            // The pressed state (story #995) is the one declared exception to the control face.
+            let face = if selector.starts_with("button:active") {
+                "var(--user-turn)"
+            } else {
+                "var(--control)"
+            };
             for (p, v) in decls.iter().filter(|(p, _)| p.starts_with("background")) {
-                assert_eq!(
-                    (p.as_str(), v.as_str()),
-                    ("background", "var(--control)"),
-                    "{selector}"
-                );
+                assert_eq!((p.as_str(), v.as_str()), ("background", face), "{selector}");
                 faces += 1;
             }
         }
