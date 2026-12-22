@@ -9,7 +9,7 @@
   Amends: ADR-0015 §1 and §3 (`CONTRAST_PAIRS` becomes `contrast_pairs(theme, accent)`, `focus`
   becomes `accent`, the §3 user-agent button exception goes with `control`) and ADR-0015 amendment
   #921 point 6 (gradient classification, §5).
-  Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #949 and #963 amendments (reviews of PR #948 and #961), consolidated by #1005 (review of PR #975).
+  Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #929 research amendment and the #949 and #963 amendments (reviews of PR #948 and #961), consolidated by #1005 (review of PR #975), with follow-ups by #1015 (review of PR #1014).
 
 ## Context
 
@@ -151,7 +151,8 @@ and its recovery rules, ADR-0008, are not a preference's); the keychain (not a s
 Consolidated text (#1005). It replaces the base text and the #949 and #963 amendments, which it merges and partly
 reverses (point 1: the subscription now targets the portal's unique name; review of PR #975). History: story #929
 chose the mechanism (measured in `docs/knowledge/design-system/color-scheme.md`); #949 set the adapter design (review
-of PR #948); #963 followed up (review of PR #961); #1005 consolidated it (review of PR #975). Earlier wordings are in
+of PR #948); #963 followed up (review of PR #961); #1005 consolidated it (review of PR #975); #1015 settled the follow-ups of the review of PR #1014 (points 1, 6
+and 10). Earlier wordings are in
 the git history of this file.
 
 #### Mechanism (story #929)
@@ -193,7 +194,9 @@ cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that
       `org.freedesktop.DBus.Error.ServiceUnknown`.
    2. `GetNameOwner("org.freedesktop.portal.Desktop")`: the portal's unique name.
    3. Subscribe: a `blocking::Proxy` built with that **unique** name as destination, `/org/freedesktop/portal/desktop`,
-      `org.freedesktop.portal.Settings` and `CacheProperties::No` (Z9), then `receive_signal_with_args("SettingChanged",
+      `org.freedesktop.portal.Settings` and `CacheProperties::No` (Z9; #1015: no effect today, since the adapter reads no
+      property and `Lazily` creates the cache only on a property read or a property stream, `src/proxy/mod.rs` l. 689-703,
+      788, 971; kept as an explicit choice so that a later property read cannot start a background cache task), then `receive_signal_with_args("SettingChanged",
       &[(0, "org.freedesktop.appearance"), (1, "color-scheme")])` (Z2). Unique destination: Z3 unique branch (its only bus
       call, `AddMatch`, is bounded).
    4. `ReadOne` sent to the same unique name.
@@ -206,10 +209,14 @@ cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that
    **Cost, accepted**: the stream is tied to the owner found at step 2. A portal started after step 1 failed, or a portal
    that exits and restarts while Vigie runs, is **not** followed: the app keeps the last value delivered (or Light after a
    startup error) until Vigie restarts, with no new notice. A portal is normally running for the whole session or
-   activated by step 1. Revisit if a user report shows it.
+   activated by step 1. The same cost covers a portal that exits **between step 2 and step 4** (#1015): `ReadOne` fails
+   (`Unavailable`, delivered), the subscription stays on a unique name that will never send again, and the worker waits
+   until Vigie exits, holding the resources listed in point 7. Revisit if a user report shows it.
    **Rejected**: (a) the well-known `Proxy` subscription (the #949 and #963 design): it follows a later portal (Z3), but it
-   keeps an unbounded `GetNameOwner`, accepts a forged `NameOwnerChanged` from any same-user client (Z7) and holds a zbus
-   `.expect` reachable by such a message; (b) a single `MessageStream::for_match_rule` with the well-known name as sender:
+   keeps an unbounded `GetNameOwner` (Z1, Z3), and zbus does not check a well-known sender on the client side (Z7), so a
+   `NameOwnerChanged` forged by a same-user client would pass the stream's filter and reach the zbus `.expect` (Z3). Not
+   verified: whether `dbus-daemon` delivers such a unicast signal to the subscriber. The decision rests on the verified
+   facts (the unbounded `GetNameOwner` and the unique-sender check), not on that delivery; (b) a single `MessageStream::for_match_rule` with the well-known name as sender:
    the sender is not checked on the client side (Z7), so any client can send the signal.
 2. **Port** `vigie_app::ports::color_scheme` (in code since #1002):
 
@@ -276,9 +283,14 @@ cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that
    a later `SettingChanged` from the same portal is followed. An `UnknownValue` in a signal is delivered and following goes
    on. The worker **ends**, after delivering the error mapped by point 5, when: the connection cannot be opened; step 1, 2
    or 3 fails (no subscription exists yet: no portal at start is `Unavailable` and the worker ends, point 1 cost); or the
-   signal iterator ends (connection closed: `Unavailable`). **Report once**: a notice is shown only when the error differs
-   from the last one shown, and the last-shown error is reset when a value arrives, so a later error after a working period
-   is shown again. This applies to every "reported once" in this ADR. **Spawn failure**: `thread::Builder::spawn` takes the
+   signal iterator ends (connection closed: `Unavailable`). **Report once** (PO decision, #1015): the app keeps **one**
+   flag, `scheme_error: bool`, and **one** notice, `AppearanceNotice::SystemSchemeUnavailable`, for every variant
+   (`crates/vigie-app/src/appearance.rs`, `on_scheme`). An error sets the flag, a value clears it. The notice appears when
+   the flag goes from clear to set while the theme is System; a second error, of the same variant or another, while the
+   flag is set changes nothing. A later error after a working period is shown again. No notice per variant in this epic:
+   the user's remedy is the same for every variant (pick a fixed theme), a single fixed notice leaks nothing, and new
+   strings wait for the board's internationalisation decision. The variant may be logged, without path or bus text, as the
+   appearance store errors are (#1010). This applies to every "reported once" in this ADR. **Spawn failure**: `thread::Builder::spawn` takes the
    closure by value, so on `Err` the sink is already dropped (std source not read, rust-src not installed: not verified);
    `follow` returns `Some(Err(Unavailable))` and does not give it to the sink; the shell shows the notice from the return
    value.
@@ -302,11 +314,13 @@ cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that
     1. *Portal owner.* The process that owns `org.freedesktop.portal.Desktop` at step 2 can switch the theme between Light
        and Dark repeatedly, and can show `UnknownValue` repeatedly (a bad value or body, then a good one: "report once"
        resets on each value). Nothing bounds that flicker. `SettingNotFound`, `Unsupported` and `Timeout` come only from the
-       single startup `ReadOne` (or steps 1 to 3), so each shows at most once per process; `Unavailable` after startup only
-       ends the worker. It cannot carry text to the UI (fixed sentences) and cannot change the stored appearance (the portal
+       single startup `ReadOne` (or steps 1 to 3), so together they can show the single notice at most once per process
+       (point 6); `Unavailable` after startup only ends the worker. It cannot carry text to the UI (fixed sentences) and cannot change the stored appearance (the portal
        value is never written to `appearance.toml`); it reaches only `ColorScheme`.
-    2. *Squatter.* When no portal runs and none is activatable, any same-user client can own the name before step 1 and is
-       then the owner of limit 1. Accepted: the same user can already `kill` the process.
+    2. *Squatter.* When no portal runs, any same-user client can own the name before step 1 (whether or not a portal is
+       activatable) and is then the owner of limit 1. It may also take the name from a running portal if that portal
+       requested it with `AllowReplacement` (the portal's flags: not verified). Accepted: the same user can already `kill`
+       the process.
     3. *Other clients.* Any other client is ignored (Z7, point 1): it cannot change the theme, show a notice or reach the
        zbus `.expect` of the well-known branch.
     Any later change that lets a portal value do more (a string, a stored setting, an accent) must revisit this point first.
