@@ -818,25 +818,28 @@ mod tests {
 
     #[test]
     fn dangerous_dom_api_catches_adversarial_forms() {
-        for body in [
-            "eval (x)",
-            "el.animate ({})",
-            "document . write(x)",
-            "new  Function",
-            "el['\\x73tyle']",
-            "el[\"animate\"](x)",
-            "el[`style`]",
-            "a.sheet.cssRules",
-            "eval?.(x)",
-            "(0,eval)(x)",
-            "window.eval.call(0,x)",
-            "document?.write(x)",
-            "Function(\"code\")()",
-            "el.animate.call(el,{})",
-            "Reflect.get(el,\"x\")",
+        for (body, needle) in [
+            ("eval (x)", "eval"),
+            ("el.animate ({})", "animate"),
+            ("document . write(x)", "document.write"),
+            ("new  Function", "newFunction"),
+            ("el['\\x73tyle']", "['"),
+            ("el[\"animate\"](x)", "[\""),
+            ("el[`style`]", "[`"),
+            ("a.sheet.cssRules", "sheet"),
+            ("eval?.(x)", "eval"),
+            ("(0,eval)(x)", "eval"),
+            ("window.eval.call(0,x)", "eval"),
+            ("document?.write(x)", ".write("),
+            ("Function(\"code\")()", "Function("),
+            ("el.animate.call(el,{})", "animate"),
+            ("Reflect.get(el,\"x\")", "Reflect"),
         ] {
             let html = format!("<script data-vigie>{body}</script>");
-            assert!(!dangerous_dom_api(&html).is_empty(), "{body}");
+            assert!(
+                dangerous_dom_api(&html).contains(&needle.to_owned()),
+                "{body}"
+            );
         }
     }
 
@@ -1241,7 +1244,9 @@ mod tests {
     fn csp_hash_matches_script() {
         use base64::Engine as _;
         use sha2::{Digest, Sha256};
-        let script = script_body(CHROME_HTML).unwrap_or_default();
+        let Some(script) = script_body(CHROME_HTML) else {
+            panic!("script marker missing");
+        };
         let digest = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script));
         assert!(
             CHROME_HTML.contains(&format!("script-src 'sha256-{digest}'")),

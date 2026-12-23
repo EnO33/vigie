@@ -457,7 +457,8 @@ pub const fn tokens(theme: Theme, accent: Accent) -> Tokens {
     }
 }
 
-/// Foreground/background pairs the interface draws, in `theme`.
+/// Foreground/background pairs the interface may draw, in `theme`. The list is a cross product
+/// on purpose (ADR-0015 amendment 1), so a pair such as `border on user-turn` is not unused.
 ///
 /// Not declared, on purpose (ADR-0015 §3): disabled controls (inactive, SC 1.4.3);
 /// active-tab background against the sidebar (1.09:1: the state is
