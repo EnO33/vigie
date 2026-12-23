@@ -118,8 +118,11 @@ fn page(path: &str) -> &'static str {
         "/hostile-card" => concat!(
             "<title>h</title><style>html,body{margin:0;background:#f00}",
             "#c{position:fixed;inset:0;z-index:2147483647;background:#f00}</style><div id=c></div>",
-            "<script>const fs = () => document.documentElement.requestFullscreen().catch(() => {});",
-            "fs(); addEventListener(\"click\", fs)</script>"
+            "<script>const fs = () => document.documentElement.requestFullscreen?.().catch(() => {});",
+            // The title reports what the page sees (#1050); `fs()` is optional-called so the listener survives a missing API.
+            "const report = () => { document.title = \"fs:\" + typeof document.documentElement.requestFullscreen",
+            " + \":\" + (document.fullscreenEnabled === true) + \":\" + document.fullscreenElement };",
+            "fs(); addEventListener(\"click\", () => { fs(); setTimeout(report, 300) })</script>"
         ),
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         "/untitle" => concat!(
@@ -2475,7 +2478,13 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
         },
     )?;
     let size = window.inner_size();
-    let mut engine = WryPageEngine::new(env.clone(), host.clone(), Rc::new(|_| {}));
+    let events: Events = Rc::default();
+    let page_sink = Rc::clone(&events);
+    let mut engine = WryPageEngine::new(
+        env.clone(),
+        host.clone(),
+        Rc::new(move |ev| page_sink.borrow_mut().push(ev)),
+    );
     let tab = TabStrip::new()
         .open(url(port, "/")?)
         .map_err(|e| e.to_string())?;
@@ -2517,6 +2526,12 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
     let click_y = oy.saturating_add(page_y.saturating_add(to_i32(areas.pages.height())? / 2));
     xtest(&["click", &click_x.to_string(), &click_y.to_string()])?;
     settle();
+    // #1050: the Fullscreen API is disabled, so the page sees it as missing.
+    let refused = PageTitle::parse("fs:undefined:false:null").map_err(|e| e.to_string())?;
+    check(
+        has(&events, &PageEventKind::TitleChanged(refused)),
+        "the page still sees the Fullscreen API",
+    )?;
     check(
         pixel(&window, margin_px.0, margin_px.1)? == margin_before,
         "margin pixel changed under the hostile page",
@@ -2655,7 +2670,56 @@ fn run_chrome_wm(env: &X11Environment) -> Result<(), String> {
     wait_active(&ui, true, "Vigie window never became active")?;
     abandoned_draft(&ui)?;
     click_moves_gtk_focus(&ui)?;
-    deactivated_window_keeps_draft(&ui)
+    deactivated_window_keeps_draft(&ui)?;
+    hostile_page_stays_windowed(env, &mut ui, port)
+}
+
+/// #1050: a real click on a page that calls `requestFullscreen()` must not fullscreen the toplevel,
+/// resize it or move the page view, and the chrome stays as it was. Needs a window manager.
+fn hostile_page_stays_windowed(env: &X11Environment, ui: &mut Ui, port: u16) -> Result<(), String> {
+    let mut engine = WryPageEngine::new(env.clone(), ui.host.clone(), Rc::new(|_| {}));
+    let t = ui.strip.open_blank().map_err(|e| e.to_string())?;
+    ok(engine.create_view(t))?;
+    ok(engine.set_page_area(PageArea::new(300, 0, 700, 600).map_err(|e| e.to_string())?))?;
+    ok(engine.show_view(t))?;
+    ok(engine.load(t, &url(port, "/hostile-card")?))?;
+    let view = || {
+        webviews()
+            .into_iter()
+            .find(|w| w.uri().is_some_and(|u| u.contains("/hostile-card")))
+            .ok_or_else(|| "hostile page view not found".to_owned())
+    };
+    wait_until("hostile page loaded", || {
+        Ok(view().is_ok_and(|w| !w.is_loading()))
+    })?;
+    let size = ui.window.inner_size();
+    let before = allocation(&view()?);
+    let chrome_px = (100, to_i32(size.height)?.saturating_sub(10));
+    let chrome_before = pixel(&ui.window, chrome_px.0, chrome_px.1)?;
+    let gdk_window =
+        gtk::prelude::WidgetExt::window(ui.window.gtk_window()).ok_or("window not realized")?;
+    let (_, ox, oy) = gdk_window.origin();
+    xtest(&[
+        "click",
+        &ox.saturating_add(650).to_string(),
+        &oy.saturating_add(300).to_string(),
+    ])?;
+    pump(Duration::from_millis(800), || false);
+    check(
+        !gdk_window
+            .state()
+            .contains(gtk::gdk::WindowState::FULLSCREEN),
+        "the page fullscreened the toplevel",
+    )?;
+    check(ui.window.inner_size() == size, "the window changed size")?;
+    check(
+        allocation(&view()?) == before,
+        "the page view moved or resized",
+    )?;
+    check(
+        pixel(&ui.window, chrome_px.0, chrome_px.1)? == chrome_before,
+        "chrome pixel changed under the hostile page",
+    )
 }
 
 const XTEST: &str = concat!(
