@@ -327,7 +327,8 @@ mod tests {
 
     /// Outside `calc()`: a calc amount or `Nvh`.
     fn is_plain_amount(t: &str) -> bool {
-        is_calc_amount(t.strip_suffix("vh").unwrap_or(t))
+        t.strip_suffix("vh")
+            .map_or_else(|| is_calc_amount(t), is_number)
     }
 
     /// The token name at the start of what follows a `var(--`.
@@ -432,17 +433,16 @@ mod tests {
         })
     }
 
-    /// Inline and script styles in the raw asset, a style element that is not unique, and
+    /// A missing `<script data-vigie>` marker, inline and script styles in the raw asset, a style element that is not unique, and
     /// attribute writes that are not ARIA.
     fn style_escapes(html: &str) -> Vec<&'static str> {
         let lower = html.to_ascii_lowercase();
+        let script_lower = lower.split_once("<script").map_or("", |(_, s)| s);
         let mut found = Vec::new();
-        let script = if let Some((_, script)) = html.split_once("<script") {
-            script
-        } else {
+        if !html.contains("<script data-vigie>") {
             found.push("script marker missing");
-            ""
-        };
+        }
+        let script = html.split_once("<script").map_or("", |(_, s)| s);
         if !one_style_element(html) {
             found.push("style element");
         }
@@ -453,10 +453,7 @@ mod tests {
         if inline {
             found.push("style=");
         }
-        if lower
-            .split_once("<script")
-            .is_some_and(|(_, s)| s.contains("style"))
-        {
+        if script_lower.contains("style") {
             found.push("style in script");
         }
         if !attribute_names_ok(script) {
@@ -484,6 +481,7 @@ mod tests {
             "color: color-mix(in srgb, red, blue)",
             "margin: 12pt",
             "width: 2ch",
+            "height: 50%vh",
             "transition: opacity 150ms",
             "font: 12px a",
             "font: bold sans-serif",
@@ -800,12 +798,17 @@ mod tests {
             TOKENS.surface,
             Requirement::NonText,
         )];
-        // `color` before `border` on one rule: a "last declaration wins" merge would pass.
-        let html = "<style>a { color: var(--border); border: 1 solid var(--border); background: var(--surface) }</style>";
-        assert_eq!(
-            pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2,
-            vec!["--border on --surface needs NormalText".to_owned()]
-        );
+        // Both orders: "last wins" or "never upgrade" merges must each fail one of them.
+        for html in [
+            "<style>a { color: var(--border); border: 1 solid var(--border); background: var(--surface) }</style>",
+            "<style>a { border: 1 solid var(--border); color: var(--border); background: var(--surface) }</style>",
+        ] {
+            assert_eq!(
+                pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2,
+                vec!["--border on --surface needs NormalText".to_owned()],
+                "{html}"
+            );
+        }
     }
 
     #[test]
@@ -825,6 +828,10 @@ mod tests {
     fn style_escapes_fails_closed_without_the_script_marker() {
         assert!(
             style_escapes("<html><style>a{}</style></html>").contains(&"script marker missing")
+        );
+        assert!(
+            style_escapes("<style>a{}</style><script>x</script>")
+                .contains(&"script marker missing")
         );
     }
 

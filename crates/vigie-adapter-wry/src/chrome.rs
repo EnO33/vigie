@@ -1244,8 +1244,9 @@ mod tests {
     fn csp_hash_matches_script() {
         use base64::Engine as _;
         use sha2::{Digest, Sha256};
-        assert!(script_body(CHROME_HTML).is_some(), "script marker missing");
-        let script = script_body(CHROME_HTML).unwrap_or_default();
+        let Some(script) = script_body(CHROME_HTML) else {
+            panic!("script marker missing");
+        };
         let digest = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script));
         assert!(
             CHROME_HTML.contains(&format!("script-src 'sha256-{digest}'")),
