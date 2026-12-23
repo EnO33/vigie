@@ -69,9 +69,13 @@ check_median() {
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 set -euo pipefail
+# Inner run: the marker comes first, so a missing marker means xvfb-run never started the script (before any setup that can fail).
+[ -z "${ALL_MARK:-}" ] || : >"$ALL_MARK"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 D="$ROOT/tools/design-spike"
 # ALL_MEASURE is a test hook: it replaces measure.sh in this (inner) run only; baseline.sh keeps the real one.
+BASELINE="${ALL_BASELINE:-$D/baseline.sh}"   # test hook, like ALL_MEASURE
+SHOT_DELAY="${ALL_SHOT_DELAY:-1}"             # seconds between the prototype being ready and its screenshot
 M="${ALL_MEASURE:-$ROOT/tools/spike-moteur/measure.sh}"
 ALL_CAPTURE="${ALL_CAPTURE:-$ROOT/tools/screenshots/capture.sh}"
 source "$ROOT/tools/engine/poll.sh"
@@ -84,21 +88,23 @@ OUT="${4:-$(mktemp -d)}"; mkdir -p "$OUT"; OUT="$(realpath "$OUT")"
 
 if [ "${ALL_INNER:-}" != 1 ]; then
   for t in xvfb-run dbus-run-session import identify openbox python3; do command -v "$t" >/dev/null || die "$t is required"; done
-  status=0
+  status=0 xcode=0
+  # One work directory (bus config, marker, shims), removed by one trap.
+  WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
   # Part A: baseline.sh measures the prototype with no effect and vigie-shell (it opens its own Xvfb); then this script, under Xvfb.
   echo "== baseline.sh: no effect and vigie-shell"
-  BASE="$("$D/baseline.sh" "$PROTO" "$SHELL_BIN")" || status=$?
+  BASE="$("$BASELINE" "$PROTO" "$SHELL_BIN")" || status=$?
   exit_ok "baseline.sh failed" "$status"
   echo "$BASE"
-  trap 'rm -f "$CONF"' EXIT
-  CONF="$(nosvc_conf)"
-  MARK="$(mktemp -u)"   # the inner run creates it once it runs: without it, xvfb-run never started the script (e.g. Xvfb failed)
+  CONF="$(nosvc_conf)"; mv "$CONF" "$WORK/bus.conf"; CONF="$WORK/bus.conf"
+  MARK="$WORK/started"   # the inner run creates it first thing: without it, xvfb-run never started the script (e.g. Xvfb failed)
   ALL_MARK="$MARK" ALL_INNER=1 BASE_OUT="$BASE" xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session --config-file="$CONF" -- \
-    "$0" "$PROTO" "$SHELL_BIN" "$FONT" "$OUT" || status=$?
-  [ -e "$MARK" ] || die "no measurement was made: the run under Xvfb never started (xvfb-run exit $status)"
-  exit_ok "measurement run failed" "$status"
+    "$0" "$PROTO" "$SHELL_BIN" "$FONT" "$OUT" || xcode=$?
+  [ -e "$MARK" ] || die "no measurement was made: the run under Xvfb never started (xvfb-run exit $xcode)"
+  exit_ok "measurement run failed" "$xcode"
+  [ "$xcode" -eq 0 ] || status=1
   # Part B: the scripts of #860 and #861 on the combined binary (each opens its own Xvfb).
-  SHIM="$(mktemp -d)"; trap 'rm -f "$CONF"; rm -rf "$SHIM"' EXIT
+  SHIM="$WORK/shims"; mkdir "$SHIM"
 
   make_shim "$PROTO" font "$FONT" "$SHIM/font-shim"
   make_shim "$PROTO" font,motion "$FONT" "$SHIM/font-motion-shim"
@@ -119,7 +125,6 @@ if [ "${ALL_INNER:-}" != 1 ]; then
 fi
 
 # --- under Xvfb, with an empty XDG profile ---
-[ -z "${ALL_MARK:-}" ] || : >"$ALL_MARK"
 TMP="$(mktemp -d)"; PID=""
 stop_proto() { [ -z "$PID" ] || { kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; PID=""; }; }
 trap 'stop_proto; rm -rf "$TMP"' EXIT
@@ -165,7 +170,7 @@ shot() { # <name> <effects>
   "$PROTO" --page "$PAGE" --effects "$2" --font-file "$FONT" >"$TMP/out" 2>"$TMP/err" &
   PID=$!
   poll 30 shot_ready "$1" || die "$1: VIGIE_SPIKE_READY absent after 30 s"
-  sleep 1
+  sleep "$SHOT_DELAY"
   local f="$OUT/$1.png"
   capture_png "$1" "$f"
   echo "screenshot $f (${WIDTH}x${HEIGHT}, effects '$2')"

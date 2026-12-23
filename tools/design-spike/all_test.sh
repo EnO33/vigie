@@ -81,12 +81,32 @@ grep -q 'no window' "$T/err" || fail "capture stderr hidden or ALL_CAPTURE ignor
 grep -q '^no-effect startup_median_ms=5' "$T/out" || fail "no-effect row: $(cat "$T/out")"
 ! grep -q '^prototype' "$T/out" || fail "a prototype row came back"
 
-# Outer run, Xvfb fails to start: exit 2 saying no measurement was made, and Part B does not run.
-printf '#!/usr/bin/env bash\nexit 1\n' >"$T/bin/xvfb-run"
+# Outer run, Xvfb fails to start: exit 2 naming Xvfb and the exit code of xvfb-run, Part B does not run, nothing is left in TMPDIR.
+# baseline.sh is stubbed: this test must not depend on the real one.
+printf '#!/usr/bin/env bash\necho "vigie-shell startup_median_ms=7"\n' >"$T/baseline"; chmod +x "$T/baseline"
+printf '#!/usr/bin/env bash\nexit 3\n' >"$T/bin/xvfb-run"
 for t in dbus-run-session import openbox; do cp "$T/bin/xvfb-run" "$T/bin/$t"; done; chmod +x "$T/bin/"*
-./all.sh "$T/proto" "$T/proto" "$T/font" "$T/shots2" >"$T/out" 2>"$T/err"; [ $? = 2 ] || fail "xvfb failure must exit 2"
-grep -q 'no measurement was made' "$T/err" || fail "xvfb failure message: $(cat "$T/err")"
+mkdir "$T/tmp1"
+TMPDIR="$T/tmp1" ALL_BASELINE="$T/baseline" ./all.sh "$T/proto" "$T/proto" "$T/font" "$T/shots2" >"$T/out" 2>"$T/err"; [ $? = 2 ] || fail "xvfb failure must exit 2"
+grep -q 'Xvfb never started (xvfb-run exit 3)' "$T/err" || fail "xvfb failure message: $(cat "$T/err")"
 ! grep -q 'card.sh' "$T/out" || fail "part B ran after an xvfb failure"
+[ -z "$(ls -A "$T/tmp1")" ] || fail "outer run left files: $(ls -A "$T/tmp1")"
+
+# Outer run where xvfb-run does run the command (the inner run fails on its first shot): the marker exists, still nothing is left.
+printf '#!/usr/bin/env bash\nwhile [ "$1" != -s ]; do shift; done; shift 2; exec "$@"\n' >"$T/bin/xvfb-run"
+printf '#!/usr/bin/env bash\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' >"$T/bin/dbus-run-session"
+mkdir "$T/tmp2"
+TMPDIR="$T/tmp2" ALL_BASELINE="$T/baseline" ALL_MEASURE="$T/measure" ALL_CAPTURE="$T/bin/cap2" ALL_SHOT_DELAY=0 \
+  ./all.sh "$T/proto" "$T/proto" "$T/font" "$T/shots3" >"$T/out" 2>"$T/err"; [ $? = 2 ] || fail "failing inner run must exit 2: $(cat "$T/err")"
+grep -q 'measurement run failed (exit 2)' "$T/err" || fail "inner failure message: $(cat "$T/err")"
+[ -z "$(ls -A "$T/tmp2")" ] || fail "outer run left files: $(ls -A "$T/tmp2")"
+
+# Full inner run, short delay: 6 shots, marker written, exit 0.
+printf '#!/usr/bin/env bash\n: >"${!#}"\n' >"$T/bin/cap3"; chmod +x "$T/bin/cap3"
+echo 1280x800 >"$T/ident"
+ALL_MARK="$T/mark" ALL_CAPTURE="$T/bin/cap3" ALL_SHOT_DELAY=0 inner; [ $? = 0 ] || fail "full inner run must exit 0: $(cat "$T/err")"
+[ -e "$T/mark" ] || fail "inner run must write the marker"
+[ "$(grep -c '^screenshot ' "$T/out")" = 6 ] || fail "inner run must take 6 shots: $(cat "$T/out")"
 
 code() { ./all.sh "$@" >"$T/out" 2>"$T/err"; echo $?; }
 : >"$T/plain"; printf 'x' >"$T/font"
