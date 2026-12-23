@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Replayable end-to-end check of the OS colour scheme (story #1032): the shell follows the portal's `color-scheme`.
 # Usage: scheme-e2e.sh        Requirements: cargo build --release -p vigie-shell (or BIN=...), Xvfb + xvfb-run, dbus-daemon,
-#   python3 with gi (PyGObject), strace, ImageMagick is not needed.
+#   python3 with gi (PyGObject), strace.
 # Runs on a PRIVATE session bus (never the user's) with a fake org.freedesktop.portal.Settings (scheme_portal.py) whose
 # value this script controls. One verdict line per scenario:
 #   start-dark          stored theme System, portal says dark (1)  -> sidebar pixel is the Dark sidebar-bg
@@ -25,8 +25,12 @@ pixel_verdict() {
 # alive_verdict <pixel verdict> <alive 0|1>: a dead shell is FAIL whatever the pixel says.
 alive_verdict() { if [ "$2" = 1 ]; then echo "$1"; else echo FAIL; fi; }
 
-# inet_connects <strace output>: connect lines to an AF_INET or AF_INET6 address (0 for a missing file).
-inet_connects() { local n; n=$(grep -cE 'sa_family=AF_INET6?[,}]' "$1" 2>/dev/null || true); echo "${n:-0}"; }
+# inet_connect_count <strace output>: connect lines to an AF_INET or AF_INET6 address (0 for a missing file).
+inet_connect_count() { local n; n=$(grep -cE 'sa_family=AF_INET6?[,}]' "$1" 2>/dev/null || true); echo "${n:-0}"; }
+
+# change_verdict <verdict before the change> <verdict after>: Light after the change proves nothing unless the
+# initial Dark was seen (Light is also the fallback of a shell that ignores the portal).
+change_verdict() { if [ "$1" = PASS ]; then echo "$2"; else echo NOT-VERIFIED; fi; }
 
 # net_verdict <shell inet connects> <control inet connects>: with no connect seen by the control, 0 proves nothing.
 net_verdict() { if [ "${2:-0}" -lt 1 ]; then echo NOT-VERIFIED; elif [ "${1:-0}" = 0 ]; then echo PASS; else echo FAIL; fi; }
@@ -39,7 +43,6 @@ report() { echo "$1 $3 verdict=$2"; VERDICTS+=("$2"); }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
-CALLER=$PWD
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 SELF="$ROOT/tools/engine/scheme-e2e.sh"
@@ -96,37 +99,36 @@ shell_alive() { kill -0 "$SPID" 2>/dev/null && pgrep -P "$SPID" >/dev/null && ec
 LIGHT=$(colour light); DARK=$(colour dark)
 
 echo "=== start-dark: stored System, portal dark"
-portal_start 1
-start start-dark
-seen=$(await "$DARK")
-report start-dark "$(pixel_verdict "$DARK" "$seen")" "sidebar=$seen (want $DARK)"
+portal_start 1 || exit 2
+start start-dark || exit 2
+seen=$(await "$DARK"); dark_v=$(pixel_verdict "$DARK" "$seen")
+report start-dark "$dark_v" "sidebar=$seen (want $DARK)"
 echo "=== change-while-running: portal emits light"
 portal_set 2
-seen=$(await "$LIGHT")
-report change-while-running "$(pixel_verdict "$LIGHT" "$seen")" "sidebar=$seen (want $LIGHT) alive=$(shell_alive)"
+seen=$(await "$LIGHT"); alive=$(shell_alive)
+report change-while-running "$(alive_verdict "$(change_verdict "$dark_v" "$(pixel_verdict "$LIGHT" "$seen")")" "$alive")" "sidebar=$seen (want $LIGHT) alive=$alive; Dark seen before the change: $dark_v"
 stop; portal_stop
 
 echo "=== no-portal: nothing owns the portal name"
-start no-portal
+start no-portal || exit 2
 seen=$(await "$LIGHT"); alive=$(shell_alive)
 report no-portal "$(alive_verdict "$(pixel_verdict "$LIGHT" "$seen")" "$alive")" "sidebar=$seen (want $LIGHT) alive=$alive; evidence: the portal call can only fail (no owner, activation fails), the stored theme is System, so the app's Light fallback and SystemSchemeUnavailable notice apply; the notice text itself is not read from pixels"
 stop
 
 echo "=== strace: connect() over start + one scheme change"
-real=$BIN
-printf '#!/bin/sh\nexec strace --kill-on-exit -f -e trace=connect -o "%s/strace.out" "%s" "$@"\n' "$T" "$real" >"$T/strace-bin"
+printf '#!/bin/sh\nexec strace --kill-on-exit -f -e trace=connect -o "%s/trace.out" "%s" "$@"\n' "$T" "$BIN" >"$T/strace-bin"
 chmod +x "$T/strace-bin"
-portal_start 1
-BIN="$T/strace-bin" start strace
-await "$DARK" >/dev/null
+portal_start 1 || exit 2
+BIN="$T/strace-bin" start strace || exit 2
+pre=$(pixel_verdict "$DARK" "$(await "$DARK")")
 portal_set 2
 seen=$(await "$LIGHT")
 stop; portal_stop
 strace -f -e trace=connect -o "$T/control.out" python3 -I -c 'import socket; s = socket.socket(); s.settimeout(1); s.connect_ex(("127.0.0.1", 9))' || true
-shell_n=$(inet_connects "$T/strace.out"); control_n=$(inet_connects "$T/control.out")
+shell_n=$(inet_connect_count "$T/trace.out"); control_n=$(inet_connect_count "$T/control.out")
 v=$(net_verdict "$shell_n" "$control_n")
 # a scheme change that never reached the shell would make the 0 meaningless
-[ "$v" != PASS ] || [ "$(pixel_verdict "$LIGHT" "$seen")" = PASS ] || v=NOT-VERIFIED
-report strace "$v" "inet_connects=$shell_n control_inet_connects=$control_n (want 0, control >= 1) sidebar_after_change=$seen"
+[ "$v" != PASS ] || [ "$(change_verdict "$pre" "$(pixel_verdict "$LIGHT" "$seen")")" = PASS ] || v=NOT-VERIFIED
+report strace "$v" "inet_connects=$shell_n control_inet_connects=$control_n (want 0, control >= 1) dark_before_change=$pre sidebar_after_change=$seen"
 
 exit "$(exit_code "${VERDICTS[@]}")"

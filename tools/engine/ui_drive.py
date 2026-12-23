@@ -628,9 +628,14 @@ def ring_state(box, colours, timeout=1.0):
     return state
 
 
+def sidebar_probe(height):
+    """Point below the controls of the interface column, shared by observed_theme and sidebar-pixel."""
+    return (2, height - 10)
+
+
 def observed_theme(height):
     """Theme whose sidebar colour shows below the controls of the interface column, or None."""
-    return SIDEBAR_BG.get(pixel(2, height - 10))
+    return SIDEBAR_BG.get(pixel(*sidebar_probe(height)))
 
 
 def appearance_walk(out_dir, theme, width, height):
@@ -802,7 +807,11 @@ def main():
         print(f"#{MARKER_COLOR:06x}")
         return
     if sys.argv[1:2] == ["sidebar-colour"]:
-        print(next(f"#{c:06x}" for c, name in SIDEBAR_BG.items() if name == sys.argv[2]))
+        theme = sys.argv[2] if len(sys.argv) > 2 else ""
+        found = [f"#{c:06x}" for c, name in SIDEBAR_BG.items() if name == theme]
+        if not found:
+            sys.exit(f"sidebar-colour: unknown theme {theme!r}, want one of {sorted(SIDEBAR_BG.values())}")
+        print(found[0])
         return
     x, y, width, height = window_geometry()
     ORIGIN = (x, y)
@@ -866,7 +875,7 @@ def main():
         if failure:
             sys.exit(f"layout: {failure}")
     elif cmd == "sidebar-pixel":
-        print(hex_pixel(2, height - 10))
+        print(hex_pixel(*sidebar_probe(height)))
     elif cmd == "shot":
         shot(sys.argv[2], width, height)
     elif cmd == "click":
