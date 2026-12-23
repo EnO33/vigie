@@ -14,6 +14,8 @@
                                        Needs the scenario page of shell_scenario.sh (white body, marker block); views are
                                        no longer X windows (ADR-0011), so layout is read from pixels
   ui_drive.py marker-color             prints MARKER_COLOR as #rrggbb (needs DISPLAY, not the shell window); shell_scenario.sh builds its page with it
+  ui_drive.py sidebar-colour THEME     prints the SIDEBAR_BG colour of THEME as #rrggbb (no window needed); scheme-e2e.sh takes its expected colours here
+  ui_drive.py sidebar-pixel            prints the chrome sidebar pixel (below the controls) as #rrggbb, `none` when unreadable
   ui_drive.py shot FICHIER             PNG screenshot of the shell window (diagnostics)
   ui_drive.py click X Y                XTest click (e.g. the "Cancel" button of the keychain unlock prompt)
   ui_drive.py keys-open|keys-close     opens / closes the "Clés IA" (AI keys) view
@@ -626,9 +628,14 @@ def ring_state(box, colours, timeout=1.0):
     return state
 
 
+def sidebar_probe(height):
+    """Point below the controls of the interface column, shared by observed_theme and sidebar-pixel."""
+    return (2, height - 10)
+
+
 def observed_theme(height):
     """Theme whose sidebar colour shows below the controls of the interface column, or None."""
-    return SIDEBAR_BG.get(pixel(2, height - 10))
+    return SIDEBAR_BG.get(pixel(*sidebar_probe(height)))
 
 
 def appearance_walk(out_dir, theme, width, height):
@@ -799,6 +806,13 @@ def main():
     if sys.argv[1:2] == ["marker-color"]:
         print(f"#{MARKER_COLOR:06x}")
         return
+    if sys.argv[1:2] == ["sidebar-colour"]:
+        theme = sys.argv[2] if len(sys.argv) > 2 else ""
+        found = [f"#{c:06x}" for c, name in SIDEBAR_BG.items() if name == theme]
+        if not found:
+            sys.exit(f"sidebar-colour: unknown theme {theme!r}, want one of {sorted(SIDEBAR_BG.values())}")
+        print(found[0])
+        return
     x, y, width, height = window_geometry()
     ORIGIN = (x, y)
     page = (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, height // 2)
@@ -860,6 +874,8 @@ def main():
         failure = layout_failure(int(sys.argv[2]), int(sys.argv[3]))
         if failure:
             sys.exit(f"layout: {failure}")
+    elif cmd == "sidebar-pixel":
+        print(hex_pixel(*sidebar_probe(height)))
     elif cmd == "shot":
         shot(sys.argv[2], width, height)
     elif cmd == "click":
