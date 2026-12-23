@@ -1717,10 +1717,28 @@ fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
         sidebar.g(),
         sidebar.b()
     );
+    // Called right after the build, without waiting for the first load to end.
     chrome
         .set_appearance(Theme::Dark, Accent::Teal)
         .map_err(|e| e.to_string())?;
     wait_until("dark background after set_appearance", || Ok(bg()? == dark))?;
+    // Computed `--accent` and `color-scheme` follow the tokens, for a light and a dark theme.
+    let scheme_probe = "getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() + '|' + \
+                        getComputedStyle(document.documentElement).colorScheme";
+    for (theme, accent) in [(Theme::Light, Accent::Orange), (Theme::Dark, Accent::Teal)] {
+        let t = tokens(theme, accent);
+        chrome
+            .set_appearance(theme, accent)
+            .map_err(|e| e.to_string())?;
+        let expected = format!("\"{}|{}\"", t.accent, t.scheme.name());
+        wait_until("computed accent and color-scheme", || {
+            Ok(chrome_js(&chrome, scheme_probe)? == expected)
+        })?;
+    }
+    chrome
+        .set_appearance(Theme::Dark, Accent::Teal)
+        .map_err(|e| e.to_string())?;
+    wait_until("dark background again", || Ok(bg()? == dark))?;
     chrome_js(
         &chrome,
         "window.vigie.setAppearance({theme: 'evil', accent: 'teal'}); 1",
@@ -1768,62 +1786,58 @@ fn run_chrome_recovery_appearance(env: &X11Environment) -> Result<(), String> {
     Ok(())
 }
 
-/// Control faces (story #936): under Dark, `#new`, `#address`, `#ai-provider` and `#ai-prompt`
-/// compute a background equal to the Dark `control` token, not a user-agent face.
+/// Control faces (stories #936, #989), for every theme: `#new`, `#address`, `#ai-provider` and
+/// `#ai-prompt` compute a background equal to the theme's `control` token, not a user-agent
+/// face. `#ai-provider` uses `appearance: base-select` (the engine draws the popup from CSS) and
+/// its options take the `control` face, the checked one the `user-turn` face and accent bar.
 fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
     let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
-    let control = tokens(Theme::Dark, Accent::Blue).control;
-    let face = format!("rgb({}, {}, {})", control.r(), control.g(), control.b());
-    chrome
-        .set_appearance(Theme::Dark, Accent::Blue)
-        .map_err(|e| e.to_string())?;
-    let probe = "['new', 'address', 'ai-provider', 'ai-prompt'].map(id => \
-                 getComputedStyle(document.getElementById(id)).backgroundColor).join('|')";
-    let expected = format!("\"{face}|{face}|{face}|{face}\"");
-    wait_until("Dark control faces", || {
-        Ok(chrome_js(&chrome, probe)? == expected)
-    })
-}
-
-/// Select popup (story #989): `#ai-provider` uses `appearance: base-select` (the engine then draws
-/// the popup from CSS, not as a user-agent menu) and its options take the Dark `control` face.
-fn run_chrome_select_popup(env: &X11Environment) -> Result<(), String> {
-    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
-    let control = tokens(Theme::Dark, Accent::Blue).control;
-    let face = format!("rgb({}, {}, {})", control.r(), control.g(), control.b());
-    chrome
-        .set_appearance(Theme::Dark, Accent::Blue)
-        .map_err(|e| e.to_string())?;
-    let t = tokens(Theme::Dark, Accent::Blue);
-    let bar = format!(
-        "rgb({}, {}, {}) {}px 0px 0px 0px inset",
-        t.accent.r(),
-        t.accent.g(),
-        t.accent.b(),
-        t.indicator_width.get()
-    );
-    // Options are appended once, before the loop: the probe must not grow the select on each poll.
-    chrome_js(
-        &chrome,
-        "(() => { const s = document.getElementById('ai-provider'); \
-         s.appendChild(new Option('x', 'x')); s.appendChild(new Option('y', 'y')); return 1; })()",
-    )?;
     let probe = "(() => { const s = document.getElementById('ai-provider'); \
-                 return getComputedStyle(s).appearance + '|' + \
+                 const f = id => getComputedStyle(document.getElementById(id)).backgroundColor; \
+                 return document.documentElement.className + '|' + \
+                 ['new', 'address', 'ai-provider', 'ai-prompt'].map(f).join('|') + '|' + \
+                 getComputedStyle(s).appearance + '|' + \
                  getComputedStyle(s.options[1]).backgroundColor + '|' + \
                  getComputedStyle(s, '::picker(select)').backgroundColor + '|' + \
-                 getComputedStyle(s.options[s.selectedIndex]).boxShadow; })()";
-    wait_until("Dark select popup themed", || {
-        let seen = chrome_js(&chrome, probe)?;
-        let mut parts = seen.trim_matches('"').splitn(4, '|');
-        let (appearance, option, picker, checked) = (
-            parts.next().unwrap_or_default(),
-            parts.next().unwrap_or_default(),
-            parts.next().unwrap_or_default(),
-            parts.next().unwrap_or_default(),
+                 getComputedStyle(s.options[s.selectedIndex]).boxShadow + '|' + \
+                 getComputedStyle(s.options[s.selectedIndex]).color; })()";
+    // One document per theme: a live switch leaves the select popup faces stale in this engine.
+    for &theme in Theme::ALL {
+        let accent = Accent::Blue;
+        let t = tokens(theme, accent);
+        let rgb = |c: Rgb| format!("rgb({}, {}, {})", c.r(), c.g(), c.b());
+        let face = rgb(t.control);
+        let bar = format!(
+            "{} {}px 0px 0px 0px inset",
+            rgb(t.accent),
+            t.indicator_width.get()
         );
-        Ok(appearance == "base-select" && option == face && picker == face && checked == bar)
-    })
+        let expected = format!(
+            "\"theme-{} accent-{}|{face}|{face}|{face}|{face}|base-select|{face}|{face}|{bar}|{}\"",
+            theme.name(),
+            accent.name(),
+            rgb(t.text)
+        );
+        chrome.reload(theme, accent).map_err(|e| e.to_string())?;
+        wait_until("document loaded", || {
+            Ok(chrome.is_loaded()
+                && chrome_js(&chrome, "document.documentElement.className")?
+                    == format!("\"theme-{} accent-{}\"", theme.name(), accent.name()))
+        })?;
+        // Added after the load, once per document: the probe must not grow the select per poll.
+        chrome_js(
+            &chrome,
+            "(() => { const s = document.getElementById('ai-provider'); \
+             s.append(new Option('x', 'x'), new Option('y', 'y')); return 1; })()",
+        )?;
+        let mut seen = String::new();
+        wait_until(&format!("{} control faces", theme.name()), || {
+            seen = chrome_js(&chrome, probe)?;
+            Ok(seen == expected)
+        })
+        .map_err(|e| format!("{e}: saw {seen}, expected {expected}"))?;
+    }
+    Ok(())
 }
 
 /// Button cues (story #995), with a real `XTest` pointer: hovered, the border is the accent;
@@ -5103,7 +5117,6 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_appearance(&env))
             .and_then(|()| run_chrome_recovery_appearance(&env))
             .and_then(|()| run_chrome_control_faces(&env))
-            .and_then(|()| run_chrome_select_popup(&env))
             .and_then(|()| run_chrome_button_cues(&env))
             .and_then(|()| run_chrome_active_indicator(&env))
             .and_then(|()| run_window_surface(&env))

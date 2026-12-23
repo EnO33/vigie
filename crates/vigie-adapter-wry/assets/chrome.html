@@ -12,12 +12,12 @@
   li { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1); border-radius: var(--radius-control); }
   #tabs li { padding-left: calc(var(--indicator-width) + var(--space-4)); }
   #tabs li.active { background: var(--surface); font-weight: var(--font-weight-bold); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
-  button, input, select, textarea { font: inherit; background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); }
+  button, input, select, textarea { box-sizing: border-box; font: inherit; background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); }
   ::placeholder { color: var(--text-muted); }
   button { cursor: pointer; }
   button.tab { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   form { margin: 0; padding: var(--space-4) var(--space-4) 0; }
-  #address { box-sizing: border-box; width: 100%; padding: var(--space-3) var(--space-4); }
+  #address { width: 100%; padding: var(--space-3) var(--space-4); }
   #address:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #notice { margin: 0; padding: var(--space-2) var(--space-4) 0; min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
   #new { margin: var(--space-2); width: calc(100% - 2 * var(--space-2)); }
@@ -25,7 +25,7 @@
   #history { padding: 0 var(--space-2) var(--space-2); }
   #history-head { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
   #history-head button { flex: 1; padding: var(--space-2) var(--space-4); }
-  #history-query { box-sizing: border-box; flex: 2; min-width: 0; padding: var(--space-2) var(--space-4); }
+  #history-query { flex: 2; min-width: 0; padding: var(--space-2) var(--space-4); }
   #history-status { margin: 0; padding: var(--space-1) var(--space-2); min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
   #history-rows { padding: 0; }
   #history-rows li { padding: 0; align-items: stretch; }
@@ -42,7 +42,7 @@
   #keys-rows li { flex-wrap: wrap; padding: var(--space-2) 0; }
   #keys-rows .provider { font-weight: var(--font-weight-bold); }
   #keys-rows .key-state { flex: 1; font-size: var(--font-size-small); color: var(--text-muted); }
-  #keys-rows input { box-sizing: border-box; flex: 1 1 100%; padding: var(--space-2) var(--space-4); }
+  #keys-rows input { flex: 1 1 100%; padding: var(--space-2) var(--space-4); }
   #keys-rows input:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #ai { flex: 1; min-width: 0; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; padding: var(--space-2); border-left: var(--border-width) solid var(--border); }
   #ai-head { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
@@ -51,14 +51,14 @@
   #ai-provider, #ai-provider::picker(select) { appearance: base-select; }
   #ai-provider::picker(select) { background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); }
   #ai-provider option { background: var(--control); color: var(--text); }
-  #ai-provider option:hover, #ai-provider option:checked { background: var(--user-turn); color: var(--text); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
+  #ai-provider option:hover, #ai-provider option:checked { background: var(--user-turn); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
   #ai-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 0; }
   #ai-turns li { display: block; padding: var(--space-2); margin-bottom: var(--space-2); background: var(--surface); }
   #ai-turns li.user { background: var(--user-turn); }
   #ai-turns .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   #ai-turns .turn-notice { margin: var(--space-1) 0 0; font-size: var(--font-size-small); color: var(--danger); }
   #ai-status { margin: 0; padding: var(--space-1) var(--space-2); min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
-  #ai-prompt { box-sizing: border-box; width: 100%; min-height: var(--prompt-min-height); padding: var(--space-3) var(--space-4); resize: vertical; }
+  #ai-prompt { width: 100%; min-height: var(--prompt-min-height); padding: var(--space-3) var(--space-4); resize: vertical; }
   #ai :focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #ai-actions { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
   #ai-actions button { flex: 1; padding: var(--space-2) var(--space-4); }

@@ -97,13 +97,8 @@ mod tests {
             .filter(|t| TAGS.iter().any(|tag| t.starts_with(tag)))
             .filter_map(|t| t.split_once("id=\"")?.1.split('"').next())
             .collect();
-        let targets = |selector: &str| {
-            selector.split(',').any(|s| {
-                let last = s.split_whitespace().last().unwrap_or_default();
-                let name = last.split([':', '.', '[']).next().unwrap_or_default();
-                TAGS.contains(&name) || name.strip_prefix('#').is_some_and(|n| ids.contains(&n))
-            })
-        };
+        let classes = control_classes(CHROME_HTML);
+        let targets = |selector: &str| selector_targets_control(selector, &ids, &classes);
         let rules = style_rules(CHROME_HTML);
         let mut faces = 0;
         for (selector, decls) in rules.iter().filter(|(s, _)| targets(s)) {
@@ -124,6 +119,52 @@ mod tests {
             "{ids:?}"
         );
         assert!(targets("#ai-provider") && targets("button.tab") && !targets("#tabs li"));
+    }
+
+    /// Classes the script gives to controls: `class=` on a control tag, and the lowercase
+    /// literals of the lines that build buttons (`button(..., "remove")`, `className = "entry"`).
+    fn control_classes(html: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        for line in html
+            .lines()
+            .filter(|l| l.contains("button(") || l.contains("entry.className"))
+        {
+            let mut parts = line.split('"');
+            parts.next();
+            found.extend(
+                parts
+                    .step_by(2)
+                    .filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase()))
+                    .map(str::to_owned),
+            );
+        }
+        found
+    }
+
+    /// Whether the last compound of any comma-separated selector is a control tag, the id of a
+    /// control, or a class a control carries.
+    fn selector_targets_control(selector: &str, ids: &[&str], classes: &[String]) -> bool {
+        const TAGS: [&str; 4] = ["button", "input", "select", "textarea"];
+        selector.split(',').any(|s| {
+            let last = s.split_whitespace().last().unwrap_or_default();
+            let name = last.split([':', '.', '[']).next().unwrap_or_default();
+            TAGS.contains(&name)
+                || name.strip_prefix('#').is_some_and(|n| ids.contains(&n))
+                || (name.is_empty()
+                    && last
+                        .strip_prefix('.')
+                        .and_then(|c| c.split([':', '.', '[']).next())
+                        .is_some_and(|c| classes.iter().any(|k| k == c)))
+        })
+    }
+
+    #[test]
+    fn class_only_selectors_of_control_classes_are_targets() {
+        let classes = control_classes(CHROME_HTML);
+        assert!(classes.iter().any(|c| c == "remove"), "{classes:?}");
+        let hit = |s: &str| selector_targets_control(s, &[], &classes);
+        assert!(hit(".remove") && hit("#keys-rows .remove:hover"));
+        assert!(!hit(".text") && !hit("#ai-turns .user"));
     }
 
     #[test]
