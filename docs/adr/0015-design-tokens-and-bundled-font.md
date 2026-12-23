@@ -390,16 +390,21 @@ closed when the `<script data-vigie>` marker is missing. #1030 replaces `newFunc
 
 1. **One style element, written exactly `<style>`.** Compared ASCII-lowercased on the raw asset,
    `<style` occurs exactly once and `</style` exactly once, and the raw asset contains the exact
-   bytes `<style>` and the exact bytes `</style>` (the parser splits on both). Otherwise the scanner fails. This closes `<style media="all">` and `<STYLE>`,
-   which would skip the allow-list and `pair_failures`. A second style element is never needed:
+   bytes `<style>` and the exact bytes `</style>` (the parser splits on both). Otherwise the scanner fails. This closes
+   `<style media="all">` and `<STYLE>`, which would skip the allow-list and `pair_failures`. A second style element is
+   never needed:
    tokens come from the composed `:root` block (§1).
 2. **Needles are matched without whitespace; no string-keyed brackets in the script.**
    - `FORBIDDEN` is checked on the raw asset with every whitespace character removed: every
      `char` for which `char::is_whitespace` is true (Unicode `White_Space`: VT, NBSP, U+2028/2029 and Zs included) plus
      U+FEFF, which is not `White_Space` (#1030). Needles are written without whitespace: `new Function` is covered by
-     the bare needle `Function` (#1030). Short needles (`atob`, `sheet`) could trip on UI text joined without spaces;
+     the bare needle `Function` (#1030). The Unicode whitespace rule and the bare needles are the guard once #1039
+     lands;
+     `main` 6d95a35 still strips ASCII whitespace only. Short needles (`atob`, `sheet`) could trip on UI text joined
+     without spaces;
      #908 may run the new short needles on the script body only (0 hits today: H3 and H4 for the #968 needles; `eval`,
-     `animate` and `Reflect` checked on `main` 6d95a35, #1030). This catches `eval (x)`, `el.animate ({…})`, `document .
+     `animate`, `Reflect`, `Function` and `.write` checked on `main` 6d95a35, #1030). This catches `eval (x)`,
+     `el.animate ({…})`, `document .
      write(` (needles `eval`, `animate`, `.write`, #1022, #1030). A comment
      that trips a needle once joined is reworded (accepted false positive). Comments are not
      stripped, so a comment inside a needle is not caught unless listed as caught in point 8. Bare `eval` catches
@@ -452,11 +457,11 @@ closed when the `<script data-vigie>` marker is missing. #1030 replaces `newFunc
    - Now caught (needles added by #1018): `el[("animate")](…)`, `el[/**/'animate'](…)`, `const {animate:a}=el`,
      `Reflect.get(el,"animate")`, `document/**/.write(x)`. Also caught (#1030): `Function.call(0,"c")()`,
      `Function?.("c")()`, `` Function`c` ``, `const F=Function`, `new/**/Function/**/(x)`, `document?.write(x)`,
-     `document.writeln(x)`, `document.write.call(document,x)`, `document./**/write(x)`, and any needle split by
-     Unicode whitespace or U+FEFF.
+     `document.writeln(x)`, `document.write.call(document,x)`, and any needle split by Unicode whitespace or U+FEFF.
    - Still not caught, non-exhaustive: `document[0,'write'](…)`, `const {write}=document`, DOM traversal to the
      existing style element (`document.head.firstElementChild.textContent = …`), `createElement('sty'+'le')`, and a
-     comment inside a needle other than those listed as caught (for example `docu/**/ment.write` is caught by
+     comment inside a needle other than those listed as caught (`document./**/write(x)`: the dot is followed by `/`, so
+     `.write` does not match; and, for example, `docu/**/ment.write` is caught by
      `.write`, but `in/**/nerHTML` is not).
 
    Escapes (amendment (#926) point 3) and the decoders listed in point 4 are no longer part of that risk (others, such

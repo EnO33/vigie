@@ -11,8 +11,9 @@
   #921 point 6 (gradient classification, §5).
   Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #929 research amendment and the #949 and
   #963 amendments (reviews of PR #948 and #961), consolidated by #1005 (review of PR #975), with follow-ups by #1015
-  (review of PR #1014) and wording fixes by #1022 (review of PR #1021); §6 step 1 by #1030
-  (follow-up of PR #1025); §7 point 7 of the #947 amendment by #1022 and #1030.
+  (review of PR #1014) and wording fixes by #1022 (review of PR #1021); §6 step 1, the point 5 table, points 10.1, 10.2
+  and 11 and the "Not verified" paragraph by #1030
+  (follow-up of PR #1025); point 7 of the #947 amendment by #1022 and #1030.
 
 ## Context
 
@@ -197,7 +198,8 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    1. `StartServiceByName("org.freedesktop.portal.Desktop", 0)` on `org.freedesktop.DBus`: activates a D-Bus-activated
       portal that is not running yet; any `MethodError` reply (`ServiceUnknown` included) is
       ignored and step 2 decides (PR #1025): `dbus-daemon` 1.16.6 answers `ServiceUnknown` for a name that is owned but
-      has no service file (adapter test `running_portal_without_service_file_is_read`; dbus-broker: not verified).
+      has no service file (adapter test `running_portal_without_service_file_is_read` pins that the value is read, not
+      the reply; dbus-broker: not verified).
       Other errors (timeout, connection lost) map by point 5. With no owner, step 2 fails with `NameHasNoOwner` →
       `Unavailable`: the outcome is unchanged.
    2. `GetNameOwner("org.freedesktop.portal.Desktop")`: the portal's unique name.
@@ -270,7 +272,7 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
 
    | Variant | Cause (explicit `match` arm in the adapter) |
    |---|---|
-   | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; a `MethodError` at step 1 is ignored, point 1); any other error, `NameHasNoOwner` at step 2 included (see below) |
+   | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; a `MethodError` at step 1 is ignored, point 1); any other error (see below) |
    | `SettingNotFound` | `MethodError` named `org.freedesktop.portal.Error.NotFound` (portal without an appearance backend) |
    | `Unsupported` | `MethodError` named `org.freedesktop.DBus.Error.UnknownMethod` or `org.freedesktop.DBus.Error.UnknownInterface` (portal without `Settings.ReadOne`; no fallback to the older `Read`) |
    | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), at any of steps 1 to 4 |
@@ -351,8 +353,7 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
     body and a non-`(ssv)` signal → `UnknownValue`, following goes on; a signal with the right path, interface, member and
     arguments sent by a **second client** (not the owner) → not delivered; no portal at start → `Unavailable` and the worker
     ends (sink dropped); the fake portal already running without a service file → `StartServiceByName` answers
-    `ServiceUnknown`, which is
-    ignored, and the value is read; no bus →
+    `ServiceUnknown` (not asserted by the test), which is ignored, and the value is read; no bus →
     `Unavailable` and the worker ends; the private bus killed while following → `Unavailable` and the worker ends; sink
     returns `Break`, one more signal → the worker ends (sink dropped); `TimedOut` at a subscribe step → `Timeout` (unit test
     of `map_error` if no fake can delay `AddMatch`, which `dbus-daemon` answers). Every row of the point 5 table has at
