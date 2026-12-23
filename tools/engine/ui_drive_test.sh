@@ -114,6 +114,10 @@ assert moves == [(101, 52)], moves
 reads.clear(); frees.clear()
 u.active_row(600)
 assert len(reads) == 1 and len(frees) == 1, (reads, frees)
+# measured on 800x600, AI panel open or closed: address field, active row, "New tab", button row
+measured = [*range(9, 38), *range(63, 91), *range(100, 122), *range(128, 133), *range(144, 150)]
+assert u.first_run(measured) == (76, 90), u.first_run(measured)
+assert u.first_run([]) == (None, None) and u.first_run(list(range(9, 38))) == (None, None)
 u.time.sleep = sleeps.append
 u.pixel = lambda *a: -1
 assert not u.wait_pixel(0, 0, 1, timeout=0.05)
@@ -140,6 +144,7 @@ def run(*argv):
     sys.argv = ["ui_drive.py", *argv]
     u.main()
     return list(log)
+assert u.AI_OPEN == (261, 139) and not hasattr(u, "CUE_AI_OPEN"), u.AI_OPEN  # one AI button constant, measured
 assert run("ai-open") == [
     ("click", *u.AI_OPEN), ("line", "open"), ("line", "ai panel shown"), ("state", u.PANEL_DRAWN),
 ], log

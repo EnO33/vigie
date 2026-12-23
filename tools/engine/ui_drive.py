@@ -240,8 +240,25 @@ def mark_driven():
         open(path, "w").close()
 
 
+ROWS_TOP = 40  # first y below the address field, which is white at x = 14 too (measured on 800x600: field 9..37, active row 63..90)
+
+
+def first_run(ys, top=ROWS_TOP):
+    """(centre, last) of the first run of consecutive values of ys that starts at or below top; (None, None) if none."""
+    run = []
+    for y in ys:
+        if y < top or (run and y != run[-1] + 1):
+            if run:
+                break
+            continue
+        run.append(y)
+    return ((run[0] + run[-1]) // 2, run[-1]) if run else (None, None)
+
+
 def active_row(height):
-    """Centre (y) of the active row: contiguous range of #fff pixels at x = 14 (row padding: right of the bar and its rounded tails, left of the label button)."""
+    """Centre (y) and last y of the active row: first run of #fff pixels at x = 14 below the address field (row padding: right of the bar and its rounded tails, left of the label button).
+
+    The buttons under the rows are white at x = 14 too, so the whole white set must not be taken as one row."""
     image = read_image(ORIGIN[0] + 14, ORIGIN[1], 1, height)
     if not image:
         return None, None
@@ -250,7 +267,7 @@ def active_row(height):
         ys = [y for y in range(img.height) if color_at(img, 0, y) == ACTIVE]
     finally:
         x11.XDestroyImage(image)
-    return (ys[0] + ys[-1]) // 2 if ys else None, (ys[-1] if ys else None)
+    return first_run(ys)
 
 
 def wait_until(pred, timeout, msg=None, interval=0.05):
@@ -319,7 +336,7 @@ def keys_remove(row):
 
 KEYS_REMOVE_AREA = (92, 186, 80, 20)  # where "Retirer" is drawn beside "Enregistrer" of row 0 (measured on 800x600)
 KEYS_FIELD_AREA = (12, 160, 270, 14)  # inside the key field of row 0, off its border (measured on 800x600)
-AI_OPEN = (176, 140)  # "AI" button, measured on an 800x600 screenshot
+AI_OPEN = (261, 139)  # "AI" button of the interface column, measured on an 800x600 screenshot
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
@@ -688,7 +705,6 @@ def appearance_walk(out_dir, theme, width, height):
 
 
 # Chrome cues (story #1001). Positions measured on an 800x600 window, AI panel open, one tab.
-CUE_AI_OPEN = (261, 139)  # "AI" button of the interface column (AI_OPEN is the older layout: it hits "Appearance" now)
 CUE_SELECT_FACE = (500, 21)  # inside the closed #ai-provider, off its border and text
 CUE_POPUP_AREA = (305, 36, 316, 160)  # where the popup list is drawn under the select
 CUE_OPTION = (306, 60)  # window position of an option row: x is its left edge (indicator column)
@@ -751,7 +767,7 @@ def cue_shots(out_dir, theme, width, height):
     os.makedirs(out_dir, exist_ok=True)
     print(f"theme_observed={choose_theme(theme, height)}", flush=True)
     before = region_bytes(AI_MESSAGES)
-    click(*CUE_AI_OPEN)
+    click(*AI_OPEN)
     panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
     print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
     print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)
