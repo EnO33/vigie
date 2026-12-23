@@ -16,8 +16,7 @@
   `<style>`, needles matched without whitespace, string-keyed brackets, CSSOM and decoders,
   `transparent` in text-painting properties). Amendment #926 point 7 is extended by #968 point 5,
   and §4 by #968 point 1. Amendment #968 points 2 and 8 updated by #1022 (needles added by #1018, PR #1027) and #1030
-  (bare `Function` and
-  `.write`, Unicode whitespace, one script element).
+  (bare `Function` and `.write`, Unicode whitespace, one script element).
 
 ## Context
 
@@ -384,9 +383,8 @@ Facts checked on `main` af29458 and on the PR #907 head 5da68b6 (`chore/903-css-
 Update (#1022, `main` 590edbf; #1030, `main` 6d95a35): H2 and H3 record `main` af29458 and stay as written.
 `FORBIDDEN` now has 39 entries in total; #1018 (PR #1027) changed five of them: bare `eval` replaces `eval(`, bare
 `animate` replaces `.animate(`, and `Function(`, `Reflect` and `.write(` are added. PR #1027 also made the guard fail
-closed when the `<script data-vigie>` marker is missing. #1030 replaces `newFunction` and `Function(` by `Function`, and
-`document.write` and `.write(` by `.write` (37 entries once #1039 lands). See `FORBIDDEN` in
-`crates/vigie-adapter-wry/src/chrome.rs`.
+closed when the `<script data-vigie>` marker is missing. #1030 swaps four needles for the bare `Function` and `.write` (37 entries, #1039; the swap is described in point 2).
+See `FORBIDDEN` in `crates/vigie-adapter-wry/src/chrome.rs`.
 
 1. **One style element, written exactly `<style>`.** Compared ASCII-lowercased on the raw asset,
    `<style` occurs exactly once and `</style` exactly once, and the raw asset contains the exact
@@ -398,12 +396,9 @@ closed when the `<script data-vigie>` marker is missing. #1030 replaces `newFunc
    - `FORBIDDEN` is checked on the raw asset with every whitespace character removed: every
      `char` for which `char::is_whitespace` is true (Unicode `White_Space`: VT, NBSP, U+2028/2029 and Zs included) plus
      U+FEFF, which is not `White_Space` (#1030). Needles are written without whitespace: `new Function` is covered by
-     the bare needle `Function` (#1030). The Unicode whitespace rule and the bare needles are the guard once #1039
-     lands;
-     `main` 6d95a35 still strips ASCII whitespace only. Short needles (`atob`, `sheet`) could trip on UI text joined
-     without spaces;
-     #908 may run the new short needles on the script body only (0 hits today: H3 and H4 for the #968 needles; `eval`,
-     `animate`, `Reflect`, `Function` and `.write` checked on `main` 6d95a35, #1030). This catches `eval (x)`,
+     the bare needle `Function` (point 2, #1030). Short needles (`atob`, `sheet`) could trip on UI text joined without
+     spaces; #908 may run the new short needles on the script body only (0 hits today: H3 and H4 for the #968 needles;
+     `eval`, `animate`, `Reflect`, `Function` and `.write` checked on `main` 6d95a35, #1030). This catches `eval (x)`,
      `el.animate ({…})`, `document .
      write(` (needles `eval`, `animate`, `.write`, #1022, #1030). A comment
      that trips a needle once joined is reworded (accepted false positive). Comments are not
@@ -444,22 +439,23 @@ closed when the `<script data-vigie>` marker is missing. #1030 replaces `newFunc
    no needle is written in two places. Scope narrows slightly: the name rule runs on the script,
    `FORBIDDEN` on the whole asset. Accepted: the script is pinned by `sha256` in the CSP (ADR-0006).
    The two needles are removed only in the same change that lands the name rule and its test
-   (#908), so there is no gap. `new Function` is rewritten `newFunction` (point 2).
+   (#908), so there is no gap. `new Function` is covered by the bare needle `Function` (point 2, #1030).
 7. **Living without `\`** (amendment (#926) point 3). A newline in a string: a template literal with
    a real line break. A quote inside a string: the other quote type or a template literal. A
    regular expression: character classes instead of escapes (`/[0-9]+/` for `\d+`). A class
    holding a quote (`/["']/`) trips the bracket rule: use string methods (`includes('"')`,
    `split`). A class with a real space or tab does not match CR or LF, so it is not `\s`.
 8. **Residual risk** (replaces amendment (#926) point 8; updated by #1022 and #1030). A text scan cannot see run-time
-   computed
-   access (`el[k]` with `k` built at run time, for example `(n).toString(36)` or string concatenation). The sorting
+   computed access (`el[k]` with `k` built at run time, for example `(n).toString(36)` or string concatenation). The sorting
    below is by inspection of `FORBIDDEN` (substring match after removing Unicode whitespace), not a test result.
    - Now caught (needles added by #1018): `el[("animate")](…)`, `el[/**/'animate'](…)`, `const {animate:a}=el`,
      `Reflect.get(el,"animate")`, `document/**/.write(x)`. Also caught (#1030): `Function.call(0,"c")()`,
      `Function?.("c")()`, `` Function`c` ``, `const F=Function`, `new/**/Function/**/(x)`, `document?.write(x)`,
      `document.writeln(x)`, `document.write.call(document,x)`, and any needle split by Unicode whitespace or U+FEFF.
    - Still not caught, non-exhaustive: `document[0,'write'](…)`, `const {write}=document`, DOM traversal to the
-     existing style element (`document.head.firstElementChild.textContent = …`), `createElement('sty'+'le')`, and a
+     existing style element (`document.head.firstElementChild.textContent = …`), `createElement('sty'+'le')`, reaching `Function` through `.constructor` of any function value
+     (`(()=>{}).constructor("c")`: no `constructor` needle, it would also hit ordinary code; blocked at run time only by
+     the CSP, which has no `'unsafe-eval'`, ADR-0006), and a
      comment inside a needle other than those listed as caught (`document./**/write(x)`: the dot is followed by `/`, so
      `.write` does not match; and, for example, `docu/**/ment.write` is caught by
      `.write`, but `in/**/nerHTML` is not).
