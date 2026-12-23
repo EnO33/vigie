@@ -380,30 +380,30 @@ Facts checked on `main` af29458 and on the PR #907 head 5da68b6 (`chore/903-css-
 | H4 | The asset holds none of `sheet`, `cssRules`, `selectorText`, `mediaText`, `deleteRule`, `appendRule`, `atob`, `decodeURI`, `unescape`, `fromCharCode`, `fromCodePoint`, `TextDecoder`. | same command |
 | H5 | The asset holds no `transparent`, no `currentcolor` in any case, no `-webkit-text-stroke`, no `-webkit-text-fill-color`. `pair_failures` builds the cross product of every foreground token with every background token, not per rule. `Rgb` holds `r`, `g`, `b` only: every token is opaque. | `grep -ciF`; `tokens_css.rs:208`; `crates/vigie-app/src/design.rs:10` |
 
-Update (#1022, `main` 590edbf; #1030, `main` 6d95a35): H2 and H3 record `main` af29458 and stay as written.
-`FORBIDDEN` now has 39 entries in total; #1018 (PR #1027) changed five of them: bare `eval` replaces `eval(`, bare
-`animate` replaces `.animate(`, and `Function(`, `Reflect` and `.write(` are added. PR #1027 also made the guard fail
-closed when the `<script data-vigie>` marker is missing. #1030 swaps four needles for the bare `Function` and `.write` (37 entries, #1039; the swap is described in point 2).
+Update (#1022, `main` 590edbf; #1030, `main` 6d95a35; #1039, PR #1042, `main` c18889c): H2 and H3 record `main`
+af29458 and stay as written. `FORBIDDEN` had 39 entries on 6d95a35 and has 37 on c18889c (`git show
+c18889c:crates/vigie-adapter-wry/src/chrome.rs`, `FORBIDDEN: [&str; 37]`); #1018 (PR #1027) changed five of them: bare
+`eval` replaces `eval(`, bare `animate` replaces `.animate(`, and `Function(`, `Reflect` and `.write(` are added. PR
+#1027 also made the guard fail closed when the `<script data-vigie>` marker is missing. #1030 swapped four needles for
+two (39 − 4 + 2 = 37, #1039 (PR #1042)); the four needles are named in point 2.
 See `FORBIDDEN` in `crates/vigie-adapter-wry/src/chrome.rs`.
 
 1. **One style element, written exactly `<style>`.** Compared ASCII-lowercased on the raw asset,
    `<style` occurs exactly once and `</style` exactly once, and the raw asset contains the exact
    bytes `<style>` and the exact bytes `</style>` (the parser splits on both). Otherwise the scanner fails. This closes
    `<style media="all">` and `<STYLE>`, which would skip the allow-list and `pair_failures`. A second style element is
-   never needed:
-   tokens come from the composed `:root` block (§1).
+   never needed: tokens come from the composed `:root` block (§1).
 2. **Needles are matched without whitespace; no string-keyed brackets in the script.**
-   - `FORBIDDEN` is checked on the raw asset with every whitespace character removed: every
-     `char` for which `char::is_whitespace` is true (Unicode `White_Space`: VT, NBSP, U+2028/2029 and Zs included) plus
-     U+FEFF, which is not `White_Space` (#1030). Needles are written without whitespace: `new Function` is covered by
-     the bare needle `Function` (point 2, #1030). Short needles (`atob`, `sheet`) could trip on UI text joined without
+   - `FORBIDDEN` is checked on the raw asset with every whitespace character removed: every `char` for which
+     `char::is_whitespace` is true (Unicode `White_Space`: VT, NBSP, U+2028/2029 and Zs included) plus U+FEFF, which
+     is not `White_Space` (#1030). Needles are written without whitespace: `new Function` is covered by the bare
+     needle `Function` (#1030). #1030 replaced the four needles `newFunction` and `Function(` by `Function`, and
+     `document.write` and `.write(` by `.write`. Short needles (`atob`, `sheet`) could trip on UI text joined without
      spaces; #908 may run the new short needles on the script body only (0 hits today: H3 and H4 for the #968 needles;
      `eval`, `animate`, `Reflect`, `Function` and `.write` checked on `main` 6d95a35, #1030). This catches `eval (x)`,
-     `el.animate ({…})`, `document .
-     write(` (needles `eval`, `animate`, `.write`, #1022, #1030). A comment
-     that trips a needle once joined is reworded (accepted false positive). Comments are not
-     stripped, so a comment inside a needle is not caught unless listed as caught in point 8. Bare `eval` catches
-     `eval/**/(s)`.
+     `el.animate ({…})`, `document . write(` (needles `eval`, `animate`, `.write`, #1022, #1030). A comment that trips
+     a needle once joined is reworded (accepted false positive). Comments are not stripped, so a comment inside a
+     needle is not caught unless listed as caught in point 8. Bare `eval` catches `eval/**/(s)`.
    - In the `<script data-vigie>` body, with whitespace removed, `[` directly followed by `"`, `'`
      or `` ` `` fails. This closes `el["animate"](…)`, `document['write'](…)`, `` el[`style`] ``
      written directly. Other forms of literal key are not closed (point 8).
@@ -439,7 +439,7 @@ See `FORBIDDEN` in `crates/vigie-adapter-wry/src/chrome.rs`.
    no needle is written in two places. Scope narrows slightly: the name rule runs on the script,
    `FORBIDDEN` on the whole asset. Accepted: the script is pinned by `sha256` in the CSP (ADR-0006).
    The two needles are removed only in the same change that lands the name rule and its test
-   (#908), so there is no gap. `new Function` is covered by the bare needle `Function` (point 2, #1030).
+   (#908), so there is no gap. `new Function` is covered by the bare needle `Function` (see point 2).
 7. **Living without `\`** (amendment (#926) point 3). A newline in a string: a template literal with
    a real line break. A quote inside a string: the other quote type or a template literal. A
    regular expression: character classes instead of escapes (`/[0-9]+/` for `\d+`). A class
@@ -453,12 +453,14 @@ See `FORBIDDEN` in `crates/vigie-adapter-wry/src/chrome.rs`.
      `Function?.("c")()`, `` Function`c` ``, `const F=Function`, `new/**/Function/**/(x)`, `document?.write(x)`,
      `document.writeln(x)`, `document.write.call(document,x)`, and any needle split by Unicode whitespace or U+FEFF.
    - Still not caught, non-exhaustive: `document[0,'write'](…)`, `const {write}=document`, DOM traversal to the
-     existing style element (`document.head.firstElementChild.textContent = …`), `createElement('sty'+'le')`, reaching `Function` through `.constructor` of any function value
-     (`(()=>{}).constructor("c")`: no `constructor` needle, it would also hit ordinary code; blocked at run time only by
-     the CSP, which has no `'unsafe-eval'`, ADR-0006), and a
-     comment inside a needle other than those listed as caught (`document./**/write(x)`: the dot is followed by `/`, so
-     `.write` does not match; and, for example, `docu/**/ment.write` is caught by
-     `.write`, but `in/**/nerHTML` is not).
+     existing style element (`document.head.firstElementChild.textContent = …`), `createElement('sty'+'le')`, and
+     reaching `Function` through `.constructor`: any object reaches it through `x.constructor.constructor`
+     (`({}).constructor.constructor("c")`, `(()=>{}).constructor("c")`), and the async and generator function
+     constructors are related cases (no `constructor` needle, it would also hit ordinary code). The CSP has no
+     `'unsafe-eval'` (`crates/vigie-adapter-wry/assets/chrome.html:5`, ADR-0006), and blocking the `Function`
+     constructor is what CSP specifies (WebKitGTK enforcement: not verified). Also not caught: a comment inside a
+     needle other than those listed as caught (`document./**/write(x)`: the dot is followed by `/`, so `.write` does
+     not match; and, for example, `docu/**/ment.write` is caught by `.write`, but `in/**/nerHTML` is not).
 
    Escapes (amendment (#926) point 3) and the decoders listed in point 4 are no longer part of that risk (others, such
    as `Blob.text()`, `Response.text()` or `normalize('NFKC')`, need no `\` either). Not decided: a bracket rule
