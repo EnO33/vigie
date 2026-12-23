@@ -896,8 +896,8 @@ struct WireAppearanceView {
     notice: Option<&'static str>,
 }
 
-/// Produces `vigie.setAppearance({"theme":"<name>","accent":"<name>"});`. Both names are fixed
-/// tokens of closed enums (`[a-z-]+`): no user text, nothing to escape.
+/// Produces `vigie.setAppearance({"theme":"<name>","accent":"<name>"});` through `encode_call`.
+/// Both names are fixed tokens of closed enums (`[a-z-]+`): no user text.
 ///
 /// # Errors
 ///
@@ -1757,6 +1757,14 @@ mod tests {
                         .all(|c| c.is_ascii_lowercase() || c == '-' || c == ' ')
                 );
                 assert_eq!(script.matches('"').count(), 8, "{script}");
+                assert_eq!(
+                    script,
+                    format!(
+                        r#"vigie.setAppearance({{"theme":"{}","accent":"{}"}});"#,
+                        theme.name(),
+                        accent.name()
+                    )
+                );
             }
         }
     }

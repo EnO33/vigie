@@ -224,9 +224,11 @@ mod tests {
                 assert!(!v.contains(bad), "{v}");
             }
         }
-        // 4 themes: scheme + 8 colours; 20 accent blocks: 1 declaration.
+        // Per theme: scheme + its colours; per theme × accent: 1 declaration.
         let classes = class_blocks();
-        assert_eq!(classes.matches(';').count(), 4 * 9 + 20);
+        let colours = tokens(Theme::ALL[0], Accent::Blue).theme_colours().len();
+        let expected = Theme::ALL.len() * (1 + colours) + Theme::ALL.len() * Accent::ALL.len();
+        assert_eq!(classes.matches(';').count(), expected);
         assert_no_break_out(&classes);
     }
 
