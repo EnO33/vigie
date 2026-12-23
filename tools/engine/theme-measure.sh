@@ -43,6 +43,9 @@ walk_verdict() {
 # count_seen <values>: switches seen, i.e. values that are not `none` (an empty list is 0, not one empty line).
 count_seen() { printf '%s\n' $1 | grep -v '^$' | grep -vc none || true; }
 
+# seen_list <values>: the values that are not `none`, one per line; nothing when all are (grep exits 1 then, which must not stop the script).
+seen_list() { printf '%s\n' $1 | grep -v none || true; }
+
 # procs <pid>: pid and start time of the process and its descendants, one line each, sorted.
 procs() {
   local p
@@ -81,7 +84,7 @@ switch)
   cat "$T/switch.out"
   values=$(switch_values "$T/switch.out"); seen=$(count_seen "$values")
   # shellcheck disable=SC2086
-  seen_values=$(printf '%s\n' $values | grep -v none); med=$(percentile 50 $seen_values); p95=$(percentile 95 $seen_values)
+  seen_values=$(seen_list "$values"); med=$(percentile 50 $seen_values); p95=$(percentile 95 $seen_values)
   v=$(switch_verdict "${p95:-999}" "$seen" 20)
   echo "switch seen=$seen/20 median_ms=$med p95_ms=$p95 (target p95 < 200) verdict=$v"
   stop; [ "$v" = PASS ] ;;

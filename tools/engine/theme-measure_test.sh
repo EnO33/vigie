@@ -25,6 +25,9 @@ printf 'shot a-backdrop-2.png ring=no reached=no\ncard_toggled=yes\n' >"$t/w2"
 printf 'card_toggled=yes\n' >"$t/w3"
 [ "$(walk_verdict "$t/w3" PASS)" = NOT-VERIFIED ] || fail "a walk with no shot line is NOT-VERIFIED"
 [ "$(count_seen "")" = 0 ] && [ "$(count_seen "none")" = 0 ] && [ "$(count_seen "1 none 2")" = 2 ] || fail "count_seen: seen=0 with no value"
+# errexit is ignored inside an `&&` list: run the all-none case on its own to see the exit code
+( set -euo pipefail; x=$(seen_list "none none"); [ -z "$x" ] ); rc=$?
+[ "$rc" = 0 ] && [ "$(seen_list "1 none 2" | wc -l)" = 2 ] || fail "seen_list: all-none list must be empty and not fail"
 mkdir -p "$t/proc/4242"
 echo '4242 (my proc x) S 1 4242 4242 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 987654 1000 100 18446744073709551615' >"$t/proc/4242/stat"
 [ "$(PROC_ROOT="$t/proc" procs 4242)" = "4242 987654" ] || fail "procs with a space in comm: $(PROC_ROOT="$t/proc" procs 4242)"
