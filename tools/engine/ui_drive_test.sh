@@ -119,6 +119,34 @@ assert len(reads) == 1 and len(frees) == 1, (reads, frees)
 measured = [*range(9, 38), *range(63, 91), *range(100, 122), *range(128, 133), *range(144, 150)]
 assert u.first_run(measured) == (76, 90), u.first_run(measured)
 assert u.first_run([]) == (None, None) and u.first_run(list(range(9, 38))) == (None, None)
+# no active row drawn: "New tab" (22 px) must not be taken for it
+assert u.first_run([*range(9, 38), *range(100, 122)]) == (None, None)
+# active_row takes the first run of the column it reads, not the middle of the whole set
+u.white_ys = lambda h: measured
+assert u.active_row(600) == (76, 90), u.active_row(600)
+u.white_ys = lambda h: None
+assert u.active_row(600) == (None, None)
+# ai-open y: one tab -> 139; two tabs (inactive row between the active one and "New tab") -> refused
+assert u.one_tab_ai_y(measured) == 139
+# non-Light palettes: the fixed y, any-theme and cue-shots have one tab
+assert u.one_tab_ai_y([]) == 139
+assert u.one_tab_ai_y([8, 38, 99, 122]) == 139  # high-contrast: 1 px borders
+assert u.one_tab_ai_y([*range(9, 38), *range(100, 122)]) == 139  # Sage: #fff field and button, row not #fff
+u.white_ys = lambda h: None
+try:
+    u.ai_button_y(600)
+except SystemExit as e:
+    assert "could not be read" in str(e.code), e.code
+else:
+    raise AssertionError("unreadable column accepted")
+two = [*range(9, 38), *range(63, 91), *range(140, 162)]
+for column in (two, [*range(9, 38), *range(95, 123), *range(133, 155)]):
+    try:
+        u.one_tab_ai_y(column)
+    except SystemExit as e:
+        assert "exactly one tab" in str(e.code), e.code
+    else:
+        raise AssertionError("ai-open accepted " + str(column))
 u.time.sleep = sleeps.append
 u.pixel = lambda *a: -1
 assert not u.wait_pixel(0, 0, 1, timeout=0.05)
@@ -137,6 +165,7 @@ u.key = lambda keysym: log.append(("key", keysym))
 u.type_text = lambda text: log.append(("type", text))
 u.time.sleep = lambda s: None
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
+u.white_ys = lambda h: [*range(9, 38), *range(63, 91), *range(100, 122)]
 u.expect_state = lambda name, timeout=5.0: log.append(("state", name))
 u.expect_line = lambda token, timeout=5.0, since=0, prefix="ai command received: ": log.append(("line", token if prefix.startswith("ai command") else prefix + token))
 u.log_size = lambda: 0
@@ -145,9 +174,9 @@ def run(*argv):
     sys.argv = ["ui_drive.py", *argv]
     u.main()
     return list(log)
-assert u.AI_OPEN == (261, 139) and not hasattr(u, "CUE_AI_OPEN"), u.AI_OPEN  # one AI button constant, measured
+assert u.AI_OPEN_X == 261 and not hasattr(u, "CUE_AI_OPEN"), u.AI_OPEN_X  # one AI button constant, measured
 assert run("ai-open") == [
-    ("click", *u.AI_OPEN), ("line", "open"), ("line", "ai panel shown"), ("state", u.PANEL_DRAWN),
+    ("click", u.AI_OPEN_X, 139), ("line", "open"), ("line", "ai panel shown"), ("state", u.PANEL_DRAWN),
 ], log
 assert run("ai-send") == [("state", u.FIELD_FILLED), ("click", *u.AI_SEND), ("line", "send")], log
 assert run("ai-type", "hello") == [("click", *u.AI_PROMPT), ("type", "hello"), ("state", u.FIELD_FILLED)], log
@@ -230,6 +259,7 @@ u.time.monotonic = iter(range(0, 10**9)).__next__  # polls run out at once
 u.window_geometry = lambda: (0, 0, 800, 600)
 u.mark_driven = lambda: None
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
+u.white_ys = lambda h: [*range(9, 38), *range(63, 91), *range(100, 122)]
 u.shot = lambda path, w, h: open(path, "wb").close()
 u.observed_theme = lambda h: "light"
 def walk(*argv):
@@ -466,6 +496,7 @@ import ui_drive as u
 u.time.sleep = lambda s: None
 u.window_geometry = lambda: (0, 0, 800, 600)
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
+u.white_ys = lambda h: [*range(9, 38), *range(63, 91), *range(100, 122)]
 pending = []
 u.click = lambda x, y: open(err, "w").write(pending[0])  # the shell answers the click
 u.mark_driven = lambda: None
