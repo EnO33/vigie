@@ -9,7 +9,11 @@
   Amends: ADR-0015 §1 and §3 (`CONTRAST_PAIRS` becomes `contrast_pairs(theme, accent)`, `focus`
   becomes `accent`, the §3 user-agent button exception goes with `control`) and ADR-0015 amendment
   #921 point 6 (gradient classification, §5).
-  Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #929 research amendment and the #949 and #963 amendments (reviews of PR #948 and #961), consolidated by #1005 (review of PR #975), with follow-ups by #1015 (review of PR #1014) and wording fixes by #1022 (review of PR #1021).
+  Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #929 research amendment and the #949 and
+  #963 amendments (reviews of PR #948 and #961), consolidated by #1005 (review of PR #975), with follow-ups by #1015
+  (review of PR #1014) and wording fixes by #1022 (review of PR #1021); §6 step 1, the point 5 table, points 10.1, 10.2
+  and 11 and the "Not verified" paragraph by #1030
+  (follow-up of PR #1025); point 7 of the #947 amendment by #1022 and #1030.
 
 ## Context
 
@@ -148,12 +152,15 @@ and its recovery rules, ADR-0008, are not a preference's); the keychain (not a s
 
 ### 6. Following the OS colour scheme: XDG portal, unique-name subscription
 
-Consolidated text (#1005). It replaces the base text and the #929 research amendment, the #949 and #963 amendments,
-which it merges and partly reverses (point 1: the subscription now targets the portal's unique name; review of PR #975).
+Consolidated text (#1005). It replaces the base text and the #949 and #963 amendments,
+which it merges and partly reverses (point 1: the subscription now targets the portal's unique name; review of PR #975);
+it keeps the mechanism chosen by the #929 research amendment, summarised under *Mechanism
+(story #929)* below.
 History: the #929 research amendment chose the mechanism (measured in `docs/knowledge/design-system/color-scheme.md`);
 #949 set the adapter design (review of PR #948); #963 followed up (review of PR #961); #1005 consolidated it (review of
 PR #975); #1015 settled the follow-ups of the review of PR #1014 (points 1, 6 and 10); #1022 corrected the wording of
-points 1, 6 and 10 and of Z9 (review of PR #1021). Earlier wordings are in the git history of this file.
+points 1, 6 and 10 and of Z9 (review of PR #1021); #1030 aligned step 1 and point 11 with PR #1025. Earlier wordings are
+in the git history of this file.
 
 #### Mechanism (story #929)
 
@@ -181,8 +188,7 @@ failure in 0.7 ms with no bus, 2.3 ms with a bus and no portal, about 10 ms with
 
 Not verified: whether a real `xdg-desktop-portal` sends `NotFound` or `UnknownMethod` in the cases of point 5 (no portal
 in the image; the names come from the review of #948); whether it nests a second variant in the `ReadOne` reply; its
-cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that is already owned but has no service file
-(the adapter tests pin it on the private bus).
+cold-start time; the dbus-broker reply to `StartServiceByName` for a name that is owned but has no service file.
 
 #### Decision
 
@@ -190,8 +196,12 @@ cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that
    thread opens **one** session-bus connection (`Builder::session()?.method_timeout(call_bound)`), then, in this order, each
    through `Connection::call_method` (bounded, Z1) unless stated:
    1. `StartServiceByName("org.freedesktop.portal.Desktop", 0)` on `org.freedesktop.DBus`: activates a D-Bus-activated
-      portal that is not running yet; a name with no owner and no service file fails with
-      `org.freedesktop.DBus.Error.ServiceUnknown`.
+      portal that is not running yet; any `MethodError` reply (`ServiceUnknown` included) is
+      ignored and step 2 decides (PR #1025): `dbus-daemon` 1.16.6 answers `ServiceUnknown` for a name that is owned but
+      has no service file (adapter test `running_portal_without_service_file_is_read` pins that the value is read, not
+      the reply; dbus-broker: not verified).
+      Other errors (timeout, connection lost) map by point 5. With no owner, step 2 fails with `NameHasNoOwner` →
+      `Unavailable`: the outcome is unchanged.
    2. `GetNameOwner("org.freedesktop.portal.Desktop")`: the portal's unique name.
    3. Subscribe: a `blocking::Proxy` built with that **unique** name as destination, `/org/freedesktop/portal/desktop`,
       `org.freedesktop.portal.Settings` and `CacheProperties::No` (Z9; #1015: no effect today, since the adapter reads no
@@ -262,7 +272,7 @@ cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that
 
    | Variant | Cause (explicit `match` arm in the adapter) |
    |---|---|
-   | `Unavailable` | the session bus cannot be reached or the connection is lost; `MethodError` named `org.freedesktop.DBus.Error.ServiceUnknown` (no portal, step 1); any other error, `NameHasNoOwner` at step 2 included (see below) |
+   | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; a `MethodError` at step 1 is ignored, point 1); any other error (see below) |
    | `SettingNotFound` | `MethodError` named `org.freedesktop.portal.Error.NotFound` (portal without an appearance backend) |
    | `Unsupported` | `MethodError` named `org.freedesktop.DBus.Error.UnknownMethod` or `org.freedesktop.DBus.Error.UnknownInterface` (portal without `Settings.ReadOne`; no fallback to the older `Read`) |
    | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), at any of steps 1 to 4 |
@@ -318,13 +328,18 @@ cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that
        then a good one: "report once" resets on each value). Nothing bounds that flicker. `SettingNotFound`, `Unsupported`
        and `Timeout` come only from the single startup `ReadOne` (or steps 1 to 3), so the portal owner cannot cause them
        more than once per process (point 6). That bound applies to what the portal owner can cause, not to how often the
-       notice is displayed: the notice derived from that state comes back each time the user goes from a fixed theme to
-       System. `Unavailable` after startup is delivered once, then the worker ends. It cannot carry text to the UI (fixed sentences) and cannot change the stored appearance (the portal
+       notice is displayed: the notice derived from that state comes back in every case point 6 lists (the user picks
+       System while the flag is set, or a higher-priority notice clears). `Unavailable` after startup is delivered once,
+       then the worker ends. It cannot carry text to the UI (fixed sentences) and cannot change the stored appearance
+       (the portal
        value is never written to `appearance.toml`); it reaches only `ColorScheme`.
     2. *Squatter.* What matters is who owns the name at step 2 (`GetNameOwner`). When no portal runs, any same-user client
        can own the name by then (whether or not a portal is activatable) and is then the owner of limit 1. It may also take
        the name from a running portal before step 2 if that portal requested it with `AllowReplacement` (the portal's
-       flags: not verified). A takeover after step 2 has no effect: the stream stays on the old unique name (Z3, Z7). Accepted: the same user can already `kill`
+       flags: not verified). A takeover after step 2 gives the new owner no control: the stream stays on the old unique
+       name (Z3, Z7). If the old
+       portal then exits, theme following goes silent (no signal, no notice) until restart. Accepted: the same user can
+       already `kill`
        the process.
     3. *Other clients.* Any other client is ignored (Z7, point 1): it cannot change the theme, show a notice or reach the
        zbus `.expect` of the well-known branch.
@@ -337,7 +352,8 @@ cold-start time; the `dbus-daemon` reply to `StartServiceByName` for a name that
     `Unsupported`; reply `3` and a signal `3` → `UnknownValue` and following goes on; a non-`u32` reply, a non-`v` reply
     body and a non-`(ssv)` signal → `UnknownValue`, following goes on; a signal with the right path, interface, member and
     arguments sent by a **second client** (not the owner) → not delivered; no portal at start → `Unavailable` and the worker
-    ends (sink dropped); the fake portal already running → `StartServiceByName` succeeds and the value is read; no bus →
+    ends (sink dropped); the fake portal already running without a service file → `StartServiceByName` answers
+    `ServiceUnknown` (not asserted by the test), which is ignored, and the value is read; no bus →
     `Unavailable` and the worker ends; the private bus killed while following → `Unavailable` and the worker ends; sink
     returns `Break`, one more signal → the worker ends (sink dropped); `TimedOut` at a subscribe step → `Timeout` (unit test
     of `map_error` if no fake can delay `AddMatch`, which `dbus-daemon` answers). Every row of the point 5 table has at
@@ -436,7 +452,8 @@ Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::s
    `text_requirement(theme)`. Adversarial test: High contrast pairs declared as `NormalText` fail with
    `needs EnhancedText`. Story: #934.
 7. **Script allow-list** (§3). It stays a literal list in the script, tied by a test. The script holds
-   two `Array.of(...)` lists, `THEMES` and `ACCENTS` (`chrome.html` l. 455-456). A Rust test in `chrome.rs` extracts them from the asset
+   two `Array.of(...)` lists, `THEMES` and `ACCENTS` (`crates/vigie-adapter-wry/assets/chrome.html`, constants `THEMES`
+   and `ACCENTS`). A Rust test in `chrome.rs` extracts them from the asset
    and asserts they equal the names of `Theme::ALL` and `Accent::ALL`, in order. Rejected: generating
    the list into the script, which mixes generated text into the hashed script for no added safety.
    Story: #935.
