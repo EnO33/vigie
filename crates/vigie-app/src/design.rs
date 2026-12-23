@@ -809,7 +809,7 @@ mod tests {
             .filter(|p| {
                 ["text on", "danger on", "text-muted on"]
                     .iter()
-                    .any(|prefix| p.name.starts_with(prefix))
+                    .any(|prefix| p.name().starts_with(prefix))
             })
             .collect();
         assert_ne!(texts.len(), 0);
@@ -843,7 +843,7 @@ mod tests {
         let pairs = pairs_of(&t, Requirement::NormalText);
         let pair = pairs
             .iter()
-            .find(|p| p.name == "text on surface")
+            .find(|p| p.name() == "text on surface")
             .expect("pair derived");
         assert!(matches!(
             pair.check(),
@@ -885,20 +885,41 @@ mod tests {
     }
 
     #[test]
-    fn each_foreground_background_pair_is_declared_once() {
+    fn pairs_are_named_after_their_colours_and_declared_once() {
         for theme in Theme::ALL {
             for accent in Accent::ALL {
-                // By name: tokens may share a colour (Light `surface` and `control`).
+                let entries = tokens(*theme, *accent).entries();
+                let colour = |n: &str| {
+                    entries.iter().find_map(|(name, v)| match v {
+                        TokenValue::Colour(c) if *name == n => Some(*c),
+                        TokenValue::Colour(_)
+                        | TokenValue::Px(_)
+                        | TokenValue::Em(_)
+                        | TokenValue::Millis(_)
+                        | TokenValue::Weight(_)
+                        | TokenValue::Keyword(_) => None,
+                    })
+                };
                 let mut seen: Vec<&str> = Vec::new();
                 for p in contrast_pairs(*theme, *accent) {
-                    assert!(
-                        !seen.contains(&p.name()),
-                        "{theme:?} {accent:?}: {}",
-                        p.name()
-                    );
+                    let ctx = format!("{theme:?} {accent:?}: {}", p.name());
+                    let (f, b) = p.name().split_once(" on ").expect(&ctx);
+                    assert_eq!(colour(f), Some(p.foreground()), "{ctx}");
+                    assert_eq!(colour(b), Some(p.background()), "{ctx}");
+                    assert!(!seen.contains(&p.name()), "duplicate {ctx}");
                     seen.push(p.name());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn text_pairs_need_at_least_4_5_in_every_theme() {
+        for theme in Theme::ALL {
+            let pairs = contrast_pairs(*theme, Accent::Blue);
+            let text = pairs.iter().find(|p| p.name() == "text on surface");
+            let min = text.map(|p| p.requirement().minimum());
+            assert!(min >= Some(Requirement::NormalText.minimum()), "{theme:?}");
         }
     }
 
