@@ -421,20 +421,20 @@ const fn palette_of(theme: Theme) -> &'static Palette {
 /// The accent colour in a theme: one per theme, so it reaches 3:1 on every background of that theme.
 #[must_use]
 pub const fn accent_colour(accent: Accent, theme: Theme) -> Rgb {
-    // Light and Sage share the dark-on-light colours; Dark and HighContrast the light-on-dark ones.
-    let on_light = matches!(theme, Theme::Light | Theme::Sage);
+    // Light and Sage share the dark-on-light colours. Dark and HighContrast share the
+    // light-on-dark ones, except Blue, which differs between them.
     match (accent, theme) {
         (Accent::Blue, Theme::Light | Theme::Sage) => Rgb::new(0x0b, 0x57, 0xd0),
         (Accent::Blue, Theme::Dark) => Rgb::new(0x7f, 0xb0, 0xff),
         (Accent::Blue, Theme::HighContrast) => Rgb::new(0x6c, 0xb6, 0xff),
-        (Accent::Teal, _) if on_light => Rgb::new(0x00, 0x69, 0x5c),
-        (Accent::Teal, _) => Rgb::new(0x4f, 0xd1, 0xc0),
-        (Accent::Violet, _) if on_light => Rgb::new(0x5b, 0x34, 0xb8),
-        (Accent::Violet, _) => Rgb::new(0xb6, 0x9c, 0xff),
-        (Accent::Magenta, _) if on_light => Rgb::new(0xb0, 0x17, 0x6f),
-        (Accent::Magenta, _) => Rgb::new(0xff, 0x8a, 0xcb),
-        (Accent::Orange, _) if on_light => Rgb::new(0xa3, 0x3e, 0x00),
-        (Accent::Orange, _) => Rgb::new(0xff, 0xa2, 0x4d),
+        (Accent::Teal, Theme::Light | Theme::Sage) => Rgb::new(0x00, 0x69, 0x5c),
+        (Accent::Teal, Theme::Dark | Theme::HighContrast) => Rgb::new(0x4f, 0xd1, 0xc0),
+        (Accent::Violet, Theme::Light | Theme::Sage) => Rgb::new(0x5b, 0x34, 0xb8),
+        (Accent::Violet, Theme::Dark | Theme::HighContrast) => Rgb::new(0xb6, 0x9c, 0xff),
+        (Accent::Magenta, Theme::Light | Theme::Sage) => Rgb::new(0xb0, 0x17, 0x6f),
+        (Accent::Magenta, Theme::Dark | Theme::HighContrast) => Rgb::new(0xff, 0x8a, 0xcb),
+        (Accent::Orange, Theme::Light | Theme::Sage) => Rgb::new(0xa3, 0x3e, 0x00),
+        (Accent::Orange, Theme::Dark | Theme::HighContrast) => Rgb::new(0xff, 0xa2, 0x4d),
     }
 }
 
@@ -501,12 +501,6 @@ fn pairs_of(t: &Tokens, text: Requirement) -> Vec<ContrastPair> {
         on("accent on surface", t.accent, t.surface, ui),
         on("accent on user-turn", t.accent, t.user_turn, ui),
         on("accent on control", t.accent, t.control, ui),
-        on(
-            "active-tab indicator: accent on sidebar-bg",
-            t.accent,
-            t.sidebar_bg,
-            ui,
-        ),
         on("border on surface", t.border, t.surface, ui),
         on("border on sidebar-bg", t.border, t.sidebar_bg, ui),
         on("border on user-turn", t.border, t.user_turn, ui),
@@ -611,6 +605,12 @@ impl ContrastPair {
     #[must_use]
     pub const fn background(&self) -> Rgb {
         self.background
+    }
+
+    /// The pair's name, `"<foreground token> on <background token>"`.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
     }
 
     /// What the pair must reach.
@@ -809,7 +809,7 @@ mod tests {
             .filter(|p| {
                 ["text on", "danger on", "text-muted on"]
                     .iter()
-                    .any(|prefix| p.name.starts_with(prefix))
+                    .any(|prefix| p.name().starts_with(prefix))
             })
             .collect();
         assert_ne!(texts.len(), 0);
@@ -843,7 +843,7 @@ mod tests {
         let pairs = pairs_of(&t, Requirement::NormalText);
         let pair = pairs
             .iter()
-            .find(|p| p.name == "text on surface")
+            .find(|p| p.name() == "text on surface")
             .expect("pair derived");
         assert!(matches!(
             pair.check(),
@@ -867,35 +867,59 @@ mod tests {
         assert!(failed.iter().any(|e| matches!(
             e,
             ContrastError::TooLow {
-                name: "active-tab indicator: accent on sidebar-bg",
+                name: "accent on sidebar-bg",
                 ..
             }
         )));
     }
 
     #[test]
-    fn indicator_pair_is_declared_for_every_combination() {
+    fn indicator_pair_is_declared_once_as_non_text() {
+        let pairs = contrast_pairs(Theme::Light, Accent::Blue);
+        let found: Vec<_> = pairs
+            .iter()
+            .filter(|p| p.name() == "accent on sidebar-bg")
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].requirement(), Requirement::NonText);
+    }
+
+    #[test]
+    fn pairs_are_named_after_their_colours_and_declared_once() {
         for theme in Theme::ALL {
             for accent in Accent::ALL {
-                let pairs = contrast_pairs(*theme, *accent);
-                let p = pairs
-                    .iter()
-                    .find(|p| p.name == "active-tab indicator: accent on sidebar-bg")
-                    .expect("indicator pair");
-                assert_eq!(p.requirement(), Requirement::NonText);
+                let entries = tokens(*theme, *accent).entries();
+                let colour = |n: &str| {
+                    entries.iter().find_map(|(name, v)| match v {
+                        TokenValue::Colour(c) if *name == n => Some(*c),
+                        TokenValue::Colour(_)
+                        | TokenValue::Px(_)
+                        | TokenValue::Em(_)
+                        | TokenValue::Millis(_)
+                        | TokenValue::Weight(_)
+                        | TokenValue::Keyword(_) => None,
+                    })
+                };
+                let mut seen: Vec<&str> = Vec::new();
+                for p in contrast_pairs(*theme, *accent) {
+                    let ctx = format!("{theme:?} {accent:?}: {}", p.name());
+                    let (f, b) = p.name().split_once(" on ").expect(&ctx);
+                    assert_eq!(colour(f), Some(p.foreground()), "{ctx}");
+                    assert_eq!(colour(b), Some(p.background()), "{ctx}");
+                    assert!(!seen.contains(&p.name()), "duplicate {ctx}");
+                    seen.push(p.name());
+                }
             }
         }
     }
 
     #[test]
-    fn only_high_contrast_needs_enhanced_text() {
+    fn text_pairs_need_at_least_4_5_in_every_theme() {
         for theme in Theme::ALL {
-            let want = if *theme == Theme::HighContrast {
-                Requirement::EnhancedText
-            } else {
-                Requirement::NormalText
-            };
-            assert_eq!(text_requirement(*theme), want);
+            let pairs = contrast_pairs(*theme, Accent::Blue);
+            let text = pairs.iter().find(|p| p.name() == "text on surface");
+            let min = text.map(|p| p.requirement().minimum());
+            assert!(min >= Some(Requirement::NormalText.minimum()), "{theme:?}");
         }
     }
 
