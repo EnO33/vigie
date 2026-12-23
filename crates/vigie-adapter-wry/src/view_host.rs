@@ -18,7 +18,10 @@ use crate::environment::X11Environment;
 /// A `Layout` (not a `Fixed`) so that the views' size requests do not raise the window's
 /// minimum size (ADR-0011, amendment 1).
 #[derive(Debug, Clone)]
-pub struct ViewHost(gtk::Layout, Rc<Cell<Option<WindowBackground>>>);
+pub struct ViewHost {
+    layout: gtk::Layout,
+    background: Rc<Cell<Option<WindowBackground>>>,
+}
 
 impl ViewHost {
     /// Packs a new `Layout` in `window_box` (tao's `default_vbox`). The [`X11Environment`] token
@@ -36,11 +39,11 @@ impl ViewHost {
             }
             Propagation::Proceed
         });
-        Self(layout, background)
+        Self { layout, background }
     }
 
     pub(crate) fn layout(&self) -> &gtk::Layout {
-        &self.0
+        &self.layout
     }
 
     /// Places `view` at `rect`. wry leaves the bounds of a non-`Fixed` container to the adapter.
@@ -50,14 +53,14 @@ impl ViewHost {
         let (width, height): (i32, i32) = rect.size.to_logical::<i32>(scale).into();
         let (x, y): (i32, i32) = rect.position.to_logical::<i32>(scale).into();
         widget.set_size_request(width, height);
-        self.0.move_(&widget, x, y);
+        self.layout.move_(&widget, x, y);
     }
 }
 
 impl WindowSurface for ViewHost {
     fn paint(&self, background: WindowBackground) {
-        self.1.set(Some(background));
-        self.0.queue_draw();
+        self.background.set(Some(background));
+        self.layout.queue_draw();
     }
 }
 
@@ -68,6 +71,15 @@ fn channels(colour: Rgb) -> (f64, f64, f64) {
 
 /// Fills the clip with the tint, or with a top-to-bottom gradient of `height`.
 fn fill(cr: &Context, background: WindowBackground, height: f64) {
+    // The context is shared with the other draw handlers: leave its source as found.
+    if cr.save().is_err() {
+        return;
+    }
+    paint_source(cr, background, height);
+    cr.restore().ok();
+}
+
+fn paint_source(cr: &Context, background: WindowBackground, height: f64) {
     let (r, g, b) = channels(background.start);
     match background.end {
         None => cr.set_source_rgb(r, g, b),

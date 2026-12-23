@@ -1,7 +1,7 @@
 //! Appearance vocabulary: closed enums with stable names for storage and the chrome protocol
 //! (ADR-0016 §1). Pure: no I/O.
 
-use crate::design::{Rgb, accent_colour, tokens};
+use crate::design::{Rgb, tokens};
 use crate::ports::{AppearanceStoreError, ColorSchemeError};
 use thiserror::Error;
 
@@ -421,16 +421,16 @@ pub const fn window_background(
     accent: Accent,
     backdrop: BackdropStyle,
 ) -> WindowBackground {
-    let base = tokens(theme, accent).sidebar_bg;
-    let accent = accent_colour(accent, theme);
+    let shown = tokens(theme, accent);
+    let (base, toward) = (shown.sidebar_bg, shown.accent);
     match backdrop {
         BackdropStyle::Tint => WindowBackground {
-            start: mix(base, accent, 3),
+            start: mix(base, toward, 3),
             end: None,
         },
         BackdropStyle::Gradient => WindowBackground {
             start: base,
-            end: Some(mix(base, accent, 2)),
+            end: Some(mix(base, toward, 2)),
         },
     }
 }

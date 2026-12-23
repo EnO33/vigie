@@ -1541,13 +1541,26 @@ fn open_chrome(
     sink: Rc<dyn Fn(Result<UiCommand, UiMessageError>)>,
     on_lost: OnLost,
 ) -> Result<(WryChrome, Rc<Window>, ViewHost), String> {
+    open_chrome_in(env, sink, on_lost, |_, _| {
+        PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())
+    })
+}
+
+/// Like `open_chrome`, with the chrome area computed from the window's inner size.
+fn open_chrome_in(
+    env: X11Environment,
+    sink: Rc<dyn Fn(Result<UiCommand, UiMessageError>)>,
+    on_lost: OnLost,
+    area_of: impl FnOnce(u32, u32) -> Result<PageArea, String>,
+) -> Result<(WryChrome, Rc<Window>, ViewHost), String> {
     let event_loop = EventLoop::new();
     let window = Rc::new(
         WindowBuilder::new()
             .build(&event_loop)
             .map_err(|err| err.to_string())?,
     );
-    let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
+    let size = window.inner_size();
+    let area = area_of(size.width, size.height)?;
     let host = host_of(&env, &window)?;
     let chrome = WryChrome::new(
         env,
@@ -2329,11 +2342,13 @@ fn pixel(window: &Window, x: i32, y: i32) -> Result<Rgb, String> {
     }
     surface.flush();
     let data = surface.data().map_err(|e| e.to_string())?;
-    // Rgb24 is native-endian 0x00RRGGBB: bytes B, G, R on little-endian.
-    match data.get(..3) {
-        Some(&[blue, green, red]) => Ok(Rgb::new(red, green, blue)),
-        _ => Err("short surface".to_owned()),
-    }
+    // Rgb24 is one native-endian u32, 0x00RRGGBB.
+    let bytes: [u8; 4] = data
+        .get(..4)
+        .and_then(|b| b.try_into().ok())
+        .ok_or("short surface")?;
+    let [_, red, green, blue] = u32::from_ne_bytes(bytes).to_be_bytes();
+    Ok(Rgb::new(red, green, blue))
 }
 
 fn near(got: Rgb, want: Rgb) -> bool {
@@ -2345,61 +2360,42 @@ fn near(got: Rgb, want: Rgb) -> bool {
 /// The window background (story #941): tint and gradient show in the card margin, a second
 /// `paint` replaces the first, and the chrome pixels do not change.
 fn run_window_surface(env: &X11Environment) -> Result<(), String> {
-    let event_loop = EventLoop::new();
-    let window = Rc::new(
-        WindowBuilder::new()
-            .build(&event_loop)
-            .map_err(|err| err.to_string())?,
-    );
-    let size = window.inner_size();
-    let areas = layout(
-        size.width,
-        size.height,
-        PanelState::Closed,
-        TOKENS.card_margin,
-    )
-    .map_err(|e| e.to_string())?;
-    let host = host_of(env, &window)?;
-    let _chrome = WryChrome::new(
+    let areas_of = |width, height| {
+        layout(width, height, PanelState::Closed, TOKENS.card_margin).map_err(|e| e.to_string())
+    };
+    let (chrome, window, host) = open_chrome_in(
         env.clone(),
-        host.clone(),
-        areas.chrome,
         Rc::new(|_| {}),
         Rc::new(|| {}),
-        Theme::Light,
-        Accent::Blue,
-    )
-    .map_err(|e| e.to_string())?;
-    let margin = i32::try_from(TOKENS.card_margin.get()).map_err(|e| e.to_string())?;
-    let chrome_width = i32::try_from(areas.chrome.width()).map_err(|e| e.to_string())?;
-    let height = i32::try_from(size.height).map_err(|e| e.to_string())?;
-    // Left margin of the pages area, at the top and at the bottom of the window.
-    let (x, top, bottom) = (
-        chrome_width.saturating_add(margin / 2),
-        0,
-        height.saturating_sub(1),
-    );
-    let chrome_probe = (chrome_width / 2, height / 2);
-    let settle = || pump(Duration::from_millis(300), || false);
+        |width, height| Ok(areas_of(width, height)?.chrome),
+    )?;
+    let size = window.inner_size();
+    let areas = areas_of(size.width, size.height)?;
+    let to_i32 = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
+    // Last pixel of the margin left of the pages area (`layout` may clamp the margin).
+    check(areas.pages.x() > areas.chrome.width(), "no card margin")?;
+    let x = to_i32(areas.pages.x())?.saturating_sub(1);
+    let (top, bottom) = (0, to_i32(size.height)?.saturating_sub(1));
+    let chrome_probe = (to_i32(areas.chrome.width())? / 2, to_i32(size.height)? / 2);
+    // The chrome document paints over its whole area once loaded: read it only then.
+    wait_until("chrome loaded", || Ok(chrome.is_loaded()))?;
     let tint = Rgb::new(0x20, 0x80, 0xc0);
     host.paint(WindowBackground {
         start: tint,
         end: None,
     });
-    settle();
-    check(near(pixel(&window, x, top)?, tint), "tint at the top")?;
-    check(near(pixel(&window, x, bottom)?, tint), "tint at the bottom")?;
+    wait_until("tint in the margin", || {
+        Ok(near(pixel(&window, x, top)?, tint) && near(pixel(&window, x, bottom)?, tint))
+    })?;
     let chrome_before = pixel(&window, chrome_probe.0, chrome_probe.1)?;
     let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
     host.paint(WindowBackground {
         start,
         end: Some(end),
     });
-    settle();
-    let (got_top, got_bottom) = (pixel(&window, x, top)?, pixel(&window, x, bottom)?);
-    check(got_top != got_bottom, "gradient ends differ")?;
-    check(near(got_top, start), "gradient start")?;
-    check(near(got_bottom, end), "gradient end")?;
+    wait_until("gradient in the margin", || {
+        Ok(near(pixel(&window, x, top)?, start) && near(pixel(&window, x, bottom)?, end))
+    })?;
     check(
         pixel(&window, chrome_probe.0, chrome_probe.1)? == chrome_before,
         "chrome pixel changed by paint",
