@@ -7,8 +7,8 @@
 #   start-dark          stored theme System, portal says dark (1)  -> sidebar pixel is the Dark sidebar-bg
 #   change-while-running portal emits SettingChanged light (2)     -> sidebar pixel becomes the Light sidebar-bg, no restart
 #   no-portal           nothing owns the portal name               -> Light used, shell alive (the notice is derived by the app from the error)
-#   strace              `strace -f -e trace=connect` over start + one scheme change -> 0 AF_INET/AF_INET6 connects,
-#                       with a positive control: the same filter must see an inet connect made on purpose
+#   strace              `strace -f -e trace=connect` over start + 4 theme changes (card and gradient on) + one scheme change
+#                       -> 0 AF_INET/AF_INET6 connects, with a positive control: the same filter must see an inet connect made on purpose
 # Verdicts: PASS, FAIL or NOT-VERIFIED (an unreadable pixel or a failed control is never PASS or FAIL).
 # Exit: 0 all PASS, 1 any FAIL or NOT-VERIFIED, 2 environment missing (no Xvfb, no gi, ...).
 # Expected colours come from SIDEBAR_BG of ui_drive.py (`sidebar-colour`), not from copies here.
@@ -115,20 +115,28 @@ seen=$(await "$LIGHT"); alive=$(shell_alive)
 report no-portal "$(alive_verdict "$(pixel_verdict "$LIGHT" "$seen")" "$alive")" "sidebar=$seen (want $LIGHT) alive=$alive; evidence: the portal call can only fail (no owner, activation fails), the stored theme is System, so the app's Light fallback and SystemSchemeUnavailable notice apply; the notice text itself is not read from pixels"
 stop
 
-echo "=== strace: connect() over start + one scheme change"
+echo "=== strace: connect() over start + 4 theme changes + one scheme change"
+printf 'theme = "system"\naccent = "blue"\nbackdrop = "gradient"\ncard = true\n' >"$XDG_CONFIG_HOME/vigie/appearance.toml"
 printf '#!/bin/sh\nexec strace --kill-on-exit -f -e trace=connect -o "%s/trace.out" "%s" "$@"\n' "$T" "$BIN" >"$T/strace-bin"
 chmod +x "$T/strace-bin"
-portal_start 1 || exit 2
+# Starts Light: the driver's row probe reads the Light palette; the closing Dark proves the scheme change (not the fallback).
+portal_start 2 || exit 2
 BIN="$T/strace-bin" start strace || exit 2
-pre=$(pixel_verdict "$DARK" "$(await "$DARK")")
-portal_set 2
-seen=$(await "$LIGHT")
+pre=$(pixel_verdict "$LIGHT" "$(await "$LIGHT")")
+# Four theme changes by key, the last back to System: the portal change below is seen.
+picked=$(drive theme-pick light dark sage system 2>"$T/pick.err" | grep -c '^picked ' || true)
+[ -s "$T/pick.err" ] && cat "$T/pick.err" >&2
+pre_system=$(pixel_verdict "$LIGHT" "$(await "$LIGHT")")
+portal_set 1
+seen=$(await "$DARK")
 stop; portal_stop
 strace -f -e trace=connect -o "$T/control.out" python3 -I -c 'import socket; s = socket.socket(); s.settimeout(1); s.connect_ex(("127.0.0.1", 9))' || true
 shell_n=$(inet_connect_count "$T/trace.out"); control_n=$(inet_connect_count "$T/control.out")
 v=$(net_verdict "$shell_n" "$control_n")
 # a scheme change that never reached the shell would make the 0 meaningless
-[ "$v" != PASS ] || [ "$(change_verdict "$pre" "$(pixel_verdict "$LIGHT" "$seen")")" = PASS ] || v=NOT-VERIFIED
-report strace "$v" "inet_connects=$shell_n control_inet_connects=$control_n (want 0, control >= 1) dark_before_change=$pre sidebar_after_change=$seen"
+[ "$v" != PASS ] || [ "$(pixel_verdict "$DARK" "$seen")" = PASS ] || v=NOT-VERIFIED
+# fewer than 4 theme changes driven, or System not back (Light again) before the scheme change: the 0 covers less than claimed
+[ "$v" != PASS ] || { [ "$picked" = 4 ] && [ "$pre_system" = PASS ]; } || v=NOT-VERIFIED
+report strace "$v" "inet_connects=$shell_n control_inet_connects=$control_n (want 0, control >= 1) theme_changes=$picked (want 4) light_at_start=$pre light_back_on_system=$pre_system sidebar_after_scheme_change=$seen"
 
 exit "$(exit_code "${VERDICTS[@]}")"
