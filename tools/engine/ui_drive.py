@@ -865,8 +865,9 @@ def theme_pick(themes, height):
             key(KEY_NAMES["down"] if wanted > at else KEY_NAMES["up"])
             time.sleep(0.3)
         at = wanted
+        resolved = "light" if theme == "system" else theme  # System follows the desktop scheme (Light in scheme-e2e until the portal change)
         # Poll: the first read, 0.5 s after the key, can miss the repaint under strace -f.
-        seen = wait_until(lambda: observed_theme(height) == theme and theme, 3.0) or observed_theme(height)
+        seen = wait_until(lambda: observed_theme(height) == resolved and resolved, 3.0) or observed_theme(height)
         print(f"picked {theme} sidebar={seen}", flush=True)
 
 

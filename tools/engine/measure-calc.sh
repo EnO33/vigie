@@ -16,7 +16,7 @@ stats() {
 descendants() {
   local pid="$1" child
   echo "$pid"
-  for child in $(cat /proc/"$pid"/task/*/children 2>/dev/null); do descendants "$child"; done
+  for child in $(cat "${PROC_ROOT:-/proc}"/"$pid"/task/*/children 2>/dev/null); do descendants "$child"; done
 }
 
 # rss_tree_kb <pid> : somme des VmRSS (ko) du pid et de ses descendants. Une somme de RSS compte

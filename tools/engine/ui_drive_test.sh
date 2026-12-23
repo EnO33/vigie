@@ -357,7 +357,7 @@ with contextlib.redirect_stdout(buf):
     walk(out, "dark")
 assert "card_toggled=yes" not in buf.getvalue().splitlines() and "card_toggled=no" in buf.getvalue().splitlines(), buf.getvalue()
 # Arrows ignored: the focus never moves, so no arrow-reached shot may claim "yes".
-state.update({"focus": "page", "tabs": 0, "open": False, "ignore": True, "theme": 1, "accent": 0, "backdrop": 0, "ring": True})
+state.update({"focus": "page", "tabs": 0, "open": False, "ignore": True, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": True, "space_dead": False})
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     walk(out, "dark")

@@ -124,12 +124,12 @@ portal_start 2 || exit 2
 BIN="$T/strace-bin" start strace || exit 2
 await "$LIGHT" >/dev/null # the shell is up and Light before the first key
 # Four picks by key (arrows also pass through the radios in between: more changes happen, 4 are checked), the last back to System: the portal change below is seen.
-pick_out=$(drive theme-pick light dark sage system 2>"$T/pick.err" || true)
+pick_out=$(drive theme-pick dark light sage system 2>"$T/pick.err" || true)
 [ -s "$T/pick.err" ] && cat "$T/pick.err" >&2
 printf '%s\n' "$pick_out"
 # each pick counts only when the sidebar shows it (System resolves to Light: the portal says light until the end)
 picked=0
-for want in "light light" "dark dark" "sage sage" "system light"; do
+for want in "dark dark" "light light" "sage sage" "system light"; do
   read -r name seen_as <<<"$want"
   ! grep -aqx "picked $name sidebar=$seen_as" <<<"$pick_out" || picked=$((picked + 1))
 done
@@ -144,6 +144,6 @@ v=$(net_verdict "$shell_n" "$control_n")
 [ "$v" != PASS ] || [ "$(pixel_verdict "$DARK" "$seen")" = PASS ] || v=NOT-VERIFIED
 # fewer than 4 theme changes driven, or System not back (Light again) before the scheme change: the 0 covers less than claimed
 [ "$v" != PASS ] || { [ "$picked" = 4 ] && [ "$pre_system" = PASS ]; } || v=NOT-VERIFIED
-report strace "$v" "inet_connects=$shell_n control_inet_connects=$control_n (want 0, control >= 1) theme_changes=$picked (want 4; 3 of 4 seen in pixels, the pick light light shows System's Light already) light_back_on_system=$pre_system sidebar_after_scheme_change=$seen"
+report strace "$v" "inet_connects=$shell_n control_inet_connects=$control_n (want 0, control >= 1) theme_changes=$picked (want 4) light_back_on_system=$pre_system sidebar_after_scheme_change=$seen"
 
 exit "$(exit_code "${VERDICTS[@]}")"

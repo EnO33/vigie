@@ -81,7 +81,7 @@ switch)
   cat "$T/switch.out"
   values=$(switch_values "$T/switch.out"); seen=$(count_seen "$values")
   # shellcheck disable=SC2086
-  med=$(percentile 50 $(printf '%s\n' $values | grep -v none)); p95=$(percentile 95 $(printf '%s\n' $values | grep -v none))
+  seen_values=$(printf '%s\n' $values | grep -v none); med=$(percentile 50 $seen_values); p95=$(percentile 95 $seen_values)
   v=$(switch_verdict "${p95:-999}" "$seen" 20)
   echo "switch seen=$seen/20 median_ms=$med p95_ms=$p95 (target p95 < 200) verdict=$v"
   stop; [ "$v" = PASS ] ;;
