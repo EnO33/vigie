@@ -320,13 +320,22 @@ mod tests {
             && t.matches('.').count() <= 1
     }
 
-    /// `0`, a unitless number, `N%`, `Nvh`.
+    /// `calc()` operand: a number or `N%`.
+    fn is_calc_amount(t: &str) -> bool {
+        is_number(t.strip_suffix('%').unwrap_or(t))
+    }
+
+    /// Outside `calc()`: a calc amount or `Nvh`.
     fn is_plain_amount(t: &str) -> bool {
-        is_number(
-            t.strip_suffix("vh")
-                .or_else(|| t.strip_suffix('%'))
-                .unwrap_or(t),
-        )
+        is_calc_amount(t.strip_suffix("vh").unwrap_or(t))
+    }
+
+    /// The token name at the start of what follows a `var(--`.
+    fn var_name(after: &str) -> &str {
+        let end = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(after.len());
+        after.split_at(end).0
     }
 
     fn words(value: &str) -> impl Iterator<Item = &str> {
@@ -344,13 +353,12 @@ mod tests {
         while let Some((head, after)) = tail.split_once("var(--") {
             rest.push_str(head);
             rest.push(' ');
-            match after.split_once(')') {
-                Some((name, more))
-                    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
-                {
-                    tail = more;
-                }
-                _ => return false,
+            match after
+                .strip_prefix(var_name(after))
+                .and_then(|r| r.strip_prefix(')'))
+            {
+                Some(more) => tail = more,
+                None => return false,
             }
         }
         rest.push_str(tail);
@@ -359,8 +367,7 @@ mod tests {
             let Some((inner, more)) = after.split_once(')') else {
                 return false;
             };
-            let ok = words(inner).all(|t| matches!(t, "+" | "-" | "*" | "/") || is_plain_amount(t))
-                && !inner.contains("vh");
+            let ok = words(inner).all(|t| matches!(t, "+" | "-" | "*" | "/") || is_calc_amount(t));
             if !ok {
                 return false;
             }
@@ -429,8 +436,13 @@ mod tests {
     /// attribute writes that are not ARIA.
     fn style_escapes(html: &str) -> Vec<&'static str> {
         let lower = html.to_ascii_lowercase();
-        let (_, script) = html.split_once("<script").unwrap_or((html, ""));
         let mut found = Vec::new();
+        let script = if let Some((_, script)) = html.split_once("<script") {
+            script
+        } else {
+            found.push("script marker missing");
+            ""
+        };
         if !one_style_element(html) {
             found.push("style element");
         }
@@ -637,44 +649,32 @@ mod tests {
         let known: Vec<&str> = TOKENS.entries().iter().map(|(n, _)| *n).collect();
         let mut used = 0;
         for part in CHROME_HTML.split("var(--").skip(1) {
-            let name: String = part
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .collect();
-            assert!(known.contains(&name.as_str()), "undefined token {name}");
+            let name = var_name(part);
+            assert!(known.contains(&name), "undefined token {name}");
             used += 1;
         }
         assert!(used > 0);
     }
 
-    /// Colour tokens named by `var(--…)` in `value`.
-    fn colour_vars(value: &str) -> Vec<&'static str> {
+    /// Colour tokens of `tokens` named by `var(--…)` in `value`, with their colour.
+    fn colour_vars(tokens: &Tokens, value: &str) -> Vec<(&'static str, Rgb)> {
+        let entries = tokens.entries();
         value
             .split("var(--")
             .skip(1)
             .filter_map(|part| {
-                let name = part
-                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                    .next()?;
-                TOKENS
-                    .entries()
-                    .into_iter()
-                    .find(|(n, v)| *n == name && matches!(v, TokenValue::Colour(_)))
-                    .map(|(n, _)| n)
+                let name = var_name(part);
+                entries.iter().find_map(|(n, v)| match v {
+                    TokenValue::Colour(c) if *n == name => Some((*n, *c)),
+                    TokenValue::Colour(_)
+                    | TokenValue::Px(_)
+                    | TokenValue::Em(_)
+                    | TokenValue::Millis(_)
+                    | TokenValue::Weight(_)
+                    | TokenValue::Keyword(_) => None,
+                })
             })
             .collect()
-    }
-
-    fn colour(tokens: &Tokens, name: &str) -> Option<Rgb> {
-        tokens.entries().into_iter().find_map(|(n, v)| match v {
-            TokenValue::Colour(c) if n == name => Some(c),
-            TokenValue::Colour(_)
-            | TokenValue::Px(_)
-            | TokenValue::Em(_)
-            | TokenValue::Millis(_)
-            | TokenValue::Weight(_)
-            | TokenValue::Keyword(_) => None,
-        })
     }
 
     /// Foregrounds, backgrounds and failures of the cross-product rule (ADR-0015 amendment 1).
@@ -685,40 +685,47 @@ mod tests {
         text: Requirement,
         pairs: &[ContrastPair],
     ) -> (usize, usize, Vec<String>) {
-        let mut fg: Vec<(&str, Requirement)> = Vec::new();
-        let mut bg: Vec<&str> = Vec::new();
+        let mut fg: Vec<(&str, Rgb, Requirement)> = Vec::new();
+        let mut bg: Vec<(&str, Rgb)> = Vec::new();
         let mut failures = Vec::new();
         for (prop, value) in style_declarations(html) {
-            let vars = colour_vars(&value);
+            let vars = colour_vars(tokens, &value);
+            let lower = value.to_ascii_lowercase();
+            if prop.starts_with("background") && lower.contains("currentcolor") {
+                failures.push(format!("{prop}: {value} (unclassified colour)"));
+            }
             if prop == "background" || prop == "background-color" {
-                if value.to_ascii_lowercase().contains("currentcolor") {
-                    failures.push(format!("{prop}: {value} (unclassified colour)"));
+                if lower.contains("gradient(") || lower.contains("url(") {
+                    failures.push(format!("{prop}: {value} (unclassified image)"));
                 }
                 bg.extend(vars);
             } else if prop.starts_with("background-") {
-                failures.extend(vars.iter().map(|v| format!("{prop}: --{v} (unclassified)")));
+                failures.extend(
+                    vars.iter()
+                        .map(|(v, _)| format!("{prop}: --{v} (unclassified)")),
+                );
             } else {
                 let need = if prop == "color" {
                     text
                 } else {
                     Requirement::NonText
                 };
-                for v in vars {
-                    match fg.iter_mut().find(|(n, _)| *n == v) {
-                        Some((_, r)) if r.minimum() < need.minimum() => *r = need,
+                for (v, rgb) in vars {
+                    match fg.iter_mut().find(|(n, _, _)| *n == v) {
+                        Some((_, _, r)) if r.minimum() < need.minimum() => *r = need,
                         Some(_) => {}
-                        None => fg.push((v, need)),
+                        None => fg.push((v, rgb, need)),
                     }
                 }
             }
         }
-        bg.sort_unstable();
-        bg.dedup();
-        for (f, need) in &fg {
-            for b in &bg {
+        bg.sort_unstable_by_key(|(n, _)| *n);
+        bg.dedup_by_key(|(n, _)| *n);
+        for (f, frgb, need) in &fg {
+            for (b, brgb) in &bg {
                 let declared = pairs.iter().any(|p| {
-                    Some(p.foreground()) == colour(tokens, f)
-                        && Some(p.background()) == colour(tokens, b)
+                    p.foreground() == *frgb
+                        && p.background() == *brgb
                         && p.requirement().minimum() >= need.minimum()
                 });
                 if !declared {
@@ -793,12 +800,31 @@ mod tests {
             TOKENS.surface,
             Requirement::NonText,
         )];
-        let html = "<style>a { border: 1 solid var(--border) } b { color: var(--border) } c { background: var(--surface) }</style>";
+        // `color` before `border` on one rule: a "last declaration wins" merge would pass.
+        let html = "<style>a { color: var(--border); border: 1 solid var(--border); background: var(--surface) }</style>";
         assert_eq!(
-            pair_failures(html, &TOKENS, Requirement::NormalText, &pairs)
-                .2
-                .len(),
-            1
+            pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2,
+            vec!["--border on --surface needs NormalText".to_owned()]
+        );
+    }
+
+    #[test]
+    fn background_gradient_url_and_currentcolor_fail_closed() {
+        for css in [
+            "a { background: linear-gradient(var(--surface), var(--text)) }",
+            "a { background-color: URL(x) }",
+            "a { background: var(--surface) Radial-Gradient(red, blue) }",
+            "a { background-image: CurrentColor }",
+            "a { background-size: currentcolor }",
+        ] {
+            assert!(!failures_of(css).is_empty(), "{css}");
+        }
+    }
+
+    #[test]
+    fn style_escapes_fails_closed_without_the_script_marker() {
+        assert!(
+            style_escapes("<html><style>a{}</style></html>").contains(&"script marker missing")
         );
     }
 
