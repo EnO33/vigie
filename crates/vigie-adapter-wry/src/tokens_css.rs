@@ -671,15 +671,15 @@ mod tests {
         assert!(used > 0);
     }
 
-    /// Colour tokens of `tokens` named by `var(--…)` in `value`, with their colour.
-    fn colour_vars(tokens: &Tokens, value: &str) -> Vec<(&'static str, Rgb)> {
+    /// Colour tokens of `tokens` named by `var(--…)` in `value`.
+    fn colour_vars(tokens: &Tokens, value: &str) -> Vec<&'static str> {
         let entries = tokens.entries();
         var_tails(value)
             .into_iter()
             .filter_map(|part| {
                 let name = var_name(part);
                 entries.iter().find_map(|(n, v)| match v {
-                    TokenValue::Colour(c) if *n == name => Some((*n, *c)),
+                    TokenValue::Colour(_) if *n == name => Some(*n),
                     TokenValue::Colour(_)
                     | TokenValue::Px(_)
                     | TokenValue::Em(_)
@@ -699,8 +699,8 @@ mod tests {
         text: Requirement,
         pairs: &[ContrastPair],
     ) -> (usize, usize, Vec<String>) {
-        let mut fg: Vec<(&str, Rgb, Requirement)> = Vec::new();
-        let mut bg: Vec<(&str, Rgb)> = Vec::new();
+        let mut fg: Vec<(&str, Requirement)> = Vec::new();
+        let mut bg: Vec<&str> = Vec::new();
         let mut failures = Vec::new();
         for (prop, value) in style_declarations(html) {
             let vars = colour_vars(tokens, &value);
@@ -714,40 +714,42 @@ mod tests {
                 }
                 bg.extend(vars);
             } else if prop.starts_with("background-") {
-                failures.extend(
-                    vars.iter()
-                        .map(|(v, _)| format!("{prop}: --{v} (unclassified)")),
-                );
+                failures.extend(vars.iter().map(|v| format!("{prop}: --{v} (unclassified)")));
             } else {
                 let need = if prop == "color" {
                     text
                 } else {
                     Requirement::NonText
                 };
-                for (v, rgb) in vars {
-                    match fg.iter_mut().find(|(n, _, _)| *n == v) {
-                        Some((_, _, r)) if r.minimum() < need.minimum() => *r = need,
+                for v in vars {
+                    match fg.iter_mut().find(|(n, _)| *n == v) {
+                        Some((_, r)) if r.minimum() < need.minimum() => *r = need,
                         Some(_) => {}
-                        None => fg.push((v, rgb, need)),
+                        None => fg.push((v, need)),
                     }
                 }
             }
         }
-        bg.sort_unstable_by_key(|(n, _)| *n);
-        bg.dedup_by_key(|(n, _)| *n);
-        for (f, frgb, need) in &fg {
-            for (b, brgb) in &bg {
-                let declared = pairs.iter().any(|p| {
-                    p.foreground() == *frgb
-                        && p.background() == *brgb
-                        && p.requirement().minimum() >= need.minimum()
-                });
+        bg.sort_unstable();
+        bg.dedup();
+        for (f, need) in &fg {
+            for b in &bg {
+                // By token name, not colour: tokens sharing a value must each be declared.
+                let name = format!("{f} on {b}");
+                let declared = pairs
+                    .iter()
+                    .any(|p| p.name() == name && p.requirement().minimum() >= need.minimum());
                 if !declared {
                     failures.push(format!("--{f} on --{b} needs {need:?}"));
                 }
             }
         }
         (fg.len(), bg.len(), failures)
+    }
+
+    /// Failures of `html` against `pairs`, with the light theme's tokens and normal text.
+    fn failures_with(html: &str, pairs: &[ContrastPair]) -> Vec<String> {
+        pair_failures(html, &TOKENS, Requirement::NormalText, pairs).2
     }
 
     fn failures_of(css: &str) -> Vec<String> {
@@ -763,13 +765,13 @@ mod tests {
     #[test]
     fn undeclared_text_pair_fails_naming_both_tokens() {
         let pairs = [ContrastPair::new(
-            "a",
+            "text on surface",
             TOKENS.text,
             TOKENS.surface,
             Requirement::NormalText,
         )];
         let html = "<style>.x { color: var(--danger) } .y { background: var(--user-turn) }</style>";
-        let failures = pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2;
+        let failures = failures_with(html, &pairs);
         assert_eq!(
             failures,
             vec!["--danger on --user-turn needs NormalText".to_owned()]
@@ -779,14 +781,14 @@ mod tests {
     #[test]
     fn outline_needs_a_non_text_pair_and_ignores_non_colour_vars() {
         let pairs = [ContrastPair::new(
-            "a",
+            "accent on surface",
             TOKENS.accent,
             TOKENS.surface,
             Requirement::NonText,
         )];
         let html = "<style>a { outline: var(--focus-ring-width) solid var(--accent); border-radius: var(--radius-control) } b { background: var(--user-turn) }</style>";
         assert_eq!(
-            pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2,
+            failures_with(html, &pairs),
             vec!["--accent on --user-turn needs NonText".to_owned()]
         );
     }
@@ -794,14 +796,14 @@ mod tests {
     #[test]
     fn too_low_a_requirement_fails() {
         let pairs = [ContrastPair::new(
-            "a",
+            "danger on surface",
             TOKENS.danger,
             TOKENS.surface,
             Requirement::NonText,
         )];
         let html = "<style>a { color: var(--danger); background: var(--surface) }</style>";
         assert_eq!(
-            pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2,
+            failures_with(html, &pairs),
             vec!["--danger on --surface needs NormalText".to_owned()]
         );
     }
@@ -809,7 +811,7 @@ mod tests {
     #[test]
     fn strictest_requirement_wins_across_properties() {
         let pairs = [ContrastPair::new(
-            "a",
+            "border on surface",
             TOKENS.border,
             TOKENS.surface,
             Requirement::NonText,
@@ -820,7 +822,7 @@ mod tests {
             "<style>a { border: 1 solid var(--border); color: var(--border); background: var(--surface) }</style>",
         ] {
             assert_eq!(
-                pair_failures(html, &TOKENS, Requirement::NormalText, &pairs).2,
+                failures_with(html, &pairs),
                 vec!["--border on --surface needs NormalText".to_owned()],
                 "{html}"
             );
@@ -843,10 +845,7 @@ mod tests {
     #[test]
     fn scanner_sees_var_in_any_case() {
         let t = tokens(Theme::Light, Accent::Blue);
-        let names: Vec<_> = colour_vars(&t, "VAR(--danger) Var(--text)")
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
+        let names = colour_vars(&t, "VAR(--danger) Var(--text)");
         assert_eq!(names, ["danger", "text"]);
         assert_eq!(
             literal_declarations("<style>a{color:VAR(--danger)}</style>"),
@@ -904,6 +903,24 @@ mod tests {
     }
 
     #[test]
+    fn missing_declaration_is_not_hidden_by_a_token_with_the_same_colour() {
+        // Light: `surface` and `control` are both #ffffff.
+        let t = tokens(Theme::Light, Accent::Blue);
+        assert_eq!(t.surface, t.control);
+        let pairs = [ContrastPair::new(
+            "text on surface",
+            t.text,
+            t.surface,
+            Requirement::NormalText,
+        )];
+        let html = "<style>a { color: var(--text); background: var(--control) }</style>";
+        assert_eq!(
+            pair_failures(html, &t, Requirement::NormalText, &pairs).2,
+            vec!["--text on --control needs NormalText".to_owned()]
+        );
+    }
+
+    #[test]
     fn declared_pairs_pass() {
         assert_eq!(
             failures_of("a { color: var(--text) } b { background: var(--surface) }"),
@@ -935,7 +952,7 @@ mod tests {
     fn high_contrast_pairs_declared_as_normal_text_fail() {
         let t = tokens(Theme::HighContrast, Accent::Blue);
         let pairs = [ContrastPair::new(
-            "a",
+            "text on surface",
             t.text,
             t.surface,
             Requirement::NormalText,
