@@ -2703,6 +2703,10 @@ fn hostile_page_stays_windowed(
     let before = allocation(&view()?);
     let chrome_px = (100, to_i32(size.height)?.saturating_sub(10));
     let chrome_before = pixel(&ui.window, chrome_px.0, chrome_px.1)?;
+    let chrome_view = webviews()
+        .into_iter()
+        .find(|w| allocation(w).0 == 0)
+        .ok_or("interface view not found")?;
     click_in_window(ui, 650, 300)?;
     // The page reports what it sees 300 ms after the click: the API is missing.
     let refused = PageTitle::parse("fs:undefined:false:null").map_err(|e| e.to_string())?;
@@ -2729,8 +2733,15 @@ fn hostile_page_stays_windowed(
         pixel(&ui.window, chrome_px.0, chrome_px.1)? == chrome_before,
         "chrome pixel changed under the hostile page",
     )?;
-    // A real click on the chrome still lands in the chrome.
-    focus_field(ui)
+    // The page click took GTK focus from the chrome; a real click on the chrome must give it back.
+    check(
+        !focused_is(&ui.window, &chrome_view),
+        "the page click did not move GTK focus off the interface view",
+    )?;
+    click_in_window(ui, 100, 24)?;
+    wait_until("the chrome click did not land", || {
+        Ok(focused_is(&ui.window, &chrome_view))
+    })
 }
 
 const XTEST: &str = concat!(
