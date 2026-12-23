@@ -114,6 +114,13 @@ fn page(path: &str) -> &'static str {
             "setTimeout(() => history.pushState({}, \"\", \"/route3\"), 1500)</script>"
         ),
         "/blank" => "<script>setTimeout(() => { location = \"about:blank\" }, 300)</script>",
+        // Story #945: paints to its edges above everything and asks for fullscreen on load and on click.
+        "/hostile-card" => concat!(
+            "<title>h</title><style>html,body{margin:0;background:#f00}",
+            "#c{position:fixed;inset:0;z-index:2147483647;background:#f00}</style><div id=c></div>",
+            "<script>const fs = () => document.documentElement.requestFullscreen().catch(() => {});",
+            "fs(); addEventListener(\"click\", fs)</script>"
+        ),
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         "/untitle" => concat!(
             "<script>document.title = \"A\";",
@@ -2397,6 +2404,121 @@ fn run_window_surface(env: &X11Environment) -> Result<(), String> {
         pixel(&window, chrome_probe.0, chrome_probe.1)? == chrome_before,
         "chrome pixel changed by paint",
     )
+}
+
+/// Positive control of `run_hostile_card`: the hostile page loaded and painted its red over the page area.
+fn check_page_red(window: &Window, pages: &PageArea) -> Result<(), String> {
+    let to_i32 = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
+    let x = to_i32(pages.x())?.saturating_add(to_i32(pages.width())? / 2);
+    let y = to_i32(pages.y())?.saturating_add(to_i32(pages.height())? / 2);
+    check(
+        near(pixel(window, x, y)?, Rgb::new(0xff, 0, 0)),
+        "the hostile page did not load and paint red",
+    )
+}
+
+/// Hostile page and the card margin (story #945): a page at `z-index: 2147483647` that paints to its
+/// edges and calls `requestFullscreen()` on load and on click leaves a margin pixel and a chrome
+/// pixel unchanged, and a click on the chrome still reaches the chrome.
+fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
+    let port = serve()?;
+    let event_loop = EventLoop::new();
+    let window = Rc::new(
+        WindowBuilder::new()
+            .build(&event_loop)
+            .map_err(|err| err.to_string())?,
+    );
+    let size = window.inner_size();
+    let areas = layout(
+        size.width,
+        size.height,
+        PanelState::Closed,
+        TOKENS.card_margin,
+    )
+    .map_err(|e| e.to_string())?;
+    let host = host_of(env, &window)?;
+    let commands: Rc<RefCell<Vec<UiCommand>>> = Rc::default();
+    let seen = Rc::clone(&commands);
+    let chrome = WryChrome::new(
+        env.clone(),
+        host.clone(),
+        areas.chrome,
+        Rc::new(move |m| {
+            if let Ok(c) = m {
+                seen.borrow_mut().push(c);
+            }
+        }),
+        Rc::new(|| {}),
+        Theme::Light,
+        Accent::Blue,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut engine = WryPageEngine::new(env.clone(), host.clone(), Rc::new(|_| {}));
+    let tab = TabStrip::new()
+        .open(url(port, "/")?)
+        .map_err(|e| e.to_string())?;
+    ok(engine.set_page_area(areas.pages))?;
+    ok(engine.create_view(tab))?;
+    ok(engine.show_view(tab))?;
+    ok(engine.load(tab, &url(port, "/hostile-card")?))?;
+    let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
+    host.paint(WindowBackground {
+        start,
+        end: Some(end),
+    });
+    let settle = || pump(Duration::from_millis(800), || false);
+    settle();
+    let to_i32 = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
+    let margin = to_i32(TOKENS.card_margin.get())?;
+    // Top margin above the page, left of its centre; a chrome pixel off every control.
+    let page_x = to_i32(areas.pages.x())?;
+    let page_w = to_i32(areas.pages.width())?;
+    let page_y = to_i32(areas.pages.y())?;
+    let margin_px = (page_x.saturating_add(page_w / 2), margin / 2);
+    let chrome_px = (
+        to_i32(areas.chrome.width())? / 2,
+        to_i32(size.height)?.saturating_sub(10),
+    );
+    let (margin_before, chrome_before) = (
+        pixel(&window, margin_px.0, margin_px.1)?,
+        pixel(&window, chrome_px.0, chrome_px.1)?,
+    );
+    check(
+        near(margin_before, start),
+        "the margin shows the gradient start before the click",
+    )?;
+    check_page_red(&window, &areas.pages)?;
+    let (_, ox, oy) = gtk::prelude::WidgetExt::window(window.gtk_window())
+        .ok_or("window not realized")?
+        .origin();
+    // User gesture on the page: `requestFullscreen()` fires again.
+    let click_x = ox.saturating_add(page_x.saturating_add(page_w / 2));
+    let click_y = oy.saturating_add(page_y.saturating_add(to_i32(areas.pages.height())? / 2));
+    xtest(&["click", &click_x.to_string(), &click_y.to_string()])?;
+    settle();
+    check(
+        pixel(&window, margin_px.0, margin_px.1)? == margin_before,
+        "margin pixel changed under the hostile page",
+    )?;
+    check(
+        pixel(&window, chrome_px.0, chrome_px.1)? == chrome_before,
+        "chrome pixel changed under the hostile page",
+    )?;
+    let c = chrome_js(
+        &chrome,
+        "(() => { const r = document.getElementById('new').getBoundingClientRect(); \
+         return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); })()",
+    )?;
+    let (cx, cy) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
+    let at = |v: &str, o: i32| -> Result<i32, String> {
+        Ok(v.parse::<i32>()
+            .map_err(|e| e.to_string())?
+            .saturating_add(o))
+    };
+    xtest(&["click", &at(cx, ox)?.to_string(), &at(cy, oy)?.to_string()])?;
+    let reached = pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab));
+    xtest(&["move", "0", "0"])?;
+    check(reached, "a click on the chrome did not reach the chrome")
 }
 
 fn run_chrome(env: &X11Environment) -> Result<(), String> {
@@ -4798,6 +4920,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_button_cues(&env))
             .and_then(|()| run_chrome_active_indicator(&env))
             .and_then(|()| run_window_surface(&env))
+            .and_then(|()| run_hostile_card(&env))
             .and_then(|()| run_chrome_corrupt_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))

@@ -80,3 +80,14 @@ stop() { pkill -KILL -P "$SPID" 2>/dev/null || true; wait "$SPID" 2>/dev/null ||
 end_category() { [[ $1 == *"ended: "* ]] && echo "${1##*ended: }" || true; }
 # category_is <end line> <category> : the line ended on that category (a prefix: `Settings(` matches any settings error) (an empty one never matches).
 category_is() { local c; c=$(end_category "$1"); [ -n "$c" ] && [[ $c == "$2"* ]]; }
+
+# nosvc_conf: prints the path of a session-bus config without activatable services (nothing can auto-start the developer's keyring).
+# The caller removes the file.
+nosvc_conf() {
+  local f; f=$(mktemp)
+  cat >"$f" <<'XML'
+<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
+XML
+  echo "$f"
+}
