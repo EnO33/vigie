@@ -231,7 +231,6 @@ mkdir -p "$T"/{home,data,config,run,www}; chmod 700 "$T/run"
 REAL_HOME=$HOME # cargo and rustup live under it
 export HOME="$T/home" XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_RUNTIME_DIR="$T/run"
 mkdir -p "$XDG_CONFIG_HOME/vigie"
-card_off "$XDG_CONFIG_HOME" # the pixel probes of ui_drive.py assume the page fills its area edge to edge
 write_config
 keyring_start_unlocked "$PASSWORD" || exit 1
 PROVIDERS=(anthropic openai mistral ollama) # the order of the panel's list: `ai-select N` is the Nth
