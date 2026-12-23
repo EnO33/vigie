@@ -713,15 +713,13 @@ mod tests {
         assert!(!out.contains("witness") && !out.contains("evil.example"));
     }
 
-    /// Forbidden DOM/CSSOM constructions (ADR-0006 §3, ADR-0015 amendments #926, #968).
+    /// Forbidden DOM/CSSOM constructions (ADR-0006 §3, ADR-0015 amendments #926, #968, #1030).
     /// Written without whitespace: the asset is matched with all of it removed.
-    const FORBIDDEN: [&str; 39] = [
+    const FORBIDDEN: [&str; 37] = [
         "innerHTML",
         "outerHTML",
         "insertAdjacentHTML",
-        "document.write",
         "eval",
-        "newFunction",
         "<iframe",
         "createContextualFragment",
         "\\",
@@ -752,13 +750,15 @@ mod tests {
         "fromCharCode",
         "fromCodePoint",
         "TextDecoder",
-        "Function(",
+        "Function",
         "Reflect",
-        ".write(",
+        ".write",
     ];
 
     fn without_whitespace(s: &str) -> String {
-        s.chars().filter(|c| !c.is_ascii_whitespace()).collect()
+        s.chars()
+            .filter(|c| !c.is_whitespace() && *c != '\u{feff}')
+            .collect()
     }
 
     /// Body of the `<script data-vigie>` element, without the tags.
@@ -776,8 +776,12 @@ mod tests {
             .filter(|n| doc.contains(**n))
             .map(|n| (*n).to_owned())
             .collect();
-        // Fail closed: without the marker the bracket rule would scan nothing.
-        let Some(script) = script_body(html).map(without_whitespace) else {
+        // Fail closed: exactly one `<script`, and it is the marked one; otherwise the
+        // bracket rule would scan the wrong element or nothing.
+        let one_marked = html.to_ascii_lowercase().matches("<script").count() == 1
+            && html.matches("<script data-vigie>").count() == 1;
+        let script = script_body(html).map(without_whitespace);
+        let (true, Some(script)) = (one_marked, script) else {
             found.push("script marker".to_owned());
             return found;
         };
@@ -821,8 +825,8 @@ mod tests {
         for (body, needle) in [
             ("eval (x)", "eval"),
             ("el.animate ({})", "animate"),
-            ("document . write(x)", "document.write"),
-            ("new  Function", "newFunction"),
+            ("document . write(x)", ".write"),
+            ("new  Function", "Function"),
             ("el['\\x73tyle']", "['"),
             ("el[\"animate\"](x)", "[\""),
             ("el[`style`]", "[`"),
@@ -830,8 +834,21 @@ mod tests {
             ("eval?.(x)", "eval"),
             ("(0,eval)(x)", "eval"),
             ("window.eval.call(0,x)", "eval"),
-            ("document?.write(x)", ".write("),
-            ("Function(\"code\")()", "Function("),
+            ("document?.write(x)", ".write"),
+            ("Function(\"code\")()", "Function"),
+            ("Function.call(0,\"c\")()", "Function"),
+            ("Function?.(\"c\")()", "Function"),
+            ("Function`c`", "Function"),
+            ("const F=Function", "Function"),
+            ("new Function(\"c\")", "Function"),
+            ("document.writeln(x)", ".write"),
+            ("document.write.call(document,x)", ".write"),
+            ("ev\u{a0}al(x)", "eval"),
+            ("ev\u{b}al(x)", "eval"),
+            ("ev\u{2028}al(x)", "eval"),
+            ("ev\u{2029}al(x)", "eval"),
+            ("ev\u{3000}al(x)", "eval"),
+            ("ani\u{feff}mate", "animate"),
             ("el.animate.call(el,{})", "animate"),
             ("Reflect.get(el,\"x\")", "Reflect"),
         ] {
@@ -839,6 +856,21 @@ mod tests {
             assert!(
                 dangerous_dom_api(&html).contains(&needle.to_owned()),
                 "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_dom_api_requires_one_script_element() {
+        for html in [
+            "<script data-vigie>x</script><SCRIPT>y</SCRIPT>",
+            "<Script>x</Script>",
+            "<script data-vigie>x</script><script data-vigie>y</script>",
+            "<p>none</p>",
+        ] {
+            assert!(
+                dangerous_dom_api(html).contains(&"script marker".to_owned()),
+                "{html}"
             );
         }
     }
@@ -873,7 +905,6 @@ mod tests {
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
              script-src 'sha256-mUjAz83RHcC9iNCr91gcvJ6WEkUXo6QebkqOIN2GeJU='"
         );
-        assert_eq!(CHROME_HTML.matches("<script").count(), 1);
     }
 
     fn sha256_hex(bytes: &[u8]) -> String {
