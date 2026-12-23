@@ -11,9 +11,8 @@
   #921 point 6 (gradient classification, §5).
   Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #929 research amendment and the #949 and
   #963 amendments (reviews of PR #948 and #961), consolidated by #1005 (review of PR #975), with follow-ups by #1015
-  (review of PR #1014) and wording fixes by #1022 (review of PR #1021); §6 step 1, the point 5 table, points 10.1, 10.2
-  and 11 and the "Not verified" paragraph by #1030
-  (follow-up of PR #1025); point 7 of the #947 amendment by #1022 and #1030.
+  (review of PR #1014) and wording fixes by #1022 (review of PR #1021); §6 step 1, the point 5 table, point 11
+  and the "Not verified" paragraph by #1030 (follow-up of PR #1025); points 10.1 and 10.2 by #1030 (points 6-7); point 7 of the #947 amendment by #1022 and #1030.
 
 ## Context
 
@@ -159,7 +158,7 @@ it keeps the mechanism chosen by the #929 research amendment, summarised under *
 History: the #929 research amendment chose the mechanism (measured in `docs/knowledge/design-system/color-scheme.md`);
 #949 set the adapter design (review of PR #948); #963 followed up (review of PR #961); #1005 consolidated it (review of
 PR #975); #1015 settled the follow-ups of the review of PR #1014 (points 1, 6 and 10); #1022 corrected the wording of
-points 1, 6 and 10 and of Z9 (review of PR #1021); #1030 aligned step 1 and point 11 with PR #1025. Earlier wordings are
+points 1, 6 and 10 and of Z9 (review of PR #1021); #1030 aligned step 1 and point 11 with PR #1025 and settled points 10.1 and 10.2. Earlier wordings are
 in the git history of this file.
 
 #### Mechanism (story #929)
@@ -198,7 +197,8 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    1. `StartServiceByName("org.freedesktop.portal.Desktop", 0)` on `org.freedesktop.DBus`: activates a D-Bus-activated
       portal that is not running yet; any `MethodError` reply (`ServiceUnknown` included) is
       ignored and step 2 decides (PR #1025): `dbus-daemon` 1.16.6 answers `ServiceUnknown` for a name that is owned but
-      has no service file (adapter test `running_portal_without_service_file_is_read` pins that the value is read, not
+      has no service file (probe: `dbus-send … StartServiceByName` while a client owns the name, dbus-daemon 1.16.6 →
+      `ServiceUnknown`; adapter test `running_portal_without_service_file_is_read` pins that the value is read, not
       the reply; dbus-broker: not verified).
       Other errors (timeout, connection lost) map by point 5. With no owner, step 2 fails with `NameHasNoOwner` →
       `Unavailable`: the outcome is unchanged.
@@ -331,16 +331,12 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
        notice is displayed: the notice derived from that state comes back in every case point 6 lists (the user picks
        System while the flag is set, or a higher-priority notice clears). `Unavailable` after startup is delivered once,
        then the worker ends. It cannot carry text to the UI (fixed sentences) and cannot change the stored appearance
-       (the portal
-       value is never written to `appearance.toml`); it reaches only `ColorScheme`.
+       (the portal value is never written to `appearance.toml`); it reaches only `ColorScheme`.
     2. *Squatter.* What matters is who owns the name at step 2 (`GetNameOwner`). When no portal runs, any same-user client
        can own the name by then (whether or not a portal is activatable) and is then the owner of limit 1. It may also take
        the name from a running portal before step 2 if that portal requested it with `AllowReplacement` (the portal's
        flags: not verified). A takeover after step 2 gives the new owner no control: the stream stays on the old unique
-       name (Z3, Z7). If the old
-       portal then exits, theme following goes silent (no signal, no notice) until restart. Accepted: the same user can
-       already `kill`
-       the process.
+       name (Z3, Z7). If the old portal then exits, theme following goes silent (no signal, no notice) until restart. Accepted: the same user can already `kill` the process.
     3. *Other clients.* Any other client is ignored (Z7, point 1): it cannot change the theme, show a notice or reach the
        zbus `.expect` of the well-known branch.
     Any later change that lets a portal value do more (a string, a stored setting, an accent) must revisit this point first.
