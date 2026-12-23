@@ -12,7 +12,8 @@
   Amended: §2, §3 and §4 by the #947 amendment (review of PR #946); §6 by the #929 research amendment and the #949 and
   #963 amendments (reviews of PR #948 and #961), consolidated by #1005 (review of PR #975), with follow-ups by #1015
   (review of PR #1014) and wording fixes by #1022 (review of PR #1021); §6 step 1, the point 5 table, point 11
-  and the "Not verified" paragraph by #1030 (follow-up of PR #1025); points 10.1 and 10.2 by #1030 (points 6-7); point 7 of the #947 amendment by #1022 and #1030.
+  and the "Not verified" paragraph by #1030 (follow-up of PR #1025); points 10.1 and 10.2 by #1030 (points 6-7);
+  point 7 of the #947 amendment by #1022 and #1030; the `<select>` popup bullet of the #947 amendment by #989.
 
 ## Context
 
@@ -78,8 +79,10 @@ A free colour picker is rejected by PO decision 2: only a closed set can be prov
   #954)).
 - `Requirement` gains `EnhancedText` (7:1, SC 1.4.6). `pub fn contrast_pairs(theme, accent) ->
   Vec<ContrastPair>` declares the pairs for one combination; in `HighContrast` every `NormalText`
-  pair is `EnhancedText`. The pair `accent on sidebar-bg` (`NonText`) is the declared active-tab
-  indicator pair. The §3 exception for user-agent button faces disappears with `control`.
+  pair is `EnhancedText`. The pair `accent on sidebar-bg` (`NonText`) is the declared active-tab indicator pair. The
+  indicator itself is drawn on the `li.active` `surface` background (#937, `box-shadow: inset var(--indicator-width) 0
+  0 var(--accent)`, `chrome.html:14`); `accent on sidebar-bg` and `accent on surface` are both declared at 3:1
+  (`design.rs:500-501`), so both cover it. The §3 exception for user-agent button faces disappears with `control`.
 - The derived test of ADR-0015 #895 (G8) runs for **every** `Theme × Accent` (4 × 5 = 20
   combinations, a few thousand ratio computations: well under a second). A deliberately failing
   `Tokens` value proves once that the check can fail.
@@ -158,8 +161,8 @@ it keeps the mechanism chosen by the #929 research amendment, summarised under *
 History: the #929 research amendment chose the mechanism (measured in `docs/knowledge/design-system/color-scheme.md`);
 #949 set the adapter design (review of PR #948); #963 followed up (review of PR #961); #1005 consolidated it (review of
 PR #975); #1015 settled the follow-ups of the review of PR #1014 (points 1, 6 and 10); #1022 corrected the wording of
-points 1, 6 and 10 and of Z9 (review of PR #1021); #1030 aligned step 1 and point 11 with PR #1025 and settled points 10.1 and 10.2. Earlier wordings are
-in the git history of this file.
+points 1, 6 and 10 and of Z9 (review of PR #1021); #1030 aligned step 1 and point 11 with PR #1025 and settled
+points 10.1 and 10.2. Earlier wordings are in the git history of this file.
 
 #### Mechanism (story #929)
 
@@ -198,10 +201,11 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
       portal that is not running yet; any `MethodError` reply (`ServiceUnknown` included) is
       ignored and step 2 decides (PR #1025): `dbus-daemon` 1.16.6 answers `ServiceUnknown` for a name that is owned but
       has no service file (probe: `dbus-send … StartServiceByName` while a client owns the name, dbus-daemon 1.16.6 →
-      `ServiceUnknown`; adapter test `running_portal_without_service_file_is_read` pins that the value is read, not
-      the reply; dbus-broker: not verified).
-      Other errors (timeout, connection lost) map by point 5. With no owner, step 2 fails with `NameHasNoOwner` →
-      `Unavailable`: the outcome is unchanged.
+      `ServiceUnknown`; full command and output in the [architect comment on
+      #1041](https://github.com/EnO33/vigie/issues/1041#issuecomment-7985275225); adapter test
+      `running_portal_without_service_file_is_read` pins that the value is read, not the reply; dbus-broker: not
+      verified). Other errors (timeout, connection lost) map by point 5. With no owner, step 2 fails with
+      `NameHasNoOwner` → `Unavailable`: the outcome is unchanged.
    2. `GetNameOwner("org.freedesktop.portal.Desktop")`: the portal's unique name.
    3. Subscribe: a `blocking::Proxy` built with that **unique** name as destination, `/org/freedesktop/portal/desktop`,
       `org.freedesktop.portal.Settings` and `CacheProperties::No` (Z9; #1015: no effect today, since the adapter reads no
@@ -336,7 +340,8 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
        can own the name by then (whether or not a portal is activatable) and is then the owner of limit 1. It may also take
        the name from a running portal before step 2 if that portal requested it with `AllowReplacement` (the portal's
        flags: not verified). A takeover after step 2 gives the new owner no control: the stream stays on the old unique
-       name (Z3, Z7). If the old portal then exits, theme following goes silent (no signal, no notice) until restart. Accepted: the same user can already `kill` the process.
+       name (Z3, Z7). If the old portal then exits, theme following goes silent (no signal, no notice) until restart.
+       Accepted: the same user can already `kill` the process.
     3. *Other clients.* Any other client is ignored (Z7, point 1): it cannot change the theme, show a notice or reach the
        zbus `.expect` of the well-known branch.
     Any later change that lets a portal value do more (a string, a stored setting, an accent) must revisit this point first.
@@ -433,7 +438,8 @@ Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::s
      no `::-webkit-scrollbar`, no pair declared. They stay user-agent appearance (SC 1.4.11 exception,
      ADR-0015 F5). #936 links Xvfb screenshots of each theme with the `#ai-provider` popup open, a
      scrolled list and a selected text. If a theme shows an unreadable popup, scrollbar or selection,
-     #936 opens a follow-up story instead of styling it in passing.
+     #936 opens a follow-up story instead of styling it in passing. Superseded for the `<select>` popup by the
+     update (#989) below; scrollbars and selection are unchanged.
    - **Update (#989): the `<select>` popup is themed.** Measured on WebKitGTK 2.54.3 under Xvfb: `option`
      colours, `color-scheme` and a GTK `CssProvider` leave the popup white, but `appearance: base-select`
      (with `::picker(select)`) makes the engine draw it from CSS. `chrome.html` uses it for `#ai-provider`
