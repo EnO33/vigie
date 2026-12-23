@@ -2,8 +2,10 @@
 # Baseline of epic #856: startup (median/min/max of 10) and RSS of the design-spike prototype with no effect,
 # and of vigie-shell (release) on the same machine, under Xvfb.
 #   baseline.sh <prototype-binary> [vigie-shell-binary]   (default: target/release/vigie-shell)
-# Exit codes: 0 done, 1 a startup median is >= 1 s, 2 usage or environment error.
+# Exit codes: 0 done, 1 a startup median is >= 1 s, 2 usage or environment error (Xvfb never started included).
 set -euo pipefail
+# Inner run: the marker comes first, so a missing marker means xvfb-run never started the script.
+[ -z "${BASELINE_MARK:-}" ] || : >"$BASELINE_MARK"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 M="$ROOT/tools/spike-moteur/measure.sh"
 die() { echo "baseline.sh: $*" >&2; exit 2; }
@@ -15,13 +17,14 @@ SHELL_BIN="$(realpath -- "${2:-$ROOT/target/release/vigie-shell}" 2>/dev/null)" 
 source "$ROOT/tools/engine/poll.sh"
 if [ "${BASELINE_INNER:-}" != 1 ]; then
   command -v xvfb-run >/dev/null && command -v dbus-run-session >/dev/null || die "xvfb-run and dbus-run-session are required"
-  # A bus without activatable services: nothing can start the developer's keyring (as measure-scenarios.sh).
-  CONF="$(nosvc_conf)"
-  trap 'rm -f "$CONF"' EXIT
+  WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+  CONF="$(nosvc_conf)"; mv "$CONF" "$WORK/bus.conf"; CONF="$WORK/bus.conf"
+  code=0
   # A failing inner run must not skip the cleanup: no `exec`.
-  BASELINE_INNER=1 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session --config-file="$CONF" -- \
-    "$0" "$PROTO" "$SHELL_BIN"
-  exit $?
+  BASELINE_MARK="$WORK/started" BASELINE_INNER=1 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session --config-file="$CONF" -- \
+    "$0" "$PROTO" "$SHELL_BIN" || code=$?
+  [ -e "$WORK/started" ] || die "Xvfb never started (xvfb-run exit $code)"
+  exit "$code"
 fi
 
 # Sourcing this moves to the repo root and sets strict mode; it gives serve_dir (server + wait, with a failure branch).

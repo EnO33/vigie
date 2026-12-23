@@ -22,4 +22,9 @@ grep -q 'not executable' "$T/err" || fail "no explanation: $(cat "$T/err")"
 grep -q '^prototype startup_median_ms=' "$T/out" || fail "no prototype median: $(cat "$T/out")"
 [ "$(code "$T/slow" "$T/fast")" = 1 ] || fail "slow prototype must exit 1: $(cat "$T/err")"
 grep -q '^prototype: startup median' "$T/err" || fail "no gap line: $(cat "$T/err")"
+
+# Xvfb never starts (xvfb-run stub runs nothing): exit 2 naming Xvfb and its exit code.
+mkdir "$T/bin"; printf '#!/usr/bin/env bash\nexit 3\n' >"$T/bin/xvfb-run"; chmod +x "$T/bin/xvfb-run"
+PATH="$T/bin:$PATH" TMPDIR="$T" ./baseline.sh "$T/fast" "$T/fast" >"$T/out" 2>"$T/err"; [ $? = 2 ] || fail "xvfb failure must exit 2"
+grep -q 'Xvfb never started (xvfb-run exit 3)' "$T/err" || fail "xvfb message: $(cat "$T/err")"
 echo "baseline_test.sh: ok"
