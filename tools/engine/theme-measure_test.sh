@@ -5,10 +5,8 @@ cd "$(dirname "$0")"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 bash -n theme-measure.sh || fail "bash -n"
 source ./theme-measure.sh
-source ./measure-calc.sh # descendants
 [ "$(percentile 50 5 1 3 2 4)" = 3 ] || fail "median of 5"
 [ "$(percentile 50 4 1 2 3)" = 2 ] || fail "median of an even set is the lower rank (nearest rank)"
-[ -z "$(percentile 95)" ] || fail "percentile of no value prints nothing"
 v=$(percentile 95 $(seq 1 20)); [ "$v" = 19 ] || fail "p95 of 20 values is rank 19: $v"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 printf 'switch 1 to=dark chrome_ms=10.5 margin_ms=20.0\nswitch 2 to=light chrome_ms=30.0 margin_ms=none\nswitch 3 to=dark chrome_ms=12.0 margin_ms=15.0\n' >"$t/o"

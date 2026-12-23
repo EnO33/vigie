@@ -61,12 +61,12 @@ source tools/engine/measure-shell.sh
 UI="$ROOT/tools/engine/ui_drive.py"
 T=$(mktemp -d)
 VERDICTS=()
-BUS_PID="" PORTAL_PID=""
+BUS_PID="" PORTAL_PID="" BUS_CONF=""
 cleanup() {
   local p
   for p in $(jobs -p); do kill "$p" 2>/dev/null || true; done
   wait 2>/dev/null || true
-  rm -rf "$T"
+  rm -rf "$T" "$BUS_CONF"
 }
 trap cleanup EXIT
 temp_home
@@ -75,8 +75,9 @@ store_appearance system blue tint false "$XDG_CONFIG_HOME"
 # Private session bus; the service file makes the portal name activatable, and activation fails (as with no portal installed).
 mkdir "$T/services"
 printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' >"$T/services/portal.service"
-mv "$(nosvc_conf "unix:path=$T/bus" "$T/services")" "$T/bus.conf"
-dbus-daemon --config-file="$T/bus.conf" --nofork >/dev/null 2>&1 &
+# nosvc_conf plus the portal service dir: the portal name is activatable here, on purpose.
+BUS_CONF=$(nosvc_conf "unix:path=$T/bus" "$T/services")
+dbus-daemon --config-file="$BUS_CONF" --nofork >/dev/null 2>&1 &
 poll 5 test -S "$T/bus" || { echo "scheme-e2e: private bus did not start" >&2; exit 2; }
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$T/bus"
 

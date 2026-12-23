@@ -33,7 +33,6 @@ if [ "${1:-}" != --inner ]; then
   [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|search-configured|real <url>|crash [page|interface]|reload-time|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
   # A bus without activatable services: nothing can auto-start gnome-keyring on the developer's real keyring
   # (same config as measure-keychain.sh "absent"). The inner run removes the file.
-  NOSVC_CONF=$(mktemp)
   NOSVC_CONF=$(nosvc_conf)
   export NOSVC_CONF
   exec xvfb-run -a dbus-run-session --config-file="$NOSVC_CONF" -- "$ROOT/tools/engine/measure-scenarios.sh" --inner "$@"

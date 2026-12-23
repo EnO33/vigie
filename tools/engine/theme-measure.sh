@@ -64,7 +64,6 @@ if [ "${1:-}" != --inner ]; then
 fi
 what=$2
 source tools/engine/measure-shell.sh
-source tools/engine/measure-calc.sh # descendants
 T=$(mktemp -d)
 trap 'for p in $(jobs -p); do kill "$p" 2>/dev/null || true; done; rm -rf "$T" "${NOSVC_CONF:-}"' EXIT
 temp_home

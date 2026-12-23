@@ -164,13 +164,13 @@ fi
 if [ "$1" != --inner ]; then exec xvfb-run -a "$SELF" --inner "$@"; fi
 shift
 KC_TMP=$(mktemp -d); export KC_TMP
-trap 'rm -rf "$KC_TMP"' EXIT
 # A bus without activatable services: nothing can start gnome-keyring behind our back (« keychain absent »).
-mv "$(nosvc_conf)" "$KC_TMP/nosvc.conf"
+NOSVC=$(nosvc_conf)
+trap 'rm -rf "$KC_TMP" "$NOSVC"' EXIT
 # session <mode> <function> : runs the function in a fresh D-Bus session set up for the mode.
 session() {
   local config=()
-  [ "$1" != absent ] || config=(--config-file="$KC_TMP/nosvc.conf")
+  [ "$1" != absent ] || config=(--config-file="$NOSVC")
   echo "=== mode=$1 case=$2"
   dbus-run-session "${config[@]}" -- "$SELF" --case "$1" "$2"
 }

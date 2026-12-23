@@ -9,6 +9,7 @@ source ./measure-calc.sh
 [ "$(stats 3 1 2)" = "median=2.00 min=1.00 max=3.00 n=3" ] || fail "médiane impaire"
 [ "$(stats 4.5 1 2 10)" = "median=3.25 min=1.00 max=10.00 n=4" ] || fail "médiane paire"
 [ "$(stats 7)" = "median=7.00 min=7.00 max=7.00 n=1" ] || fail "un seul"
+[ -z "$(percentile 95)" ] || fail "percentile of no value prints nothing"
 stats >/dev/null && fail "aucune valeur doit échouer"
 
 probe_has_row "412 430" || fail "probe_has_row: a row"

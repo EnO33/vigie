@@ -18,7 +18,7 @@ if [ "${BASELINE_INNER:-}" != 1 ]; then
   # A bus without activatable services: nothing can start the developer's keyring (as measure-scenarios.sh).
   CONF="$(nosvc_conf)"
   trap 'rm -f "$CONF"' EXIT
-    # A failing inner run must not skip the cleanup: no `exec`.
+  # A failing inner run must not skip the cleanup: no `exec`.
   BASELINE_INNER=1 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session --config-file="$CONF" -- \
     "$0" "$PROTO" "$SHELL_BIN"
   exit $?
