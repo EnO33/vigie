@@ -12,6 +12,9 @@ stats() {
           printf "median=%.2f min=%.2f max=%.2f n=%d\n", m, v[1], v[NR], NR }'
 }
 
+# percentile <p> <values…> : nearest rank (the smallest value with at least p % of the values at or below it); nothing for no value.
+percentile() { local p=$1; shift; [ $# -gt 0 ] || return 0; printf '%s\n' "$@" | sort -g | awk -v p="$p" '{ v[NR] = $1 } END { r = int(p * NR / 100); if (r < p * NR / 100) r++; if (r < 1) r = 1; print v[r] }'; }
+
 # descendants <pid> : pid et tous ses descendants vivants, un par ligne.
 descendants() {
   local pid="$1" child

@@ -70,12 +70,12 @@ cleanup() {
 }
 trap cleanup EXIT
 temp_home
-printf 'theme = "system"\naccent = "blue"\nbackdrop = "tint"\ncard = false\n' >"$XDG_CONFIG_HOME/vigie/appearance.toml"
+store_appearance system blue tint false "$XDG_CONFIG_HOME"
 
 # Private session bus; the service file makes the portal name activatable, and activation fails (as with no portal installed).
 mkdir "$T/services"
 printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' >"$T/services/portal.service"
-printf '<busconfig><type>session</type><listen>unix:path=%s/bus</listen><auth>EXTERNAL</auth><servicedir>%s/services</servicedir><policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy></busconfig>' "$T" "$T" >"$T/bus.conf"
+mv "$(nosvc_conf "unix:path=$T/bus" "$T/services")" "$T/bus.conf"
 dbus-daemon --config-file="$T/bus.conf" --nofork >/dev/null 2>&1 &
 poll 5 test -S "$T/bus" || { echo "scheme-e2e: private bus did not start" >&2; exit 2; }
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$T/bus"
@@ -116,7 +116,7 @@ report no-portal "$(alive_verdict "$(pixel_verdict "$LIGHT" "$seen")" "$alive")"
 stop
 
 echo "=== strace: connect() over start + 4 theme changes + one scheme change"
-printf 'theme = "system"\naccent = "blue"\nbackdrop = "gradient"\ncard = true\n' >"$XDG_CONFIG_HOME/vigie/appearance.toml"
+store_appearance system blue gradient true "$XDG_CONFIG_HOME"
 printf '#!/bin/sh\nexec strace --kill-on-exit -f -e trace=connect -o "%s/trace.out" "%s" "$@"\n' "$T" "$BIN" >"$T/strace-bin"
 chmod +x "$T/strace-bin"
 # Starts Light: the driver's row probe reads the Light palette; the closing Dark proves the scheme change (not the fallback).

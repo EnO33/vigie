@@ -28,7 +28,7 @@ temp_home
 for theme in light dark high-contrast sage; do
   for card in true false; do
     name="$theme-card-$([ $card = true ] && echo on || echo off)"
-    printf 'theme = "%s"\naccent = "blue"\nbackdrop = "gradient"\ncard = %s\n' "$theme" "$card" >"$XDG_CONFIG_HOME/vigie/appearance.toml"
+    store_appearance "$theme" blue gradient "$card" "$XDG_CONFIG_HOME"
     for view in plain ai; do
       start "$name-$view"
       if [ $view = ai ]; then drive ai-open any-theme; file="$OUT/$name-ai.png"; else sleep 2; file="$OUT/$name.png"; fi

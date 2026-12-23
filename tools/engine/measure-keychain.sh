@@ -16,6 +16,7 @@ BIN="$ROOT/target/release/vigie-shell"
 D="python3 -I $ROOT/tools/engine/ui_drive.py"
 M=tools/engine/measure-shell.sh
 source tools/engine/measure-calc.sh
+source tools/engine/poll.sh
 source tools/engine/measure-shell.sh
 SECRETS=org.freedesktop.secrets
 LOGIN=/org/freedesktop/secrets/collection/login
@@ -165,10 +166,7 @@ shift
 KC_TMP=$(mktemp -d); export KC_TMP
 trap 'rm -rf "$KC_TMP"' EXIT
 # A bus without activatable services: nothing can start gnome-keyring behind our back (« keychain absent »).
-cat >"$KC_TMP/nosvc.conf" <<'XML'
-<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
-<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
-XML
+mv "$(nosvc_conf)" "$KC_TMP/nosvc.conf"
 # session <mode> <function> : runs the function in a fresh D-Bus session set up for the mode.
 session() {
   local config=()

@@ -34,10 +34,7 @@ if [ "${1:-}" != --inner ]; then
   # A bus without activatable services: nothing can auto-start gnome-keyring on the developer's real keyring
   # (same config as measure-keychain.sh "absent"). The inner run removes the file.
   NOSVC_CONF=$(mktemp)
-  cat >"$NOSVC_CONF" <<'XML'
-<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
-<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
-XML
+  NOSVC_CONF=$(nosvc_conf)
   export NOSVC_CONF
   exec xvfb-run -a dbus-run-session --config-file="$NOSVC_CONF" -- "$ROOT/tools/engine/measure-scenarios.sh" --inner "$@"
 fi
@@ -72,8 +69,7 @@ export ORIG_XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" # provenance() runs git with 
 export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
 # SEED_GRADIENT=1: start with the card on and the gradient backdrop (story #945). A pre-epic binary ignores the file.
 if [ "${SEED_GRADIENT:-}" = 1 ]; then
-  mkdir -p "$TMP/config/vigie"
-  printf 'theme = "light"\naccent = "blue"\nbackdrop = "gradient"\ncard = true\n' >"$TMP/config/vigie/appearance.toml"
+  store_appearance light blue gradient true "$TMP/config"
 fi
 
 # serve : sert $TMP/site sur 127.0.0.1 ; PORT reçoit le port.

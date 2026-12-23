@@ -54,8 +54,13 @@ ended_seen() { [ -n "$(ended_line "$1")" ]; }
 # card_off <config home> : stores "no card" so the pages fill their area edge to edge; the pixel probes of the
 # scenarios read the window corners and assume it (the default card inset is a story of its own).
 card_off() {
-  mkdir -p "$1/vigie"
-  printf 'theme = "light"\naccent = "blue"\nbackdrop = "tint"\ncard = false\n' >"$1/vigie/appearance.toml"
+  store_appearance light blue tint false "$1"
+}
+
+# store_appearance <theme> <accent> <backdrop> <card true|false> <config home> : writes the stored appearance of the shell.
+store_appearance() {
+  mkdir -p "$5/vigie"
+  printf 'theme = "%s"\naccent = "%s"\nbackdrop = "%s"\ncard = %s\n' "$1" "$2" "$3" "$4" >"$5/vigie/appearance.toml"
 }
 
 # temp_home : fresh HOME and XDG dirs under $T (the caller owns $T and its cleanup).
@@ -81,13 +86,12 @@ end_category() { [[ $1 == *"ended: "* ]] && echo "${1##*ended: }" || true; }
 # category_is <end line> <category> : the line ended on that category (a prefix: `Settings(` matches any settings error) (an empty one never matches).
 category_is() { local c; c=$(end_category "$1"); [ -n "$c" ] && [[ $c == "$2"* ]]; }
 
-# nosvc_conf: prints the path of a session-bus config without activatable services (nothing can auto-start the developer's keyring).
-# The caller removes the file.
+# nosvc_conf [listen address] [service dir] : prints the path of a session-bus config without activatable services
+# (nothing can auto-start the developer's keyring). The listen address defaults to a socket under /tmp; a service dir
+# adds the services of a test. The caller removes the file.
 nosvc_conf() {
   local f; f=$(mktemp)
-  cat >"$f" <<'XML'
-<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
-<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
-XML
+  printf '<busconfig><type>session</type><listen>%s</listen><auth>EXTERNAL</auth>%s\n%s</busconfig>\n' "${1:-unix:tmpdir=/tmp}" "${2:+<servicedir>$2</servicedir>}" \
+    '<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>' >"$f"
   echo "$f"
 }
