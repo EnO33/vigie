@@ -85,6 +85,13 @@ Reduced motion does not touch hover: the chrome is shown at once (see C4) and ho
 16 ms, l. 104-108); `vigie-app` holds a state (hidden / shown, by hover or by shortcut) and a port
 event, no GTK type (l. 134-138).
 
+Amendment (#1050): page-initiated fullscreen is disabled with `WebKitSettings:enable-fullscreen = false` on page views
+(`build_view`, called from `WryPageEngine::create_view`). The page sees no Fullscreen API (`requestFullscreen` is
+undefined), so "the size of the chrome after a fullscreen request" can no longer arise through the Fullscreen API:
+that open point is closed for it. It stays open for the `HTMLVideoElement.webkitEnterFullscreen` path: whether a
+playing `<video>` can still reach `enter-fullscreen` is **not verified**, see #1055. Allowing fullscreen later, with a
+visible exit cue, needs its own ADR.
+
 ### C4 — motion
 
 `c4-motion.md`: method G, 20 slides in and out, `median 16.67, p95 16.67, 0 over 16.7 ms` (l. 53-54);

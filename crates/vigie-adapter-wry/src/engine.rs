@@ -215,6 +215,8 @@ impl WryPageEngine {
         })?;
         settings.set_enable_dns_prefetching(false);
         settings.set_enable_hyperlink_auditing(false);
+        // A page must not take over the window (#1050, VISION principle 2): the page sees no Fullscreen API.
+        settings.set_enable_fullscreen(false);
         let tracker = Rc::new(RefCell::new(UrlTracker::default()));
         let emit =
             move |sink: &Sink, state: &RefCell<UrlTracker>, signal, wv: &webkit2gtk::WebView| {

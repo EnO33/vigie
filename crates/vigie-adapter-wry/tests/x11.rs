@@ -118,8 +118,11 @@ fn page(path: &str) -> &'static str {
         "/hostile-card" => concat!(
             "<title>h</title><style>html,body{margin:0;background:#f00}",
             "#c{position:fixed;inset:0;z-index:2147483647;background:#f00}</style><div id=c></div>",
-            "<script>const fs = () => document.documentElement.requestFullscreen().catch(() => {});",
-            "fs(); addEventListener(\"click\", fs)</script>"
+            "<script>const fs = () => document.documentElement.requestFullscreen?.().catch(() => {});",
+            // The title reports what the page sees (#1050); `requestFullscreen?.()` is optional-called so the listener survives a missing API.
+            "const report = () => { document.title = \"fs:\" + typeof document.documentElement.requestFullscreen",
+            " + \":\" + (document.fullscreenEnabled === true) + \":\" + document.fullscreenElement };",
+            "fs(); addEventListener(\"click\", () => { fs(); setTimeout(report, 300) })</script>"
         ),
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         "/untitle" => concat!(
@@ -2453,7 +2456,7 @@ fn check_page_red(window: &Window, pages: &PageArea) -> Result<(), String> {
 }
 
 /// Hostile page and the card margin (story #945): a page at `z-index: 2147483647` that paints to its
-/// edges and calls `requestFullscreen()` on load and on click leaves a margin pixel and a chrome
+/// edges and tries `requestFullscreen()` on load and on click (the API is undefined since #1050) leaves a margin pixel and a chrome
 /// pixel unchanged, and a click on the chrome still reaches the chrome.
 fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
     let port = serve()?;
@@ -2475,7 +2478,13 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
         },
     )?;
     let size = window.inner_size();
-    let mut engine = WryPageEngine::new(env.clone(), host.clone(), Rc::new(|_| {}));
+    let events: Events = Rc::default();
+    let page_sink = Rc::clone(&events);
+    let mut engine = WryPageEngine::new(
+        env.clone(),
+        host.clone(),
+        Rc::new(move |ev| page_sink.borrow_mut().push(ev)),
+    );
     let tab = TabStrip::new()
         .open(url(port, "/")?)
         .map_err(|e| e.to_string())?;
@@ -2517,6 +2526,12 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
     let click_y = oy.saturating_add(page_y.saturating_add(to_i32(areas.pages.height())? / 2));
     xtest(&["click", &click_x.to_string(), &click_y.to_string()])?;
     settle();
+    // #1050: the Fullscreen API is disabled, so the page sees it as missing.
+    let refused = PageTitle::parse("fs:undefined:false:null").map_err(|e| e.to_string())?;
+    check(
+        has(&events, &PageEventKind::TitleChanged(refused)),
+        "the page still sees the Fullscreen API",
+    )?;
     check(
         pixel(&window, margin_px.0, margin_px.1)? == margin_before,
         "margin pixel changed under the hostile page",
@@ -2574,7 +2589,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     set_area_skips_unchanged(&ui)?;
     chrome_focus_takes_the_keyboard(&ui, &chrome_view)?;
     panel_chord_reaches_the_handler(&ui)?;
-    let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
+    let _engine = page_cannot_reach_bridge(env, &mut ui, port)?.0;
     abandoned_draft(&ui)?;
     // Last: its turn adds a `li`, which the row counts above would see.
     ai_rendering(&ui)?;
@@ -2651,11 +2666,82 @@ fn chrome_focus_takes_the_keyboard(ui: &Ui, view: &webkit2gtk::WebView) -> Resul
 /// Run under openbox (`VIGIE_X11_WM=1`): the interface keeps focus when the window is deactivated.
 fn run_chrome_wm(env: &X11Environment) -> Result<(), String> {
     let (mut ui, port) = open_ui(env)?;
-    let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
+    let (mut engine, tab, events) = page_cannot_reach_bridge(env, &mut ui, port)?;
     wait_active(&ui, true, "Vigie window never became active")?;
     abandoned_draft(&ui)?;
     click_moves_gtk_focus(&ui)?;
-    deactivated_window_keeps_draft(&ui)
+    deactivated_window_keeps_draft(&ui)?;
+    hostile_page_stays_windowed(&mut engine, tab, &events, &ui, port)
+}
+
+/// #1050: a real click on a page that calls `requestFullscreen()` must not fullscreen the toplevel,
+/// resize it or move the page view, the chrome stays as it was and a click on it still works.
+/// Needs a window manager. Reuses the tab of `page_cannot_reach_bridge`, so the page view is the
+/// only one on the page area.
+fn hostile_page_stays_windowed(
+    engine: &mut WryPageEngine,
+    tab: TabId,
+    events: &Events,
+    ui: &Ui,
+    port: u16,
+) -> Result<(), String> {
+    ok(engine.load(tab, &url(port, "/hostile-card")?))?;
+    let view = || {
+        webviews()
+            .into_iter()
+            .find(|w| w.uri().is_some_and(|u| u.contains("/hostile-card")))
+            .ok_or_else(|| "hostile page view not found".to_owned())
+    };
+    let loaded = PageTitle::parse("h").map_err(|e| e.to_string())?;
+    check(
+        pump(TIMEOUT, || {
+            has(events, &PageEventKind::TitleChanged(loaded.clone()))
+        }),
+        "hostile page loaded",
+    )?;
+    let size = ui.window.inner_size();
+    let before = allocation(&view()?);
+    let chrome_px = (100, to_i32(size.height)?.saturating_sub(10));
+    let chrome_before = pixel(&ui.window, chrome_px.0, chrome_px.1)?;
+    let chrome_view = webviews()
+        .into_iter()
+        .find(|w| allocation(w).0 == 0)
+        .ok_or("interface view not found")?;
+    click_in_window(ui, 650, 300)?;
+    // The page reports what it sees 300 ms after the click: the API is missing.
+    let refused = PageTitle::parse("fs:undefined:false:null").map_err(|e| e.to_string())?;
+    check(
+        pump(TIMEOUT, || {
+            has(events, &PageEventKind::TitleChanged(refused.clone()))
+        }),
+        "the click did not reach the page, or the page still sees the Fullscreen API",
+    )?;
+    let gdk_window =
+        gtk::prelude::WidgetExt::window(ui.window.gtk_window()).ok_or("window not realized")?;
+    check(
+        !gdk_window
+            .state()
+            .contains(gtk::gdk::WindowState::FULLSCREEN),
+        "the page fullscreened the toplevel",
+    )?;
+    check(ui.window.inner_size() == size, "the window changed size")?;
+    check(
+        allocation(&view()?) == before,
+        "the page view moved or resized",
+    )?;
+    check(
+        pixel(&ui.window, chrome_px.0, chrome_px.1)? == chrome_before,
+        "chrome pixel changed under the hostile page",
+    )?;
+    // The page click took GTK focus from the chrome; a real click on the chrome must give it back.
+    check(
+        !focused_is(&ui.window, &chrome_view),
+        "the page click did not move GTK focus off the interface view",
+    )?;
+    click_in_window(ui, 100, 24)?;
+    wait_until("the chrome click did not land", || {
+        Ok(focused_is(&ui.window, &chrome_view))
+    })
 }
 
 const XTEST: &str = concat!(
@@ -4547,7 +4633,7 @@ fn page_cannot_reach_bridge(
     env: &X11Environment,
     ui: &mut Ui,
     port: u16,
-) -> Result<WryPageEngine, String> {
+) -> Result<(WryPageEngine, TabId, Events), String> {
     let events: Events = Rc::default();
     let page_sink = Rc::clone(&events);
     let mut engine = WryPageEngine::new(
@@ -4568,7 +4654,7 @@ fn page_cannot_reach_bridge(
         "page /ipc exécutée",
     )?;
     no_message(ui, "la page a atteint le pont de l'interface")?;
-    Ok(engine)
+    Ok((engine, t, events))
 }
 
 /// Polls `js` in the interface view until it evaluates to `expected` (JSON).
