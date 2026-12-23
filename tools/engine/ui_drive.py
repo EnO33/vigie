@@ -244,7 +244,7 @@ def mark_driven():
 
 MIN_ROW = 25  # rows are 28 px tall (63..90 on 800x600), "New tab" is 22: 25 tolerates a row 1-3 px shorter and still rejects the button
 AI_BELOW_ROW = 49  # y of the "AI" button below the bottom of the only row (90 -> 139, measured on 800x600)
-AI_FIXED_Y = 139  # y of the "AI" button with one tab, measured on 800x600
+AI_FIXED_Y = 90 + AI_BELOW_ROW  # y of the "AI" button with one tab (row bottom 90 on 800x600)
 ROW_TOP_GAP = 30  # white gap between the address field and the first row (26 measured); more means a row above the active one
 ONE_TAB_GAP = 12  # white gap between the only row and the "New tab" button (10 measured); more means another row sits between
 
@@ -269,16 +269,26 @@ def first_run(ys):
 
 
 def one_tab_ai_y(ys):
-    """y of the "AI" button, valid with one tab only; exits when the column shows another row (the fixed button position would hit "New tab")."""
-    if not ys:  # no #fff row: not the Light palette; ai-open any-theme and cue-shots run with one tab by construction
+    """y of the "AI" button, valid with one tab only. No readable active row (not the Light palette: high-contrast has 1 px #fff borders,
+    Sage a #fff field on a non-#fff row) -> the fixed y, since ai-open any-theme and cue-shots run with one tab by construction.
+    A readable row with another row around it exits (the fixed position would hit "New tab")."""
+    _, bottom = first_run(ys)
+    if bottom is None:
         return AI_FIXED_Y
-    centre, bottom = first_run(ys)
     found = runs(ys)
-    below = [first for first, _ in found if bottom is not None and first > bottom]
-    top = bottom is not None and next(first for first, last in found if first <= centre <= last) - found[0][1] <= ROW_TOP_GAP
-    if not top or not below or below[0] - bottom > ONE_TAB_GAP:
+    top = next(first for first, last in found if last == bottom)
+    below = [first for first, _ in found if first > bottom]
+    if top - found[0][1] > ROW_TOP_GAP or not below or below[0] - bottom > ONE_TAB_GAP:
         sys.exit("ai-open: the tab list does not show exactly one tab; the AI button position is only known with one tab")
     return bottom + AI_BELOW_ROW
+
+
+def ai_button_y(height):
+    """one_tab_ai_y of the live column; exits when the column cannot be read (an X failure must not pass for a non-Light theme)."""
+    ys = white_ys(height)
+    if ys is None:
+        sys.exit("ai-open: the tab list column could not be read")
+    return one_tab_ai_y(ys)
 
 
 def white_ys(height):
@@ -863,7 +873,7 @@ def cue_shots(out_dir, theme, width, height):
     os.makedirs(out_dir, exist_ok=True)
     print(f"theme_observed={choose_theme(theme, height)}", flush=True)
     before = region_bytes(AI_MESSAGES)
-    click(AI_OPEN_X, one_tab_ai_y(white_ys(height) or []))
+    click(AI_OPEN_X, ai_button_y(height))
     panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
     print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
     print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)
@@ -1010,7 +1020,7 @@ def main():
         else:
             wait_row(height, None, timeout=20.0, failure="ai panel: the interface was not drawn within 20 s")  # the first paint after the ready marker can be slow
         since = log_size()
-        click(AI_OPEN_X, one_tab_ai_y(white_ys(height) or []))
+        click(AI_OPEN_X, ai_button_y(height))
         expect_line("open", since=since)
         expect_line("shown", since=since, prefix="ai panel ")  # the line proves the layout (clicks hit-test the DOM); the paint reaches X asynchronously
         expect_state(PANEL_DRAWN)  # bounded poll: a single check missed 2/20 (16/20) and 1/20 under strace

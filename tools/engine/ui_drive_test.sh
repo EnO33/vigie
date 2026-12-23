@@ -128,8 +128,17 @@ u.white_ys = lambda h: None
 assert u.active_row(600) == (None, None)
 # ai-open y: one tab -> 139; two tabs (inactive row between the active one and "New tab") -> refused
 assert u.one_tab_ai_y(measured) == 139
-# non-Light palette (no #fff pixel): the fixed y, any-theme and cue-shots have one tab
+# non-Light palettes: the fixed y, any-theme and cue-shots have one tab
 assert u.one_tab_ai_y([]) == 139
+assert u.one_tab_ai_y([8, 38, 99, 122]) == 139  # high-contrast: 1 px borders
+assert u.one_tab_ai_y([*range(9, 38), *range(100, 122)]) == 139  # Sage: #fff field and button, row not #fff
+u.white_ys = lambda h: None
+try:
+    u.ai_button_y(600)
+except SystemExit as e:
+    assert "could not be read" in str(e.code), e.code
+else:
+    raise AssertionError("unreadable column accepted")
 two = [*range(9, 38), *range(63, 91), *range(140, 162)]
 for column in (two, [*range(9, 38), *range(95, 123), *range(133, 155)]):
     try:
