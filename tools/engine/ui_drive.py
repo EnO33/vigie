@@ -742,8 +742,10 @@ def appearance_walk(out_dir, theme, width, height):
     snap("card", 1, option_box("card", 0), 4, switched)  # Accent is Orange here: the accent group ended on its last option
     # Space toggles the card (on at start): the checkbox must lose its accent. No page is loaded in this walk, so the margin
     # (window background around a page) shows the same pixels either way: the layout effect is not observed here.
+    # Only a card seen on before Space can be seen toggled: a card that started off would also read "no" afterwards.
+    was_on = dot_now(option_box("card", 0), [accent_rgb(theme, 4)]) == "yes"
     key(KEY_NAMES["space"])
-    flipped = wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(theme, 4)]) == "no", 3.0)
+    flipped = was_on and wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(theme, 4)]) == "no", 3.0)
     print(f"card_toggled={'yes' if flipped else 'no'}", flush=True)
 
     # The close button comes before the groups in the document: Shift+Tab from the card reaches it in 4 presses.
@@ -863,8 +865,10 @@ def theme_pick(themes, height):
             key(KEY_NAMES["down"] if wanted > at else KEY_NAMES["up"])
             time.sleep(0.3)
         at = wanted
-        time.sleep(0.5)
-        print(f"picked {theme} sidebar={observed_theme(height)}", flush=True)
+        resolved = "light" if theme == "system" else theme  # System follows the desktop scheme (Light in scheme-e2e until the portal change)
+        # Poll: the first read, 0.5 s after the key, can miss the repaint under strace -f.
+        seen = wait_until(lambda: observed_theme(height) == resolved and resolved, 3.0) or observed_theme(height)
+        print(f"picked {theme} sidebar={seen}", flush=True)
 
 
 def cue_shots(out_dir, theme, width, height):
