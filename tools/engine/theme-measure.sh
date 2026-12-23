@@ -31,6 +31,12 @@ switch_verdict() { if [ "$2" != "$3" ]; then echo NOT-VERIFIED; elif awk -v v="$
 # restart_verdict <processes before> <after>: an empty snapshot proves nothing.
 restart_verdict() { if [ -z "$1" ]; then echo NOT-VERIFIED; elif [ "$1" = "$2" ]; then echo PASS; else echo FAIL; fi; }
 
+# walk_verdict <walk output> <base verdict>: PASS only when the card really toggled and every accent, backdrop and card control was reached.
+walk_verdict() {
+  if [ "$2" != PASS ]; then echo "$2"; return; fi
+  if grep -aq '^card_toggled=yes$' "$1" && ! grep -a '^shot .*-\(accent\|backdrop\|card\)-' "$1" | grep -qv 'reached=yes'; then echo PASS; else echo NOT-VERIFIED; fi
+}
+
 # procs <pid>: pid and start time of the process and its descendants, one line each, sorted.
 procs() {
   local p
@@ -73,11 +79,13 @@ switch)
   echo "switch seen=$seen/20 median_ms=$med p95_ms=$p95 (target p95 < 200) verdict=$v"
   stop; [ "$v" = PASS ] ;;
 restart)
-  before=$(procs "$SPID")
+  # a late WebKit fork would look like a restart: wait for two identical snapshots
+  before=$(procs "$SPID"); for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 0.5; again=$(procs "$SPID"); [ "$again" = "$before" ] && break; before=$again; done
   drive appearance-walk "$T/shots" dark >"$T/walk.out" 2>"$T/walk.err" || { cat "$T/walk.err" >&2; echo "restart NOT-VERIFIED: walk failed"; exit 1; }
-  grep -a "^theme_observed=" "$T/walk.out"
+  grep -a "^theme_observed=\|^card_toggled=" "$T/walk.out"
   after=$(procs "$SPID"); markers=$(grep -acx VIGIE_SPIKE_READY "$T/restart.out")
   v=$(restart_verdict "$before" "$after"); [ "$markers" = 1 ] || v=FAIL
+  v=$(walk_verdict "$T/walk.out" "$v")
   echo "restart processes_before=$(wc -l <<<"$before") processes_after=$(wc -l <<<"$after") ready_markers=$markers verdict=$v"
   stop; [ "$v" = PASS ] ;;
 esac

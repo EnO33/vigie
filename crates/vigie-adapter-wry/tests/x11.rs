@@ -2406,6 +2406,17 @@ fn run_window_surface(env: &X11Environment) -> Result<(), String> {
     )
 }
 
+/// Positive control of `run_hostile_card`: the hostile page loaded and painted its red over the page area.
+fn check_page_red(window: &Window, pages: &PageArea) -> Result<(), String> {
+    let to_i32 = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
+    let x = to_i32(pages.x())?.saturating_add(to_i32(pages.width())? / 2);
+    let y = to_i32(pages.y())?.saturating_add(to_i32(pages.height())? / 2);
+    check(
+        near(pixel(window, x, y)?, Rgb::new(0xff, 0, 0)),
+        "the hostile page did not load and paint red",
+    )
+}
+
 /// Hostile page and the card margin (story #945): a page at `z-index: 2147483647` that paints to its
 /// edges and calls `requestFullscreen()` on load and on click leaves a margin pixel and a chrome
 /// pixel unchanged, and a click on the chrome still reaches the chrome.
@@ -2476,6 +2487,7 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
         near(margin_before, start),
         "the margin shows the gradient start before the click",
     )?;
+    check_page_red(&window, &areas.pages)?;
     let (_, ox, oy) = gtk::prelude::WidgetExt::window(window.gtk_window())
         .ok_or("window not realized")?
         .origin();

@@ -4,7 +4,7 @@ Verified, dated, sourced facts. Most recent first.
 
 ## 2026-12-23 — Theme measures, card and gradient on (#945, epic #927)
 
-- Release builds of pre-epic `4589954` and `c18889c`, Xvfb. Startup median 280 ms vs 281 ms (10 runs, target < 1 s met); RSS one tab, median of 3: 713,952 vs 721,816 KiB (+7,864 KiB, +1.1 %). Theme switch (20 Light/Dark switches, key to new chrome class and repainted window background): median 33.0 ms, p95 35.7 ms (target < 200 ms met). `strace -f -e trace=connect` over start + 4 theme changes + one OS scheme change: 0 `AF_INET`/`AF_INET6` (control 1). 0 restarts over a theme/accent/backdrop/card walk (5 processes before and after, one ready marker). Hostile page with the card margin: margin and chrome pixels unchanged, chrome click reached. Details and commands: `design-system/themes-measures.md`.
+- Release builds of pre-epic `4589954` and `c18889c`, Xvfb. Startup median 280 ms vs 281 ms (10 runs, target < 1 s met); RSS one tab, median of 3: 713,952 vs 721,816 KiB (+7,864 KiB, +1.1 %). Theme switch (20 Light/Dark switches, key to new chrome class and repainted window background): median 33.0 ms, p95 35.7 ms (target < 200 ms met). `strace -f -e trace=connect` over start + 4 theme changes + one OS scheme change: 0 `AF_INET`/`AF_INET6` (control 1). 0 restarts over a theme/accent/backdrop/card walk, card toggled by Space and seen on its checkbox, not on the layout (5 processes before and after, one ready marker). Hostile page with the card margin: margin and chrome pixels unchanged, chrome click reached. Details and commands: `design-system/themes-measures.md`.
 
 ## 2026-12-18 — C1 floating card on the product's `gtk::Layout` (#930, epic #927)
 

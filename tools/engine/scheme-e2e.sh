@@ -123,9 +123,16 @@ chmod +x "$T/strace-bin"
 portal_start 2 || exit 2
 BIN="$T/strace-bin" start strace || exit 2
 pre=$(pixel_verdict "$LIGHT" "$(await "$LIGHT")")
-# Four theme changes by key, the last back to System: the portal change below is seen.
-picked=$(drive theme-pick light dark sage system 2>"$T/pick.err" | grep -c '^picked ' || true)
+# Four picks by key (arrows also pass through the radios in between: more changes happen, 4 are checked), the last back to System: the portal change below is seen.
+pick_out=$(drive theme-pick light dark sage system 2>"$T/pick.err" || true)
 [ -s "$T/pick.err" ] && cat "$T/pick.err" >&2
+printf '%s\n' "$pick_out"
+# each pick counts only when the sidebar shows it (System resolves to Light: the portal says light until the end)
+picked=0
+for want in "light light" "dark dark" "sage sage" "system light"; do
+  read -r name seen_as <<<"$want"
+  ! grep -aqx "picked $name sidebar=$seen_as" <<<"$pick_out" || picked=$((picked + 1))
+done
 pre_system=$(pixel_verdict "$LIGHT" "$(await "$LIGHT")")
 portal_set 1
 seen=$(await "$DARK")

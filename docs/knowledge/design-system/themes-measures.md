@@ -43,8 +43,11 @@ The run starts Light (the driver reads the Light palette) and ends Dark: the fin
 ## Restarts
 
 `BIN=... tools/engine/theme-measure.sh restart`: one `appearance-walk` over the four groups (theme, accent, backdrop, card). Same shell and WebKit
-processes (pid and start time) before and after, ready marker printed once: `restart processes_before=5 processes_after=5 ready_markers=1 verdict=PASS`,
-`theme_observed=dark`. 0 restarts for theme, accent, backdrop and card.
+processes (pid and start time) before and after, ready marker printed once. The walk is checked, not only run: every accent, backdrop and card control
+must be reached (`reached=yes`), and Space on the card checkbox must remove its accent (`card_toggled=yes`), else the verdict is NOT-VERIFIED.
+Raw: `theme_observed=dark`, `card_toggled=yes`, `restart processes_before=5 processes_after=5 ready_markers=1 verdict=PASS`. 0 restarts for theme, accent, backdrop and card.
+Limits: no page is loaded in this walk, so the card margin shows the same background pixels on or off: the toggle is seen on the checkbox, not on the layout.
+A first replay found the backdrop group entered on Gradient (the saved choice), not Tint: the walk now goes up to the first option before walking down.
 
 ## Hostile page and the card margin
 

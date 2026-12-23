@@ -375,7 +375,7 @@ AI_STATES = {  # the failure message of an action quotes the name
 }
 PANEL_DRAWN = "panel painted (dark text pixels of the Close button)"
 AI_STATES[PANEL_DRAWN] = lambda: region_has(AI_CLOSE, dark)
-KEY_NAMES = {"enter": 0xFF0D, "escape": 0xFF1B, "tab": 0xFF09, "up": 0xFF52, "down": 0xFF54, "left": 0xFF51, "right": 0xFF53}
+KEY_NAMES = {"enter": 0xFF0D, "escape": 0xFF1B, "tab": 0xFF09, "space": 0x0020, "up": 0xFF52, "down": 0xFF54, "left": 0xFF51, "right": 0xFF53}
 PROVIDERS = ("Anthropic", "OpenAi", "Mistral", "Ollama")  # panel list order = ProviderKind Debug names
 
 
@@ -688,6 +688,12 @@ def appearance_walk(out_dir, theme, width, height):
     shown[0] = theme
     for group, count in (("accent", len(ACCENTS)), ("backdrop", len(BACKDROPS))):
         key(KEY_NAMES["tab"])
+        # Tab lands on the checked radio (the saved choice): find it, go up to the first option, then walk down.
+        ring = [accent_rgb(theme, 0 if group == "accent" else len(ACCENTS) - 1)]
+        landed = wait_until(lambda: next((i + 1 for i in range(count) if ring_now(option_box(group, i), ring) == "yes"), None), 3.0)
+        for _ in range((landed or 1) - 1):
+            key(KEY_NAMES["up"])
+            time.sleep(0.3)
         for index in range(count):
             if index:
                 key(KEY_NAMES["down"])
@@ -695,6 +701,11 @@ def appearance_walk(out_dir, theme, width, height):
             snap(group, index + 1, option_box(group, index), index if group == "accent" else len(ACCENTS) - 1, switched)
     key(KEY_NAMES["tab"])
     snap("card", 1, option_box("card", 0), 4, switched)  # Accent is Orange here: the accent group ended on its last option
+    # Space toggles the card (on at start): the checkbox must lose its accent. No page is loaded in this walk, so the margin
+    # (window background around a page) shows the same pixels either way: the layout effect is not observed here.
+    key(KEY_NAMES["space"])
+    flipped = wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(theme, 4)]) == "no", 3.0)
+    print(f"card_toggled={'yes' if flipped else 'no'}", flush=True)
 
     # The close button comes before the groups in the document: Shift+Tab from the card reaches it in 4 presses.
     reached = False
@@ -797,6 +808,7 @@ def theme_switch(count, width, height):
                 seen["chrome"] = time.monotonic() - t0
             if "margin" not in seen and pixel(*margin_probe(width)) != before:
                 seen["margin"] = time.monotonic() - t0
+            time.sleep(0.001)  # no core spin inside the timed window
         show = lambda k: f"{seen[k] * 1000:.1f}" if k in seen else "none"
         print(f"switch {n} to={going} chrome_ms={show('chrome')} margin_ms={show('margin')}", flush=True)
         time.sleep(0.3)  # settle: the next switch starts from a repainted window

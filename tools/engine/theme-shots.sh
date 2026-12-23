@@ -25,7 +25,6 @@ OUT=$2
 T=$(mktemp -d)
 trap 'for p in $(jobs -p); do kill "$p" 2>/dev/null || true; done; rm -rf "$T" "${NOSVC_CONF:-}"' EXIT
 temp_home
-n=0
 for theme in light dark high-contrast sage; do
   for card in true false; do
     name="$theme-card-$([ $card = true ] && echo on || echo off)"
@@ -35,8 +34,7 @@ for theme in light dark high-contrast sage; do
       if [ $view = ai ]; then drive ai-open any-theme; file="$OUT/$name-ai.png"; else sleep 2; file="$OUT/$name.png"; fi
       drive shot "$file"
       stop
-      echo "wrote $file"; n=$((n + 1))
+      echo "wrote $file"
     done
   done
 done
-[ "$n" = 16 ] || { echo "theme-shots: $n of 16 PNGs" >&2; exit 1; }
