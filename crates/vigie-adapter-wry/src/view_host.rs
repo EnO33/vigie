@@ -76,6 +76,7 @@ fn fill(cr: &Context, background: WindowBackground, height: f64) {
         return;
     }
     paint_source(cr, background, height);
+    // `restore` on a context already in error is a no-op (cairo-rs `Context::restore`): nothing to handle.
     cr.restore().ok();
 }
 
