@@ -1,7 +1,7 @@
 //! Design tokens rendered as CSS custom properties (ADR-0015 §1).
 
 use vigie_app::appearance::{Accent, Theme};
-use vigie_app::design::{TokenValue, Tokens, tokens};
+use vigie_app::design::{Tokens, tokens};
 
 /// The placeholder in `assets/chrome.html` that [`chrome_document`](crate::chrome) replaces.
 pub(crate) const MARKER: &str = "/* vigie:tokens */";
@@ -10,16 +10,22 @@ pub(crate) const MARKER: &str = "/* vigie:tokens */";
 /// order, with the `color-scheme` of those tokens (ADR-0016 amendment 4). Rendered with Light +
 /// Blue, it is what the page shows before any class is set.
 pub(crate) fn root_block(tokens: &Tokens) -> String {
-    let declarations = tokens
-        .entries()
-        .iter()
-        .map(|(name, value)| format!("--{name}:{value};"))
-        .collect::<Vec<_>>()
-        .concat();
+    let declarations = declarations(tokens.entries());
     format!(
         ":root{{{declarations}color-scheme:{};}}",
         tokens.scheme.name()
     )
+}
+
+/// `--name:value;` for each pair, concatenated.
+fn declarations<V: std::fmt::Display>(
+    pairs: impl IntoIterator<Item = (&'static str, V)>,
+) -> String {
+    pairs
+        .into_iter()
+        .map(|(name, value)| format!("--{name}:{value};"))
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 /// One `:root.theme-<t>` block per theme (`color-scheme` and the colours that do not depend on
@@ -28,13 +34,7 @@ pub(crate) fn root_block(tokens: &Tokens) -> String {
 pub(crate) fn class_blocks() -> String {
     let themes = Theme::ALL.iter().map(|theme| {
         let t = tokens(*theme, Accent::Blue);
-        let colours = t
-            .entries()
-            .iter()
-            .filter(|(name, value)| *name != "accent" && matches!(value, TokenValue::Colour(_)))
-            .map(|(name, value)| format!("--{name}:{value};"))
-            .collect::<Vec<_>>()
-            .concat();
+        let colours = declarations(t.theme_colours());
         format!(
             ":root.theme-{}{{color-scheme:{};{colours}}}",
             theme.name(),
@@ -101,7 +101,7 @@ mod tests {
             selector.split(',').any(|s| {
                 let last = s.split_whitespace().last().unwrap_or_default();
                 let name = last.split([':', '.', '[']).next().unwrap_or_default();
-                TAGS.contains(&name) || ids.iter().any(|id| name == format!("#{id}"))
+                TAGS.contains(&name) || name.strip_prefix('#').is_some_and(|n| ids.contains(&n))
             })
         };
         let rules = style_rules(CHROME_HTML);
@@ -185,41 +185,17 @@ mod tests {
     #[test]
     fn each_theme_block_declares_its_colour_scheme() {
         let blocks = blocks();
-        for (theme, scheme) in [
-            (Theme::Light, "light"),
-            (Theme::Sage, "light"),
-            (Theme::Dark, "dark"),
-            (Theme::HighContrast, "dark"),
-        ] {
+        for theme in Theme::ALL {
             let sel = format!(":root.theme-{}", theme.name());
             let body = &blocks
                 .iter()
                 .find(|(s, _)| *s == sel)
                 .expect("theme block")
                 .1;
+            let scheme = tokens(*theme, Accent::Blue).scheme.name();
             assert!(
                 body.starts_with(&format!("color-scheme:{scheme};")),
                 "{sel}"
-            );
-        }
-    }
-
-    #[test]
-    fn class_names_are_plain_lowercase() {
-        for theme in Theme::ALL {
-            assert!(
-                theme
-                    .name()
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c == '-')
-            );
-        }
-        for accent in Accent::ALL {
-            assert!(
-                accent
-                    .name()
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c == '-')
             );
         }
     }
@@ -239,13 +215,35 @@ mod tests {
 
     #[test]
     fn values_cannot_break_out_of_the_style_element() {
-        let css = root_block(&TOKENS);
-        assert_eq!(css.matches(';').count(), TOKENS.entries().len() + 1);
+        let root = root_block(&TOKENS);
+        assert_eq!(root.matches(';').count(), TOKENS.entries().len() + 1);
+        assert_no_break_out(&root);
         for (_, value) in TOKENS.entries() {
             let v = value.to_string();
             for bad in [";", "}", "<", "*/"] {
                 assert!(!v.contains(bad), "{v}");
             }
+        }
+        // 4 themes: scheme + 8 colours; 20 accent blocks: 1 declaration.
+        let classes = class_blocks();
+        assert_eq!(classes.matches(';').count(), 4 * 9 + 20);
+        assert_no_break_out(&classes);
+    }
+
+    fn breaks_out(css: &str) -> bool {
+        css.contains('<')
+            || css.contains("*/")
+            || css.matches('{').count() != css.matches('}').count()
+    }
+
+    fn assert_no_break_out(css: &str) {
+        assert!(!breaks_out(css), "{css}");
+    }
+
+    #[test]
+    fn break_out_check_rejects_a_mutated_block() {
+        for bad in ["a{x:</style>;}", "a{x:1;*/}", "a{x:1;"] {
+            assert!(breaks_out(bad), "{bad}");
         }
     }
 

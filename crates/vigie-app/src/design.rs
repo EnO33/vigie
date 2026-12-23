@@ -306,6 +306,22 @@ pub const TOKENS: Tokens = Tokens {
 };
 
 impl Tokens {
+    /// The colours that do not depend on the accent, as (CSS name without `--`, colour). The
+    /// accent is left out by construction: it has its own field and no entry here.
+    #[must_use]
+    pub const fn theme_colours(&self) -> [(&'static str, Rgb); 8] {
+        [
+            ("sidebar-bg", self.sidebar_bg),
+            ("surface", self.surface),
+            ("text", self.text),
+            ("text-muted", self.text_muted),
+            ("danger", self.danger),
+            ("border", self.border),
+            ("user-turn", self.user_turn),
+            ("control", self.control),
+        ]
+    }
+
     /// Every token as (CSS name without `--`, value), for the adapter to emit.
     #[must_use]
     pub const fn entries(&self) -> [(&'static str, TokenValue); 33] {
@@ -666,6 +682,21 @@ mod tests {
         ] {
             assert_eq!(tokens(theme, Accent::Blue).scheme, scheme, "{theme:?}");
         }
+    }
+
+    #[test]
+    fn theme_colours_are_every_colour_but_the_accent() {
+        let t = tokens(Theme::Dark, Accent::Teal);
+        let theme: Vec<_> = t.theme_colours().iter().map(|(n, _)| *n).collect();
+        let colours: Vec<_> = t
+            .entries()
+            .iter()
+            .filter(|(_, v)| matches!(v, TokenValue::Colour(_)))
+            .map(|(n, _)| *n)
+            .collect();
+        assert!(colours.contains(&"accent") && !theme.contains(&"accent"));
+        assert_eq!(theme.len() + 1, colours.len());
+        assert!(theme.iter().all(|n| colours.contains(n)));
     }
 
     const BLACK: Rgb = Rgb::new(0, 0, 0);
