@@ -68,9 +68,10 @@ start_shell() { # PAGE (file name under $site)
   origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
   origin_at_start="$ox,$oy"
   set_regions
-  read -r keys_x keys_y < <(python3 -I "$here/ui_drive.py" keys-open-xy) || { fail "cannot read the AI-keys tab position"; return 1; }
   # Interface view drawn: the URL is painted in the bar (see bar_drawn).
   quiet_poll 30 bar_drawn || { fail "the interface view was never drawn (no URL in the bar, or still changing)"; return 1; }
+  # After the paint: the position is read from the live tab list column.
+  keys_xy=$(VIGIE_ORIGIN="$ox $oy" python3 -I "$here/ui_drive.py" keys-open-xy) && read -r keys_x keys_y <<<"$keys_xy" || { fail "cannot read the AI-keys tab position"; return 1; }
 }
 stop_shell() { kill "$shell_pid" 2>/dev/null || true; wait "$shell_pid" 2>/dev/null || true; }
 

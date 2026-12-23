@@ -609,6 +609,8 @@ that waited for "row gone or new process" measured a stale frame (about 94 ms): 
 process while the old row was still there. 10 runs, a fresh shell per run, one kill per shell, each ended with SIGTERM
 then SIGKILL after a deadline. Each probe spawns python (tens of ms), so the figures are upper bounds that include X capture and paint.
 
+Method change (#1062): a sample used to start python twice (two `probe` calls that had to agree); it now starts it once (`probe-stable`: two reads 50 ms apart in the same process). Each sample is cheaper by one python start (tens of ms), so figures taken before this change are not comparable with later ones.
+
 Provenance: machine `706c9fb0dc09`, Debian GNU/Linux 13 (trixie), WebKitGTK 2.54.3, wry 0.58.2, tao 0.38.0, base commit `49cbfc0`.
 
 | Measure | median | min | max |

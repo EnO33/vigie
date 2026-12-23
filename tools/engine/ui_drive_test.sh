@@ -2,6 +2,8 @@
 # Test of ui_drive.py and xtest_input.py: window lookup retry, keycode restore, text validation before typing.
 # One Xvfb for the cases: the test re-runs itself under xvfb-run (24-bit screen: the drivers read BGRX).
 set -uo pipefail
+# Light column of one tab on 800x600: address field, active row, "New tab".
+one_tab_column="[*range(9, 38), *range(63, 91), *range(100, 122)]"
 self=$(readlink -f "$0"); cd "$(dirname "$0")"; here=$PWD
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -117,36 +119,57 @@ u.active_row(600)
 assert len(reads) == 1 and len(frees) == 1, (reads, frees)
 # measured on 800x600, AI panel open or closed: address field, active row, "New tab", button row
 measured = [*range(9, 38), *range(63, 91), *range(100, 122), *range(128, 133), *range(144, 150)]
-assert u.first_run(measured) == (76, 90), u.first_run(measured)
-assert u.first_run([]) == (None, None) and u.first_run(list(range(9, 38))) == (None, None)
+column = $one_tab_column
+assert u.first_run(measured) == (63, 90), u.first_run(measured)
+assert u.first_run([]) is None and u.first_run(list(range(9, 38))) is None
 # no active row drawn: "New tab" (22 px) must not be taken for it
-assert u.first_run([*range(9, 38), *range(100, 122)]) == (None, None)
+assert u.first_run([*range(9, 38), *range(100, 122)]) is None
+# a stray white run above the field is not the field; a field not white yet leaves one run only
+assert u.first_run([*range(2, 5), *range(9, 38), *range(63, 91), *range(100, 122)]) == (63, 90)
+assert u.first_run([*range(63, 91), *range(100, 122)]) is None
 # active_row takes the first run of the column it reads, not the middle of the whole set
 u.white_ys = lambda h: measured
 assert u.active_row(600) == (76, 90), u.active_row(600)
 u.white_ys = lambda h: None
 assert u.active_row(600) == (None, None)
+def refused(call, text):
+    try:
+        call()
+    except SystemExit as e:
+        assert text in str(e.code), e.code
+    else:
+        raise AssertionError("accepted: " + text)
 # ai-open y: one tab -> 139; two tabs (inactive row between the active one and "New tab") -> refused
 assert u.one_tab_ai_y(measured) == 139
 # non-Light palettes: the fixed y, any-theme and cue-shots have one tab
 assert u.one_tab_ai_y([]) == 139
 assert u.one_tab_ai_y([8, 38, 99, 122]) == 139  # high-contrast: 1 px borders
 assert u.one_tab_ai_y([*range(9, 38), *range(100, 122)]) == 139  # Sage: #fff field and button, row not #fff
-u.white_ys = lambda h: None
-try:
-    u.ai_button_y(600)
-except SystemExit as e:
-    assert "could not be read" in str(e.code), e.code
-else:
-    raise AssertionError("unreadable column accepted")
+# Light with unpainted rows: refused, not the fixed y
+refused(lambda: u.one_tab_ai_y([*range(9, 38), *range(100, 122)], "cue-shots", light=True), "cue-shots: Light theme")
+refused(lambda: u.one_tab_ai_y([], light=True), "Light theme")
+# stray white run above the field: still one tab
+assert u.one_tab_ai_y([*range(2, 5), *column]) == 139
 two = [*range(9, 38), *range(63, 91), *range(140, 162)]
-for column in (two, [*range(9, 38), *range(95, 123), *range(133, 155)]):
-    try:
-        u.one_tab_ai_y(column)
-    except SystemExit as e:
-        assert "exactly one tab" in str(e.code), e.code
-    else:
-        raise AssertionError("ai-open accepted " + str(column))
+for bad in (two, [*range(9, 38), *range(95, 123), *range(133, 155)], [*range(9, 38), *range(63, 91)]):  # last: "New tab" missing (not below)
+    refused(lambda: u.one_tab_ai_y(bad, "cue-shots"), "cue-shots: the tab list does not show exactly one tab")
+# keys-open follows the row bottom: two tabs are refused, not clicked at the fixed y
+u.observed_theme = lambda h: "light"
+u.white_ys = lambda h: column
+assert u.keys_open_xy(600) == (125, 140) and u.ai_button_y(600) == 139
+u.white_ys = lambda h: two
+refused(lambda: u.keys_open_xy(600), "keys-open: the tab list does not show exactly one tab")
+refused(lambda: u.ai_button_y(600, "cue-shots"), "cue-shots: the tab list")
+# stable read: "New tab" painted between two reads -> the second pair agrees, one tab accepted
+reads = iter([[*range(9, 38), *range(63, 91)], column, column])
+u.white_ys = lambda h: next(reads)
+assert u.ai_button_y(600) == 139
+u.white_ys = lambda h: None
+refused(lambda: u.ai_button_y(600, "cue-shots"), "cue-shots: the tab list column could not be read")
+changing = iter(range(1000))
+u.white_ys = lambda h: [next(changing)]
+u.STABLE_READ_TIMEOUT = 0.1
+refused(lambda: u.ai_button_y(600), "kept changing")
 u.time.sleep = sleeps.append
 u.pixel = lambda *a: -1
 assert not u.wait_pixel(0, 0, 1, timeout=0.05)
@@ -165,7 +188,8 @@ u.key = lambda keysym: log.append(("key", keysym))
 u.type_text = lambda text: log.append(("type", text))
 u.time.sleep = lambda s: None
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
-u.white_ys = lambda h: [*range(9, 38), *range(63, 91), *range(100, 122)]
+u.white_ys = lambda h: $one_tab_column
+u.observed_theme = lambda h: "light"
 u.expect_state = lambda name, timeout=5.0: log.append(("state", name))
 u.expect_line = lambda token, timeout=5.0, since=0, prefix="ai command received: ": log.append(("line", token if prefix.startswith("ai command") else prefix + token))
 u.log_size = lambda: 0
@@ -259,7 +283,7 @@ u.time.monotonic = iter(range(0, 10**9)).__next__  # polls run out at once
 u.window_geometry = lambda: (0, 0, 800, 600)
 u.mark_driven = lambda: None
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
-u.white_ys = lambda h: [*range(9, 38), *range(63, 91), *range(100, 122)]
+u.white_ys = lambda h: $one_tab_column
 u.shot = lambda path, w, h: open(path, "wb").close()
 u.observed_theme = lambda h: "light"
 def walk(*argv):
@@ -508,7 +532,8 @@ import ui_drive as u
 u.time.sleep = lambda s: None
 u.window_geometry = lambda: (0, 0, 800, 600)
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
-u.white_ys = lambda h: [*range(9, 38), *range(63, 91), *range(100, 122)]
+u.white_ys = lambda h: $one_tab_column
+u.observed_theme = lambda h: "light"
 pending = []
 u.click = lambda x, y: open(err, "w").write(pending[0])  # the shell answers the click
 u.mark_driven = lambda: None

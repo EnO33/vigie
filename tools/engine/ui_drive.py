@@ -24,6 +24,7 @@
   ui_drive.py keys-view-check ROW      view open: prints `configured=yes|no field_text=yes|no` (a "Retirer" button drawn; dark text pixels inside the key field)
   ui_drive.py keys-remove ROW          "Retirer" (two clicks); view open
   ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
+  ui_drive.py probe-stable             like probe, printed only when two reads 50 ms apart agree on a row (exit 1 otherwise)
   ui_drive.py ai-open                  waits up to 20 s for the interface, opens the AI panel with its "AI" button (not the Ctrl+Shift+A chord)
   ui_drive.py ai-select N              picks the Nth provider of the panel list (1 Anthropic, 2 OpenAI, 3 Mistral, 4 Ollama): select, Down x N, Return
   ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
@@ -243,10 +244,12 @@ def mark_driven():
 
 
 MIN_ROW = 25  # rows are 28 px tall (63..90 on 800x600), "New tab" is 22: 25 tolerates a row 1-3 px shorter and still rejects the button
+ONE_TAB_BOTTOM = 90  # bottom y of the only row (800x600), used when no row is readable
 AI_BELOW_ROW = 49  # y of the "AI" button below the bottom of the only row (90 -> 139, measured on 800x600)
-AI_FIXED_Y = 90 + AI_BELOW_ROW  # y of the "AI" button with one tab (row bottom 90 on 800x600)
+KEYS_BELOW_ROW = 50  # y of the "Clés IA" button below the bottom of the only row (90 -> 140, measured on 800x600)
 ROW_TOP_GAP = 30  # white gap between the address field and the first row (26 measured); more means a row above the active one
 ONE_TAB_GAP = 12  # white gap between the only row and the "New tab" button (10 measured); more means another row sits between
+STABLE_READ_TIMEOUT = 2.0
 
 
 def runs(ys):
@@ -261,34 +264,63 @@ def runs(ys):
 
 
 def first_run(ys):
-    """(centre, last) of the first run of at least MIN_ROW values after the first white run (the address field); (None, None) if none."""
-    for first, last in runs(ys)[1:]:
-        if last - first + 1 >= MIN_ROW:
-            return (first + last) // 2, last
-    return None, None
+    """(first, last) of the second run of at least MIN_ROW values: the first one is the address field (a stray short run above it is skipped).
+
+    None when there is none; a field that is not white yet makes the row take its place, hence None too (fails closed)."""
+    tall = [(first, last) for first, last in runs(ys) if last - first + 1 >= MIN_ROW]
+    return tall[1] if len(tall) > 1 else None
 
 
-def one_tab_ai_y(ys):
-    """y of the "AI" button, valid with one tab only. No readable active row (not the Light palette: high-contrast has 1 px #fff borders,
-    Sage a #fff field on a non-#fff row) -> the fixed y, since ai-open any-theme and cue-shots run with one tab by construction.
-    A readable row with another row around it exits (the fixed position would hit "New tab")."""
-    _, bottom = first_run(ys)
-    if bottom is None:
-        return AI_FIXED_Y
-    found = runs(ys)
-    top = next(first for first, last in found if last == bottom)
-    below = [first for first, _ in found if first > bottom]
-    if top - found[0][1] > ROW_TOP_GAP or not below or below[0] - bottom > ONE_TAB_GAP:
-        sys.exit("ai-open: the tab list does not show exactly one tab; the AI button position is only known with one tab")
-    return bottom + AI_BELOW_ROW
+def one_tab_row_bottom(ys, caller, light=False):
+    """Bottom y of the only row, valid with one tab only. No readable active row and not Light (high-contrast has 1 px #fff borders,
+    Sage a #fff field on a non-#fff row) -> the fixed bottom, since any-theme and cue-shots run with one tab by construction.
+    In Light a row must be readable (not painted yet -> exit); a readable row with another row around it exits."""
+    row = first_run(ys)
+    if row is None:
+        if light:
+            sys.exit(f"{caller}: Light theme but the tab rows are not painted; the button position cannot be checked")
+        return ONE_TAB_BOTTOM
+    top, bottom = row
+    above = [y for y in ys if y < top]
+    below = [y for y in ys if y > bottom]
+    if top - above[-1] > ROW_TOP_GAP or not below or below[0] - bottom > ONE_TAB_GAP:
+        sys.exit(f"{caller}: the tab list does not show exactly one tab; the button position is only known with one tab")
+    return bottom
 
 
-def ai_button_y(height):
-    """one_tab_ai_y of the live column; exits when the column cannot be read (an X failure must not pass for a non-Light theme)."""
-    ys = white_ys(height)
-    if ys is None:
-        sys.exit("ai-open: the tab list column could not be read")
-    return one_tab_ai_y(ys)
+def one_tab_ai_y(ys, caller="ai-open", light=False):
+    return one_tab_row_bottom(ys, caller, light) + AI_BELOW_ROW
+
+
+def stable_white_ys(height, caller):
+    """white_ys once two reads in a row agree (a frame still painting must not pass for the final column); exits when unreadable or never stable."""
+    last = []
+
+    def agreed():
+        ys = white_ys(height)
+        if ys is None:
+            sys.exit(f"{caller}: the tab list column could not be read")  # an X failure must not pass for a non-Light theme
+        same = bool(last) and last[0] == ys
+        last[:] = [ys]
+        return (ys,) if same else None  # boxed: an empty column is a valid, falsy read
+
+    agreed_read = wait_until(agreed, STABLE_READ_TIMEOUT, interval=0.02)
+    if agreed_read is None:
+        sys.exit(f"{caller}: the tab list column kept changing for {STABLE_READ_TIMEOUT} s")
+    return agreed_read[0]
+
+
+def one_tab_row_bottom_live(height, caller):
+    ys = stable_white_ys(height, caller)
+    return one_tab_row_bottom(ys, caller, light=observed_theme(height) == "light")
+
+
+def ai_button_y(height, caller="ai-open"):
+    return one_tab_row_bottom_live(height, caller) + AI_BELOW_ROW
+
+
+def keys_open_xy(height):
+    return KEYS_OPEN_X, one_tab_row_bottom_live(height, "keys-open") + KEYS_BELOW_ROW
 
 
 def white_ys(height):
@@ -308,7 +340,8 @@ def active_row(height):
 
     The buttons under the rows are white at x = 14 too, so the whole white set must not be taken as one row."""
     ys = white_ys(height)
-    return (None, None) if ys is None else first_run(ys)
+    row = None if ys is None else first_run(ys)
+    return (None, None) if row is None else ((row[0] + row[1]) // 2, row[1])
 
 
 def wait_until(pred, timeout, msg=None, interval=0.05):
@@ -351,7 +384,7 @@ def wait_pixel(x, y, color, timeout=5.0):
     return bool(wait_until(lambda: pixel(x, y) == color, timeout, interval=0.001))
 
 
-KEYS_OPEN = (125, 140)  # "Clés IA" (one tab), measured on an 800x600 screenshot
+KEYS_OPEN_X = 125  # "Clés IA" button, measured on an 800x600 screenshot; y: keys_open_xy
 KEYS_CLOSE = (262, 74)
 KEYS_ROW_STEP = 83  # vertical gap between two providers: 0 Anthropic, 1 OpenAI, 2 Mistral
 
@@ -595,7 +628,7 @@ def layout_failure(w, h):
     return None
 
 
-# Appearance section (story #988). Positions measured on an 800x600 window, one tab (same basis as KEYS_OPEN).
+# Appearance section (story #988). Positions measured on an 800x600 window, one tab (same basis as KEYS_OPEN_X).
 THEMES = ("system", "light", "dark", "high-contrast", "sage")
 ACCENTS = ("blue", "teal", "violet", "magenta", "orange")
 BACKDROPS = ("tint", "gradient")
@@ -877,7 +910,7 @@ def cue_shots(out_dir, theme, width, height):
     os.makedirs(out_dir, exist_ok=True)
     print(f"theme_observed={choose_theme(theme, height)}", flush=True)
     before = region_bytes(AI_MESSAGES)
-    click(AI_OPEN_X, ai_button_y(height))
+    click(AI_OPEN_X, ai_button_y(height, "cue-shots"))
     panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
     print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
     print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)
@@ -918,10 +951,18 @@ def main():
         return
     x, y, width, height = window_geometry()
     ORIGIN = (x, y)
+    if os.environ.get("VIGIE_ORIGIN"):  # "X Y": the client origin when the window manager's frame shifts the window origin (wm_focus_scenario.sh)
+        ORIGIN = tuple(int(v) for v in os.environ["VIGIE_ORIGIN"].split())
     page = (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, height // 2)
     cmd = sys.argv[1]
     if cmd == "probe":
         print(*active_row(height))
+    elif cmd == "probe-stable":  # one process, two reads 50 ms apart: the row counts once both agree (fresh_row of measure-scenarios.sh)
+        first = active_row(height)
+        time.sleep(0.05)
+        if first[0] is None or active_row(height) != first:
+            sys.exit(1)
+        print(*first)
     elif cmd == "open":
         print(*open_tabs(int(sys.argv[2]), height))
     elif cmd == "switch":
@@ -986,7 +1027,7 @@ def main():
         time.sleep(1)
     elif cmd == "keys-open":
         time.sleep(1)  # no wait_row: with no active white tab (keychain absent) it would fail
-        click(*KEYS_OPEN)
+        click(*keys_open_xy(height))
         time.sleep(1)
         mark_driven()
     elif cmd == "keys-set":
@@ -1000,7 +1041,7 @@ def main():
     elif cmd == "keys-cycle":
         # Opens the view, then runs save, replace, remove cycles (OpenAI row) for SECONDS.
         time.sleep(1)
-        click(*KEYS_OPEN)
+        click(*keys_open_xy(height))
         time.sleep(1)
         end = time.monotonic() + float(sys.argv[2])
         while time.monotonic() < end:
@@ -1012,7 +1053,7 @@ def main():
         wait_row(height, None)  # interface drawn
         click(*ADDRESS_FIELD)
     elif cmd == "keys-open-xy":
-        print(*KEYS_OPEN)  # single source for shell scenarios that click the tab themselves
+        print(*keys_open_xy(height))  # single source for shell scenarios that click the tab themselves
     elif cmd == "keys-close":
         click(*KEYS_CLOSE)
         time.sleep(0.5)
