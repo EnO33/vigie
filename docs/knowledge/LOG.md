@@ -2,6 +2,20 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-17 — weekly watch
+
+Toolchain
+- `rustc 1.100.1 (2026-11-25)` / `cargo 1.100.1` = current stable (`channel-rust-stable.toml`, `[pkg.rustc]`). `RELEASES.md` on rust-lang/rust master tops out at 1.100.1. No new edition. 1.101 not released yet (expected ~2026-12-24, assumption, not verified).
+
+Direct dependencies (crates.io API, non-yanked, checked 2026-12-17)
+- At latest: thiserror 2.0.21, url 2.5.9, proptest 1.12.0, rustix 1.1.6, serde 1.0.230, serde_json 1.0.157, toml 1.2.3, wry 0.58.2, tao 0.38.0, webkit2gtk 3.1.0, gtk/gdkx11 0.19.0, sha2 0.11.3, base64 0.23.1, signal-hook 0.4.6, keyring-core 1.1.0, zbus-secret-service-keyring-store 1.0.1, ureq 3.6.0, rustls-native-certs 0.8.5, libc 0.2.191.
+- rusqlite 0.44.0 (2026-12-10) is now past the delay; 0.43.0 pinned. Notes: bundled SQLite 3.55.0, `ToSql` refactor, chrono deprecated. Issue #909.
+- Held: rustls 0.23.49 (2026-12-11), under 7 days (eligible 2026-12-18); lock has 0.23.48.
+- Major gap: secret-service 6.0.0 vs 5.2.0, blocked by the store on v5 (#509). No new store release.
+- cargo_metadata 0.23.1: last release 2025-11-12 (> 12 months), dev tooling only, no deprecation found. Watch.
+
+Plugins (`factory/plugins.lock`, GitHub APIs)
+- ponytail v5.4.0 (2026-12-12, `4b36f09c`) and impeccable `skill-v4.13.16` (2026-12-14) are under 7 days. caveman v5.1.0 is a major bump. ECC, mattpocock/skills, hallmark unchanged. security-audit-skill `main` moved to `ff8913c` (today), held. Recorded on #307.
 ## 2026-12-23 — Theme measures, card and gradient on (#945, epic #927)
 
 - Release builds of pre-epic `4589954` and `c18889c`, Xvfb. Startup median 280 ms vs 281 ms (10 runs, target < 1 s met); RSS one tab, median of 3: 713,952 vs 721,816 KiB (+7,864 KiB, +1.1 %). Theme switch (20 Light/Dark switches, key to new chrome class and repainted window background): median 33.0 ms, p95 35.7 ms (target < 200 ms met). `strace -f -e trace=connect` over start + 4 theme changes + one OS scheme change: 0 `AF_INET`/`AF_INET6` (control 1). 0 restarts over a theme/accent/backdrop/card walk, card toggled by Space and seen on its checkbox, not on the layout (5 processes before and after, one ready marker). Hostile page with the card margin: margin and chrome pixels unchanged, chrome click reached. Details and commands: `design-system/themes-measures.md`.
