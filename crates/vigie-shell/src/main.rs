@@ -854,7 +854,7 @@ fn run_window(args: &Args) -> ExitCode {
             log_ai_event(ai_lines, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
             let event = match appearance_step(event) {
                 Ok(step) => {
-                    if look.step(set_look, render_look, step) {
+                    if look.step(set_look, render_look, step, report) {
                         on_window_resized(surface!(engine, browser, chrome, window, look), &mut ai);
                     }
                     return;

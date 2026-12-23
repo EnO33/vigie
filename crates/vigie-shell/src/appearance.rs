@@ -10,6 +10,7 @@ use vigie_app::appearance::{
 use vigie_app::design::{Px, TOKENS};
 use vigie_app::ports::{AppearanceStore, AppearanceStoreError, ColorSchemeError, WindowSurface};
 
+use std::fmt::Display;
 use std::io::{self, Write};
 use std::mem::Discriminant;
 
@@ -45,7 +46,9 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
     }
 
     /// The error to log for this reading: once per episode, never `Unavailable` (no portal is a
-    /// normal desktop and the notice covers it, so a clean start stays quiet).
+    /// normal desktop and the notice covers it, so a clean start stays quiet). Only a success
+    /// ends an episode: a silent `Unavailable` still replaces the remembered error, so
+    /// `Timeout`, `Unavailable`, `Timeout` logs `Timeout` twice.
     fn scheme_line(
         &mut self,
         reading: Result<ColorScheme, ColorSchemeError>,
@@ -86,6 +89,7 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         set: impl FnOnce(Theme, Accent) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
         scheme: Result<ColorScheme, ColorSchemeError>,
+        mut report: impl FnMut(&dyn Display),
     ) {
         if let Some(error) = self.scheme_line(scheme) {
             report(&error);
@@ -106,11 +110,12 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         set: impl FnOnce(Theme, Accent) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
         step: LookStep,
+        report: impl FnMut(&dyn Display),
     ) -> bool {
         match step {
             LookStep::Command(command) => self.command(set, render, command),
             LookStep::Scheme(scheme) => {
-                self.scheme(set, render, scheme);
+                self.scheme(set, render, scheme, report);
                 false
             }
         }
@@ -255,6 +260,7 @@ mod tests {
     #[derive(Default)]
     struct Chrome {
         calls: RefCell<Vec<Call>>,
+        lines: RefCell<Vec<String>>,
     }
 
     impl Chrome {
@@ -283,6 +289,7 @@ mod tests {
                 Ok(())
             },
             s,
+            |line| chrome.lines.borrow_mut().push(line.to_string()),
         )
     }
 
@@ -379,16 +386,21 @@ mod tests {
     #[test]
     fn scheme_errors_are_logged_once_per_episode_and_never_unavailable() {
         use ColorSchemeError::{SettingNotFound, Timeout, Unavailable, UnknownValue, Unsupported};
-        let mut look = look();
+        let (mut look, chrome) = (look(), Chrome::default());
         for e in [Timeout, Unsupported, SettingNotFound, UnknownValue] {
-            assert_eq!(look.scheme_line(Err(e)), Some(e));
-            assert_eq!(look.scheme_line(Err(e)), None, "same error twice");
-            assert_eq!(look.scheme_line(Ok(ColorScheme::Dark)), None);
+            chrome.lines.borrow_mut().clear();
+            scheme(&mut look, &chrome, Err(e));
+            assert_eq!(*chrome.lines.borrow(), [e.to_string()]);
+            scheme(&mut look, &chrome, Err(e));
+            assert_eq!(chrome.lines.borrow().len(), 1, "same error twice");
+            scheme(&mut look, &chrome, Ok(ColorScheme::Dark));
+            scheme(&mut look, &chrome, Err(e));
+            assert_eq!(chrome.lines.borrow().len(), 2, "new episode after success");
         }
-        assert_eq!(look.scheme_line(Err(Unavailable)), None);
-        assert_eq!(look.scheme_line(Err(Timeout)), Some(Timeout));
-        assert_eq!(look.scheme_line(Err(Unavailable)), None);
-        assert_eq!(look.scheme_line(Err(Timeout)), Some(Timeout));
+        chrome.lines.borrow_mut().clear();
+        scheme(&mut look, &chrome, Ok(ColorScheme::Dark));
+        scheme(&mut look, &chrome, Err(Unavailable));
+        assert!(chrome.lines.borrow().is_empty(), "Unavailable stays silent");
     }
 
     #[test]
