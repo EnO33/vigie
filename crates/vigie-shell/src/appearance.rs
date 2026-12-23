@@ -10,6 +10,7 @@ use vigie_app::appearance::{
 use vigie_app::design::{Px, TOKENS};
 use vigie_app::ports::{AppearanceStore, AppearanceStoreError, ColorSchemeError, WindowSurface};
 
+use std::fmt::Display;
 use std::io::{self, Write};
 use std::mem::Discriminant;
 
@@ -29,6 +30,8 @@ pub(crate) struct Look<S = ViewHost, St = TomlAppearanceStore> {
     host: S,
     /// Kind of the layout error being reported, until a valid size.
     pub(crate) episode: Option<Discriminant<LayoutError>>,
+    /// The scheme error being reported, until a successful reading.
+    scheme_error: Option<ColorSchemeError>,
 }
 
 impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
@@ -38,7 +41,22 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
             store,
             host,
             episode: None,
+            scheme_error: None,
         }
+    }
+
+    /// The error to log for this reading: once per episode, never `Unavailable` (no portal is a
+    /// normal desktop and the notice covers it, so a clean start stays quiet). Only a success
+    /// ends an episode: a silent `Unavailable` still replaces the remembered error, so
+    /// `Timeout`, `Unavailable`, `Timeout` logs `Timeout` twice.
+    fn scheme_line(
+        &mut self,
+        reading: Result<ColorScheme, ColorSchemeError>,
+    ) -> Option<ColorSchemeError> {
+        let error = reading.err();
+        let fresh = error.filter(|e| self.scheme_error != Some(*e));
+        self.scheme_error = error;
+        fresh.filter(|e| *e != ColorSchemeError::Unavailable)
     }
 
     /// The layout margin of the current choice.
@@ -71,7 +89,11 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         set: impl FnOnce(Theme, Accent) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
         scheme: Result<ColorScheme, ColorSchemeError>,
+        mut report: impl FnMut(&dyn Display),
     ) {
+        if let Some(error) = self.scheme_line(scheme) {
+            report(&error);
+        }
         let page = recovery_look(&self.session);
         let effects = self.session.on_scheme(scheme);
         if let Some(now) = effects.show {
@@ -88,11 +110,12 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         set: impl FnOnce(Theme, Accent) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
         step: LookStep,
+        report: impl FnMut(&dyn Display),
     ) -> bool {
         match step {
             LookStep::Command(command) => self.command(set, render, command),
             LookStep::Scheme(scheme) => {
-                self.scheme(set, render, scheme);
+                self.scheme(set, render, scheme, report);
                 false
             }
         }
@@ -237,6 +260,7 @@ mod tests {
     #[derive(Default)]
     struct Chrome {
         calls: RefCell<Vec<Call>>,
+        lines: RefCell<Vec<String>>,
     }
 
     impl Chrome {
@@ -254,7 +278,7 @@ mod tests {
         }
     }
 
-    fn cmd(look: &mut Look<Surface, Store>, chrome: &Chrome, c: AppearanceCommand) -> bool {
+    fn step(look: &mut Look<Surface, Store>, chrome: &Chrome, s: LookStep) -> bool {
         look.step(
             |t, a| {
                 chrome.log("set", Some((t, a)));
@@ -264,8 +288,13 @@ mod tests {
                 chrome.log("render", None);
                 Ok(())
             },
-            LookStep::Command(c),
+            s,
+            |line| chrome.lines.borrow_mut().push(line.to_string()),
         )
+    }
+
+    fn cmd(look: &mut Look<Surface, Store>, chrome: &Chrome, c: AppearanceCommand) -> bool {
+        step(look, chrome, LookStep::Command(c))
     }
 
     fn look() -> Look<Surface, Store> {
@@ -330,17 +359,7 @@ mod tests {
         chrome: &Chrome,
         r: Result<ColorScheme, ColorSchemeError>,
     ) {
-        let moved = look.step(
-            |t, a| {
-                chrome.log("set", Some((t, a)));
-                Ok(())
-            },
-            |_| {
-                chrome.log("render", None);
-                Ok(())
-            },
-            LookStep::Scheme(r),
-        );
+        let moved = step(look, chrome, LookStep::Scheme(r));
         assert!(!moved, "a scheme reading never moves the layout");
     }
 
@@ -362,6 +381,26 @@ mod tests {
         scheme(&mut look, &chrome, Err(ColorSchemeError::Unavailable));
         assert_eq!(*chrome.calls.borrow(), [("render", None)]);
         assert!(look.store.saved.borrow().is_empty());
+    }
+
+    #[test]
+    fn scheme_errors_are_logged_once_per_episode_and_never_unavailable() {
+        use ColorSchemeError::{SettingNotFound, Timeout, Unavailable, UnknownValue, Unsupported};
+        let (mut look, chrome) = (look(), Chrome::default());
+        for e in [Timeout, Unsupported, SettingNotFound, UnknownValue] {
+            chrome.lines.borrow_mut().clear();
+            scheme(&mut look, &chrome, Err(e));
+            assert_eq!(*chrome.lines.borrow(), [e.to_string()]);
+            scheme(&mut look, &chrome, Err(e));
+            assert_eq!(chrome.lines.borrow().len(), 1, "same error twice");
+            scheme(&mut look, &chrome, Ok(ColorScheme::Dark));
+            scheme(&mut look, &chrome, Err(e));
+            assert_eq!(chrome.lines.borrow().len(), 2, "new episode after success");
+        }
+        chrome.lines.borrow_mut().clear();
+        scheme(&mut look, &chrome, Ok(ColorScheme::Dark));
+        scheme(&mut look, &chrome, Err(Unavailable));
+        assert!(chrome.lines.borrow().is_empty(), "Unavailable stays silent");
     }
 
     #[test]
