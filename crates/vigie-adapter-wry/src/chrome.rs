@@ -377,6 +377,8 @@ impl WryChrome {
             reason: "réglages de la vue indisponibles".to_owned(),
         })?;
         settings.set_enable_dns_prefetching(false);
+        // Defence in depth (#1056, VISION principle 2): same as page views, the chrome never goes fullscreen.
+        settings.set_enable_fullscreen(false);
         let on_load = Rc::clone(&loading);
         webview.connect_load_changed(move |wv, event| {
             if event == LoadEvent::Started {

@@ -120,7 +120,8 @@ fn page(path: &str) -> &'static str {
             "#c{position:fixed;inset:0;z-index:2147483647;background:#f00}</style><div id=c></div>",
             "<script>const fs = () => document.documentElement.requestFullscreen?.().catch(() => {});",
             // The title reports what the page sees (#1050); `requestFullscreen?.()` is optional-called so the listener survives a missing API.
-            "const report = () => { document.title = \"fs:\" + typeof document.documentElement.requestFullscreen",
+            "const e = document.documentElement; const report = () => { document.title = \"fs:\" + typeof e.requestFullscreen",
+            " + \":\" + typeof e.webkitRequestFullscreen + \":\" + typeof e.webkitRequestFullScreen",
             " + \":\" + (document.fullscreenEnabled === true) + \":\" + document.fullscreenElement };",
             "fs(); addEventListener(\"click\", () => { fs(); setTimeout(report, 300) })</script>"
         ),
@@ -2501,6 +2502,9 @@ fn check_page_red(window: &Window, pages: &PageArea) -> Result<(), String> {
     )
 }
 
+/// What the `/hostile-card` page reports when the Fullscreen API, prefixed or not, is missing (#1050, #1056).
+const HOSTILE_REFUSED: &str = "fs:undefined:undefined:undefined:false:null";
+
 /// Hostile page and the card margin (story #945): a page at `z-index: 2147483647` that paints to its
 /// edges and tries `requestFullscreen()` on load and on click (the API is undefined since #1050) leaves a margin pixel and a chrome
 /// pixel unchanged, and a click on the chrome still reaches the chrome.
@@ -2571,11 +2575,12 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
     let click_x = ox.saturating_add(page_x.saturating_add(page_w / 2));
     let click_y = oy.saturating_add(page_y.saturating_add(to_i32(areas.pages.height())? / 2));
     xtest(&["click", &click_x.to_string(), &click_y.to_string()])?;
-    settle();
-    // #1050: the Fullscreen API is disabled, so the page sees it as missing.
-    let refused = PageTitle::parse("fs:undefined:false:null").map_err(|e| e.to_string())?;
+    // #1050: the Fullscreen API is disabled, so the page sees it as missing; it reports 300 ms after the click.
+    let refused = PageTitle::parse(HOSTILE_REFUSED).map_err(|e| e.to_string())?;
     check(
-        has(&events, &PageEventKind::TitleChanged(refused)),
+        pump(TIMEOUT, || {
+            has(&events, &PageEventKind::TitleChanged(refused.clone()))
+        }),
         "the page still sees the Fullscreen API",
     )?;
     check(
@@ -2731,7 +2736,7 @@ struct Hostile {
 const HOSTILE: Hostile = Hostile {
     path: "/hostile-card",
     loaded: "h",
-    refused: "fs:undefined:false:null",
+    refused: HOSTILE_REFUSED,
 };
 
 /// #1055: the video plays (`true`) yet `WebKit`'s own fullscreen is not entered (`false`).
@@ -2771,10 +2776,17 @@ fn hostile_page_stays_windowed(
     let before = allocation(&view()?);
     let chrome_px = (100, to_i32(size.height)?.saturating_sub(10));
     let chrome_before = pixel(&ui.window, chrome_px.0, chrome_px.1)?;
+    // The interface view is the one that is not the page view, wherever the page area sits.
     let chrome_view = webviews()
         .into_iter()
-        .find(|w| allocation(w).0 == 0)
+        .find(|w| !w.uri().is_some_and(|u| u.contains(card.path)))
         .ok_or("interface view not found")?;
+    check(
+        chrome_view
+            .settings()
+            .is_some_and(|s| !SettingsExt::enables_fullscreen(&s)),
+        "the interface view allows fullscreen",
+    )?;
     click_in_window(ui, 650, 300)?;
     // The page reports what it sees 300 ms after the click: the API is missing.
     let refused = PageTitle::parse(card.refused).map_err(|e| e.to_string())?;

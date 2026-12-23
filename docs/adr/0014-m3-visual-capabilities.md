@@ -126,7 +126,8 @@ above the page widget, so page `z-index` is inside the page's own view and canno
 (`z-index 2147483647`, `requestFullscreen()` on load and click) the pixel at 150,400 stayed `#336699`, and the click
 reached the chrome. Conditions: it must be re-raised by removing and re-adding on every show (see C3); it was
 measured on a `gtk::Fixed`, not the product's `gtk::Layout` (not verified). The size of the chrome after a fullscreen
-request is **not verified** (l. 69-73). The proof ran without `card`, and `compact.sh` ran only with `font` and `font,motion` (`combined.md` l. 48), so chrome above a hostile page with `card` on is **not verified**; the card story's hostile-page test must include `card` (VISION.md principle 2). Every M3 story that adds a view or an overlay keeps this rule and its hostile-page test.
+request was not measured in #861 (l. 69-73); the #1050 amendment below closes it for the Fullscreen API and for the
+`<video>` path (#1055), and only the case `enable-fullscreen = true` stays not verified. The proof ran without `card`, and `compact.sh` ran only with `font` and `font,motion` (`combined.md` l. 48), so chrome above a hostile page with `card` on is **not verified**; the card story's hostile-page test must include `card` (VISION.md principle 2). Every M3 story that adds a view or an overlay keeps this rule and its hostile-page test.
 
 ## Interaction with ADR-0011
 
