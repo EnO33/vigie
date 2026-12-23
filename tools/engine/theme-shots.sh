@@ -2,7 +2,7 @@
 # Screenshots of the four themes with the card on and off, plus the AI panel (textarea#ai-prompt) per theme (story #945).
 # Usage: theme-shots.sh OUT_DIR       Requirements: cargo build --release -p vigie-shell (or BIN=...); xvfb-run, dbus-run-session, python3.
 # Per theme and card setting a fresh shell on a stored appearance (gradient backdrop): <theme>-card-<on|off>.png, and with the
-# AI panel open <theme>-card-<on|off>-ai.png (one tab: AI_OPEN is only right then, #1034). Review the PNGs by hand, then publish
+# AI panel open <theme>-card-<on|off>-ai.png (one tab: ai-open refuses more than one tab, #1034). Review the PNGs by hand, then publish
 # with tools/screenshots/publish.sh. Exit 0 when every PNG was written.
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/poll.sh"

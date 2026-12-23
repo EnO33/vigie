@@ -279,7 +279,9 @@ case "$1" in
     provenance Cargo.lock "$BIN" --ready-marker "$URL"
     # fresh_row <stale>: the interface shows an active row other than <stale>. A probe failure (timeout, X error) is not a row.
     # Each probe spawns python (tens of ms): the figures are upper bounds on purpose, the deadline must cover that latency.
-    fresh_row() { local o; o=$(timeout 3 python3 -I "$here/ui_drive.py" probe 2>/dev/null) && probe_has_row "$o" && [ "$o" != "$1" ] && ROW=$o; }
+    # A row counts once two probes in a row agree: the first one can be a frame that is still painting (#1034).
+    probe_row() { local o; o=$(timeout 3 python3 -I "$here/ui_drive.py" probe 2>/dev/null) && probe_has_row "$o" && [ "$o" != "$1" ] && echo "$o"; }
+    fresh_row() { local a b; a=$(probe_row "$1") && b=$(probe_row "$1") && [ "$a" = "$b" ] && ROW=$a; }
     two_webs() { [ "$(web_pids "$shell" | grep -c .)" = 2 ]; }
     first=(); reload=()
     for run in $(seq 10); do

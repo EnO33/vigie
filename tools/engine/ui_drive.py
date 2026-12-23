@@ -242,34 +242,60 @@ def mark_driven():
         open(path, "w").close()
 
 
-ROWS_TOP = 40  # first y below the address field, which is white at x = 14 too (measured on 800x600: field 9..37, active row 63..90)
+MIN_ROW = 28  # rows are 28 px tall (63..90 on 800x600); "New tab" is 22, so a shorter run is not a row
+AI_BELOW_ROW = 49  # y of the "AI" button below the bottom of the only row (90 -> 139, measured on 800x600)
+ROW_TOP_GAP = 30  # white gap between the address field and the first row (26 measured); more means a row above the active one
+ONE_TAB_GAP = 12  # white gap between the only row and the "New tab" button (10 measured); more means another row sits between
 
 
-def first_run(ys, top=ROWS_TOP):
-    """(centre, last) of the first run of consecutive values of ys that starts at or below top; (None, None) if none."""
-    run = []
+def runs(ys):
+    """Runs of consecutive values of ys, as (first, last) pairs."""
+    found = []
     for y in ys:
-        if y < top or (run and y != run[-1] + 1):
-            if run:
-                break
-            continue
-        run.append(y)
-    return ((run[0] + run[-1]) // 2, run[-1]) if run else (None, None)
+        if found and y == found[-1][1] + 1:
+            found[-1] = (found[-1][0], y)
+        else:
+            found.append((y, y))
+    return found
+
+
+def first_run(ys):
+    """(centre, last) of the first run of at least MIN_ROW values after the first white run (the address field); (None, None) if none."""
+    for first, last in runs(ys)[1:]:
+        if last - first + 1 >= MIN_ROW:
+            return (first + last) // 2, last
+    return None, None
+
+
+def one_tab_ai_y(ys):
+    """y of the "AI" button, valid with one tab only; exits when the column shows another row (the fixed button position would hit "New tab")."""
+    centre, bottom = first_run(ys)
+    found = runs(ys)
+    below = [first for first, _ in found if bottom is not None and first > bottom]
+    top = bottom is not None and next(first for first, last in found if first <= centre <= last) - found[0][1] <= ROW_TOP_GAP
+    if not top or not below or below[0] - bottom > ONE_TAB_GAP:
+        sys.exit("ai-open: the tab list does not show exactly one tab; the AI button position is only known with one tab")
+    return bottom + AI_BELOW_ROW
+
+
+def white_ys(height):
+    """y of every #fff pixel at x = 14 (row padding: right of the bar and its rounded tails, left of the label button); None when unreadable."""
+    image = read_image(ORIGIN[0] + 14, ORIGIN[1], 1, height)
+    if not image:
+        return None
+    try:
+        img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
+        return [y for y in range(img.height) if color_at(img, 0, y) == ACTIVE]
+    finally:
+        x11.XDestroyImage(image)
 
 
 def active_row(height):
-    """Centre (y) and last y of the active row: first run of #fff pixels at x = 14 below the address field (row padding: right of the bar and its rounded tails, left of the label button).
+    """Centre (y) and last y of the active row: the first run of #fff pixels at x = 14 below the address field.
 
     The buttons under the rows are white at x = 14 too, so the whole white set must not be taken as one row."""
-    image = read_image(ORIGIN[0] + 14, ORIGIN[1], 1, height)
-    if not image:
-        return None, None
-    try:
-        img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
-        ys = [y for y in range(img.height) if color_at(img, 0, y) == ACTIVE]
-    finally:
-        x11.XDestroyImage(image)
-    return first_run(ys)
+    ys = white_ys(height)
+    return (None, None) if ys is None else first_run(ys)
 
 
 def wait_until(pred, timeout, msg=None, interval=0.05):
@@ -338,7 +364,7 @@ def keys_remove(row):
 
 KEYS_REMOVE_AREA = (92, 186, 80, 20)  # where "Retirer" is drawn beside "Enregistrer" of row 0 (measured on 800x600)
 KEYS_FIELD_AREA = (12, 160, 270, 14)  # inside the key field of row 0, off its border (measured on 800x600)
-AI_OPEN = (261, 139)  # "AI" button of the interface column, measured on an 800x600 screenshot
+AI_OPEN_X = 261  # "AI" button of the interface column, measured on an 800x600 screenshot; y: one_tab_ai_y
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
@@ -834,7 +860,7 @@ def cue_shots(out_dir, theme, width, height):
     os.makedirs(out_dir, exist_ok=True)
     print(f"theme_observed={choose_theme(theme, height)}", flush=True)
     before = region_bytes(AI_MESSAGES)
-    click(*AI_OPEN)
+    click(AI_OPEN_X, one_tab_ai_y(white_ys(height) or []))
     panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
     print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
     print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)
@@ -981,7 +1007,7 @@ def main():
         else:
             wait_row(height, None, timeout=20.0, failure="ai panel: the interface was not drawn within 20 s")  # the first paint after the ready marker can be slow
         since = log_size()
-        click(*AI_OPEN)
+        click(AI_OPEN_X, one_tab_ai_y(white_ys(height) or []))
         expect_line("open", since=since)
         expect_line("shown", since=since, prefix="ai panel ")  # the line proves the layout (clicks hit-test the DOM); the paint reaches X asynchronously
         expect_state(PANEL_DRAWN)  # bounded poll: a single check missed 2/20 (16/20) and 1/20 under strace
