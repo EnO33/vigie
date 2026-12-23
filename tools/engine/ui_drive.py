@@ -375,7 +375,7 @@ AI_STATES = {  # the failure message of an action quotes the name
 }
 PANEL_DRAWN = "panel painted (dark text pixels of the Close button)"
 AI_STATES[PANEL_DRAWN] = lambda: region_has(AI_CLOSE, dark)
-KEY_NAMES = {"enter": 0xFF0D, "escape": 0xFF1B, "tab": 0xFF09, "up": 0xFF52, "down": 0xFF54, "left": 0xFF51, "right": 0xFF53}
+KEY_NAMES = {"enter": 0xFF0D, "escape": 0xFF1B, "tab": 0xFF09, "space": 0x0020, "up": 0xFF52, "down": 0xFF54, "left": 0xFF51, "right": 0xFF53}
 PROVIDERS = ("Anthropic", "OpenAi", "Mistral", "Ollama")  # panel list order = ProviderKind Debug names
 
 
@@ -688,6 +688,12 @@ def appearance_walk(out_dir, theme, width, height):
     shown[0] = theme
     for group, count in (("accent", len(ACCENTS)), ("backdrop", len(BACKDROPS))):
         key(KEY_NAMES["tab"])
+        # Tab lands on the checked radio (the saved choice): find it, go up to the first option, then walk down.
+        ring = [accent_rgb(theme, 0 if group == "accent" else len(ACCENTS) - 1)]
+        landed = wait_until(lambda: next((i + 1 for i in range(count) if ring_now(option_box(group, i), ring) == "yes"), None), 3.0)
+        for _ in range((landed or 1) - 1):
+            key(KEY_NAMES["up"])
+            time.sleep(0.3)
         for index in range(count):
             if index:
                 key(KEY_NAMES["down"])
@@ -695,6 +701,11 @@ def appearance_walk(out_dir, theme, width, height):
             snap(group, index + 1, option_box(group, index), index if group == "accent" else len(ACCENTS) - 1, switched)
     key(KEY_NAMES["tab"])
     snap("card", 1, option_box("card", 0), 4, switched)  # Accent is Orange here: the accent group ended on its last option
+    # Space toggles the card (on at start): the checkbox must lose its accent. No page is loaded in this walk, so the margin
+    # (window background around a page) shows the same pixels either way: the layout effect is not observed here.
+    key(KEY_NAMES["space"])
+    flipped = wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(theme, 4)]) == "no", 3.0)
+    print(f"card_toggled={'yes' if flipped else 'no'}", flush=True)
 
     # The close button comes before the groups in the document: Shift+Tab from the card reaches it in 4 presses.
     reached = False
@@ -737,21 +748,27 @@ def hover(x, y):
     time.sleep(0.5)
 
 
-def choose_theme(theme, height):
-    """Tab to #appearance-open, Enter, arrow to THEME, Shift+Tab to the close button, Enter. Returns the theme observed after."""
-    wait_row(height, None, timeout=20.0, failure="cue-shots: the interface was not drawn within 20 s")
+def open_appearance(height, who):
+    """Tab to #appearance-open and Enter. Returns (theme shown before, 1-based index of the focused theme radio)."""
+    wait_row(height, None, timeout=20.0, failure=f"{who}: the interface was not drawn within 20 s")
     shown = observed_theme(height) or "light"
     for _ in range(TAB_LIMIT):
         key(KEY_NAMES["tab"])
         if ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown, 0)], timeout=0.3) == "yes":
             break
     else:
-        sys.exit(f"cue-shots: #appearance-open not reached within {TAB_LIMIT} Tab presses")
+        sys.exit(f"{who}: #appearance-open not reached within {TAB_LIMIT} Tab presses")
     key(KEY_NAMES["enter"])
     focused = lambda: next((i + 1 for i in range(len(THEMES)) if ring_now(option_box("theme", i), [accent_rgb(shown, 0)]) == "yes"), None)
     start = wait_until(focused, 5.0)  # 1-based: 0 would be falsy
     if not start:
-        sys.exit("cue-shots: the section did not open with the focus on a theme radio")
+        sys.exit(f"{who}: the section did not open with the focus on a theme radio")
+    return shown, start
+
+
+def choose_theme(theme, height):
+    """Tab to #appearance-open, Enter, arrow to THEME, Shift+Tab to the close button, Enter. Returns the theme observed after."""
+    shown, start = open_appearance(height, "cue-shots")
     wanted = THEMES.index(theme)
     for _ in range(abs(wanted - (start - 1))):
         key(KEY_NAMES["down"] if wanted > start - 1 else KEY_NAMES["up"])
@@ -766,6 +783,49 @@ def choose_theme(theme, height):
         sys.exit(f"cue-shots: the close button was not reached within {TAB_LIMIT} Shift+Tab presses")
     time.sleep(0.5)
     return observed
+
+
+def margin_probe(width):
+    """Window background in the top card margin, right of the interface column (never covered by a view)."""
+    return (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, 4)
+
+
+def theme_switch(count, width, height):
+    """COUNT switches Light <-> Dark by arrow key from the Appearance section (story #945). Per switch, the time from the key
+    to the new sidebar colour (chrome class) and to a changed margin pixel (window background repainted), in ms; `none` when
+    not seen within 2 s. The key's XTest delivery is inside the time: an upper bound of the UI message to paint time."""
+    shown, start = open_appearance(height, "theme-switch")
+    if shown != "light" or start != THEMES.index("light") + 1:
+        sys.exit(f"theme-switch: start from the stored Light theme, got shown={shown} focus={start}")
+    for n in range(1, count + 1):
+        going = "dark" if n % 2 else "light"
+        before = pixel(*margin_probe(width))
+        t0 = time.monotonic()
+        key(KEY_NAMES["down"] if going == "dark" else KEY_NAMES["up"])
+        seen = {}
+        while time.monotonic() - t0 < 2.0 and len(seen) < 2:
+            if "chrome" not in seen and observed_theme(height) == going:
+                seen["chrome"] = time.monotonic() - t0
+            if "margin" not in seen and pixel(*margin_probe(width)) != before:
+                seen["margin"] = time.monotonic() - t0
+            time.sleep(0.001)  # no core spin inside the timed window
+        show = lambda k: f"{seen[k] * 1000:.1f}" if k in seen else "none"
+        print(f"switch {n} to={going} chrome_ms={show('chrome')} margin_ms={show('margin')}", flush=True)
+        time.sleep(0.3)  # settle: the next switch starts from a repainted window
+
+
+def theme_pick(themes, height):
+    """Choose each of THEMES in turn by arrow key (strace scenario: several theme changes in one run)."""
+    shown, start = open_appearance(height, "theme-pick")
+    at = start - 1
+    for theme in themes:
+        wanted = THEMES.index(theme)
+        for _ in range(abs(wanted - at)):
+            key(KEY_NAMES["down"] if wanted > at else KEY_NAMES["up"])
+            time.sleep(0.3)
+        at = wanted
+        time.sleep(0.5)
+        print(f"picked {theme} sidebar={observed_theme(height)}", flush=True)
 
 
 def cue_shots(out_dir, theme, width, height):
@@ -914,7 +974,12 @@ def main():
         click(*KEYS_CLOSE)
         time.sleep(0.5)
     elif cmd == "ai-open":
-        wait_row(height, None, timeout=20.0, failure="ai panel: the interface was not drawn within 20 s")  # the first paint after the ready marker can be slow
+        if sys.argv[2:] == ["any-theme"]:  # story #945: the active row is read in the Light palette, any theme shows the sidebar colour
+            if not wait_until(lambda: observed_theme(height), 20.0):
+                sys.exit("ai panel: the interface was not drawn within 20 s")
+            time.sleep(1.0)  # no row to prove the tab list is up: let the first paint settle
+        else:
+            wait_row(height, None, timeout=20.0, failure="ai panel: the interface was not drawn within 20 s")  # the first paint after the ready marker can be slow
         since = log_size()
         click(*AI_OPEN)
         expect_line("open", since=since)
@@ -940,6 +1005,12 @@ def main():
         mark_driven()
     elif cmd == "appearance-walk":
         appearance_walk(sys.argv[2], sys.argv[3], width, height)
+        mark_driven()
+    elif cmd == "theme-switch":
+        theme_switch(int(sys.argv[2]), width, height)
+        mark_driven()
+    elif cmd == "theme-pick":
+        theme_pick(sys.argv[2:], height)
         mark_driven()
     elif cmd == "cue-shots":
         cue_shots(sys.argv[2], sys.argv[3], width, height)
