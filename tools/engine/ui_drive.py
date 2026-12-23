@@ -242,8 +242,9 @@ def mark_driven():
         open(path, "w").close()
 
 
-MIN_ROW = 28  # rows are 28 px tall (63..90 on 800x600); "New tab" is 22, so a shorter run is not a row
+MIN_ROW = 25  # rows are 28 px tall (63..90 on 800x600), "New tab" is 22: 25 tolerates a row 1-3 px shorter and still rejects the button
 AI_BELOW_ROW = 49  # y of the "AI" button below the bottom of the only row (90 -> 139, measured on 800x600)
+AI_FIXED_Y = 139  # y of the "AI" button with one tab, measured on 800x600
 ROW_TOP_GAP = 30  # white gap between the address field and the first row (26 measured); more means a row above the active one
 ONE_TAB_GAP = 12  # white gap between the only row and the "New tab" button (10 measured); more means another row sits between
 
@@ -269,6 +270,8 @@ def first_run(ys):
 
 def one_tab_ai_y(ys):
     """y of the "AI" button, valid with one tab only; exits when the column shows another row (the fixed button position would hit "New tab")."""
+    if not ys:  # no #fff row: not the Light palette; ai-open any-theme and cue-shots run with one tab by construction
+        return AI_FIXED_Y
     centre, bottom = first_run(ys)
     found = runs(ys)
     below = [first for first, _ in found if bottom is not None and first > bottom]
