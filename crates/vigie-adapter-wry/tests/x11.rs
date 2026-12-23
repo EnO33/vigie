@@ -124,6 +124,15 @@ fn page(path: &str) -> &'static str {
             " + \":\" + (document.fullscreenEnabled === true) + \":\" + document.fullscreenElement };",
             "fs(); addEventListener(\"click\", () => { fs(); setTimeout(report, 300) })</script>"
         ),
+        // #1055: a playing video asks for WebKit's own fullscreen on a real click; the title reports the result.
+        "/video-card" => concat!(
+            "<title>v</title><style>html,body{margin:0}video{width:100vw;height:100vh}</style>",
+            "<video id=v src=/video.avi loop muted></video><script>const v = document.getElementById(\"v\");",
+            "const report = () => { document.title = \"vfs:\" + v.webkitDisplayingFullscreen + \":\" + (!v.paused && v.currentTime > 0) };",
+            "addEventListener(\"click\", () => { v.play().catch(() => {});",
+            "try { v.webkitEnterFullscreen() } catch (e) {} setTimeout(() => { try { v.webkitEnterFullscreen() } catch (e) {} }, 500);",
+            "setTimeout(report, 1500) })</script>"
+        ),
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         "/untitle" => concat!(
             "<script>document.title = \"A\";",
@@ -171,6 +180,10 @@ fn serve() -> Result<u16, String> {
                         .ok();
                     return;
                 }
+                if path == "/video.avi" {
+                    serve_video(&mut stream, &req);
+                    return;
+                }
                 let body = page(path);
                 let disposition = if path == "/attach" {
                     "Content-Disposition: attachment; filename=a.html\r\n"
@@ -186,6 +199,39 @@ fn serve() -> Result<u16, String> {
         }
     });
     Ok(port)
+}
+
+/// #1055: `WebKit`'s media pipeline only accepts a `206` answer to its `Range` requests.
+fn serve_video(stream: &mut std::net::TcpStream, req: &str) {
+    let video: &[u8] = include_bytes!("../../../tools/engine/video.avi");
+    let last = video.len().saturating_sub(1);
+    let range = req
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("range: bytes=")
+                .map(str::to_owned)
+        })
+        .and_then(|r| {
+            let (from, to) = r.split_once('-')?;
+            Some((
+                from.trim().parse().ok()?,
+                to.trim().parse().unwrap_or(last).min(last),
+            ))
+        });
+    let (status, from, to) = match range {
+        Some((from, to)) if from <= to => ("206 Partial Content", from, to),
+        _ => ("200 OK", 0, last),
+    };
+    let body = video.get(from..=to).unwrap_or_default();
+    // The label is a supported container name; GStreamer sniffs the real format.
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{to}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        video.len(),
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).ok();
+    stream.write_all(body).ok();
 }
 
 /// Itère la boucle GTK jusqu'à `done` ou la fin du délai ; renvoie si `done` est vrai.
@@ -2671,8 +2717,29 @@ fn run_chrome_wm(env: &X11Environment) -> Result<(), String> {
     abandoned_draft(&ui)?;
     click_moves_gtk_focus(&ui)?;
     deactivated_window_keeps_draft(&ui)?;
-    hostile_page_stays_windowed(&mut engine, tab, &events, &ui, port)
+    hostile_page_stays_windowed(&mut engine, tab, &events, &ui, port, &HOSTILE)?;
+    hostile_page_stays_windowed(&mut engine, tab, &events, &ui, port, &VIDEO)
 }
+
+/// One page that tries to fullscreen the window on a real click, and the title it reports after the click.
+struct Hostile {
+    path: &'static str,
+    loaded: &'static str,
+    refused: &'static str,
+}
+
+const HOSTILE: Hostile = Hostile {
+    path: "/hostile-card",
+    loaded: "h",
+    refused: "fs:undefined:false:null",
+};
+
+/// #1055: the video plays (`true`) yet `WebKit`'s own fullscreen is not entered (`false`).
+const VIDEO: Hostile = Hostile {
+    path: "/video-card",
+    loaded: "v",
+    refused: "vfs:false:true",
+};
 
 /// #1050: a real click on a page that calls `requestFullscreen()` must not fullscreen the toplevel,
 /// resize it or move the page view, the chrome stays as it was and a click on it still works.
@@ -2684,15 +2751,16 @@ fn hostile_page_stays_windowed(
     events: &Events,
     ui: &Ui,
     port: u16,
+    card: &Hostile,
 ) -> Result<(), String> {
-    ok(engine.load(tab, &url(port, "/hostile-card")?))?;
+    ok(engine.load(tab, &url(port, card.path)?))?;
     let view = || {
         webviews()
             .into_iter()
-            .find(|w| w.uri().is_some_and(|u| u.contains("/hostile-card")))
+            .find(|w| w.uri().is_some_and(|u| u.contains(card.path)))
             .ok_or_else(|| "hostile page view not found".to_owned())
     };
-    let loaded = PageTitle::parse("h").map_err(|e| e.to_string())?;
+    let loaded = PageTitle::parse(card.loaded).map_err(|e| e.to_string())?;
     check(
         pump(TIMEOUT, || {
             has(events, &PageEventKind::TitleChanged(loaded.clone()))
@@ -2709,12 +2777,12 @@ fn hostile_page_stays_windowed(
         .ok_or("interface view not found")?;
     click_in_window(ui, 650, 300)?;
     // The page reports what it sees 300 ms after the click: the API is missing.
-    let refused = PageTitle::parse("fs:undefined:false:null").map_err(|e| e.to_string())?;
+    let refused = PageTitle::parse(card.refused).map_err(|e| e.to_string())?;
     check(
         pump(TIMEOUT, || {
             has(events, &PageEventKind::TitleChanged(refused.clone()))
         }),
-        "the click did not reach the page, or the page still sees the Fullscreen API",
+        "the click did not reach the page, the page still sees the Fullscreen API, or the video did not play",
     )?;
     let gdk_window =
         gtk::prelude::WidgetExt::window(ui.window.gtk_window()).ok_or("window not realized")?;

@@ -88,8 +88,12 @@ event, no GTK type (l. 134-138).
 Amendment (#1050): page-initiated fullscreen is disabled with `WebKitSettings:enable-fullscreen = false` on page views
 (`build_view`, called from `WryPageEngine::create_view`). The page sees no Fullscreen API (`requestFullscreen` is
 undefined), so "the size of the chrome after a fullscreen request" can no longer arise through the Fullscreen API:
-that open point is closed for it. It stays open for the `HTMLVideoElement.webkitEnterFullscreen` path: whether a
-playing `<video>` can still reach `enter-fullscreen` is **not verified**, see #1055. Allowing fullscreen later, with a
+that open point is closed for it. The `HTMLVideoElement.webkitEnterFullscreen` path is closed too (#1055, measured):
+under openbox, a playing `<video>` (currentTime advancing) that calls `webkitEnterFullscreen()` on a real click, and again
+500 ms later, reports `webkitDisplayingFullscreen === false`; the toplevel is not `FULLSCREEN`, the window size and the
+page view allocation are unchanged, and a click on the chrome still reaches the chrome (`hostile_page_stays_windowed`,
+`/video-card`, `tools/engine/x11_test.sh`). Not verified: the same test with `enable-fullscreen = true`, so it is not
+proven that the setting is what refuses the request; no adapter handler was needed. Allowing fullscreen later, with a
 visible exit cue, needs its own ADR.
 
 ### C4 — motion
