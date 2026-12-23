@@ -339,6 +339,14 @@ mod tests {
         after.split_at(end).0
     }
 
+    /// What follows each `var(--` in `text`, matched in any case; the tails keep their case.
+    fn var_tails(text: &str) -> Vec<&str> {
+        text.to_ascii_lowercase()
+            .match_indices("var(--")
+            .filter_map(|(i, m)| text.get(i.saturating_add(m.len())..))
+            .collect()
+    }
+
     fn words(value: &str) -> impl Iterator<Item = &str> {
         value
             .split(|c: char| c.is_whitespace() || c == ',')
@@ -347,22 +355,27 @@ mod tests {
 
     /// Whether `value` is made only of what ADR-0015 §4 allows.
     fn value_allowed(value: &str) -> bool {
-        let lower = value.to_ascii_lowercase();
-        // `var(--name)` is always fine; a name never holds a literal.
+        // `var(--name)` is always fine; a name never holds a literal. Names stay in raw case:
+        // custom properties are case-sensitive and tokens are lowercase.
         let mut rest = String::new();
-        let mut tail = lower.as_str();
-        while let Some((head, after)) = tail.split_once("var(--") {
-            rest.push_str(head);
+        let mut tail = value;
+        while let Some(i) = tail.to_ascii_lowercase().find("var(--") {
+            let (Some(head), Some(after)) = (tail.get(..i), tail.get(i.saturating_add(6)..)) else {
+                return false;
+            };
+            rest.push_str(&head.to_ascii_lowercase());
             rest.push(' ');
+            let name = var_name(after);
             match after
-                .strip_prefix(var_name(after))
+                .strip_prefix(name)
                 .and_then(|r| r.strip_prefix(')'))
+                .filter(|_| !name.is_empty() && !name.contains(|c: char| c.is_ascii_uppercase()))
             {
                 Some(more) => tail = more,
                 None => return false,
             }
         }
-        rest.push_str(tail);
+        rest.push_str(&tail.to_ascii_lowercase());
         // `calc()` operands: numbers, `%`, operators. Nothing else (no keyword, no unit).
         while let Some((head, after)) = rest.split_once("calc(") {
             let Some((inner, more)) = after.split_once(')') else {
@@ -437,12 +450,16 @@ mod tests {
     /// attribute writes that are not ARIA.
     fn style_escapes(html: &str) -> Vec<&'static str> {
         let lower = html.to_ascii_lowercase();
-        let script_lower = lower.split_once("<script").map_or("", |(_, s)| s);
+        // One cut for both scans: `lower` and `html` have the same byte offsets.
+        let cut = lower
+            .find("<script")
+            .map_or(html.len(), |i| i.saturating_add("<script".len()));
+        let script_lower = lower.get(cut..).unwrap_or("");
+        let script = html.get(cut..).unwrap_or("");
         let mut found = Vec::new();
         if !html.contains("<script data-vigie>") {
             found.push("script marker missing");
         }
-        let script = html.split_once("<script").map_or("", |(_, s)| s);
         if !one_style_element(html) {
             found.push("style element");
         }
@@ -646,7 +663,7 @@ mod tests {
     fn every_var_in_chrome_is_a_token() {
         let known: Vec<&str> = TOKENS.entries().iter().map(|(n, _)| *n).collect();
         let mut used = 0;
-        for part in CHROME_HTML.split("var(--").skip(1) {
+        for part in var_tails(CHROME_HTML) {
             let name = var_name(part);
             assert!(known.contains(&name), "undefined token {name}");
             used += 1;
@@ -657,9 +674,8 @@ mod tests {
     /// Colour tokens of `tokens` named by `var(--…)` in `value`, with their colour.
     fn colour_vars(tokens: &Tokens, value: &str) -> Vec<(&'static str, Rgb)> {
         let entries = tokens.entries();
-        value
-            .split("var(--")
-            .skip(1)
+        var_tails(value)
+            .into_iter()
             .filter_map(|part| {
                 let name = var_name(part);
                 entries.iter().find_map(|(n, v)| match v {
@@ -822,6 +838,38 @@ mod tests {
         ] {
             assert!(!failures_of(css).is_empty(), "{css}");
         }
+    }
+
+    #[test]
+    fn scanner_sees_var_in_any_case() {
+        let t = tokens(Theme::Light, Accent::Blue);
+        let names: Vec<_> = colour_vars(&t, "VAR(--danger) Var(--text)")
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, ["danger", "text"]);
+        assert_eq!(
+            literal_declarations("<style>a{color:VAR(--danger)}</style>"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            literal_declarations("<style>a{color:VAR(--danger) #222}</style>").len(),
+            1
+        );
+    }
+
+    #[test]
+    fn var_names_are_lowercase_and_non_empty() {
+        for v in ["var(--Text)", "VAR(--Text)", "var(--)", "var(--text"] {
+            assert!(!value_allowed(v), "{v}");
+        }
+        assert!(value_allowed("var(--text)"));
+    }
+
+    #[test]
+    fn style_escapes_scans_from_the_first_script_in_any_case() {
+        let html = "<style>a{}</style><SCRIPT>el.setAttribute(\"onclick\", x)</SCRIPT><script data-vigie>ok</script>";
+        assert!(style_escapes(html).contains(&"attribute name"));
     }
 
     #[test]
