@@ -14,6 +14,8 @@
                                        Needs the scenario page of shell_scenario.sh (white body, marker block); views are
                                        no longer X windows (ADR-0011), so layout is read from pixels
   ui_drive.py marker-color             prints MARKER_COLOR as #rrggbb (needs DISPLAY, not the shell window); shell_scenario.sh builds its page with it
+  ui_drive.py sidebar-colour THEME     prints the SIDEBAR_BG colour of THEME as #rrggbb (no window needed); scheme-e2e.sh takes its expected colours here
+  ui_drive.py sidebar-pixel            prints the chrome sidebar pixel (below the controls) as #rrggbb, `none` when unreadable
   ui_drive.py shot FICHIER             PNG screenshot of the shell window (diagnostics)
   ui_drive.py click X Y                XTest click (e.g. the "Cancel" button of the keychain unlock prompt)
   ui_drive.py keys-open|keys-close     opens / closes the "Clés IA" (AI keys) view
@@ -799,6 +801,9 @@ def main():
     if sys.argv[1:2] == ["marker-color"]:
         print(f"#{MARKER_COLOR:06x}")
         return
+    if sys.argv[1:2] == ["sidebar-colour"]:
+        print(next(f"#{c:06x}" for c, name in SIDEBAR_BG.items() if name == sys.argv[2]))
+        return
     x, y, width, height = window_geometry()
     ORIGIN = (x, y)
     page = (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, height // 2)
@@ -860,6 +865,8 @@ def main():
         failure = layout_failure(int(sys.argv[2]), int(sys.argv[3]))
         if failure:
             sys.exit(f"layout: {failure}")
+    elif cmd == "sidebar-pixel":
+        print(hex_pixel(2, height - 10))
     elif cmd == "shot":
         shot(sys.argv[2], width, height)
     elif cmd == "click":

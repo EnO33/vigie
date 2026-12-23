@@ -78,6 +78,7 @@ PY
   [ "$rc" -ne 0 ] && case $out in *"layout: bar color"*) ;; *) false ;; esac || fail "expected 'layout: bar color' (rc=$rc): $out"
   # marker colour has one source; each condition is named.
   [ "$(python3 -I "$here/ui_drive.py" marker-color)" = "#0000ff" ] || fail "marker-color output"
+  [ "$(python3 -I "$here/ui_drive.py" sidebar-colour dark)" = "#1b1c1f" ] || fail "sidebar-colour output"
   python3 -I -B - <<PY || fail "layout conditions are not named"
 import sys
 sys.path.insert(0, "$here")
