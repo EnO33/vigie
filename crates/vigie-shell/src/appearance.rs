@@ -29,6 +29,8 @@ pub(crate) struct Look<S = ViewHost, St = TomlAppearanceStore> {
     host: S,
     /// Kind of the layout error being reported, until a valid size.
     pub(crate) episode: Option<Discriminant<LayoutError>>,
+    /// The scheme error being reported, until a successful reading.
+    scheme_error: Option<ColorSchemeError>,
 }
 
 impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
@@ -38,7 +40,20 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
             store,
             host,
             episode: None,
+            scheme_error: None,
         }
+    }
+
+    /// The error to log for this reading: once per episode, never `Unavailable` (no portal is a
+    /// normal desktop and the notice covers it, so a clean start stays quiet).
+    fn scheme_line(
+        &mut self,
+        reading: Result<ColorScheme, ColorSchemeError>,
+    ) -> Option<ColorSchemeError> {
+        let error = reading.err();
+        let fresh = error.filter(|e| self.scheme_error != Some(*e));
+        self.scheme_error = error;
+        fresh.filter(|e| *e != ColorSchemeError::Unavailable)
     }
 
     /// The layout margin of the current choice.
@@ -72,6 +87,9 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         render: impl FnOnce(AppearanceView) -> Sent,
         scheme: Result<ColorScheme, ColorSchemeError>,
     ) {
+        if let Some(error) = self.scheme_line(scheme) {
+            report(&error);
+        }
         let page = recovery_look(&self.session);
         let effects = self.session.on_scheme(scheme);
         if let Some(now) = effects.show {
@@ -254,7 +272,7 @@ mod tests {
         }
     }
 
-    fn cmd(look: &mut Look<Surface, Store>, chrome: &Chrome, c: AppearanceCommand) -> bool {
+    fn step(look: &mut Look<Surface, Store>, chrome: &Chrome, s: LookStep) -> bool {
         look.step(
             |t, a| {
                 chrome.log("set", Some((t, a)));
@@ -264,8 +282,12 @@ mod tests {
                 chrome.log("render", None);
                 Ok(())
             },
-            LookStep::Command(c),
+            s,
         )
+    }
+
+    fn cmd(look: &mut Look<Surface, Store>, chrome: &Chrome, c: AppearanceCommand) -> bool {
+        step(look, chrome, LookStep::Command(c))
     }
 
     fn look() -> Look<Surface, Store> {
@@ -330,17 +352,7 @@ mod tests {
         chrome: &Chrome,
         r: Result<ColorScheme, ColorSchemeError>,
     ) {
-        let moved = look.step(
-            |t, a| {
-                chrome.log("set", Some((t, a)));
-                Ok(())
-            },
-            |_| {
-                chrome.log("render", None);
-                Ok(())
-            },
-            LookStep::Scheme(r),
-        );
+        let moved = step(look, chrome, LookStep::Scheme(r));
         assert!(!moved, "a scheme reading never moves the layout");
     }
 
@@ -362,6 +374,21 @@ mod tests {
         scheme(&mut look, &chrome, Err(ColorSchemeError::Unavailable));
         assert_eq!(*chrome.calls.borrow(), [("render", None)]);
         assert!(look.store.saved.borrow().is_empty());
+    }
+
+    #[test]
+    fn scheme_errors_are_logged_once_per_episode_and_never_unavailable() {
+        use ColorSchemeError::{SettingNotFound, Timeout, Unavailable, UnknownValue, Unsupported};
+        let mut look = look();
+        for e in [Timeout, Unsupported, SettingNotFound, UnknownValue] {
+            assert_eq!(look.scheme_line(Err(e)), Some(e));
+            assert_eq!(look.scheme_line(Err(e)), None, "same error twice");
+            assert_eq!(look.scheme_line(Ok(ColorScheme::Dark)), None);
+        }
+        assert_eq!(look.scheme_line(Err(Unavailable)), None);
+        assert_eq!(look.scheme_line(Err(Timeout)), Some(Timeout));
+        assert_eq!(look.scheme_line(Err(Unavailable)), None);
+        assert_eq!(look.scheme_line(Err(Timeout)), Some(Timeout));
     }
 
     #[test]
