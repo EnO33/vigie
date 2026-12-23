@@ -11,7 +11,7 @@ use vigie_app::ports::{
 use vigie_domain::{TabId, WebUrl};
 use webkit2gtk::glib::SignalHandlerId;
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
-use wry::dpi::{PhysicalPosition, PhysicalSize};
+use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{Rect, WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use crate::environment::X11Environment;
@@ -21,7 +21,7 @@ use crate::view_host::ViewHost;
 type Sink = Rc<dyn Fn(PageEvent)>;
 
 /// Taille des vues tant que le shell n'a pas appelé `set_page_area`.
-const DEFAULT_SIZE: PhysicalSize<u32> = PhysicalSize::new(1024, 768);
+const DEFAULT_SIZE: LogicalSize<u32> = LogicalSize::new(1024, 768);
 
 /// Moteur de pages basé sur wry, parent fourni par le shell.
 pub struct WryPageEngine {
@@ -161,13 +161,13 @@ fn engine_error(e: &wry::Error) -> PageEngineError {
     }
 }
 
-/// Bornes wry d'une zone ; la taille par défaut tant qu'aucune zone n'est posée.
+/// wry bounds of an area, in logical pixels; the default size while no area is set.
 pub(crate) fn bounds(area: Option<PageArea>) -> Rect {
     let (x, y, size) = area.map_or((0, 0, DEFAULT_SIZE), |a| {
-        (a.x(), a.y(), PhysicalSize::new(a.width(), a.height()))
+        (a.x(), a.y(), LogicalSize::new(a.width(), a.height()))
     });
     Rect {
-        position: PhysicalPosition::new(x, y).into(),
+        position: LogicalPosition::new(x, y).into(),
         size: size.into(),
     }
 }
@@ -682,8 +682,8 @@ mod tests {
     #[test]
     fn page_area_converts_to_rect() {
         let rect = bounds(Some(PageArea::new(300, 0, 724, 768).unwrap()));
-        assert_eq!(rect.position, PhysicalPosition::new(300_u32, 0_u32).into());
-        assert_eq!(rect.size, PhysicalSize::new(724_u32, 768_u32).into());
+        assert_eq!(rect.position, LogicalPosition::new(300_u32, 0_u32).into());
+        assert_eq!(rect.size, LogicalSize::new(724_u32, 768_u32).into());
     }
 
     #[test]

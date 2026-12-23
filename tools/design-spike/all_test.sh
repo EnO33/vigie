@@ -42,9 +42,9 @@ printf 'FAIL before any header\n' >"$T/log2"
 
 # capture_png: stub capture.sh and identify on PATH.
 mkdir "$T/bin"; export PATH="$T/bin:$PATH"
-printf '#!/usr/bin/env bash\ncat "$IDENT_OUT"\n' >"$T/bin/identify"; chmod +x "$T/bin/identify"
-printf '#!/usr/bin/env bash\n[ -z "$CAP_FAIL" ] || exit "$CAP_FAIL"\n: >"$2"\n' >"$T/bin/cap"; chmod +x "$T/bin/cap"
-export CAPTURE="$T/bin/cap" IDENT_OUT="$T/ident"
+printf '#!/usr/bin/env bash\n[ -e "${!#}" ] || { echo "identify: no such file" >&2; exit 1; }\ncat "$IDENT_OUT"\n' >"$T/bin/identify"; chmod +x "$T/bin/identify"
+printf '#!/usr/bin/env bash\n[ -z "$CAP_FAIL" ] || exit "$CAP_FAIL"\n[ -n "$CAP_NOWRITE" ] || : >"$2"\n' >"$T/bin/cap"; chmod +x "$T/bin/cap"
+export CAP_FAIL="" CAP_NOWRITE="" ALL_CAPTURE="$T/bin/cap" IDENT_OUT="$T/ident"
 echo 1280x800 >"$T/ident"; touch "$T/old.png"
 ( export CAP_FAIL=3; capture_png none "$T/old.png" ) 2>"$T/err"; [ $? = 2 ] || fail "capture failure must die"
 grep -q 'capture.sh failed (exit 3)' "$T/err" || fail "capture failure message: $(cat "$T/err")"
@@ -54,6 +54,8 @@ echo 40x30 >"$T/ident"
 grep -q 'screenshot is 40x30' "$T/err" || fail "size message: $(cat "$T/err")"
 echo 1280x800 >"$T/ident"
 ( capture_png none "$T/new.png" ) || fail "right size passes"
+( export CAP_NOWRITE=1; capture_png none "$T/none.png" ) 2>"$T/err"; [ $? = 2 ] || fail "capture writing nothing must die"
+grep -q 'screenshot is unreadable image: identify: no such file' "$T/err" || fail "unreadable message: $(cat "$T/err")"
 
 for c in 124 130 139; do
   ( card_verdict $c ) 2>"$T/err"; [ $? = 2 ] || fail "card exit $c must die"
@@ -65,6 +67,26 @@ card_verdict 1 2>/dev/null && fail "card 1 must flag failure"
 check_median x 999 2>/dev/null || fail "median 999 passes"
 check_median no-effect 1000 2>"$T/err" && fail "median 1000 must fail"
 grep -q 'no-effect startup median 1000 ms' "$T/err" || fail "median message"
+
+# Inner run with stubs: no row may be labelled `prototype` (AC5 of #876: it is `no-effect`), and a capture.sh error reaches stderr.
+printf '#!/usr/bin/env bash\necho VIGIE_SPIKE_READY\nexec sleep 30\n' >"$T/proto"; chmod +x "$T/proto"
+printf '#!/usr/bin/env bash\ncase "$1" in startup) echo startup_median_ms=5;; *) echo memory_rss_mb=10;; esac\n' >"$T/measure"; chmod +x "$T/measure"
+printf x >"$T/font"
+inner() { ALL_INNER=1 BASE_OUT='vigie-shell startup_median_ms=7' ALL_MEASURE="$T/measure" ./all.sh "$T/proto" "$T/proto" "$T/font" "$T/shots" >"$T/out" 2>"$T/err"; }
+# One inner run: the first shot fails (capture stub exit 2, message on stderr), so it stops after one `sleep 1`.
+# CAPTURE in the environment must not replace ALL_CAPTURE.
+printf '#!/usr/bin/env bash\necho no window >&2; exit 2\n' >"$T/bin/cap2"; chmod +x "$T/bin/cap2"
+CAPTURE=/bin/false ALL_CAPTURE="$T/bin/cap2" inner; [ $? = 2 ] || fail "inner run with failing capture must exit 2: $(cat "$T/err")"
+grep -q 'no window' "$T/err" || fail "capture stderr hidden or ALL_CAPTURE ignored: $(cat "$T/err")"
+grep -q '^no-effect startup_median_ms=5' "$T/out" || fail "no-effect row: $(cat "$T/out")"
+! grep -q '^prototype' "$T/out" || fail "a prototype row came back"
+
+# Outer run, Xvfb fails to start: exit 2 saying no measurement was made, and Part B does not run.
+printf '#!/usr/bin/env bash\nexit 1\n' >"$T/bin/xvfb-run"
+for t in dbus-run-session import openbox; do cp "$T/bin/xvfb-run" "$T/bin/$t"; done; chmod +x "$T/bin/"*
+./all.sh "$T/proto" "$T/proto" "$T/font" "$T/shots2" >"$T/out" 2>"$T/err"; [ $? = 2 ] || fail "xvfb failure must exit 2"
+grep -q 'no measurement was made' "$T/err" || fail "xvfb failure message: $(cat "$T/err")"
+! grep -q 'card.sh' "$T/out" || fail "part B ran after an xvfb failure"
 
 code() { ./all.sh "$@" >"$T/out" 2>"$T/err"; echo $?; }
 : >"$T/plain"; printf 'x' >"$T/font"

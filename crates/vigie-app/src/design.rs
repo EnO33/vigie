@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::appearance::{Accent, ColorScheme, Theme};
 use crate::layout::CHROME_WIDTH;
 
 /// Opaque sRGB colour, no alpha.
@@ -45,43 +46,81 @@ impl fmt::Display for Rgb {
     }
 }
 
-macro_rules! scalar {
-    ($(#[$doc:meta])* $name:ident, $inner:ty) => {
-        $(#[$doc])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name($inner);
+/// A length in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Px(u32);
 
-        impl $name {
-            /// Wraps the raw value.
-            #[must_use]
-            pub const fn new(value: $inner) -> Self {
-                Self(value)
-            }
+impl Px {
+    /// Wraps the raw value; every `u32` is a valid length.
+    #[must_use]
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
 
-            /// The raw value.
-            #[must_use]
-            pub const fn get(self) -> $inner {
-                self.0
-            }
-        }
-    };
+    /// The raw value.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
 }
 
-scalar!(
-    /// A length in CSS pixels.
-    Px,
-    u32
-);
-scalar!(
-    /// A duration in milliseconds.
-    Millis,
-    u32
-);
-scalar!(
-    /// A CSS font weight.
-    FontWeight,
-    u16
-);
+/// A duration in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Millis(u32);
+
+impl Millis {
+    /// Wraps the raw value; every `u32` is a valid duration.
+    #[must_use]
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    /// The raw value.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// A CSS font weight, from 1 to 1000.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FontWeight(u16);
+
+impl FontWeight {
+    /// Builds a weight, checked when the call is compiled.
+    ///
+    /// ```
+    /// # use vigie_app::design::FontWeight;
+    /// assert_eq!(FontWeight::checked::<1>().get(), 1);
+    /// assert_eq!(FontWeight::checked::<1000>().get(), 1000);
+    /// ```
+    ///
+    /// ```compile_fail
+    /// # use vigie_app::design::FontWeight;
+    /// let _ = FontWeight::checked::<0>();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// # use vigie_app::design::FontWeight;
+    /// let _ = FontWeight::checked::<1001>();
+    /// ```
+    ///
+    /// ```compile_fail
+    /// # use vigie_app::design::FontWeight;
+    /// let _ = FontWeight::checked::<65535>();
+    /// ```
+    #[must_use]
+    pub const fn checked<const W: u16>() -> Self {
+        const { assert!(W >= 1 && W <= 1000, "CSS font-weight is 1 to 1000") };
+        Self(W)
+    }
+
+    /// The raw value.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
 
 macro_rules! css_unit {
     ($name:ident, $suffix:literal) => {
@@ -164,11 +203,17 @@ pub struct Tokens {
     pub danger: Rgb,
     /// `--border`.
     pub border: Rgb,
-    /// `--focus`.
-    pub focus: Rgb,
+    /// `--accent`: the focus ring and the active-tab indicator.
+    pub accent: Rgb,
     /// `--user-turn`.
     pub user_turn: Rgb,
+    /// `--control`: the face of buttons, inputs, selects and textareas.
+    pub control: Rgb,
+    /// The `color-scheme` the engine draws its own parts in (popups, scrollbars). Not a CSS token.
+    pub scheme: ColorScheme,
     // Typography.
+    /// `--font-family`: the bundled private family, then [`Self::font_family_fallback`].
+    pub font_family: &'static str,
     /// `--font-family-fallback`.
     pub font_family_fallback: &'static str,
     /// `--font-size-base`.
@@ -200,12 +245,16 @@ pub struct Tokens {
     pub focus_ring_width: Px,
     /// `--focus-ring-offset`.
     pub focus_ring_offset: Px,
+    /// `--indicator-width`: the active-tab indicator.
+    pub indicator_width: Px,
     // Radius.
     /// `--radius-control`.
     pub radius_control: Px,
     // Layout.
     /// `--sidebar-width`.
     pub sidebar_width: Px,
+    /// `--card-margin`: inset of the page area, see [`crate::layout::layout`].
+    pub card_margin: Px,
     // Elevation.
     /// `--elevation-flat`.
     pub elevation_flat: &'static str,
@@ -220,20 +269,23 @@ pub struct Tokens {
 
 /// The design tokens.
 pub const TOKENS: Tokens = Tokens {
-    sidebar_bg: Rgb::new(0xf6, 0xf5, 0xf4),
-    surface: Rgb::new(0xff, 0xff, 0xff),
-    text: Rgb::new(0x22, 0x22, 0x22),
-    text_muted: Rgb::new(0x4a, 0x4a, 0x4a),
-    danger: Rgb::new(0x8a, 0x1c, 0x1c),
-    border: Rgb::new(0x6b, 0x6b, 0x6b),
-    focus: Rgb::new(0x0b, 0x57, 0xd0),
-    user_turn: Rgb::new(0xe8, 0xee, 0xfc),
+    sidebar_bg: LIGHT.sidebar_bg,
+    surface: LIGHT.surface,
+    text: LIGHT.text,
+    text_muted: LIGHT.text_muted,
+    danger: LIGHT.danger,
+    border: LIGHT.border,
+    accent: accent_colour(Accent::Blue, Theme::Light),
+    user_turn: LIGHT.user_turn,
+    control: LIGHT.control,
+    scheme: LIGHT.scheme,
+    font_family: "\"Vigie Inter\", var(--font-family-fallback)",
     font_family_fallback: "sans-serif",
     font_size_base: Px::new(14),
     font_size_small: Px::new(13),
     font_size_xsmall: Px::new(12),
-    font_weight_regular: FontWeight::new(400),
-    font_weight_bold: FontWeight::new(700),
+    font_weight_regular: FontWeight::checked::<400>(),
+    font_weight_bold: FontWeight::checked::<700>(),
     status_line: Em::tenths(12),
     prompt_min_height: Em::tenths(40),
     space_1: Px::new(2),
@@ -243,8 +295,10 @@ pub const TOKENS: Tokens = Tokens {
     border_width: Px::new(1),
     focus_ring_width: Px::new(2),
     focus_ring_offset: Px::new(1),
+    indicator_width: Px::new(3),
     radius_control: Px::new(4),
     sidebar_width: Px::new(CHROME_WIDTH),
+    card_margin: Px::new(12),
     elevation_flat: "none",
     duration_fade: Millis::new(150),
     duration_slide: Millis::new(200),
@@ -254,7 +308,7 @@ pub const TOKENS: Tokens = Tokens {
 impl Tokens {
     /// Every token as (CSS name without `--`, value), for the adapter to emit.
     #[must_use]
-    pub const fn entries(&self) -> [(&'static str, TokenValue); 29] {
+    pub const fn entries(&self) -> [(&'static str, TokenValue); 33] {
         use TokenValue::{Colour, Em, Keyword, Millis, Px, Weight};
         [
             ("sidebar-bg", Colour(self.sidebar_bg)),
@@ -263,8 +317,10 @@ impl Tokens {
             ("text-muted", Colour(self.text_muted)),
             ("danger", Colour(self.danger)),
             ("border", Colour(self.border)),
-            ("focus", Colour(self.focus)),
+            ("accent", Colour(self.accent)),
             ("user-turn", Colour(self.user_turn)),
+            ("control", Colour(self.control)),
+            ("font-family", Keyword(self.font_family)),
             ("font-family-fallback", Keyword(self.font_family_fallback)),
             ("font-size-base", Px(self.font_size_base)),
             ("font-size-small", Px(self.font_size_small)),
@@ -280,8 +336,10 @@ impl Tokens {
             ("border-width", Px(self.border_width)),
             ("focus-ring-width", Px(self.focus_ring_width)),
             ("focus-ring-offset", Px(self.focus_ring_offset)),
+            ("indicator-width", Px(self.indicator_width)),
             ("radius-control", Px(self.radius_control)),
             ("sidebar-width", Px(self.sidebar_width)),
+            ("card-margin", Px(self.card_margin)),
             ("elevation-flat", Keyword(self.elevation_flat)),
             ("duration-fade", Millis(self.duration_fade)),
             ("duration-slide", Millis(self.duration_slide)),
@@ -290,40 +348,173 @@ impl Tokens {
     }
 }
 
-const fn text_pair(name: &'static str, fg: Rgb, bg: Rgb) -> ContrastPair {
-    ContrastPair::new(name, fg, bg, Requirement::NormalText)
+/// The colours of one theme; everything else in [`Tokens`] is shared.
+struct Palette {
+    sidebar_bg: Rgb,
+    surface: Rgb,
+    text: Rgb,
+    text_muted: Rgb,
+    danger: Rgb,
+    border: Rgb,
+    user_turn: Rgb,
+    control: Rgb,
+    scheme: ColorScheme,
 }
 
-const fn non_text_pair(name: &'static str, fg: Rgb, bg: Rgb) -> ContrastPair {
-    ContrastPair::new(name, fg, bg, Requirement::NonText)
+const LIGHT: Palette = Palette {
+    sidebar_bg: Rgb::new(0xf6, 0xf5, 0xf4),
+    surface: Rgb::new(0xff, 0xff, 0xff),
+    text: Rgb::new(0x22, 0x22, 0x22),
+    text_muted: Rgb::new(0x4a, 0x4a, 0x4a),
+    danger: Rgb::new(0x8a, 0x1c, 0x1c),
+    border: Rgb::new(0x6b, 0x6b, 0x6b),
+    user_turn: Rgb::new(0xe8, 0xee, 0xfc),
+    control: Rgb::new(0xff, 0xff, 0xff),
+    scheme: ColorScheme::Light,
+};
+
+const DARK: Palette = Palette {
+    sidebar_bg: Rgb::new(0x1b, 0x1c, 0x1f),
+    surface: Rgb::new(0x23, 0x24, 0x28),
+    text: Rgb::new(0xec, 0xec, 0xee),
+    text_muted: Rgb::new(0xb4, 0xb6, 0xbd),
+    danger: Rgb::new(0xff, 0x9b, 0x9b),
+    border: Rgb::new(0x8a, 0x8d, 0x96),
+    user_turn: Rgb::new(0x2d, 0x35, 0x50),
+    control: Rgb::new(0x2c, 0x2d, 0x32),
+    scheme: ColorScheme::Dark,
+};
+
+const HIGH_CONTRAST: Palette = Palette {
+    sidebar_bg: Rgb::new(0x00, 0x00, 0x00),
+    surface: Rgb::new(0x00, 0x00, 0x00),
+    text: Rgb::new(0xff, 0xff, 0xff),
+    text_muted: Rgb::new(0xd0, 0xd0, 0xd0),
+    danger: Rgb::new(0xff, 0x9a, 0x9a),
+    border: Rgb::new(0xff, 0xff, 0xff),
+    user_turn: Rgb::new(0x1c, 0x1c, 0x1c),
+    control: Rgb::new(0x00, 0x00, 0x00),
+    scheme: ColorScheme::Dark,
+};
+
+const SAGE: Palette = Palette {
+    sidebar_bg: Rgb::new(0xdf, 0xe6, 0xdc),
+    surface: Rgb::new(0xf8, 0xfa, 0xf6),
+    text: Rgb::new(0x1f, 0x2a, 0x1f),
+    text_muted: Rgb::new(0x43, 0x50, 0x43),
+    danger: Rgb::new(0x8a, 0x1c, 0x1c),
+    border: Rgb::new(0x5f, 0x6d, 0x5f),
+    user_turn: Rgb::new(0xe3, 0xec, 0xd9),
+    control: Rgb::new(0xff, 0xff, 0xff),
+    scheme: ColorScheme::Light,
+};
+
+const fn palette_of(theme: Theme) -> &'static Palette {
+    match theme {
+        Theme::Light => &LIGHT,
+        Theme::Dark => &DARK,
+        Theme::HighContrast => &HIGH_CONTRAST,
+        Theme::Sage => &SAGE,
+    }
 }
 
-/// Foreground/background pairs the interface draws.
+/// The accent colour in a theme: one per theme, so it reaches 3:1 on every background of that theme.
+#[must_use]
+pub const fn accent_colour(accent: Accent, theme: Theme) -> Rgb {
+    // Light and Sage share the dark-on-light colours; Dark and HighContrast the light-on-dark ones.
+    let on_light = matches!(theme, Theme::Light | Theme::Sage);
+    match (accent, theme) {
+        (Accent::Blue, Theme::Light | Theme::Sage) => Rgb::new(0x0b, 0x57, 0xd0),
+        (Accent::Blue, Theme::Dark) => Rgb::new(0x7f, 0xb0, 0xff),
+        (Accent::Blue, Theme::HighContrast) => Rgb::new(0x6c, 0xb6, 0xff),
+        (Accent::Teal, _) if on_light => Rgb::new(0x00, 0x69, 0x5c),
+        (Accent::Teal, _) => Rgb::new(0x4f, 0xd1, 0xc0),
+        (Accent::Violet, _) if on_light => Rgb::new(0x5b, 0x34, 0xb8),
+        (Accent::Violet, _) => Rgb::new(0xb6, 0x9c, 0xff),
+        (Accent::Magenta, _) if on_light => Rgb::new(0xb0, 0x17, 0x6f),
+        (Accent::Magenta, _) => Rgb::new(0xff, 0x8a, 0xcb),
+        (Accent::Orange, _) if on_light => Rgb::new(0xa3, 0x3e, 0x00),
+        (Accent::Orange, _) => Rgb::new(0xff, 0xa2, 0x4d),
+    }
+}
+
+/// The design tokens of a theme and an accent.
+#[must_use]
+pub const fn tokens(theme: Theme, accent: Accent) -> Tokens {
+    let p = palette_of(theme);
+    Tokens {
+        sidebar_bg: p.sidebar_bg,
+        surface: p.surface,
+        text: p.text,
+        text_muted: p.text_muted,
+        danger: p.danger,
+        border: p.border,
+        accent: accent_colour(accent, theme),
+        user_turn: p.user_turn,
+        control: p.control,
+        scheme: p.scheme,
+        ..TOKENS
+    }
+}
+
+/// Foreground/background pairs the interface may draw, in `theme`. The list is a cross product
+/// on purpose (ADR-0015 amendment 1), so a pair such as `border on user-turn` is not unused.
 ///
 /// Not declared, on purpose (ADR-0015 §3): disabled controls (inactive, SC 1.4.3);
-/// user-agent buttons (SC 1.4.11 exception); active-tab background against the sidebar
-/// (1.09:1, the state is carried by the bold weight).
-pub const CONTRAST_PAIRS: &[ContrastPair] = &[
-    text_pair("text on sidebar-bg", TOKENS.text, TOKENS.sidebar_bg),
-    text_pair("text on surface", TOKENS.text, TOKENS.surface),
-    text_pair("text on user-turn", TOKENS.text, TOKENS.user_turn),
-    text_pair("danger on sidebar-bg", TOKENS.danger, TOKENS.sidebar_bg),
-    text_pair("danger on surface", TOKENS.danger, TOKENS.surface),
-    text_pair("danger on user-turn", TOKENS.danger, TOKENS.user_turn),
-    text_pair("text-muted on surface", TOKENS.text_muted, TOKENS.surface),
-    text_pair(
-        "text-muted on sidebar-bg",
-        TOKENS.text_muted,
-        TOKENS.sidebar_bg,
-    ),
-    non_text_pair("focus on sidebar-bg", TOKENS.focus, TOKENS.sidebar_bg),
-    non_text_pair("focus on surface", TOKENS.focus, TOKENS.surface),
-    non_text_pair("focus on user-turn", TOKENS.focus, TOKENS.user_turn),
-    non_text_pair("border on surface", TOKENS.border, TOKENS.surface),
-    non_text_pair("border on sidebar-bg", TOKENS.border, TOKENS.sidebar_bg),
-];
+/// active-tab background against the sidebar (1.09:1: the state is
+/// carried by the bold weight and the accent indicator bar, declared below).
+///
+/// In [`Theme::HighContrast`] text pairs need 7:1 (SC 1.4.6). `accent on surface` is the
+/// active-tab indicator pair.
+#[must_use]
+pub fn contrast_pairs(theme: Theme, accent: Accent) -> Vec<ContrastPair> {
+    pairs_of(&tokens(theme, accent), text_requirement(theme))
+}
 
-/// A WCAG contrast ratio, between 1 and 21; only built by [`contrast_ratio`].
+/// What text pairs must reach in `theme`: 7:1 in high contrast, 4.5:1 elsewhere.
+#[must_use]
+pub const fn text_requirement(theme: Theme) -> Requirement {
+    match theme {
+        Theme::HighContrast => Requirement::EnhancedText,
+        Theme::Light | Theme::Dark | Theme::Sage => Requirement::NormalText,
+    }
+}
+
+/// The pairs drawn with `t`, text pairs held to `text`.
+fn pairs_of(t: &Tokens, text: Requirement) -> Vec<ContrastPair> {
+    let ui = Requirement::NonText;
+    let on = ContrastPair::new;
+    vec![
+        on("text on sidebar-bg", t.text, t.sidebar_bg, text),
+        on("text on surface", t.text, t.surface, text),
+        on("text on user-turn", t.text, t.user_turn, text),
+        on("text on control", t.text, t.control, text),
+        on("danger on sidebar-bg", t.danger, t.sidebar_bg, text),
+        on("danger on surface", t.danger, t.surface, text),
+        on("danger on user-turn", t.danger, t.user_turn, text),
+        on("danger on control", t.danger, t.control, text),
+        on("text-muted on surface", t.text_muted, t.surface, text),
+        on("text-muted on sidebar-bg", t.text_muted, t.sidebar_bg, text),
+        on("text-muted on user-turn", t.text_muted, t.user_turn, text),
+        on("text-muted on control", t.text_muted, t.control, text),
+        on("accent on sidebar-bg", t.accent, t.sidebar_bg, ui),
+        on("accent on surface", t.accent, t.surface, ui),
+        on("accent on user-turn", t.accent, t.user_turn, ui),
+        on("accent on control", t.accent, t.control, ui),
+        on(
+            "active-tab indicator: accent on sidebar-bg",
+            t.accent,
+            t.sidebar_bg,
+            ui,
+        ),
+        on("border on surface", t.border, t.surface, ui),
+        on("border on sidebar-bg", t.border, t.sidebar_bg, ui),
+        on("border on user-turn", t.border, t.user_turn, ui),
+        on("border on control", t.border, t.control, ui),
+    ]
+}
+
+/// A WCAG contrast ratio, between 1 and 21; only built by [`contrast_ratio`] and [`Requirement::minimum`].
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct ContrastRatio(f64);
 
@@ -335,7 +526,7 @@ impl ContrastRatio {
     }
 }
 
-/// What a colour pair must reach (WCAG 2.2 SC 1.4.3 and 1.4.11).
+/// What a colour pair must reach (WCAG 2.2 SC 1.4.3, 1.4.6 and 1.4.11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requirement {
     /// Text under 18 pt (or 14 pt bold): 4.5:1.
@@ -344,15 +535,18 @@ pub enum Requirement {
     LargeText,
     /// Interface components and graphics: 3:1.
     NonText,
+    /// Text at the AAA level: 7:1 (SC 1.4.6).
+    EnhancedText,
 }
 
 impl Requirement {
     /// Minimum contrast ratio.
     #[must_use]
-    pub const fn minimum(self) -> f64 {
+    pub const fn minimum(self) -> ContrastRatio {
         match self {
-            Self::NormalText => 4.5,
-            Self::LargeText | Self::NonText => 3.0,
+            Self::EnhancedText => ContrastRatio(7.0),
+            Self::NormalText => ContrastRatio(4.5),
+            Self::LargeText | Self::NonText => ContrastRatio(3.0),
         }
     }
 }
@@ -374,8 +568,7 @@ fn relative_luminance(colour: Rgb) -> f64 {
 #[must_use]
 pub fn contrast_ratio(a: Rgb, b: Rgb) -> ContrastRatio {
     let (la, lb) = (relative_luminance(a), relative_luminance(b));
-    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
-    ContrastRatio((lighter + 0.05) / (darker + 0.05))
+    ContrastRatio((la.max(lb) + 0.05) / (la.min(lb) + 0.05))
 }
 
 /// A named foreground/background pair and the contrast it must reach.
@@ -387,22 +580,45 @@ pub struct ContrastPair {
     requirement: Requirement,
 }
 
+/// Rounds down to 2 decimals so a failing ratio never prints as the minimum.
+fn floor_2dp(ratio: f64) -> f64 {
+    (ratio * 100.0).floor() / 100.0
+}
+
 /// A pair that does not reach its requirement.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum ContrastError {
     /// Ratio under the minimum.
-    #[error("{name}: contrast {ratio:.2}:1 below {minimum}:1")]
+    #[error("{name}: contrast {:.2}:1 below {}:1", floor_2dp(.ratio.get()), .minimum.get())]
     TooLow {
         /// Name of the failing pair.
         name: &'static str,
         /// Ratio reached.
-        ratio: f64,
+        ratio: ContrastRatio,
         /// Ratio required.
-        minimum: f64,
+        minimum: ContrastRatio,
     },
 }
 
 impl ContrastPair {
+    /// The foreground colour.
+    #[must_use]
+    pub const fn foreground(&self) -> Rgb {
+        self.foreground
+    }
+
+    /// The background colour.
+    #[must_use]
+    pub const fn background(&self) -> Rgb {
+        self.background
+    }
+
+    /// What the pair must reach.
+    #[must_use]
+    pub const fn requirement(&self) -> Requirement {
+        self.requirement
+    }
+
     /// Names a pair and what it must reach.
     #[must_use]
     pub const fn new(
@@ -422,7 +638,7 @@ impl ContrastPair {
     /// # Errors
     /// [`ContrastError::TooLow`] when the ratio is under the requirement's minimum.
     pub fn check(&self) -> Result<(), ContrastError> {
-        let ratio = contrast_ratio(self.foreground, self.background).get();
+        let ratio = contrast_ratio(self.foreground, self.background);
         let minimum = self.requirement.minimum();
         if ratio >= minimum {
             Ok(())
@@ -439,6 +655,18 @@ impl ContrastPair {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_themes_draw_engine_parts_dark() {
+        for (theme, scheme) in [
+            (Theme::Light, ColorScheme::Light),
+            (Theme::Dark, ColorScheme::Dark),
+            (Theme::HighContrast, ColorScheme::Dark),
+            (Theme::Sage, ColorScheme::Light),
+        ] {
+            assert_eq!(tokens(theme, Accent::Blue).scheme, scheme, "{theme:?}");
+        }
+    }
 
     const BLACK: Rgb = Rgb::new(0, 0, 0);
     const WHITE: Rgb = Rgb::new(255, 255, 255);
@@ -477,8 +705,8 @@ mod tests {
         let power = |v: f64| ((v / 255.0 + 0.055) / 1.055).powf(2.4);
         assert!((grey(10) - linear(10.0)).abs() < 1e-12);
         assert!((grey(11) - power(11.0)).abs() < 1e-12);
-        // The old 0.03928 threshold would give a different, non-matching value here.
-        assert!((grey(11) - linear(11.0)).abs() > 1e-6);
+        // No 8-bit channel lies between the 0.03928 and 0.04045 thresholds
+        // (10.02/255 and 10.31/255), so no `Rgb` can tell them apart.
     }
 
     fn pair(fg: u32, req: Requirement) -> ContrastPair {
@@ -496,8 +724,8 @@ mod tests {
                 minimum,
             }) => {
                 assert_eq!(name, "p");
-                assert!(ratio < 4.5);
-                assert!((minimum - 4.5).abs() < f64::EPSILON);
+                assert!(ratio.get() < 4.5);
+                assert!((minimum.get() - 4.5).abs() < f64::EPSILON);
             }
             Ok(()) => panic!("expected TooLow"),
         }
@@ -520,10 +748,16 @@ mod tests {
         let err = pair(0x77_7777, Requirement::NormalText)
             .check()
             .unwrap_err();
-        assert!(
-            err.to_string()
-                .starts_with("p: contrast 4.48:1 below 4.5:1")
-        );
+        assert_eq!(err.to_string(), "p: contrast 4.47:1 below 4.5:1");
+    }
+
+    #[test]
+    fn error_message_rounds_down_near_minimum() {
+        // #1b8577 on white is 4.4987:1, which would round up to 4.50.
+        let err = pair(0x1b_8577, Requirement::NormalText)
+            .check()
+            .unwrap_err();
+        assert_eq!(err.to_string(), "p: contrast 4.49:1 below 4.5:1");
     }
 
     #[test]
@@ -548,13 +782,120 @@ mod tests {
     fn scalars_round_trip() {
         assert_eq!(Px::new(3).get(), 3);
         assert_eq!(Millis::new(150).get(), 150);
-        assert_eq!(FontWeight::new(600).get(), 600);
+        assert_eq!(FontWeight::checked::<600>().get(), 600);
     }
 
     #[test]
     fn all_declared_pairs_pass() {
-        for pair in CONTRAST_PAIRS {
+        for theme in Theme::ALL {
+            for accent in Accent::ALL {
+                for pair in contrast_pairs(*theme, *accent) {
+                    assert_eq!(pair.check(), Ok(()), "{} {}", theme.name(), accent.name());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn light_tokens_are_the_default_tokens() {
+        assert_eq!(tokens(Theme::Light, Accent::Blue), TOKENS);
+    }
+
+    #[test]
+    fn high_contrast_text_pairs_need_7_to_1() {
+        let pairs = contrast_pairs(Theme::HighContrast, Accent::Blue);
+        let texts: Vec<_> = pairs
+            .iter()
+            .filter(|p| {
+                ["text on", "danger on", "text-muted on"]
+                    .iter()
+                    .any(|prefix| p.name.starts_with(prefix))
+            })
+            .collect();
+        assert_ne!(texts.len(), 0);
+        for pair in texts {
+            assert_eq!(pair.requirement(), Requirement::EnhancedText);
             assert_eq!(pair.check(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn enhanced_text_boundary() {
+        let check = |grey: u8| {
+            ContrastPair::new(
+                "p",
+                Rgb::new(grey, grey, grey),
+                WHITE,
+                Requirement::EnhancedText,
+            )
+            .check()
+        };
+        assert_eq!(check(0x59), Ok(()));
+        assert!(check(0x5a).is_err());
+    }
+
+    #[test]
+    fn identical_text_and_surface_fail_naming_the_pair() {
+        let t = Tokens {
+            text: TOKENS.surface,
+            ..TOKENS
+        };
+        let pairs = pairs_of(&t, Requirement::NormalText);
+        let pair = pairs
+            .iter()
+            .find(|p| p.name == "text on surface")
+            .expect("pair derived");
+        assert!(matches!(
+            pair.check(),
+            Err(ContrastError::TooLow {
+                name: "text on surface",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn accent_equal_to_sidebar_fails_naming_the_indicator_pair() {
+        let t = Tokens {
+            accent: TOKENS.sidebar_bg,
+            ..TOKENS
+        };
+        let failed: Vec<_> = pairs_of(&t, Requirement::NormalText)
+            .iter()
+            .filter_map(|p| p.check().err())
+            .collect();
+        assert!(failed.iter().any(|e| matches!(
+            e,
+            ContrastError::TooLow {
+                name: "active-tab indicator: accent on sidebar-bg",
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn indicator_pair_is_declared_for_every_combination() {
+        for theme in Theme::ALL {
+            for accent in Accent::ALL {
+                let pairs = contrast_pairs(*theme, *accent);
+                let p = pairs
+                    .iter()
+                    .find(|p| p.name == "active-tab indicator: accent on sidebar-bg")
+                    .expect("indicator pair");
+                assert_eq!(p.requirement(), Requirement::NonText);
+            }
+        }
+    }
+
+    #[test]
+    fn only_high_contrast_needs_enhanced_text() {
+        for theme in Theme::ALL {
+            let want = if *theme == Theme::HighContrast {
+                Requirement::EnhancedText
+            } else {
+                Requirement::NormalText
+            };
+            assert_eq!(text_requirement(*theme), want);
         }
     }
 
@@ -587,19 +928,6 @@ mod tests {
     }
 
     #[test]
-    fn every_foreground_colour_is_in_a_pair() {
-        let backgrounds = ["sidebar-bg", "surface", "user-turn"];
-        for (name, value) in TOKENS.entries() {
-            if let TokenValue::Colour(c) = value {
-                let used = CONTRAST_PAIRS.iter().any(|p| {
-                    p.foreground == c || (backgrounds.contains(&name) && p.background == c)
-                });
-                assert!(used, "{name}");
-            }
-        }
-    }
-
-    #[test]
     fn values_display_as_css() {
         let css = |n: &str| {
             TOKENS
@@ -616,6 +944,8 @@ mod tests {
         assert_eq!(css("prompt-min-height").as_deref(), Some("4em"));
         assert_eq!(css("elevation-flat").as_deref(), Some("none"));
         assert_eq!(css("sidebar-width").as_deref(), Some("300px"));
+        assert_eq!(css("card-margin").as_deref(), Some("12px"));
+        assert_eq!(css("card-radius"), None);
     }
 
     proptest::proptest! {

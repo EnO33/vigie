@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Test of the helpers of chrome-cue-shots.sh (not of the scenario, which needs a display and a release build).
+set -uo pipefail
+cd "$(dirname "$0")"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+bash -n chrome-cue-shots.sh || fail "bash -n"
+source ./chrome-cue-shots.sh
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+# one table, copied from design.rs (Blue accent, palette control)
+[ "$(expected_accent light)" = '#0b57d0' ] && [ "$(expected_accent sage)" = '#0b57d0' ] && [ "$(expected_accent dark)" = '#7fb0ff' ] && [ "$(expected_accent high-contrast)" = '#6cb6ff' ] || fail "expected_accent"
+[ "$(expected_control light)" = '#ffffff' ] && [ "$(expected_control sage)" = '#ffffff' ] && [ "$(expected_control dark)" = '#2c2d32' ] && [ "$(expected_control high-contrast)" = '#000000' ] || fail "expected_control"
+for f in expected_accent expected_control shot_names; do "$f" bogus 2>/dev/null && fail "$f accepts an unknown theme"; done
+[ "$(shot_names dark | tr '\n' ' ')" = 'dark-option-hover.png dark-button-hover.png dark-select-closed.png ' ] || fail "shot_names"
+[ "$(shot_names sage | wc -l)" = 3 ] || fail "3 shots per theme"
+printf 'theme_observed=dark\noption_hover_pixel=#7fb0ff\n' >"$t/out"
+[ "$(value "$t/out" option_hover_pixel)" = '#7fb0ff' ] && [ -z "$(value "$t/out" absent)" ] || fail "value"
+# verdicts, through row: PASS equal, FAIL different, NOT-VERIFIED when the precondition did not hold (even on equal or different colours)
+verdict() { FAILED=0; row cue "$(cue_ok "$1" "$2" "$3")" "$(cue_reached "$1" "$2")" x | sed 's/.*verdict=//'; }
+[ "$(verdict yes '#aa' '#aa')" = PASS ] || fail "PASS"
+[ "$(verdict yes '#bb' '#aa')" = FAIL ] || fail "FAIL"
+[ "$(verdict no '#aa' '#aa')" = NOT-VERIFIED ] || fail "precondition not held, equal: never PASS"
+[ "$(verdict no '#bb' '#aa')" = NOT-VERIFIED ] || fail "precondition not held, different"
+[ "$(verdict yes none '#aa')" != PASS ] || fail "unread pixel is never PASS"
+[ "$(verdict yes '' '#aa')" != PASS ] || fail "absent pixel is never PASS"
+# usage and unknown theme exit codes of the script itself
+./chrome-cue-shots.sh 2>/dev/null; [ $? = 2 ] || fail "no argument must exit 2"
+echo ok

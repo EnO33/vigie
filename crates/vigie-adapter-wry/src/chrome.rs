@@ -10,9 +10,12 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai_panel::AiPanelView;
-use vigie_app::design::TOKENS;
+use vigie_app::appearance::{Accent, AppearanceView, Theme};
+use vigie_app::design::{FontWeight, TOKENS};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
 use vigie_app::ports::PageArea;
@@ -25,8 +28,8 @@ use crate::engine::{ViewConfig, area_changed, bounds};
 use crate::environment::X11Environment;
 use crate::tokens_css;
 use crate::ui_protocol::{
-    InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_history,
-    encode_keys, encode_render,
+    InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_appearance,
+    encode_appearance_view, encode_history, encode_keys, encode_render,
 };
 use crate::view_host::ViewHost;
 
@@ -45,15 +48,49 @@ type Sink = Rc<dyn Fn(Result<UiCommand, UiMessageError>)>;
 pub type OnLost = Rc<dyn Fn()>;
 
 /// Le document de l'interface (HTML, CSS, JS) ; sa CSP admet son seul script, par empreinte.
-const CHROME_HTML: &str = include_str!("../assets/chrome.html");
+pub(crate) const CHROME_HTML: &str = include_str!("../assets/chrome.html");
 
-/// [`CHROME_HTML`] with the token marker replaced by the `:root` block, composed once.
-fn chrome_document() -> &'static str {
-    static DOCUMENT: LazyLock<String> = LazyLock::new(|| {
-        CHROME_HTML.replacen(tokens_css::MARKER, &tokens_css::root_block(&TOKENS), 1)
-    });
-    &DOCUMENT
+/// The bundled Inter faces (Latin subset, WOFF2), provenance in `assets/fonts/PROVENANCE.md`.
+const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.subset.woff2");
+const FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.subset.woff2");
+
+/// One `@font-face` rule of the private family, the font inlined as a `data:` URL.
+fn font_face(weight: FontWeight, bytes: &[u8]) -> String {
+    let data = BASE64.encode(bytes);
+    format!(
+        "@font-face{{font-family:\"Vigie Inter\";font-weight:{weight};src:url(data:font/woff2;base64,{data}) format(\"woff2\");}}"
+    )
 }
+
+/// [`CHROME_HTML`] with the token marker replaced by the font faces and the `:root` block.
+fn compose(regular: &[u8], bold: &[u8]) -> String {
+    let css = format!(
+        "{}{}{}{}",
+        font_face(TOKENS.font_weight_regular, regular),
+        font_face(TOKENS.font_weight_bold, bold),
+        tokens_css::root_block(&TOKENS),
+        tokens_css::class_blocks()
+    );
+    CHROME_HTML.replacen(tokens_css::MARKER, &css, 1)
+}
+
+/// The composed interface document with `<html>` carrying the classes of `theme` and `accent`,
+/// so the first paint already has them. The composition is built once.
+fn chrome_document(theme: Theme, accent: Accent) -> String {
+    static DOCUMENT: LazyLock<String> = LazyLock::new(|| compose(FONT_REGULAR, FONT_BOLD));
+    DOCUMENT.replacen(
+        HTML_OPEN,
+        &format!(
+            "<html lang=\"fr\" class=\"theme-{} accent-{}\">",
+            theme.name(),
+            accent.name()
+        ),
+        1,
+    )
+}
+
+/// The `<html>` tag of the asset, which [`chrome_document`] gives its classes.
+const HTML_OPEN: &str = "<html lang=\"fr\">";
 
 /// Échec de la vue d'interface ; les raisons ne contiennent aucune donnée de page.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -126,9 +163,11 @@ impl InitialLoadOnly {
 /// Which script a pending slot holds. Slots are flushed in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Slot {
+    Appearance,
     Render,
     History,
     Keys,
+    AppearanceView,
     Ai,
 }
 
@@ -313,12 +352,14 @@ impl WryChrome {
         area: PageArea,
         sink: Sink,
         on_lost: OnLost,
+        theme: Theme,
+        accent: Accent,
     ) -> Result<Self, ChromeError> {
         let first_load = Rc::new(InitialLoadOnly::default());
         let loading = Rc::new(Loading::default());
         let gate = Rc::clone(&first_load);
         let view = WebViewBuilder::new()
-            .with_html(chrome_document())
+            .with_html(chrome_document(theme, accent))
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
@@ -372,18 +413,19 @@ impl WryChrome {
         })
     }
 
-    /// Loads the interface document again, after the web process died. Renders requested
+    /// Loads the interface document again, after the web process died, in `theme` and `accent`
+    /// (the session's choice: the adapter keeps none). Renders requested
     /// since the death are sent once the page has loaded. The page still cannot navigate by
     /// itself: one admission per successful call is added, and every navigation attempt consumes one.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Build`] if wry fails.
-    pub fn reload(&self) -> Result<(), ChromeError> {
+    pub fn reload(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
         // The previous page stays `Loaded` while the new load may hang or never emit `Finished`.
         self.loading.restart();
         self.first_load
-            .rearm_for(|| self.view.load_html(chrome_document()))
+            .rearm_for(|| self.view.load_html(&chrome_document(theme, accent)))
             .map_err(|e| build_error(&e))
     }
 
@@ -394,10 +436,10 @@ impl WryChrome {
     /// # Errors
     ///
     /// [`ChromeError::Build`] if wry fails.
-    pub fn restart(&self) -> Result<(), ChromeError> {
+    pub fn restart(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
         self.termination_requested.set(true);
         self.view.webview().terminate_web_process();
-        self.reload()
+        self.reload(theme, accent)
     }
 
     /// Whether the interface page has finished loading: `false` from construction, from a
@@ -407,6 +449,16 @@ impl WryChrome {
     #[must_use]
     pub fn is_loaded(&self) -> bool {
         self.loading.is_loaded()
+    }
+
+    /// Switches the open interface to `theme` and `accent`, without a reload. Before the page
+    /// has loaded, the last request is kept and sent first.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Script`] if wry fails.
+    pub fn set_appearance(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
+        self.send(Slot::Appearance, encode_appearance(theme, accent))
     }
 
     /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement,
@@ -441,6 +493,16 @@ impl WryChrome {
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
     pub fn render_keys(&self, view: &KeysView, opening: u64) -> Result<(), ChromeError> {
         self.send(Slot::Keys, encode_keys(view, opening)?)
+    }
+
+    /// Renders the "Appearance" section: the checked controls and the notice. Before the page
+    /// has loaded, the last view is kept and sent then.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Encode`] or [`ChromeError::Script`].
+    pub fn render_appearance(&self, view: &AppearanceView) -> Result<(), ChromeError> {
+        self.send(Slot::AppearanceView, encode_appearance_view(view)?)
     }
 
     /// Renders the whole AI panel. Before the page has loaded, the last panel is kept and sent
@@ -563,6 +625,34 @@ mod tests {
     use vigie_app::ai::ProviderKind;
 
     #[test]
+    fn appearance_radios_match_the_closed_enums() {
+        use vigie_app::appearance::{Accent, BackdropStyle, ThemeChoice};
+        let radio =
+            |group: &str, name: &str| format!(r#"name="appearance-{group}" value="{name}""#);
+        for v in ThemeChoice::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("theme", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+        for v in Accent::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("accent", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+        for v in BackdropStyle::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("backdrop", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+    }
+
+    #[test]
     fn asset_has_the_marker_once_inside_style() {
         assert_eq!(CHROME_HTML.matches(tokens_css::MARKER).count(), 1);
         let at = CHROME_HTML.find(tokens_css::MARKER).expect("marker");
@@ -573,7 +663,7 @@ mod tests {
 
     #[test]
     fn composed_document_keeps_csp_and_script_bytes() {
-        let doc = chrome_document();
+        let doc = &chrome_document(Theme::Light, Accent::Blue);
         assert!(!doc.contains(tokens_css::MARKER));
         assert!(doc.contains(&tokens_css::root_block(&TOKENS)));
         let csp = |h: &str| {
@@ -587,12 +677,8 @@ mod tests {
         };
         assert!(csp(CHROME_HTML).is_some());
         assert_eq!(csp(doc), csp(CHROME_HTML));
-        let script = |h: &str| {
-            let s = h.find("<script data-vigie>").expect("script");
-            let e = h.find("</script>").expect("end");
-            h.get(s..e).map(str::to_owned)
-        };
-        assert_eq!(script(doc), script(CHROME_HTML));
+        assert!(script_body(CHROME_HTML).is_some());
+        assert_eq!(script_body(doc), script_body(CHROME_HTML));
     }
 
     #[test]
@@ -627,25 +713,177 @@ mod tests {
         assert!(!out.contains("witness") && !out.contains("evil.example"));
     }
 
-    /// Les constructions de DOM interdites par ADR-0006 §3 et la story #94.
-    const FORBIDDEN: [&str; 10] = [
+    /// Forbidden DOM/CSSOM constructions (ADR-0006 §3, ADR-0015 amendments #926, #968, #1030).
+    /// Written without whitespace: the asset is matched with all of it removed.
+    const FORBIDDEN: [&str; 37] = [
         "innerHTML",
         "outerHTML",
         "insertAdjacentHTML",
-        "document.write",
-        "eval(",
-        "new Function",
+        "eval",
         "<iframe",
-        "setAttribute(\"on",
         "createContextualFragment",
-        "setAttribute(\"href\"",
+        "\\",
+        "cssText",
+        "insertRule",
+        "replaceSync",
+        "DOMParser",
+        "animate",
+        "KeyframeEffect",
+        "getAnimations",
+        "setKeyframes",
+        "setHTML",
+        "parseHTML",
+        "createAttribute",
+        "setAttributeNode",
+        "setNamedItem",
+        "execCommand",
+        "setAttributeNS",
+        "sheet",
+        "cssRules",
+        "selectorText",
+        "mediaText",
+        "deleteRule",
+        "appendRule",
+        "atob",
+        "decodeURI",
+        "unescape",
+        "fromCharCode",
+        "fromCodePoint",
+        "TextDecoder",
+        "Function",
+        "Reflect",
+        ".write",
     ];
+
+    fn without_whitespace(s: &str) -> String {
+        s.chars()
+            .filter(|c| !c.is_whitespace() && *c != '\u{feff}')
+            .collect()
+    }
+
+    /// Body of the `<script data-vigie>` element, without the tags.
+    fn script_body(html: &str) -> Option<&str> {
+        html.split_once("<script data-vigie>")
+            .and_then(|(_, t)| t.split_once("</script>"))
+            .map(|(body, _)| body)
+    }
+
+    /// Violations in a chrome document: forbidden needles and string-keyed brackets.
+    fn dangerous_dom_api(html: &str) -> Vec<String> {
+        let doc = without_whitespace(html);
+        let mut found: Vec<String> = FORBIDDEN
+            .iter()
+            .filter(|n| doc.contains(**n))
+            .map(|n| (*n).to_owned())
+            .collect();
+        // Fail closed: exactly one `<script`, and it is the marked one; otherwise the
+        // bracket rule would scan the wrong element or nothing.
+        let one_marked = html.to_ascii_lowercase().matches("<script").count() == 1
+            && html.matches("<script data-vigie>").count() == 1;
+        let script = script_body(html).map(without_whitespace);
+        let (true, Some(script)) = (one_marked, script) else {
+            found.push("script marker".to_owned());
+            return found;
+        };
+        for key in ["[\"", "['", "[`"] {
+            if script.contains(key) {
+                found.push(key.to_owned());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn dangerous_dom_api_names_every_needle() {
+        for needle in FORBIDDEN {
+            let html = format!("<script data-vigie>x.{needle}y</script>");
+            assert!(
+                dangerous_dom_api(&html).contains(&needle.to_owned()),
+                "{needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_dom_api_names_needles_outside_the_script() {
+        for needle in ["<iframe", "\\"] {
+            let html = format!("<style>a{needle}b</style><script data-vigie>x</script>");
+            assert!(
+                dangerous_dom_api(&html).contains(&needle.to_owned()),
+                "{needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_dom_api_fails_closed_without_the_marker() {
+        assert!(dangerous_dom_api("<script>x</script>").contains(&"script marker".to_owned()));
+    }
+
+    #[test]
+    fn dangerous_dom_api_catches_adversarial_forms() {
+        for (body, needle) in [
+            ("eval (x)", "eval"),
+            ("el.animate ({})", "animate"),
+            ("document . write(x)", ".write"),
+            ("new  Function", "Function"),
+            ("el['\\x73tyle']", "['"),
+            ("el[\"animate\"](x)", "[\""),
+            ("el[`style`]", "[`"),
+            ("a.sheet.cssRules", "sheet"),
+            ("eval?.(x)", "eval"),
+            ("(0,eval)(x)", "eval"),
+            ("window.eval.call(0,x)", "eval"),
+            ("document?.write(x)", ".write"),
+            ("Function(\"code\")()", "Function"),
+            ("Function.call(0,\"c\")()", "Function"),
+            ("Function?.(\"c\")()", "Function"),
+            ("Function`c`", "Function"),
+            ("const F=Function", "Function"),
+            ("new Function(\"c\")", "Function"),
+            ("document.writeln(x)", ".write"),
+            ("document.write.call(document,x)", ".write"),
+            ("ev\u{a0}al(x)", "eval"),
+            ("ev\u{b}al(x)", "eval"),
+            ("ev\u{2028}al(x)", "eval"),
+            ("ev\u{2029}al(x)", "eval"),
+            ("ev\u{3000}al(x)", "eval"),
+            ("ani\u{feff}mate", "animate"),
+            ("el.animate.call(el,{})", "animate"),
+            ("Reflect.get(el,\"x\")", "Reflect"),
+        ] {
+            let html = format!("<script data-vigie>{body}</script>");
+            assert!(
+                dangerous_dom_api(&html).contains(&needle.to_owned()),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_dom_api_requires_one_script_element() {
+        for html in [
+            "<script data-vigie>x</script><SCRIPT>y</SCRIPT>",
+            "<Script>x</Script>",
+            "<script data-vigie>x</script><script data-vigie>y</script>",
+            "<p>none</p>",
+        ] {
+            assert!(
+                dangerous_dom_api(html).contains(&"script marker".to_owned()),
+                "{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_dom_api_allows_numeric_indexing() {
+        let html = "<script data-vigie>rows[i]; rows[0]</script>";
+        assert_eq!(dangerous_dom_api(html), Vec::<String>::new());
+    }
 
     #[test]
     fn asset_has_no_dangerous_dom_api() {
-        for word in FORBIDDEN {
-            assert!(!CHROME_HTML.contains(word), "{word}");
-        }
+        assert_eq!(dangerous_dom_api(CHROME_HTML), Vec::<String>::new());
     }
 
     #[test]
@@ -657,10 +895,132 @@ mod tests {
 
     #[test]
     fn asset_csp_is_closed() {
-        assert!(CHROME_HTML.contains("default-src 'none'"));
-        assert!(CHROME_HTML.contains("script-src 'sha256-"));
-        assert!(!CHROME_HTML.contains("unsafe-eval"));
-        assert_eq!(CHROME_HTML.matches("<script").count(), 1);
+        let start = CHROME_HTML
+            .find("http-equiv=\"Content-Security-Policy\" content=\"")
+            .expect("csp meta");
+        let rest = CHROME_HTML.get(start..).expect("tail");
+        let content = rest.split('"').nth(3).expect("csp content");
+        assert_eq!(
+            content,
+            "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
+             script-src 'sha256-mUjAz83RHcC9iNCr91gcvJ6WEkUXo6QebkqOIN2GeJU='"
+        );
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .fold(String::new(), |acc, b| format!("{acc}{b:02x}"))
+    }
+
+    const PROVENANCE: &str = include_str!("../assets/fonts/PROVENANCE.md");
+
+    fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+        let (_, tail) = text.split_once(start).expect("start marker");
+        tail.split(end).next().expect("end marker")
+    }
+
+    #[test]
+    fn embedded_fonts_match_provenance_digests() {
+        let table = between(PROVENANCE, "<!-- sha256:start -->", "<!-- sha256:end -->");
+        for (name, bytes) in [
+            ("Inter-Regular.subset.woff2", FONT_REGULAR),
+            ("Inter-Bold.subset.woff2", FONT_BOLD),
+        ] {
+            let row = table.lines().find(|l| l.contains(name)).expect(name);
+            assert!(row.contains(&sha256_hex(bytes)), "{name}");
+        }
+    }
+
+    #[test]
+    fn composed_document_has_two_font_faces_and_only_those_urls() {
+        let doc = &chrome_document(Theme::Light, Accent::Blue);
+        assert_eq!(doc.matches("@font-face").count(), 2);
+        assert_eq!(
+            doc.matches("font-family:\"Vigie Inter\";font-weight:400;")
+                .count(),
+            1
+        );
+        assert_eq!(
+            doc.matches("font-family:\"Vigie Inter\";font-weight:700;")
+                .count(),
+            1
+        );
+        assert_eq!(doc.matches("url(").count(), 2);
+        assert_eq!(doc.matches("url(data:font/woff2;base64,").count(), 2);
+        let face = doc.find("@font-face").expect("face");
+        assert!(face < doc.find(":root{").expect("root"));
+    }
+
+    #[test]
+    fn composed_faces_decode_to_the_provenance_digests() {
+        let table = between(PROVENANCE, "<!-- sha256:start -->", "<!-- sha256:end -->");
+        let doc = &chrome_document(Theme::Light, Accent::Blue);
+        let payloads: Vec<&str> = doc
+            .split("url(data:font/woff2;base64,")
+            .skip(1)
+            .filter_map(|t| t.split(')').next())
+            .collect();
+        assert_eq!(payloads.len(), 2);
+        for (payload, name) in payloads
+            .iter()
+            .zip(["Inter-Regular.subset.woff2", "Inter-Bold.subset.woff2"])
+        {
+            let bytes = BASE64.decode(payload).expect("base64");
+            let row = table.lines().find(|l| l.contains(name)).expect(name);
+            assert!(row.contains(&sha256_hex(&bytes)), "{name}");
+        }
+    }
+
+    #[test]
+    fn corrupt_font_bytes_still_compose() {
+        let doc = compose(b"garbage", b"");
+        assert_eq!(doc.matches("@font-face").count(), 2);
+    }
+
+    #[test]
+    fn body_uses_the_family_token() {
+        assert!(CHROME_HTML.contains("font-family: var(--font-family);"));
+        assert!(TOKENS.font_family.starts_with("\"Vigie Inter\""));
+    }
+
+    #[test]
+    fn ui_characters_are_inside_the_recorded_ranges() {
+        let ranges: Vec<(u32, u32)> =
+            between(PROVENANCE, "<!-- ranges:start -->", "<!-- ranges:end -->")
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("U+"))
+                .map(|r| {
+                    let hex = |t: &str| u32::from_str_radix(t, 16).expect("hex");
+                    match r.split_once('-') {
+                        Some((a, b)) => (hex(a), hex(b)),
+                        None => (hex(r), hex(r)),
+                    }
+                })
+                .collect();
+        assert!(ranges.contains(&(0x26A0, 0x26A0)));
+        let sources = [
+            CHROME_HTML,
+            include_str!("../../vigie-app/src/tab_bar.rs"),
+            include_str!("../../vigie-app/src/address_bar.rs"),
+            include_str!("../../vigie-app/src/ai_panel.rs"),
+            include_str!("../../vigie-app/src/history_view.rs"),
+            include_str!("../../vigie-app/src/keys_view.rs"),
+        ];
+        for source in sources {
+            // Code before the first test module, comment lines dropped.
+            let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+            for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                for c in line.chars().filter(|c| !c.is_ascii()) {
+                    let cp = u32::from(c);
+                    assert!(
+                        ranges.iter().any(|&(a, b)| (a..=b).contains(&cp)),
+                        "U+{cp:04X} {c:?} outside the subset"
+                    );
+                }
+            }
+        }
     }
 
     fn ai_section() -> &'static str {
@@ -756,6 +1116,18 @@ mod tests {
             r#"event.key === "Escape" && !composing(event) && aiSending"#,
         ] {
             assert!(CHROME_HTML.contains(guard), "{guard}");
+        }
+    }
+
+    #[test]
+    fn appearance_radios_keep_their_ring_after_an_arrow_key() {
+        // WebKit skips :focus-visible on the radio an arrow key focuses (#997): a class carries the ring.
+        for needle in [
+            "#appearance.kbd-focus input:focus { outline",
+            r#"appearancePanel.classList.add("kbd-focus")"#,
+            r#"document.addEventListener("pointerdown", () => { appearancePanel.classList.remove("kbd-focus"); }, true);"#,
+        ] {
+            assert!(CHROME_HTML.contains(needle), "{needle}");
         }
     }
 
@@ -859,17 +1231,53 @@ mod tests {
         ));
     }
 
+    /// The names inside the `Array.of(...)` call of `const <name> = Array.of(...)` in the script.
+    fn script_list(name: &str) -> Vec<&'static str> {
+        let list = between(CHROME_HTML, &format!("const {name} = Array.of("), ")");
+        list.split(',')
+            .map(|n| n.trim().trim_matches('"'))
+            .collect()
+    }
+
+    #[test]
+    fn script_allow_lists_equal_the_enums() {
+        let themes: Vec<_> = Theme::ALL.iter().map(|t| t.name()).collect();
+        let accents: Vec<_> = Accent::ALL.iter().map(|a| a.name()).collect();
+        assert_eq!(script_list("THEMES"), themes);
+        assert_eq!(script_list("ACCENTS"), accents);
+    }
+
+    #[test]
+    fn document_carries_every_block_and_the_requested_classes() {
+        let doc = chrome_document(Theme::Dark, Accent::Teal);
+        assert!(doc.contains(&tokens_css::class_blocks()));
+        assert_eq!(doc.matches("<html ").count(), 1);
+        assert!(doc.contains("<html lang=\"fr\" class=\"theme-dark accent-teal\">"));
+        assert_eq!(
+            doc.matches(":root.theme-").count(),
+            Theme::ALL.len() + Theme::ALL.len() * Accent::ALL.len()
+        );
+        assert!(script_body(CHROME_HTML).is_some());
+        assert_eq!(script_body(&doc), script_body(CHROME_HTML));
+    }
+
+    #[test]
+    fn appearance_is_kept_before_load_and_sent_first() {
+        let l = Loading::default();
+        assert_eq!(l.submit(Slot::Render, "r".into()), None);
+        assert_eq!(l.submit(Slot::Appearance, "a".into()), None);
+        assert_eq!(l.submit(Slot::Appearance, "b".into()), None);
+        l.start();
+        assert_eq!(l.finish(), vec!["b".to_owned(), "r".to_owned()]);
+    }
+
     #[test]
     fn csp_hash_matches_script() {
         use base64::Engine as _;
         use sha2::{Digest, Sha256};
-        let open = "<script data-vigie>";
-        let start = CHROME_HTML.find(open).map(|i| i + open.len());
-        let end = CHROME_HTML.find("</script>");
-        let script = start
-            .zip(end)
-            .and_then(|(s, e)| CHROME_HTML.get(s..e))
-            .unwrap_or_default();
+        let Some(script) = script_body(CHROME_HTML) else {
+            panic!("script marker missing");
+        };
         let digest = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script));
         assert!(
             CHROME_HTML.contains(&format!("script-src 'sha256-{digest}'")),

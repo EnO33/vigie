@@ -4,10 +4,11 @@ use std::path::Path;
 
 use vigie_adapter_wry::UiMessageError;
 use vigie_app::address_bar::AddressBar;
+use vigie_app::appearance::{AppearanceCommand, ColorScheme};
 use vigie_app::browse::{BrowseError, Browser, HistoryStatus};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
-use vigie_app::ports::{HistoryError, PageEngine, PageEvent};
+use vigie_app::ports::{ColorSchemeError, HistoryError, PageEngine, PageEvent};
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
@@ -34,6 +35,8 @@ pub(crate) enum ShellEvent {
     ChromeReloadDue(ReloadTicket),
     /// The AI worker has something for the UI thread.
     Ai(AiEvent),
+    /// The OS colour scheme was read, or changed, or could not be read.
+    Scheme(Result<ColorScheme, ColorSchemeError>),
     /// A termination signal arrived: leave the loop.
     Shutdown,
 }
@@ -156,7 +159,33 @@ pub(crate) enum KeysStep {
     Ignore,
 }
 
+/// Routes an appearance command out of the event stream, before the browser sees it (it would
+/// be `NotABrowseCommand` there). Any other event comes back unchanged.
+pub(crate) fn appearance_step(event: ShellEvent) -> Result<LookStep, ShellEvent> {
+    match event {
+        ShellEvent::Ui(Ok(UiCommand::Appearance(command))) => Ok(LookStep::Command(command)),
+        ShellEvent::Scheme(scheme) => Ok(LookStep::Scheme(scheme)),
+        other @ (ShellEvent::Page(_)
+        | ShellEvent::Ui(_)
+        | ShellEvent::Keys(..)
+        | ShellEvent::PanelKeys(_)
+        | ShellEvent::KeysStopped
+        | ShellEvent::ChromeLost
+        | ShellEvent::ChromeReloadDue(_)
+        | ShellEvent::Ai(_)
+        | ShellEvent::Shutdown) => Err(other),
+    }
+}
+
+/// What changes the look: a user command, or the OS scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LookStep {
+    Command(AppearanceCommand),
+    Scheme(Result<ColorScheme, ColorSchemeError>),
+}
+
 /// Splits the "AI keys" events off and decides them; anything else comes back for [`apply`].
+///
 /// Tracks the opening of the view, so a late worker answer cannot reopen a closed view or
 /// overwrite a newer one. `Close` never reaches the worker: the view script hides and empties
 /// itself.
@@ -186,6 +215,7 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
         | ShellEvent::Ai(_)
+        | ShellEvent::Scheme(_)
         | ShellEvent::Shutdown) => {
             return Err(other);
         }
@@ -226,6 +256,7 @@ pub(crate) fn apply(
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
+        | ShellEvent::Scheme(_)
         | ShellEvent::Shutdown => {}
     }
     Ok(())
@@ -896,6 +927,26 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(titles.get(), 1);
+    }
+
+    #[test]
+    fn appearance_commands_are_routed_before_the_browser() {
+        let event = ShellEvent::Ui(Ok(UiCommand::Appearance(AppearanceCommand::Open)));
+        assert!(matches!(
+            appearance_step(event),
+            Ok(LookStep::Command(AppearanceCommand::Open))
+        ));
+        assert!(appearance_step(ShellEvent::Ui(Ok(UiCommand::NewTab))).is_err());
+    }
+
+    #[test]
+    fn scheme_readings_are_routed_before_the_browser() {
+        for reading in [Ok(ColorScheme::Dark), Err(ColorSchemeError::Unavailable)] {
+            assert!(matches!(
+                appearance_step(ShellEvent::Scheme(reading)),
+                Ok(LookStep::Scheme(r)) if r == reading
+            ));
+        }
     }
 
     #[test]

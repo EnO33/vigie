@@ -8,6 +8,9 @@ use std::marker::PhantomData;
 use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::ai::{ApiKey, ApiKeyError, MessageText, MessageTextError, ProviderKind, Role};
 use vigie_app::ai_panel::{AiNotice, AiPanelView, TurnState};
+use vigie_app::appearance::{
+    Accent, AppearanceCommand, AppearanceNotice, AppearanceView, BackdropStyle, Theme, ThemeChoice,
+};
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::{HistoryView, RecoveryOffer};
 use vigie_app::keys_view::{KeyNotice, KeyState, KeychainState, KeysView};
@@ -159,6 +162,22 @@ enum WireCommand {
     AiStop {},
     AiNew {},
     AiShown {},
+    // Appearance wire shape: `{"cmd":"appearance_theme","value":"dark"}`; `value` is the
+    // vocabulary name (`system` included for the theme) or a boolean for the card.
+    AppearanceOpen {},
+    AppearanceClose {},
+    AppearanceTheme {
+        value: String,
+    },
+    AppearanceAccent {
+        value: String,
+    },
+    AppearanceBackdrop {
+        value: String,
+    },
+    AppearanceCard {
+        value: bool,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -251,7 +270,8 @@ struct WireRow<'a> {
 /// [`UiMessageError::EmptyPrompt`] for a blank `ai_send` text;
 /// [`UiMessageError::PromptTooLong`] for an `ai_send` text beyond [`PROMPT_MAX_BYTES`];
 /// [`UiMessageError::Unknown`] for an unknown command;
-/// [`UiMessageError::Malformed`] for everything else, including an unknown provider.
+/// [`UiMessageError::Malformed`] for everything else, including an unknown provider or an
+/// unknown appearance value.
 pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
     if raw.len() > MAX_MESSAGE_LEN {
         return Err(UiMessageError::TooLong { len: raw.len() });
@@ -307,8 +327,24 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         }
         WireCommand::AiStop {} => Ok(UiCommand::Ai(AiCommand::Stop)),
         WireCommand::AiNew {} => Ok(UiCommand::Ai(AiCommand::NewConversation)),
+        WireCommand::AppearanceOpen {} => Ok(appearance(AppearanceCommand::Open)),
+        WireCommand::AppearanceClose {} => Ok(appearance(AppearanceCommand::Close)),
+        WireCommand::AppearanceTheme { value } => ThemeChoice::parse(&value)
+            .map(|v| appearance(AppearanceCommand::SetTheme(v)))
+            .map_err(|_| UiMessageError::Malformed),
+        WireCommand::AppearanceAccent { value } => Accent::parse(&value)
+            .map(|v| appearance(AppearanceCommand::SetAccent(v)))
+            .map_err(|_| UiMessageError::Malformed),
+        WireCommand::AppearanceBackdrop { value } => BackdropStyle::parse(&value)
+            .map(|v| appearance(AppearanceCommand::SetBackdrop(v)))
+            .map_err(|_| UiMessageError::Malformed),
+        WireCommand::AppearanceCard { value } => Ok(appearance(AppearanceCommand::SetCard(value))),
         WireCommand::Unknown => Err(UiMessageError::Unknown),
     }
+}
+
+const fn appearance(command: AppearanceCommand) -> UiCommand {
+    UiCommand::Appearance(command)
 }
 
 /// Whether the interface view holds the focus of its toplevel window.
@@ -829,6 +865,46 @@ pub fn encode_ai(view: &AiPanelView<'_>, rebuilt: bool) -> Result<String, UiMess
 /// [`UiMessageError::Encode`] if serialisation fails.
 pub fn encode_ai_append(text: &str) -> Result<String, UiMessageError> {
     encode_call("aiAppend", &text)
+}
+
+/// Produces `vigie.renderAppearance(<json>);`: the choice as plain names and a fixed notice code. No text from outside the closed enums travels.
+///
+/// # Errors
+///
+/// [`UiMessageError::Encode`] if serialisation fails.
+pub fn encode_appearance_view(view: &AppearanceView) -> Result<String, UiMessageError> {
+    let wire = WireAppearanceView {
+        theme: view.choice.theme.name(),
+        accent: view.choice.accent.name(),
+        backdrop: view.choice.backdrop.name(),
+        card: view.choice.card,
+        notice: view.notice.map(|n| match n {
+            AppearanceNotice::StoredChoiceUnreadable => "stored_choice_unreadable",
+            AppearanceNotice::ChoiceNotSaved => "choice_not_saved",
+            AppearanceNotice::SystemSchemeUnavailable => "system_scheme_unavailable",
+        }),
+    };
+    encode_call("renderAppearance", &wire)
+}
+
+#[derive(Serialize)]
+struct WireAppearanceView {
+    theme: &'static str,
+    accent: &'static str,
+    backdrop: &'static str,
+    card: bool,
+    notice: Option<&'static str>,
+}
+
+/// Produces `vigie.setAppearance({"theme":"<name>","accent":"<name>"});`. Both names are fixed
+/// tokens of closed enums (`[a-z-]+`): no user text, nothing to escape.
+#[must_use]
+pub(crate) fn encode_appearance(theme: Theme, accent: Accent) -> String {
+    format!(
+        "vigie.setAppearance({{\"theme\":\"{}\",\"accent\":\"{}\"}});",
+        theme.name(),
+        accent.name()
+    )
 }
 
 #[cfg(test)]
@@ -1581,6 +1657,100 @@ mod tests {
         assert_eq!(out, r#"vigie.x({"label":"a\u2028b\u2029c"});"#);
     }
 
+    #[test]
+    fn appearance_view_script_is_fixed_shape() {
+        use vigie_app::appearance::Appearance;
+        let view = AppearanceView {
+            choice: Appearance {
+                theme: ThemeChoice::Fixed(Theme::HighContrast),
+                accent: Accent::Orange,
+                backdrop: BackdropStyle::Gradient,
+                card: false,
+            },
+            open: true,
+            notice: Some(AppearanceNotice::ChoiceNotSaved),
+        };
+        assert_eq!(
+            encode_appearance_view(&view).unwrap(),
+            r#"vigie.renderAppearance({"theme":"high-contrast","accent":"orange","backdrop":"gradient","card":false,"notice":"choice_not_saved"});"#
+        );
+        let none = AppearanceView {
+            notice: None,
+            ..view
+        };
+        assert!(
+            encode_appearance_view(&none)
+                .unwrap()
+                .ends_with(r#""notice":null});"#)
+        );
+    }
+
+    #[test]
+    fn appearance_view_names_round_trip_through_decode() {
+        use vigie_app::appearance::Appearance;
+        let round = |choice: Appearance, key: &str, name: &str, command: AppearanceCommand| {
+            let view = AppearanceView {
+                choice,
+                open: false,
+                notice: None,
+            };
+            let js = encode_appearance_view(&view).unwrap();
+            assert!(js.contains(&format!(r#""{key}":"{name}""#)));
+            let raw = format!(r#"{{"cmd":"appearance_{key}","value":"{name}"}}"#);
+            assert_eq!(decode(&raw), Ok(UiCommand::Appearance(command)));
+        };
+        for v in ThemeChoice::ALL {
+            let choice = Appearance {
+                theme: *v,
+                ..Appearance::default()
+            };
+            round(choice, "theme", v.name(), AppearanceCommand::SetTheme(*v));
+        }
+        for v in Accent::ALL {
+            let choice = Appearance {
+                accent: *v,
+                ..Appearance::default()
+            };
+            round(choice, "accent", v.name(), AppearanceCommand::SetAccent(*v));
+        }
+        for v in BackdropStyle::ALL {
+            let choice = Appearance {
+                backdrop: *v,
+                ..Appearance::default()
+            };
+            round(
+                choice,
+                "backdrop",
+                v.name(),
+                AppearanceCommand::SetBackdrop(*v),
+            );
+        }
+    }
+
+    #[test]
+    fn appearance_script_is_a_fixed_shape() {
+        assert_eq!(
+            encode_appearance(Theme::Dark, Accent::Teal),
+            r#"vigie.setAppearance({"theme":"dark","accent":"teal"});"#
+        );
+    }
+
+    #[test]
+    fn every_appearance_script_names_only_plain_tokens() {
+        for theme in Theme::ALL {
+            for accent in Accent::ALL {
+                let script = encode_appearance(*theme, *accent);
+                let names = format!("{} {}", theme.name(), accent.name());
+                assert!(
+                    names
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c == '-' || c == ' ')
+                );
+                assert_eq!(script.matches('"').count(), 8, "{script}");
+            }
+        }
+    }
+
     const RAW: &str = "a\u{2028}b\u{2029}c";
 
     fn assert_escaped(script: &str) {
@@ -1665,6 +1835,12 @@ mod tests {
         ("ai_stop", &[]),
         ("ai_new", &[]),
         ("ai_shown", &[]),
+        ("appearance_open", &[]),
+        ("appearance_close", &[]),
+        ("appearance_theme", &[("value", r#""dark""#)]),
+        ("appearance_accent", &[("value", r#""teal""#)]),
+        ("appearance_backdrop", &[("value", r#""tint""#)]),
+        ("appearance_card", &[("value", "true")]),
     ];
 
     /// Exhaustive on purpose: a new `WireCommand` variant does not compile until it is listed
@@ -1694,6 +1870,12 @@ mod tests {
             WireCommand::AiStop {} => "ai_stop",
             WireCommand::AiNew {} => "ai_new",
             WireCommand::AiShown {} => "ai_shown",
+            WireCommand::AppearanceOpen {} => "appearance_open",
+            WireCommand::AppearanceClose {} => "appearance_close",
+            WireCommand::AppearanceTheme { .. } => "appearance_theme",
+            WireCommand::AppearanceAccent { .. } => "appearance_accent",
+            WireCommand::AppearanceBackdrop { .. } => "appearance_backdrop",
+            WireCommand::AppearanceCard { .. } => "appearance_card",
             WireCommand::Unknown => return None,
         })
     }
@@ -1922,6 +2104,56 @@ mod keys_tests {
             r#"{"cmd":"key_remove"}"#,
             r#"{"cmd":"key_remove","provider":"openai","x":1}"#,
             r#"{"cmd":"keys_close","x":1}"#,
+        ] {
+            assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
+        }
+    }
+
+    #[test]
+    fn appearance_commands_decode() {
+        use vigie_app::appearance::Theme;
+        let cases = [
+            (r#"{"cmd":"appearance_open"}"#, AppearanceCommand::Open),
+            (r#"{"cmd":"appearance_close"}"#, AppearanceCommand::Close),
+            (
+                r#"{"cmd":"appearance_theme","value":"dark"}"#,
+                AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Dark)),
+            ),
+            (
+                r#"{"cmd":"appearance_theme","value":"system"}"#,
+                AppearanceCommand::SetTheme(ThemeChoice::System),
+            ),
+            (
+                r#"{"cmd":"appearance_accent","value":"teal"}"#,
+                AppearanceCommand::SetAccent(Accent::Teal),
+            ),
+            (
+                r#"{"cmd":"appearance_backdrop","value":"gradient"}"#,
+                AppearanceCommand::SetBackdrop(BackdropStyle::Gradient),
+            ),
+            (
+                r#"{"cmd":"appearance_card","value":false}"#,
+                AppearanceCommand::SetCard(false),
+            ),
+        ];
+        for (raw, cmd) in cases {
+            assert_eq!(decode(raw), Ok(UiCommand::Appearance(cmd)), "{raw}");
+        }
+    }
+
+    #[test]
+    fn malformed_appearance_messages_fail_without_panic() {
+        for raw in [
+            r#"{"cmd":"appearance_theme"}"#,
+            r#"{"cmd":"appearance_theme","value":"Dark"}"#,
+            r#"{"cmd":"appearance_theme","value":""}"#,
+            r#"{"cmd":"appearance_theme","value":null}"#,
+            r#"{"cmd":"appearance_theme","value":3}"#,
+            r#"{"cmd":"appearance_accent","value":"red"}"#,
+            r#"{"cmd":"appearance_backdrop","value":"system"}"#,
+            r#"{"cmd":"appearance_card","value":"true"}"#,
+            r#"{"cmd":"appearance_card"}"#,
+            r#"{"cmd":"appearance_open","x":1}"#,
         ] {
             assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
         }

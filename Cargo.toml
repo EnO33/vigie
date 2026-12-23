@@ -25,9 +25,9 @@ webkit2gtk = { version = "=3.1.0", features = ["v2_38"] }
 gtk = "=0.19.0"
 gdkx11 = "=0.19.0"
 sha2 = "=0.11.3"
-base64 = "0.23.1"
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 signal-hook = "0.4.6"
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 keyring-core = "1.1.0"
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
 # Same major as the store uses: the error downcast only matches that exact type (ADR-0009 K4).
@@ -35,6 +35,7 @@ secret-service = { version = "5.2.0", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
+zbus = { version = "=5.19.0", default-features = false, features = ["blocking-api", "async-io"] }
 
 # ---------------------------------------------------------------------------
 # Politique de qualité : PROTÉGÉE (board uniquement). Équivalent de `strict: true`.

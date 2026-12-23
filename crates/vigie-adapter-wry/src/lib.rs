@@ -15,6 +15,6 @@ pub use environment::{EnvironmentError, X11Environment};
 pub use shortcut::on_panel_toggle;
 pub use ui_protocol::{
     InterfaceFocus, MAX_MESSAGE_LEN, PROMPT_MAX_BYTES, UiMessageError, decode, encode_ai,
-    encode_ai_append, encode_history, encode_keys, encode_render,
+    encode_ai_append, encode_appearance_view, encode_history, encode_keys, encode_render,
 };
 pub use view_host::ViewHost;

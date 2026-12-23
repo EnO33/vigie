@@ -1,6 +1,7 @@
 //! Protocole fermé des demandes de l'interface au navigateur.
 
 use crate::ai::{MessageText, ProviderKind};
+use crate::appearance::AppearanceCommand;
 use vigie_domain::{AddressInput, HistoryEntryId, HistoryQuery, TabId};
 
 /// Ce que la barre d'onglets peut demander ; liste fermée, sans sérialisation.
@@ -33,6 +34,8 @@ pub enum UiCommand {
     Keys(KeyCommand),
     /// An AI panel command.
     Ai(AiCommand),
+    /// An appearance settings command.
+    Appearance(AppearanceCommand),
     /// Notification: the interface view has laid out the open AI panel (one frame later; the pixels reach X asynchronously). Not a user command.
     AiPanelShown,
 }

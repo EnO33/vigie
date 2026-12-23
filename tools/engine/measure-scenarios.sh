@@ -26,7 +26,7 @@ ROOT=$(pwd)
 source tools/engine/measure-calc.sh
 source tools/engine/measure-shell.sh # provenance (returns before running anything)
 source tools/engine/shell_scenario.sh # poll, wait_ready PID OUT CASE, stop_case, ... (returns before running anything)
-BIN="$ROOT/target/release/vigie-shell"
+BIN="${BIN:-$ROOT/target/release/vigie-shell}"
 TMP=""
 
 if [ "${1:-}" != --inner ]; then
@@ -70,6 +70,11 @@ mkdir "$TMP/site" "$TMP/data" "$TMP/config" "$TMP/cache" "$TMP/state"
 # activatable Secret Service, so the shell cannot start the developer's keyring (measure-keychain.sh covers that path).
 export ORIG_XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-}" # provenance() runs git with the caller's value
 export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
+# SEED_GRADIENT=1: start with the card on and the gradient backdrop (story #945). A pre-epic binary ignores the file.
+if [ "${SEED_GRADIENT:-}" = 1 ]; then
+  mkdir -p "$TMP/config/vigie"
+  printf 'theme = "light"\naccent = "blue"\nbackdrop = "gradient"\ncard = true\n' >"$TMP/config/vigie/appearance.toml"
+fi
 
 # serve : sert $TMP/site sur 127.0.0.1 ; PORT reçoit le port.
 serve() {

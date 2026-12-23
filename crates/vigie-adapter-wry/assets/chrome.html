@@ -2,34 +2,37 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-hvkXsmftZSUli9t+M8BNKQgp16O2UWQTplasbFb+/28='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-mUjAz83RHcC9iNCr91gcvJ6WEkUXo6QebkqOIN2GeJU='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
-  body { margin: 0; display: flex; font-size: var(--font-size-base); font-family: var(--font-family-fallback); background: var(--sidebar-bg); color: var(--text); }
+  body { margin: 0; display: flex; font-size: var(--font-size-base); font-family: var(--font-family); background: var(--sidebar-bg); color: var(--text); }
   #main { flex: 0 0 var(--sidebar-width); min-width: 0; }
   ul { list-style: none; margin: 0; padding: var(--space-2); }
   li { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1); border-radius: var(--radius-control); }
-  li.active { background: var(--surface); font-weight: var(--font-weight-bold); }
-  button { font-family: inherit; font-size: inherit; font-weight: inherit; font-style: inherit; line-height: inherit; cursor: pointer; }
+  #tabs li { padding-left: calc(var(--indicator-width) + var(--space-4)); }
+  #tabs li.active { background: var(--surface); font-weight: var(--font-weight-bold); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
+  button, input, select, textarea { font: inherit; background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); }
+  ::placeholder { color: var(--text-muted); }
+  button { cursor: pointer; }
   button.tab { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   form { margin: 0; padding: var(--space-4) var(--space-4) 0; }
-  #address { box-sizing: border-box; width: 100%; font-family: inherit; font-size: inherit; font-weight: inherit; font-style: inherit; line-height: inherit; padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); background: var(--surface); color: var(--text); }
-  #address:focus-visible { outline: var(--focus-ring-width) solid var(--focus); outline-offset: var(--focus-ring-offset); }
+  #address { box-sizing: border-box; width: 100%; padding: var(--space-3) var(--space-4); }
+  #address:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #notice { margin: 0; padding: var(--space-2) var(--space-4) 0; min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
   #new { margin: var(--space-2); width: calc(100% - 2 * var(--space-2)); }
   [hidden] { display: none !important; }
   #history { padding: 0 var(--space-2) var(--space-2); }
   #history-head { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
   #history-head button { flex: 1; padding: var(--space-2) var(--space-4); }
-  #history-query { box-sizing: border-box; flex: 2; min-width: 0; font-family: inherit; font-size: inherit; font-weight: inherit; font-style: inherit; line-height: inherit; padding: var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); background: var(--surface); color: var(--text); }
+  #history-query { box-sizing: border-box; flex: 2; min-width: 0; padding: var(--space-2) var(--space-4); }
   #history-status { margin: 0; padding: var(--space-1) var(--space-2); min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
   #history-rows { padding: 0; }
   #history-rows li { padding: 0; align-items: stretch; }
   button.entry { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; text-align: left; padding: var(--space-2) var(--space-3); }
   button.entry span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button.entry .addr { font-size: var(--font-size-xsmall); color: var(--text-muted); }
-  button:focus-visible, #history-query:focus-visible { outline: var(--focus-ring-width) solid var(--focus); outline-offset: var(--focus-ring-offset); }
+  button:focus-visible, #history-query:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #history-clear, #history-recover { margin: var(--space-2) 0; width: 100%; }
   #history-recovery-note { margin: 0; padding: var(--space-1) var(--space-2); font-size: var(--font-size-small); }
   #keys { padding: 0 var(--space-2) var(--space-2); }
@@ -39,21 +42,35 @@
   #keys-rows li { flex-wrap: wrap; padding: var(--space-2) 0; }
   #keys-rows .provider { font-weight: var(--font-weight-bold); }
   #keys-rows .key-state { flex: 1; font-size: var(--font-size-small); color: var(--text-muted); }
-  #keys-rows input { box-sizing: border-box; flex: 1 1 100%; font-family: inherit; font-size: inherit; font-weight: inherit; font-style: inherit; line-height: inherit; padding: var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); background: var(--surface); color: var(--text); }
-  #keys-rows input:focus-visible { outline: var(--focus-ring-width) solid var(--focus); outline-offset: var(--focus-ring-offset); }
+  #keys-rows input { box-sizing: border-box; flex: 1 1 100%; padding: var(--space-2) var(--space-4); }
+  #keys-rows input:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #ai { flex: 1; min-width: 0; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; padding: var(--space-2); border-left: var(--border-width) solid var(--border); }
   #ai-head { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
-  #ai-provider { flex: 1; min-width: 0; font-family: inherit; font-size: inherit; font-weight: inherit; font-style: inherit; line-height: inherit; }
+  #ai-provider { flex: 1; min-width: 0; }
+  /* base-select: the engine draws the popup as a styleable list instead of a user-agent menu; only declared pairs (text on control, text on user-turn). */
+  #ai-provider, #ai-provider::picker(select) { appearance: base-select; }
+  #ai-provider::picker(select) { background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); }
+  #ai-provider option { background: var(--control); color: var(--text); }
+  #ai-provider option:hover, #ai-provider option:checked { background: var(--user-turn); color: var(--text); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
   #ai-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 0; }
   #ai-turns li { display: block; padding: var(--space-2); margin-bottom: var(--space-2); background: var(--surface); }
   #ai-turns li.user { background: var(--user-turn); }
   #ai-turns .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   #ai-turns .turn-notice { margin: var(--space-1) 0 0; font-size: var(--font-size-small); color: var(--danger); }
   #ai-status { margin: 0; padding: var(--space-1) var(--space-2); min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
-  #ai-prompt { box-sizing: border-box; width: 100%; min-height: var(--prompt-min-height); font-family: inherit; font-size: inherit; font-weight: inherit; font-style: inherit; line-height: inherit; padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); background: var(--surface); color: var(--text); resize: vertical; }
-  #ai :focus-visible { outline: var(--focus-ring-width) solid var(--focus); outline-offset: var(--focus-ring-offset); }
+  #ai-prompt { box-sizing: border-box; width: 100%; min-height: var(--prompt-min-height); padding: var(--space-3) var(--space-4); resize: vertical; }
+  #ai :focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #ai-actions { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
   #ai-actions button { flex: 1; padding: var(--space-2) var(--space-4); }
+  #appearance { padding: 0 var(--space-2) var(--space-2); }
+  #appearance-head { display: flex; justify-content: flex-end; padding: var(--space-2) 0; }
+  #appearance fieldset { margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); }
+  #appearance label { display: block; padding: var(--space-1) 0; }
+  #appearance input { accent-color: var(--accent); }
+  #appearance input:focus-visible, #appearance.kbd-focus input:focus { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
+  #appearance-notice { margin: 0; padding: var(--space-1) var(--space-2); min-height: var(--status-line); font-size: var(--font-size-small); color: var(--danger); }
+  button:hover:enabled { border-color: var(--accent); }
+  button:active:enabled { background: var(--user-turn); border-color: var(--accent); }
   button:disabled, #keys-rows input:disabled { cursor: not-allowed; opacity: 0.6; }
 </style>
 </head>
@@ -67,6 +84,7 @@
 <button id="new" type="button">Nouvel onglet</button>
 <button id="history-open" type="button">Historique</button>
 <button id="keys-open" type="button">Clés IA</button>
+<button id="appearance-open" type="button">Appearance</button>
 <button id="ai-open" type="button">AI</button>
 <section id="history" aria-label="Historique" hidden>
 <div id="history-head">
@@ -84,6 +102,31 @@
 <p id="keys-banner" role="status"></p>
 <p id="keys-notice" role="status"></p>
 <ul id="keys-rows"></ul>
+</section>
+<section id="appearance" aria-label="Appearance" hidden>
+<div id="appearance-head"><button id="appearance-close" type="button">Close</button></div>
+<fieldset><legend>Theme</legend>
+<label><input type="radio" name="appearance-theme" value="system"> System</label>
+<label><input type="radio" name="appearance-theme" value="light"> Light</label>
+<label><input type="radio" name="appearance-theme" value="dark"> Dark</label>
+<label><input type="radio" name="appearance-theme" value="high-contrast"> High contrast</label>
+<label><input type="radio" name="appearance-theme" value="sage"> Sage</label>
+</fieldset>
+<fieldset><legend>Accent</legend>
+<label><input type="radio" name="appearance-accent" value="blue"> Blue</label>
+<label><input type="radio" name="appearance-accent" value="teal"> Teal</label>
+<label><input type="radio" name="appearance-accent" value="violet"> Violet</label>
+<label><input type="radio" name="appearance-accent" value="magenta"> Magenta</label>
+<label><input type="radio" name="appearance-accent" value="orange"> Orange</label>
+</fieldset>
+<fieldset><legend>Background</legend>
+<label><input type="radio" name="appearance-backdrop" value="tint"> Tint</label>
+<label><input type="radio" name="appearance-backdrop" value="gradient"> Gradient</label>
+</fieldset>
+<fieldset><legend>Card</legend>
+<label><input type="checkbox" id="appearance-card"> Show pages on a card</label>
+</fieldset>
+<p id="appearance-notice" role="status"></p>
 </section>
 </div>
 <section id="ai" aria-label="AI" hidden>
@@ -218,6 +261,8 @@ const twoStep = (idleText) => {
 };
 // After a panel closes: back to its opener if visible, else to the close button of the panel still shown.
 const refocus = (opener, otherClose) => (opener.hidden ? otherClose : opener).focus();
+// The Close button of the panel that is showing: where focus falls when its opener is hidden.
+const visibleClose = () => document.getElementById(appearanceShown ? "appearance-close" : keysShown ? "keys-close" : "history-close");
 // Fixed texts chosen from closed codes; an unknown code gets the generic text, never the raw code.
 const REASONS = {
   unavailable: "Historique indisponible",
@@ -242,9 +287,14 @@ const keysOpenButton = document.getElementById("keys-open");
 const aiOpenButton = document.getElementById("ai-open");
 let keysShown = false;
 let keysOpening = 0;
+const appearancePanel = document.getElementById("appearance");
+const appearanceOpenButton = document.getElementById("appearance-open");
+let appearanceShown = false;
 const layout = () => {
-  const covered = !panel.hidden || keysShown;
+  const covered = !panel.hidden || keysShown || appearanceShown;
   keysPanel.hidden = !keysShown;
+  appearancePanel.hidden = !appearanceShown;
+  appearanceOpenButton.hidden = covered;
   tabsList.hidden = covered;
   newButton.hidden = covered;
   openButton.hidden = covered;
@@ -256,7 +306,7 @@ const showPanel = (open) => {
   panel.hidden = !open;
   layout();
   // The focused element was just hidden: give focus back to the button that opened the panel.
-  if (!open && wasOpen) refocus(openButton, document.getElementById("keys-close"));
+  if (!open && wasOpen) refocus(openButton, visibleClose());
 };
 // Last status written by renderHistory: the shell skips unchanged views, so restore it ourselves.
 let shownStatus = "";
@@ -402,6 +452,17 @@ const restoreRowFocus = (was) => {
   const target = controls[Math.min(was.index, controls.length - 1)] ?? query;
   target.focus();
 };
+const THEMES = Array.of("light", "dark", "high-contrast", "sage");
+const ACCENTS = Array.of("blue", "teal", "violet", "magenta", "orange");
+// Classes only; an unknown name changes nothing.
+window.vigie.setAppearance = (state) => {
+  if (!THEMES.includes(state?.theme) || !ACCENTS.includes(state?.accent)) return;
+  const list = document.documentElement.classList;
+  for (const name of [...list]) {
+    if (name.startsWith("theme-") || name.startsWith("accent-")) list.remove(name);
+  }
+  list.add(`theme-${state.theme}`, `accent-${state.accent}`);
+};
 window.vigie.renderHistory = (state) => {
   const was = focusedRowControl();
   clearTimeout(entryTimer);
@@ -523,7 +584,7 @@ document.getElementById("keys-close").onclick = () => {
   keysNotice.textContent = "";
   keysShown = false;
   layout();
-  refocus(keysOpenButton, document.getElementById("history-close"));
+  refocus(keysOpenButton, visibleClose());
   post({ cmd: "keys_close" });
 };
 window.vigie.renderKeys = (state) => {
@@ -634,12 +695,13 @@ aiOpenButton.onclick = () => post({ cmd: "ai_open" });
 document.getElementById("ai-close").onclick = () => {
   post({ cmd: "ai_close" });
   // The Close button had the focus: hand it back to the control that opened the panel.
-  refocus(aiOpenButton, document.getElementById(keysShown ? "keys-close" : "history-close"));
+  refocus(aiOpenButton, visibleClose());
 };
 document.getElementById("ai-new").onclick = () => post({ cmd: "ai_new" });
 aiStopButton.onclick = () => post({ cmd: "ai_stop" });
 aiKeys.onclick = () => {
   if (!panel.hidden) closeHistory(); // history and keys must not stack
+  if (appearanceShown) appearanceClose.onclick();
   keysOpenButton.onclick();
 };
 aiSelect.onchange = () => { if (aiSelect.value !== "") post({ cmd: "ai_select", provider: aiSelect.value }); };
@@ -650,7 +712,8 @@ aiPrompt.addEventListener("keydown", (event) => {
   if (!aiSending && !event.repeat) aiSendButton.onclick();
 });
 aiPanel.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !composing(event) && aiSending) post({ cmd: "ai_stop" });
+  // Escape in the open provider picker only closes it: a menu key must not stop the answer.
+  if (event.key === "Escape" && !composing(event) && aiSending && !aiSelect.matches(":open")) post({ cmd: "ai_stop" });
 });
 aiSendButton.onclick = () => {
   const text = aiPrompt.value;
@@ -664,6 +727,58 @@ aiSendButton.onclick = () => {
   clearTimeout(aiSentTimer);
   aiSentTimer = setTimeout(() => { aiSent = false; }, SENT_MS);
   post({ cmd: "ai_send", text: text.toWellFormed() });
+};
+// "Appearance" section. A change of one control posts one command; the shell answers with `renderAppearance`.
+const APPEARANCE_GROUPS = { "appearance-theme": "appearance_theme", "appearance-accent": "appearance_accent", "appearance-backdrop": "appearance_backdrop" };
+const APPEARANCE_NOTICES = {
+  stored_choice_unreadable: "The saved appearance could not be read. Defaults are in use.",
+  choice_not_saved: "The change could not be saved. It stays applied until you quit.",
+  system_scheme_unavailable: "The system colour scheme is unavailable. Light is used.",
+};
+const appearanceCard = document.getElementById("appearance-card");
+const appearanceNotice = document.getElementById("appearance-notice");
+const appearanceClose = document.getElementById("appearance-close");
+let appearanceOpening = false; // the first render after opening moves focus to the checked theme
+appearancePanel.addEventListener("change", (event) => {
+  const target = event.target;
+  if (target === appearanceCard) post({ cmd: "appearance_card", value: appearanceCard.checked });
+  else if (target.type === "radio" && known(APPEARANCE_GROUPS, target.name)) {
+    post({ cmd: known(APPEARANCE_GROUPS, target.name), value: target.value });
+  }
+});
+// WebKit does not match :focus-visible on the radio an arrow key moves the focus to (observed under Xvfb, #997):
+// the ring is carried by a panel class while the last input event anywhere was a (non-modifier) key.
+const MODIFIER_KEYS = new Set(Array.of("Shift", "Control", "Alt", "Meta", "AltGraph"));
+document.addEventListener("keydown", (event) => {
+  if (!MODIFIER_KEYS.has(event.key)) appearancePanel.classList.add("kbd-focus");
+}, true);
+document.addEventListener("pointerdown", () => { appearancePanel.classList.remove("kbd-focus"); }, true);
+appearanceOpenButton.onclick = () => {
+  appearanceShown = true;
+  layout();
+  post({ cmd: "appearance_open" });
+  appearanceOpening = true;
+  (appearancePanel.querySelector('input[name="appearance-theme"]:checked')
+    ?? appearancePanel.querySelector('input[name="appearance-theme"]') ?? appearanceClose).focus();
+};
+appearanceClose.onclick = () => {
+  appearanceShown = false;
+  layout();
+  refocus(appearanceOpenButton, visibleClose());
+  post({ cmd: "appearance_close" });
+};
+window.vigie.renderAppearance = (state) => {
+  for (const name of Object.keys(APPEARANCE_GROUPS)) {
+    for (const radio of appearancePanel.querySelectorAll('input[name="' + name + '"]')) {
+      radio.checked = radio.value === state?.[name.slice("appearance-".length)];
+    }
+  }
+  appearanceCard.checked = state?.card === true;
+  appearanceNotice.textContent = known(APPEARANCE_NOTICES, state?.notice) ?? "";
+  if (appearanceOpening && appearanceShown) {
+    appearanceOpening = false;
+    appearancePanel.querySelector('input[name="appearance-theme"]:checked')?.focus();
+  }
 };
 // Tells the shell once the opened panel has its full box in the viewport (the resize may arrive after the
 // script), plus one frame. Gives up after 10 s (the driver waits 5 s): no message, so the driver fails visibly.
@@ -690,6 +805,7 @@ window.vigie.renderAi = (state) => {
   const sending = state.sending === true;
   const opening = aiPanel.hidden && open; // starts hidden, so a first open render or a rebuilt page counts
   const held = document.activeElement; // read before the buttons below are disabled
+  const heldInPanel = aiPanel.contains(held); // read before the rebuild below detaches an option
   aiPanel.hidden = !open;
   const turns = state.turns ?? [];
   const grew = turns.length > aiCount;
@@ -762,6 +878,8 @@ window.vigie.renderAi = (state) => {
   aiSendButton.disabled = sending;
   aiStopButton.disabled = !sending;
   // A disabled or hidden control loses the focus: keep it in the panel so Escape still reaches `#ai`.
+  // The same when the rebuilt select dropped the focused option: the focus falls to `body`, back to the select.
+  if (open && heldInPanel && !aiPanel.contains(document.activeElement)) (aiSelect.disabled ? aiPrompt : aiSelect).focus();
   if (open && aiPanel.contains(held) && (held.disabled || held.closest("[hidden]") !== null)) aiPrompt.focus();
   // After the status line and keys button: they can shrink `#ai-turns`.
   aiStick = stick || grew;

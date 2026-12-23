@@ -4,6 +4,7 @@ mod ai;
 mod ai_dock;
 mod ai_send;
 mod ai_step;
+mod appearance;
 mod args;
 mod clock;
 mod deadline;
@@ -19,34 +20,40 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Duration;
 
-use tao::dpi::PhysicalSize;
+use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::error::OsError;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
-use vigie_adapter_config::TomlSettings;
+use vigie_adapter_config::{TomlAppearanceStore, TomlSettings};
 use vigie_adapter_keyring::KeyringStore;
+use vigie_adapter_portal::{CALL_BOUND, PortalColorScheme};
 use vigie_adapter_sqlite::data_path;
 use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
     on_panel_toggle,
 };
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
+use vigie_app::appearance::{AppearanceSession, ColorScheme};
 use vigie_app::browse::{BrowseError, Browser};
+use vigie_app::design::Px;
 use vigie_app::keys_view::KeysView;
 use vigie_app::layout::{LayoutError, PanelState, layout};
-use vigie_app::ports::{PageArea, PageEngine, PageEngineError, Settings};
+use vigie_app::ports::{
+    ColorSchemeError, ColorSchemeSource, PageArea, PageEngine, PageEngineError, Settings,
+};
 use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
 use crate::ai_dock::{Dock, Focus, close, dock_step, wanted};
 use crate::ai_step::{AiStep, ai_step};
+use crate::appearance::{Look, card_margin, paint};
 use crate::args::{Args, ArgsError, parse_args};
 use crate::deadline::spawn_after;
 use crate::events::{
-    KeysGate, KeysStep, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown, applied_lines,
-    apply, keys_step,
+    KeysGate, KeysStep, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown,
+    appearance_step, applied_lines, apply, keys_step,
 };
 use crate::history::{compose_history, unavailable_line};
 use crate::keys::{
@@ -118,17 +125,29 @@ fn forward<E>(
     }
 }
 
+/// The window's inner size in logical (CSS) pixels: the unit of `layout` and of the chrome CSS.
+/// Physical pixels exist only here, at the tao boundary.
+fn logical_size(window: &Window) -> LogicalSize<u32> {
+    to_logical(window.inner_size(), window.scale_factor())
+}
+
+/// Physical to logical size; `dpi` rounds, so no cast is needed.
+fn to_logical(physical: PhysicalSize<u32>, scale: f64) -> LogicalSize<u32> {
+    physical.to_logical(scale)
+}
+
 /// Fits the bar and the pages in the window; a failure is reported without stopping the shell.
 /// A layout error is reported once per episode: `episode` holds its kind until a valid size.
 fn fit(
     engine: &mut impl PageEngine,
     set_chrome: impl FnOnce(PageArea),
-    size: PhysicalSize<u32>,
+    size: LogicalSize<u32>,
     state: PanelState,
+    margin: Px,
     episode: &mut Option<Discriminant<LayoutError>>,
     mut report: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<PanelState> {
-    match layout(size.width, size.height, state) {
+    match layout(size.width, size.height, state, margin) {
         Ok(l) => {
             *episode = None;
             if let Err(error) = engine.set_page_area(l.pages) {
@@ -152,11 +171,12 @@ fn fit(
 fn on_resize(
     engine: &mut impl PageEngine,
     set_chrome: impl FnOnce(PageArea),
-    size: PhysicalSize<u32>,
+    size: LogicalSize<u32>,
     state: PanelState,
+    margin: Px,
     episode: &mut Option<Discriminant<LayoutError>>,
 ) -> Option<PanelState> {
-    fit(engine, set_chrome, size, state, episode, report)
+    fit(engine, set_chrome, size, state, margin, episode, report)
 }
 
 /// Whether the layout did not apply `Open` to a panel that is open: it closed it (#726), or
@@ -274,6 +294,7 @@ fn reload_wanted(
         | ShellEvent::PanelKeys(_)
         | ShellEvent::KeysStopped
         | ShellEvent::Ai(_)
+        | ShellEvent::Scheme(_)
         | ShellEvent::Shutdown => Recovery::NotChrome,
     }
 }
@@ -427,7 +448,9 @@ fn apply_event(
 /// What an open, a close or a resize needs from the window, as closures so it runs without one.
 struct Surface<'a, E, C, R, F, G> {
     engine: &'a mut E,
-    size: PhysicalSize<u32>,
+    size: LogicalSize<u32>,
+    /// Margin around the pages: the card's, or none.
+    margin: Px,
     episode: &'a mut Option<Discriminant<LayoutError>>,
     set_chrome: C,
     render: R,
@@ -452,6 +475,7 @@ where
         &mut surface.set_chrome,
         surface.size,
         wanted(panel),
+        surface.margin,
         surface.episode,
     );
     if forced_closed(panel, applied) {
@@ -466,6 +490,7 @@ fn on_dock<E, C, R, F, G>(
     Surface {
         engine,
         size,
+        margin,
         episode,
         set_chrome,
         render,
@@ -480,7 +505,7 @@ fn on_dock<E, C, R, F, G>(
     F: FnOnce(&mut E) -> Result<(), PageEngineError>,
     G: FnOnce() -> Result<(), ChromeError>,
 {
-    let applied = on_resize(engine, set_chrome, size, dock.state, episode);
+    let applied = on_resize(engine, set_chrome, size, dock.state, margin, episode);
     follow_layout(panel, applied);
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
     // A refused open (window too narrow) leaves the focus where it was, e.g. in the URL bar:
@@ -505,12 +530,13 @@ fn on_dock<E, C, R, F, G>(
 
 /// The window's side of [`Surface`]: the real engine, chrome and window. A macro, not a
 /// function: the closures keep their own types.
-macro_rules! live_surface {
-    ($engine:expr, $browser:expr, $chrome:expr, $window:expr, $episode:expr) => {
+macro_rules! surface {
+    ($engine:expr, $browser:expr, $chrome:expr, $window:expr, $look:expr) => {
         Surface {
             engine: &mut $engine,
-            size: $window.inner_size(),
-            episode: &mut $episode,
+            size: logical_size(&$window),
+            margin: $look.margin(),
+            episode: &mut $look.episode,
             set_chrome: |a| $chrome.set_area(a),
             render: |v: &AiPanelView<'_>| $chrome.render_ai(v),
             focus: |e: &mut WryPageEngine| {
@@ -522,7 +548,7 @@ macro_rules! live_surface {
 }
 
 /// Brings the interface up to date with the browser; failures are reported. A macro, like
-/// [`live_surface!`]: the closures stay inline in the loop that owns the window.
+/// [`surface!`]: the closures stay inline in the loop that owns the window.
 macro_rules! refresh_all {
     ($shown:expr, $browser:expr, $chrome:expr, $window:expr) => {
         $shown.refresh_all(
@@ -537,6 +563,21 @@ macro_rules! refresh_all {
             ),
             report,
         )
+    };
+}
+
+/// A browser event: marks the ready line and applies the event. A
+/// macro, like [`surface!`]: the closures stay inline in the loop that owns the window.
+macro_rules! browse {
+    ($marker:expr, $browser:expr, $engine:expr, $shown:expr, $event:expr, $history:expr) => {
+        mark_ready(&mut $marker, &$event, || emit(&mut io::stdout()));
+        apply_event(
+            &mut $browser,
+            &mut $engine,
+            &mut $shown,
+            $event,
+            $history.as_deref(),
+        );
     };
 }
 
@@ -556,8 +597,34 @@ struct Shell {
     keys: Option<KeysWorker>,
     /// Read for the default AI provider on the first panel opening.
     settings: TomlSettings,
+    look: Look,
     /// Where the history file lives; `None` when the environment gives no usable location.
     history_path: Option<std::path::PathBuf>,
+}
+
+/// Starts following the OS scheme and returns the first reading. Every result also reaches the
+/// loop as `ShellEvent::Scheme`, the first one included: applying the same reading twice is a
+/// no-op for the session.
+fn follow_scheme(proxy: EventLoopProxy<ShellEvent>) -> Result<ColorScheme, ColorSchemeError> {
+    let first = Box::new(PortalColorScheme::new(CALL_BOUND)).follow(Box::new(move |r| {
+        follow_flow(&proxy.send_event(ShellEvent::Scheme(r)))
+    }));
+    initial_scheme(first)
+}
+
+/// Keep following while the loop takes the readings; stop once it is gone.
+fn follow_flow<E>(sent: &Result<(), E>) -> std::ops::ControlFlow<()> {
+    match sent {
+        Ok(()) => std::ops::ControlFlow::Continue(()),
+        Err(_) => std::ops::ControlFlow::Break(()),
+    }
+}
+
+/// A missed startup wait is Light without a notice; only an `Err` earns one (ADR-0016 §6).
+fn initial_scheme(
+    first: Option<Result<ColorScheme, ColorSchemeError>>,
+) -> Result<ColorScheme, ColorSchemeError> {
+    first.unwrap_or(Ok(ColorScheme::Light))
 }
 
 fn start(args: &Args) -> Result<Shell, ShellError> {
@@ -589,8 +656,19 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         env.clone(),
         window.default_vbox().ok_or(ShellError::NoWindowBox)?,
     );
-    let size = window.inner_size();
-    let areas = layout(size.width, size.height, PanelState::Closed)?;
+    let store = TomlAppearanceStore::from_env();
+    let session = AppearanceSession::new(
+        appearance::load_logged(&store, &mut io::stderr()),
+        follow_scheme(event_loop.create_proxy()),
+    );
+    let first = session.shown();
+    let size = logical_size(&window);
+    let areas = layout(
+        size.width,
+        size.height,
+        PanelState::Closed,
+        card_margin(first.card),
+    )?;
     let (page_proxy, ui_proxy, lost_proxy) = (
         event_loop.create_proxy(),
         event_loop.create_proxy(),
@@ -620,7 +698,7 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
     };
     let chrome = WryChrome::new(
         env,
-        host,
+        host.clone(),
         areas.chrome,
         Rc::new(move |command| {
             forward(|e| ui_proxy.send_event(e), ShellEvent::Ui(command), report);
@@ -628,7 +706,13 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         Rc::new(move || {
             forward(|e| lost_proxy.send_event(e), ShellEvent::ChromeLost, report);
         }),
+        first.theme,
+        first.accent,
     )?;
+    // The first batch: the document already loads in this theme, `setAppearance` is idempotent.
+    paint(&host, first);
+    chrome.set_appearance(first.theme, first.accent)?;
+    chrome.render_appearance(&session.view())?;
     chrome.render(&browser.tab_bar(), &browser.address_bar())?;
     let mut marker = ReadyMarker::new(args.ready_marker);
     if marker.on_start(args.url.is_some()) {
@@ -645,6 +729,7 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         marker,
         keys,
         settings,
+        look: Look::new(session, store, host),
         history_path,
     })
 }
@@ -675,6 +760,39 @@ fn toggle_poster(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() + 'static {
     }
 }
 
+/// Guards the first load, hooks the panel chord (never disconnected), returns the deadline timer.
+fn arm(
+    event_loop: &EventLoop<ShellEvent>,
+    window: &Window,
+    watch: &mut ReloadWatch,
+) -> impl Fn(ReloadTicket) + use<> {
+    let start_timer = timer_starter(event_loop.create_proxy());
+    guard_first_load(watch, &start_timer);
+    drop(on_panel_toggle(
+        window.gtk_window(),
+        toggle_poster(event_loop.create_proxy()),
+    ));
+    start_timer
+}
+
+fn failed(error: &ShellError) -> ExitCode {
+    report(error);
+    error.exit_code()
+}
+
+/// The two chrome calls the appearance wiring needs: set the theme and accent, repaint the section.
+/// A macro, not a function: closures are not mutated, and `run_window` is at the line limit.
+macro_rules! look_io {
+    ($chrome:expr) => {
+        (
+            |t, a| $chrome.set_appearance(t, a),
+            |v| $chrome.render_appearance(&v),
+        )
+    };
+}
+
+type Guards = (KeysGate, RebuildBudget, ReloadWatch);
+
 fn run_window(args: &Args) -> ExitCode {
     let Shell {
         event_loop,
@@ -686,32 +804,26 @@ fn run_window(args: &Args) -> ExitCode {
         mut marker,
         mut keys,
         settings,
+        mut look,
         history_path,
     } = match start(args) {
         Ok(shell) => shell,
-        Err(error) => {
-            report(&error);
-            return error.exit_code();
-        }
+        Err(error) => return failed(&error),
     };
     // The first render is already out, and an opening failure of the history was already logged.
     let mut shown = Shown::recorded(&browser, window_title);
-    let (mut keys_gate, mut budget, mut watch, mut ep) =
-        <(KeysGate, RebuildBudget, ReloadWatch, _)>::default();
+    let (mut keys_gate, mut budget, mut watch) = Guards::default();
     // The first load is guarded like any reload: a hang is recovered by the same path.
-    let start_timer = timer_starter(event_loop.create_proxy());
-    guard_first_load(&mut watch, &start_timer);
-    let post = toggle_poster(event_loop.create_proxy());
-    drop(on_panel_toggle(window.gtk_window(), post)); // never disconnected
+    let start_timer = arm(&event_loop, &window, &mut watch);
     let (mut default_read, ai_lines) = (false, args.ready_marker); // 'static closure: no borrow of `args`
-    let mut ai = AiPanel::new(None);
     // No worker until the first send: no thread, no keychain, no connection.
-    let mut ai_worker: Option<AiWorker> = None;
+    let (mut ai, mut ai_worker) = (AiPanel::new(None), None::<AiWorker>);
     let new_ai_worker = ai_worker_factory(event_loop.create_proxy());
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let render_keys = |view: &_, n| chrome.render_keys(view, n).unwrap_or_else(|e| report(&e));
         let render_ai = |v: &AiPanelView<'_>| chrome.render_ai(v);
+        let (set_look, render_look) = look_io!(chrome);
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
             // Dropping the worker cancels a running send; do it before the loop exits.
             ai_worker = None;
@@ -720,14 +832,18 @@ fn run_window(args: &Args) -> ExitCode {
             reload_wanted(&event, &mut watch, || chrome.is_loaded()),
             &mut budget,
             &mut watch,
-            || chrome.reload(),
-            || chrome.restart(),
+            || look.recover(|t, a| chrome.reload(t, a)),
+            || look.recover(|t, a| chrome.restart(t, a)),
             &start_timer,
             || {
+                look.resend(set_look, render_look);
                 keys_gate.reloaded();
                 shown.reset();
-                let refresh_tabs = || refresh_all!(shown, browser, chrome, window);
-                replay_interface(&ai, refresh_tabs, |v| chrome.replay_ai(v));
+                replay_interface(
+                    &ai,
+                    || refresh_all!(shown, browser, chrome, window),
+                    |v| chrome.replay_ai(v),
+                );
             },
         ) {
             if let Err(error) = result {
@@ -736,6 +852,15 @@ fn run_window(args: &Args) -> ExitCode {
             }
         } else if let Event::UserEvent(event) = event {
             log_ai_event(ai_lines, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
+            let event = match appearance_step(event) {
+                Ok(step) => {
+                    if look.step(set_look, render_look, step, report) {
+                        on_window_resized(surface!(engine, browser, chrome, window, look), &mut ai);
+                    }
+                    return;
+                }
+                Err(event) => event,
+            };
             let event = match keys_step(&mut keys_gate, event) {
                 Ok(step) => {
                     run_keys_step(step, &keys_gate, &mut keys, &mut ai, render_keys, render_ai);
@@ -747,7 +872,7 @@ fn run_window(args: &Args) -> ExitCode {
                 Ok(dock) => {
                     on_dock(
                         &dock,
-                        live_surface!(engine, browser, chrome, window, ep),
+                        surface!(engine, browser, chrome, window, look),
                         &mut ai,
                     );
                     // After the layout: a refused open leaves no panel, so no keychain read.
@@ -763,18 +888,11 @@ fn run_window(args: &Args) -> ExitCode {
                 }
                 Err(event) => event,
             };
-            mark_ready(&mut marker, &event, || emit(&mut io::stdout()));
-            apply_event(
-                &mut browser,
-                &mut engine,
-                &mut shown,
-                event,
-                history_path.as_deref(),
-            );
+            browse!(marker, browser, engine, shown, event, history_path);
             refresh_all!(shown, browser, chrome, window);
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(_) = event {
-                on_window_resized(live_surface!(engine, browser, chrome, window, ep), &mut ai);
+                on_window_resized(surface!(engine, browser, chrome, window, look), &mut ai);
             } else if matches!(event, WindowEvent::CloseRequested) {
                 // Dropping the worker cancels a running send; do it before the loop exits.
                 ai_worker = None;
@@ -792,6 +910,55 @@ mod tests {
     use vigie_domain::{TabId, WebUrl};
 
     use super::*;
+
+    #[test]
+    fn a_missed_startup_wait_is_light_and_an_error_is_kept() {
+        assert_eq!(initial_scheme(None), Ok(ColorScheme::Light));
+        assert_eq!(
+            initial_scheme(Some(Ok(ColorScheme::Dark))),
+            Ok(ColorScheme::Dark)
+        );
+        assert_eq!(
+            initial_scheme(Some(Err(ColorSchemeError::Unavailable))),
+            Err(ColorSchemeError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn following_stops_only_when_the_loop_is_gone() {
+        use std::ops::ControlFlow;
+        assert_eq!(follow_flow(&Ok::<(), ()>(())), ControlFlow::Continue(()));
+        assert_eq!(follow_flow(&Err(())), ControlFlow::Break(()));
+    }
+
+    #[test]
+    fn a_scale_2_window_lays_out_in_logical_pixels() {
+        let size = to_logical(PhysicalSize::new(2048, 1536), 2.0);
+        assert_eq!((size.width, size.height), (1024, 768));
+    }
+
+    #[test]
+    fn scale_1_changes_nothing() {
+        let size = to_logical(PhysicalSize::new(1024, 768), 1.0);
+        assert_eq!((size.width, size.height), (1024, 768));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn layout_never_overflows_the_logical_window(
+            w in 1_u32..=8192, h in 1_u32..=8192, scale in 1.0_f64..=3.0,
+        ) {
+            let size = to_logical(PhysicalSize::new(w, h), scale);
+            if let Ok(l) = layout(size.width, size.height, PanelState::Closed, Px::new(0)) {
+                let p = l.pages;
+                proptest::prop_assert!(p.x().saturating_add(p.width()) <= size.width);
+                proptest::prop_assert!(p.y().saturating_add(p.height()) <= size.height);
+                let c = l.chrome;
+                proptest::prop_assert!(c.x().saturating_add(c.width()) <= size.width);
+                proptest::prop_assert!(c.y().saturating_add(c.height()) <= size.height);
+            }
+        }
+    }
 
     /// Double qui enregistre les zones reçues ; le reste du port ne sert pas ici.
     #[derive(Default)]
@@ -1218,12 +1385,13 @@ mod tests {
             |a| {
                 chrome = Some(a);
             },
-            PhysicalSize::new(1024, 768),
+            LogicalSize::new(1024, 768),
             PanelState::Closed,
+            Px::new(0),
             &mut None,
             |_| {},
         );
-        let l = layout(1024, 768, PanelState::Closed).unwrap();
+        let l = layout(1024, 768, PanelState::Closed, Px::new(0)).unwrap();
         assert_eq!(engine.0, [l.pages]);
         assert_eq!(chrome, Some(l.chrome));
     }
@@ -1235,11 +1403,12 @@ mod tests {
         let applied = on_resize(
             &mut engine,
             |a| chrome = Some(a),
-            PhysicalSize::new(1024, 768),
+            LogicalSize::new(1024, 768),
             PanelState::Open,
+            Px::new(0),
             &mut None,
         );
-        let l = layout(1024, 768, PanelState::Open).unwrap();
+        let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
         assert_eq!(applied, Some(PanelState::Open));
         assert_eq!(engine.0, [l.pages]);
         assert_eq!(chrome, Some(l.chrome));
@@ -1252,8 +1421,9 @@ mod tests {
         let applied = on_resize(
             &mut engine,
             |_| {},
-            PhysicalSize::new(480, 768),
+            LogicalSize::new(480, 768),
             PanelState::Open,
+            Px::new(0),
             &mut None,
         );
         assert_eq!(applied, Some(PanelState::Closed));
@@ -1269,8 +1439,9 @@ mod tests {
         let applied = on_resize(
             &mut engine,
             |_| {},
-            PhysicalSize::new(480, 768),
+            LogicalSize::new(480, 768),
             PanelState::Open,
+            Px::new(0),
             &mut None,
         );
         follow_layout(&mut p, applied);
@@ -1311,7 +1482,8 @@ mod tests {
         ($engine:expr, $width:expr, $episode:expr, $seen:expr) => {
             Surface {
                 engine: &mut $engine,
-                size: PhysicalSize::new($width, 768),
+                size: LogicalSize::new($width, 768),
+                margin: Px::new(0),
                 episode: &mut $episode,
                 set_chrome: |a| $seen.borrow_mut().chrome.push(a),
                 render: |v: &AiPanelView<'_>| {
@@ -1344,7 +1516,7 @@ mod tests {
             focus: Focus::Keep,
         };
         on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
-        let l = layout(1024, 768, PanelState::Open).unwrap();
+        let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
         let seen = seen.into_inner();
         assert_eq!(
             (seen.chrome, seen.drawn, seen.focused),
@@ -1469,8 +1641,9 @@ mod tests {
             |_| {
                 called = true;
             },
-            PhysicalSize::new(200, 768),
+            LogicalSize::new(200, 768),
             PanelState::Closed,
+            Px::new(0),
             &mut None,
             |_| {},
         );
@@ -1487,8 +1660,9 @@ mod tests {
             fit(
                 &mut engine,
                 |_| {},
-                PhysicalSize::new(width, 768),
+                LogicalSize::new(width, 768),
                 PanelState::Closed,
+                Px::new(0),
                 &mut episode,
                 |_| lines += 1,
             );
@@ -1505,8 +1679,9 @@ mod tests {
             fit(
                 &mut engine,
                 |_| {},
-                PhysicalSize::new(width, height),
+                LogicalSize::new(width, height),
                 PanelState::Closed,
+                Px::new(0),
                 &mut episode,
                 |_| lines += 1,
             );
@@ -1523,8 +1698,9 @@ mod tests {
             fit(
                 &mut engine,
                 |_| {},
-                PhysicalSize::new(width, height),
+                LogicalSize::new(width, height),
                 PanelState::Closed,
+                Px::new(0),
                 &mut episode,
                 |_| lines += 1,
             );
@@ -1541,8 +1717,9 @@ mod tests {
             fit(
                 &mut engine,
                 |_| {},
-                PhysicalSize::new(1024, 768),
+                LogicalSize::new(1024, 768),
                 PanelState::Closed,
+                Px::new(0),
                 &mut episode,
                 |_| lines += 1,
             );
@@ -1557,8 +1734,9 @@ mod tests {
         on_resize(
             &mut engine,
             |a| chrome = Some(a),
-            PhysicalSize::new(1024, 768),
+            LogicalSize::new(1024, 768),
             PanelState::Closed,
+            Px::new(0),
             &mut None,
         );
         assert_eq!(engine.0.len(), 1);

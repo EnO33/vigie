@@ -234,6 +234,7 @@ run() {
   # Never touch the real profile: keyring, history.sqlite and config.toml live under these.
   mkdir -p "$tmp"/{home,data,config,run}; chmod 700 "$tmp/run"
   export HOME="$tmp/home" XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/run"
+  card_off "$XDG_CONFIG_HOME"
   printf '%s' "$PROBE_PAGE" >"$site/probe.html"
   printf '%s' "$KEYS_PAGE" >"$site/keys.html"
   printf '%s' "$THEFT_PAGE" >"$site/theft.html"

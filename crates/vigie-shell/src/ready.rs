@@ -85,6 +85,7 @@ pub(crate) fn log_ai_event(
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
         | ShellEvent::Ai(_)
+        | ShellEvent::Scheme(_)
         | ShellEvent::Shutdown => return Ok(()),
     };
     writeln!(out, "{LINE_PREFIX}{line}")?;

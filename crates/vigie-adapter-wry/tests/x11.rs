@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gtk::gdk::prelude::GdkContextExt;
 use gtk::glib::prelude::ObjectExt;
 use gtk::prelude::{Cast, ContainerExt};
 use tao::event_loop::EventLoop;
@@ -21,14 +22,20 @@ use vigie_adapter_wry::{
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::{ProviderKind, Role};
 use vigie_app::ai_panel::{AiPanelView, TurnState, TurnView};
+use vigie_app::appearance::{
+    Accent, Appearance, AppearanceCommand, AppearanceNotice, AppearanceView, Theme, ThemeChoice,
+    WindowBackground,
+};
 use vigie_app::browse::HistoryStatus;
+use vigie_app::design::{Rgb, TOKENS, tokens};
 use vigie_app::history_view::{HistoryLabel, HistoryRow, HistoryView};
 use vigie_app::keys_view::{KeyNotice, KeyRow, KeyState, KeychainState, KeysView};
+use vigie_app::layout::{PanelState, layout};
 use vigie_app::ports::{
-    HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind,
+    HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind, WindowSurface,
 };
 use vigie_app::tab_bar::{TabLabel, TabRow};
-use vigie_app::ui_command::{ApiKeyInput, KeyCommand, UiCommand};
+use vigie_app::ui_command::{AiCommand, ApiKeyInput, KeyCommand, UiCommand};
 use vigie_domain::{
     AddressInput, HistoryEntryId, HistoryQuery, PageTitle, TabId, TabStrip, WebUrl,
 };
@@ -107,6 +114,13 @@ fn page(path: &str) -> &'static str {
             "setTimeout(() => history.pushState({}, \"\", \"/route3\"), 1500)</script>"
         ),
         "/blank" => "<script>setTimeout(() => { location = \"about:blank\" }, 300)</script>",
+        // Story #945: paints to its edges above everything and asks for fullscreen on load and on click.
+        "/hostile-card" => concat!(
+            "<title>h</title><style>html,body{margin:0;background:#f00}",
+            "#c{position:fixed;inset:0;z-index:2147483647;background:#f00}</style><div id=c></div>",
+            "<script>const fs = () => document.documentElement.requestFullscreen().catch(() => {});",
+            "fs(); addEventListener(\"click\", fs)</script>"
+        ),
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         "/untitle" => concat!(
             "<script>document.title = \"A\";",
@@ -1535,9 +1549,312 @@ fn open_chrome(
     );
     let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
     let host = host_of(&env, &window)?;
-    let chrome =
-        WryChrome::new(env, host.clone(), area, sink, on_lost).map_err(|e| e.to_string())?;
+    let chrome = WryChrome::new(
+        env,
+        host.clone(),
+        area,
+        sink,
+        on_lost,
+        Theme::Light,
+        Accent::Blue,
+    )
+    .map_err(|e| e.to_string())?;
     Ok((chrome, window, host))
+}
+
+/// The bundled Inter face loads under the chrome CSP (`font-src data:`, story #894).
+fn run_chrome_font(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    let start = Instant::now();
+    loop {
+        let loaded = chrome_js(
+            &chrome,
+            "(document.fonts.load('14px \"Vigie Inter\"'), document.fonts.load('bold 14px \"Vigie Inter\"'), \
+             ['400', '700'].every(w => [...document.fonts].some(f => f.family.includes('Vigie Inter') \
+             && f.weight === w && f.status === 'loaded')))",
+        )?;
+        if loaded == "true" {
+            return Ok(());
+        }
+        check(start.elapsed() < TIMEOUT, "bundled font did not load")?;
+        pump(Duration::from_millis(100), || false);
+    }
+}
+
+/// Active-tab indicator (story #937): the active row carries an inset accent bar of
+/// `--indicator-width`, the inactive row none, and the label does not move when the
+/// active tab changes. Computed style, not a pixel read: no screenshot API in this harness.
+fn run_chrome_active_indicator(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    let mut strip = TabStrip::new();
+    let mut rows = vec![row(&mut strip, "first")?, row(&mut strip, "second")?];
+    let t = tokens(Theme::Light, Accent::Blue);
+    let bar = format!(
+        "rgb({}, {}, {}) {}px 0px 0px 0px inset",
+        t.accent.r(),
+        t.accent.g(),
+        t.accent.b(),
+        t.indicator_width.get()
+    );
+    let probe = "[...document.querySelectorAll('li')].map(li => getComputedStyle(li).boxShadow).join('|') \
+                 + '#' + document.querySelector('li button.tab').getBoundingClientRect().left";
+    let mut left: Option<String> = None;
+    for active in [0, 1] {
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.active = i == active;
+        }
+        chrome
+            .render(&rows, &no_address())
+            .map_err(|e| e.to_string())?;
+        let expected = rows
+            .iter()
+            .map(|r| if r.active { bar.as_str() } else { "none" })
+            .collect::<Vec<_>>()
+            .join("|");
+        let expected = format!("\"{expected}#");
+        let mut got = String::new();
+        wait_until("indicator on the active row", || {
+            got = chrome_js(&chrome, probe)?;
+            Ok(got.starts_with(&expected))
+        })?;
+        let x = got.rsplit('#').next().unwrap_or_default().to_owned();
+        check(
+            left.as_ref().is_none_or(|l| *l == x),
+            "indicator moved the tab label",
+        )?;
+        left = Some(x);
+    }
+    Ok(())
+}
+
+/// Appearance (story #935): the switch recolours the open page, an unknown name changes
+/// nothing, and a reload loads the theme and accent it is given.
+fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    let bg = || {
+        chrome_js(
+            &chrome,
+            "getComputedStyle(document.body).backgroundColor + '|' + document.documentElement.className",
+        )
+    };
+    let sidebar = tokens(Theme::Dark, Accent::Teal).sidebar_bg;
+    let dark = format!(
+        "\"rgb({}, {}, {})|theme-dark accent-teal\"",
+        sidebar.r(),
+        sidebar.g(),
+        sidebar.b()
+    );
+    chrome
+        .set_appearance(Theme::Dark, Accent::Teal)
+        .map_err(|e| e.to_string())?;
+    wait_until("dark background after set_appearance", || Ok(bg()? == dark))?;
+    chrome_js(
+        &chrome,
+        "window.vigie.setAppearance({theme: 'evil', accent: 'teal'}); 1",
+    )?;
+    check(bg()? == dark, "unknown theme changed the page")?;
+    chrome
+        .reload(Theme::Dark, Accent::Teal)
+        .map_err(|e| e.to_string())?;
+    wait_until("last appearance after reload", || {
+        Ok(chrome.is_loaded() && bg()? == dark)
+    })
+}
+
+/// Recovery after a failed `setAppearance` (story #943): the chrome is built Light/Blue and gets
+/// no `set_appearance` (the failed one). `reload` and `restart` take the session's Dark/Violet:
+/// the document must come back with that className and the Dark sidebar background.
+fn run_chrome_recovery_appearance(env: &X11Environment) -> Result<(), String> {
+    let sidebar = tokens(Theme::Dark, Accent::Violet).sidebar_bg;
+    let expected = format!(
+        "\"rgb({}, {}, {})|theme-dark accent-violet\"",
+        sidebar.r(),
+        sidebar.g(),
+        sidebar.b()
+    );
+    for restart in [false, true] {
+        let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+        let bg = || {
+            chrome_js(
+                &chrome,
+                "getComputedStyle(document.body).backgroundColor + '|' + document.documentElement.className",
+            )
+        };
+        wait_until("first load", || Ok(chrome.is_loaded()))?;
+        check(bg()? != expected, "chrome started already Dark/Violet")?;
+        if restart {
+            chrome.restart(Theme::Dark, Accent::Violet)
+        } else {
+            chrome.reload(Theme::Dark, Accent::Violet)
+        }
+        .map_err(|e| e.to_string())?;
+        wait_until("session appearance after recovery", || {
+            Ok(chrome.is_loaded() && bg()? == expected)
+        })?;
+    }
+    Ok(())
+}
+
+/// Control faces (story #936): under Dark, `#new`, `#address`, `#ai-provider` and `#ai-prompt`
+/// compute a background equal to the Dark `control` token, not a user-agent face.
+fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    let control = tokens(Theme::Dark, Accent::Blue).control;
+    let face = format!("rgb({}, {}, {})", control.r(), control.g(), control.b());
+    chrome
+        .set_appearance(Theme::Dark, Accent::Blue)
+        .map_err(|e| e.to_string())?;
+    let probe = "['new', 'address', 'ai-provider', 'ai-prompt'].map(id => \
+                 getComputedStyle(document.getElementById(id)).backgroundColor).join('|')";
+    let expected = format!("\"{face}|{face}|{face}|{face}\"");
+    wait_until("Dark control faces", || {
+        Ok(chrome_js(&chrome, probe)? == expected)
+    })
+}
+
+/// Select popup (story #989): `#ai-provider` uses `appearance: base-select` (the engine then draws
+/// the popup from CSS, not as a user-agent menu) and its options take the Dark `control` face.
+fn run_chrome_select_popup(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    let control = tokens(Theme::Dark, Accent::Blue).control;
+    let face = format!("rgb({}, {}, {})", control.r(), control.g(), control.b());
+    chrome
+        .set_appearance(Theme::Dark, Accent::Blue)
+        .map_err(|e| e.to_string())?;
+    let t = tokens(Theme::Dark, Accent::Blue);
+    let bar = format!(
+        "rgb({}, {}, {}) {}px 0px 0px 0px inset",
+        t.accent.r(),
+        t.accent.g(),
+        t.accent.b(),
+        t.indicator_width.get()
+    );
+    // Options are appended once, before the loop: the probe must not grow the select on each poll.
+    chrome_js(
+        &chrome,
+        "(() => { const s = document.getElementById('ai-provider'); \
+         s.appendChild(new Option('x', 'x')); s.appendChild(new Option('y', 'y')); return 1; })()",
+    )?;
+    let probe = "(() => { const s = document.getElementById('ai-provider'); \
+                 return getComputedStyle(s).appearance + '|' + \
+                 getComputedStyle(s.options[1]).backgroundColor + '|' + \
+                 getComputedStyle(s, '::picker(select)').backgroundColor + '|' + \
+                 getComputedStyle(s.options[s.selectedIndex]).boxShadow; })()";
+    wait_until("Dark select popup themed", || {
+        let seen = chrome_js(&chrome, probe)?;
+        let mut parts = seen.trim_matches('"').splitn(4, '|');
+        let (appearance, option, picker, checked) = (
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        );
+        Ok(appearance == "base-select" && option == face && picker == face && checked == bar)
+    })
+}
+
+/// Button cues (story #995), with a real `XTest` pointer: hovered, the border is the accent;
+/// pressed, the background is `user-turn`; a disabled button keeps its border.
+fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
+    let (chrome, window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+    chrome
+        .set_appearance(Theme::Dark, Accent::Blue)
+        .map_err(|e| e.to_string())?;
+    let t = tokens(Theme::Dark, Accent::Blue);
+    let rgb = |c: Rgb| format!("rgb({}, {}, {})", c.r(), c.g(), c.b());
+    let (accent, border, pressed) = (rgb(t.accent), rgb(t.border), rgb(t.user_turn));
+    let (_, ox, oy) = gtk::prelude::WidgetExt::window(window.gtk_window())
+        .ok_or("window not realized")?
+        .origin();
+    let state = |id: &str| {
+        chrome_js(
+            &chrome,
+            &format!(
+                "(() => {{ const s = getComputedStyle(document.getElementById('{id}')); \
+                 return s.borderTopColor + '|' + s.backgroundColor; }})()"
+            ),
+        )
+        .map(|v| v.trim_matches('"').to_owned())
+    };
+    let centre = |id: &str| -> Result<(i32, i32), String> {
+        let c = chrome_js(
+            &chrome,
+            &format!(
+                "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); \
+                 return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); }})()"
+            ),
+        )?;
+        let (x, y) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
+        let at = |v: &str, o: i32| -> Result<i32, String> {
+            Ok(v.parse::<i32>()
+                .map_err(|e| e.to_string())?
+                .saturating_add(o))
+        };
+        Ok((at(x, ox)?, at(y, oy)?))
+    };
+    let rest = state("new")?;
+    check(rest.starts_with(&border), "button at rest keeps the border")?;
+    let (x, y) = centre("new")?;
+    xtest(&["move", &x.to_string(), &y.to_string()])?;
+    wait_until("hovered button border is the accent", || {
+        Ok(state("new")?.starts_with(&accent))
+    })?;
+    xtest(&["down"])?;
+    let held = wait_until("pressed button takes the user-turn face", || {
+        Ok(state("new")?.ends_with(&pressed))
+    });
+    xtest(&["up"])?;
+    held?;
+    chrome_js(&chrome, "document.getElementById('new').disabled = true; 1")?;
+    let (dx, dy) = centre("new")?;
+    xtest(&["move", &dx.saturating_add(1).to_string(), &dy.to_string()])?;
+    pump(Duration::from_millis(300), || false);
+    let kept = state("new")?.starts_with(&border);
+    xtest(&["move", "0", "0"])?; // park the pointer: later chrome windows must not open under it
+    check(kept, "disabled button keeps its border under the pointer")
+}
+
+/// Corrupt font (story #894), method: the two product `@font-face` rules are deleted from the live
+/// document and a `FontFace("Vigie Inter", garbage)` is added, whose load must end in `error`.
+/// Then the fallback must draw text (width > 0), and a tab click must still reach the sink.
+fn run_chrome_corrupt_font(env: &X11Environment) -> Result<(), String> {
+    let (mut ui, _port) = open_ui(env)?;
+    let tab = row(&mut ui.strip, "un onglet")?;
+    let id = tab.id;
+    ui.chrome
+        .render(&[tab], &no_address())
+        .map_err(|e| e.to_string())?;
+    wait_rows(&ui, 1)?;
+    eval_ok(
+        &ui,
+        "for (const s of document.styleSheets) { \
+           for (let i = s.cssRules.length - 1; i >= 0; i--) { \
+             if (s.cssRules[i] instanceof CSSFontFaceRule) s.deleteRule(i); } } \
+         window.brokenFace = new FontFace('Vigie Inter', 'url(data:font/woff2;base64,AAAA)'); \
+         document.fonts.add(window.brokenFace); \
+         window.brokenFace.load().catch(() => {}); 1",
+    )?;
+    wait_until("corrupt face did not end in error", || {
+        Ok(chrome_js(&ui.chrome, "window.brokenFace.status")? == "\"error\"")
+    })?;
+    let width = chrome_js(
+        &ui.chrome,
+        "(() => { const s = document.createElement('span'); \
+           s.style.fontFamily = getComputedStyle(document.body).fontFamily; \
+           s.textContent = 'Nouvel onglet'; document.body.appendChild(s); \
+           const w = s.getBoundingClientRect().width; s.remove(); return w; })()",
+    )?;
+    check(
+        width.parse::<f64>().is_ok_and(|w| w > 0.0),
+        "fallback drew no text",
+    )?;
+    ui.received.borrow_mut().clear();
+    eval_ok(&ui, "document.querySelector('#tabs button.tab').click(); 1")?;
+    expect_sent(
+        &ui,
+        &[Ok(UiCommand::Activate(id))],
+        "tab click with a corrupt font",
+    )
 }
 
 /// Every drop order of window, page engine (one live view) and chrome, with `GLib` ERROR/CRITICAL
@@ -1758,12 +2075,16 @@ fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
     kill_new_web_process(&mut known)?;
     check(pump(TIMEOUT, || lost.get() == 1), "first ChromeLost")?;
     replay(&mut ui, "a")?;
-    ui.chrome.reload().map_err(|e| e.to_string())?;
+    ui.chrome
+        .reload(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     // The reloaded process dies at once, possibly before `Finished`.
     kill_new_web_process(&mut known)?;
     check(pump(TIMEOUT, || lost.get() == 2), "second ChromeLost")?;
     replay(&mut ui, "a")?;
-    ui.chrome.reload().map_err(|e| e.to_string())?;
+    ui.chrome
+        .reload(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     wait_until("state replayed after two crashes", || replayed(&ui))
 }
 
@@ -1773,7 +2094,9 @@ fn run_chrome_restart(env: &X11Environment) -> Result<(), String> {
     replay(&mut ui, "a")?;
     wait_until("state replayed", || replayed(&ui))?;
     let before = web_pids()?;
-    ui.chrome.restart().map_err(|e| e.to_string())?;
+    ui.chrome
+        .restart(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     replay(&mut ui, "a")?;
     wait_until("state replayed after restart", || replayed(&ui))?;
     check(
@@ -1816,11 +2139,19 @@ fn double_load(
 }
 
 fn run_chrome_double_restart_reload(env: &X11Environment) -> Result<(), String> {
-    double_load(env, WryChrome::restart, WryChrome::reload)
+    double_load(
+        env,
+        |c| c.restart(Theme::Light, Accent::Blue),
+        |c| c.reload(Theme::Light, Accent::Blue),
+    )
 }
 
 fn run_chrome_double_reload(env: &X11Environment) -> Result<(), String> {
-    double_load(env, WryChrome::reload, WryChrome::reload)
+    double_load(
+        env,
+        |c| c.reload(Theme::Light, Accent::Blue),
+        |c| c.reload(Theme::Light, Accent::Blue),
+    )
 }
 
 /// #576: no `web-process-terminated` handler disconnect is needed for the interface view. Run
@@ -1882,7 +2213,9 @@ fn run_chrome_history_query_recovery(env: &X11Environment) -> Result<(), String>
     ui.chrome
         .render_history(Some(&panel))
         .map_err(|e| e.to_string())?;
-    ui.chrome.reload().map_err(|e| e.to_string())?;
+    ui.chrome
+        .reload(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     wait_until("query restored after the rebuild", || shown(&ui))
 }
 
@@ -1957,7 +2290,9 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
         ui.chrome.evaluate_with_callback("1", |_| {}).is_err(),
         "evaluate refused while the page is gone",
     )?;
-    ui.chrome.reload().map_err(|e| e.to_string())?;
+    ui.chrome
+        .reload(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
     wait_until("state replayed after the reload", || replayed(&ui))?;
     check(
         chrome_js(&ui.chrome, "typeof window.oldPage")? == "\"undefined\"",
@@ -1982,6 +2317,210 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
     )
 }
 
+/// One pixel of the toplevel as an `Rgb`, read from the X window.
+fn pixel(window: &Window, x: i32, y: i32) -> Result<Rgb, String> {
+    let gdk = gtk::prelude::WidgetExt::window(window.gtk_window()).ok_or("window not realized")?;
+    let mut surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::Rgb24, 1, 1)
+        .map_err(|e| e.to_string())?;
+    {
+        let cr = gtk::cairo::Context::new(&surface).map_err(|e| e.to_string())?;
+        cr.set_source_window(&gdk, -f64::from(x), -f64::from(y));
+        cr.paint().map_err(|e| e.to_string())?;
+    }
+    surface.flush();
+    let data = surface.data().map_err(|e| e.to_string())?;
+    // Rgb24 is native-endian 0x00RRGGBB: bytes B, G, R on little-endian.
+    match data.get(..3) {
+        Some(&[blue, green, red]) => Ok(Rgb::new(red, green, blue)),
+        _ => Err("short surface".to_owned()),
+    }
+}
+
+fn near(got: Rgb, want: Rgb) -> bool {
+    got.r().abs_diff(want.r()) <= 2
+        && got.g().abs_diff(want.g()) <= 2
+        && got.b().abs_diff(want.b()) <= 2
+}
+
+/// The window background (story #941): tint and gradient show in the card margin, a second
+/// `paint` replaces the first, and the chrome pixels do not change.
+fn run_window_surface(env: &X11Environment) -> Result<(), String> {
+    let event_loop = EventLoop::new();
+    let window = Rc::new(
+        WindowBuilder::new()
+            .build(&event_loop)
+            .map_err(|err| err.to_string())?,
+    );
+    let size = window.inner_size();
+    let areas = layout(
+        size.width,
+        size.height,
+        PanelState::Closed,
+        TOKENS.card_margin,
+    )
+    .map_err(|e| e.to_string())?;
+    let host = host_of(env, &window)?;
+    let _chrome = WryChrome::new(
+        env.clone(),
+        host.clone(),
+        areas.chrome,
+        Rc::new(|_| {}),
+        Rc::new(|| {}),
+        Theme::Light,
+        Accent::Blue,
+    )
+    .map_err(|e| e.to_string())?;
+    let margin = i32::try_from(TOKENS.card_margin.get()).map_err(|e| e.to_string())?;
+    let chrome_width = i32::try_from(areas.chrome.width()).map_err(|e| e.to_string())?;
+    let height = i32::try_from(size.height).map_err(|e| e.to_string())?;
+    // Left margin of the pages area, at the top and at the bottom of the window.
+    let (x, top, bottom) = (
+        chrome_width.saturating_add(margin / 2),
+        0,
+        height.saturating_sub(1),
+    );
+    let chrome_probe = (chrome_width / 2, height / 2);
+    let settle = || pump(Duration::from_millis(300), || false);
+    let tint = Rgb::new(0x20, 0x80, 0xc0);
+    host.paint(WindowBackground {
+        start: tint,
+        end: None,
+    });
+    settle();
+    check(near(pixel(&window, x, top)?, tint), "tint at the top")?;
+    check(near(pixel(&window, x, bottom)?, tint), "tint at the bottom")?;
+    let chrome_before = pixel(&window, chrome_probe.0, chrome_probe.1)?;
+    let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
+    host.paint(WindowBackground {
+        start,
+        end: Some(end),
+    });
+    settle();
+    let (got_top, got_bottom) = (pixel(&window, x, top)?, pixel(&window, x, bottom)?);
+    check(got_top != got_bottom, "gradient ends differ")?;
+    check(near(got_top, start), "gradient start")?;
+    check(near(got_bottom, end), "gradient end")?;
+    check(
+        pixel(&window, chrome_probe.0, chrome_probe.1)? == chrome_before,
+        "chrome pixel changed by paint",
+    )
+}
+
+/// Positive control of `run_hostile_card`: the hostile page loaded and painted its red over the page area.
+fn check_page_red(window: &Window, pages: &PageArea) -> Result<(), String> {
+    let to_i32 = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
+    let x = to_i32(pages.x())?.saturating_add(to_i32(pages.width())? / 2);
+    let y = to_i32(pages.y())?.saturating_add(to_i32(pages.height())? / 2);
+    check(
+        near(pixel(window, x, y)?, Rgb::new(0xff, 0, 0)),
+        "the hostile page did not load and paint red",
+    )
+}
+
+/// Hostile page and the card margin (story #945): a page at `z-index: 2147483647` that paints to its
+/// edges and calls `requestFullscreen()` on load and on click leaves a margin pixel and a chrome
+/// pixel unchanged, and a click on the chrome still reaches the chrome.
+fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
+    let port = serve()?;
+    let event_loop = EventLoop::new();
+    let window = Rc::new(
+        WindowBuilder::new()
+            .build(&event_loop)
+            .map_err(|err| err.to_string())?,
+    );
+    let size = window.inner_size();
+    let areas = layout(
+        size.width,
+        size.height,
+        PanelState::Closed,
+        TOKENS.card_margin,
+    )
+    .map_err(|e| e.to_string())?;
+    let host = host_of(env, &window)?;
+    let commands: Rc<RefCell<Vec<UiCommand>>> = Rc::default();
+    let seen = Rc::clone(&commands);
+    let chrome = WryChrome::new(
+        env.clone(),
+        host.clone(),
+        areas.chrome,
+        Rc::new(move |m| {
+            if let Ok(c) = m {
+                seen.borrow_mut().push(c);
+            }
+        }),
+        Rc::new(|| {}),
+        Theme::Light,
+        Accent::Blue,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut engine = WryPageEngine::new(env.clone(), host.clone(), Rc::new(|_| {}));
+    let tab = TabStrip::new()
+        .open(url(port, "/")?)
+        .map_err(|e| e.to_string())?;
+    ok(engine.set_page_area(areas.pages))?;
+    ok(engine.create_view(tab))?;
+    ok(engine.show_view(tab))?;
+    ok(engine.load(tab, &url(port, "/hostile-card")?))?;
+    let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
+    host.paint(WindowBackground {
+        start,
+        end: Some(end),
+    });
+    let settle = || pump(Duration::from_millis(800), || false);
+    settle();
+    let to_i32 = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
+    let margin = to_i32(TOKENS.card_margin.get())?;
+    // Top margin above the page, left of its centre; a chrome pixel off every control.
+    let page_x = to_i32(areas.pages.x())?;
+    let page_w = to_i32(areas.pages.width())?;
+    let page_y = to_i32(areas.pages.y())?;
+    let margin_px = (page_x.saturating_add(page_w / 2), margin / 2);
+    let chrome_px = (
+        to_i32(areas.chrome.width())? / 2,
+        to_i32(size.height)?.saturating_sub(10),
+    );
+    let (margin_before, chrome_before) = (
+        pixel(&window, margin_px.0, margin_px.1)?,
+        pixel(&window, chrome_px.0, chrome_px.1)?,
+    );
+    check(
+        near(margin_before, start),
+        "the margin shows the gradient start before the click",
+    )?;
+    check_page_red(&window, &areas.pages)?;
+    let (_, ox, oy) = gtk::prelude::WidgetExt::window(window.gtk_window())
+        .ok_or("window not realized")?
+        .origin();
+    // User gesture on the page: `requestFullscreen()` fires again.
+    let click_x = ox.saturating_add(page_x.saturating_add(page_w / 2));
+    let click_y = oy.saturating_add(page_y.saturating_add(to_i32(areas.pages.height())? / 2));
+    xtest(&["click", &click_x.to_string(), &click_y.to_string()])?;
+    settle();
+    check(
+        pixel(&window, margin_px.0, margin_px.1)? == margin_before,
+        "margin pixel changed under the hostile page",
+    )?;
+    check(
+        pixel(&window, chrome_px.0, chrome_px.1)? == chrome_before,
+        "chrome pixel changed under the hostile page",
+    )?;
+    let c = chrome_js(
+        &chrome,
+        "(() => { const r = document.getElementById('new').getBoundingClientRect(); \
+         return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); })()",
+    )?;
+    let (cx, cy) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
+    let at = |v: &str, o: i32| -> Result<i32, String> {
+        Ok(v.parse::<i32>()
+            .map_err(|e| e.to_string())?
+            .saturating_add(o))
+    };
+    xtest(&["click", &at(cx, ox)?.to_string(), &at(cy, oy)?.to_string()])?;
+    let reached = pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab));
+    xtest(&["move", "0", "0"])?;
+    check(reached, "a click on the chrome did not reach the chrome")
+}
+
 fn run_chrome(env: &X11Environment) -> Result<(), String> {
     let (mut ui, port) = open_ui(env)?;
     let chrome_view = webviews()
@@ -1999,6 +2538,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     history_panel(&ui)?;
     history_rendering(&ui)?;
     keys_view(&ui)?;
+    appearance_section(&ui)?;
     focus_with_both_panels(&ui)?;
     let rows = close_click(&mut ui)?;
     malformed_and_navigation(&ui, &rows)?;
@@ -2016,7 +2556,8 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?;
     abandoned_draft(&ui)?;
     // Last: its turn adds a `li`, which the row counts above would see.
-    ai_rendering(&ui)
+    ai_rendering(&ui)?;
+    ai_picker_keys(&ui)
 }
 
 /// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real `XTest` keys on the toplevel.
@@ -3391,6 +3932,61 @@ fn ai_rendering(ui: &Ui) -> Result<(), String> {
     })
 }
 
+/// Story #1009, with a real `XTest` Escape: while an answer streams, Escape in the open provider
+/// picker closes the picker only; Escape outside it stops the answer. A re-render with the picker
+/// open leaves the focus inside `#ai`.
+fn ai_picker_keys(ui: &Ui) -> Result<(), String> {
+    let view = AiPanelView {
+        open: true,
+        selected: None,
+        providers: ProviderKind::ALL.map(|p| (p, KeyState::NotConfigured)),
+        turns: vec![],
+        sending: true,
+        notice: None,
+    };
+    ui.chrome.render_ai(&view).map_err(|e| e.to_string())?;
+    wait_until("AI panel not sending", || {
+        Ok(chrome_js(&ui.chrome, "String(aiSending)")? == "\"true\"")
+    })?;
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    ui.received.borrow_mut().clear();
+    let open = "document.getElementById('ai-provider').matches(':open')";
+    eval_ok(ui, "document.getElementById('ai-provider').focus(); 1")?;
+    xtest(&["type", " "])?;
+    wait_until("picker not open", || {
+        Ok(chrome_js(&ui.chrome, open)? == "true")
+    })?;
+    xtest(&["escape"])?;
+    wait_until("picker not closed", || {
+        Ok(chrome_js(&ui.chrome, open)? == "false")
+    })?;
+    no_message(ui, "Escape in the open picker posted a message")?;
+    // Re-render with the picker open: the focus must stay in the panel.
+    eval_ok(ui, "document.getElementById('ai-provider').focus(); 1")?;
+    xtest(&["type", " "])?;
+    wait_until("picker not reopened", || {
+        Ok(chrome_js(&ui.chrome, open)? == "true")
+    })?;
+    ui.chrome.render_ai(&view).map_err(|e| e.to_string())?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        chrome_js(
+            &ui.chrome,
+            "String(document.getElementById('ai').contains(document.activeElement))",
+        )? == "\"true\"",
+        "focus left the AI panel after a re-render",
+    )?;
+    // Picker closed, focus in the panel: Escape still stops the answer.
+    xtest(&["escape"])?;
+    wait_until("picker not closed again", || {
+        Ok(chrome_js(&ui.chrome, open)? == "false")
+    })?;
+    no_message(ui, "Escape in the reopened picker posted a message")?;
+    eval_ok(ui, "document.getElementById('ai-prompt').focus(); 1")?;
+    xtest(&["escape"])?;
+    expect_sent(ui, &[Ok(UiCommand::Ai(AiCommand::Stop))], "ai_stop")
+}
+
 const WITNESS: &str = "sk-vigie-witness-0123456789";
 
 fn keys_view_of(keychain: KeychainState, openai: KeyState, notice: Option<KeyNotice>) -> KeysView {
@@ -3497,6 +4093,92 @@ fn focus_with_both_panels(ui: &Ui) -> Result<(), String> {
     check(
         chrome_js(&ui.chrome, active)? == "\"history-open\"",
         "focus on history opener",
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
+/// The "Appearance" section: opening puts focus on a theme radio, a change posts one command,
+/// a render sets the checked controls and a fixed notice, closing gives focus back to the opener.
+fn appearance_section(ui: &Ui) -> Result<(), String> {
+    let active = "document.activeElement.id";
+    ui.received.borrow_mut().clear();
+    eval_ok(ui, "document.getElementById('appearance-open').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::Open))],
+        "appearance_open",
+    )?;
+    let view = AppearanceView {
+        choice: Appearance {
+            theme: ThemeChoice::Fixed(Theme::Sage),
+            ..Appearance::default()
+        },
+        open: true,
+        notice: Some(AppearanceNotice::ChoiceNotSaved),
+    };
+    ui.chrome
+        .render_appearance(&view)
+        .map_err(|e| e.to_string())?;
+    wait_until("checked theme after render", || {
+        Ok(chrome_js(
+            &ui.chrome,
+            "document.querySelector('input[name=appearance-theme]:checked').value",
+        )? == "\"sage\"")
+    })?;
+    // On screen: the section and the focused radio lie inside the chrome webview.
+    check(
+        chrome_js(
+            &ui.chrome,
+            "(() => { const inside = (e) => { const r = e.getBoundingClientRect(); \
+             return r.width > 0 && r.left >= 0 && r.right <= innerWidth; }; \
+             return inside(document.getElementById('appearance')) \
+             && inside(document.activeElement); })()",
+        )? == "true",
+        "appearance section and focused control inside the viewport",
+    )?;
+    check(
+        chrome_js(&ui.chrome, "document.activeElement.value")? == "\"sage\"",
+        "focus on the checked theme after the first render",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('appearance-notice').textContent",
+        )? == "\"The change could not be saved. It stays applied until you quit.\"",
+        "fixed notice text",
+    )?;
+    eval_ok(
+        ui,
+        "vigie.renderAppearance({theme:'light',notice:'<b>x</b>'}); 1",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('appearance-notice').textContent",
+        )? == "\"\"",
+        "unknown notice code shows nothing",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelector('input[name=appearance-theme][value=dark]').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::SetTheme(
+            ThemeChoice::Fixed(Theme::Dark),
+        )))],
+        "one appearance_theme",
+    )?;
+    eval_ok(ui, "document.getElementById('appearance-close').click(); 1")?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::Close))],
+        "appearance_close",
+    )?;
+    check(
+        chrome_js(&ui.chrome, active)? == "\"appearance-open\"",
+        "focus back on the opener",
     )?;
     ui.received.borrow_mut().clear();
     Ok(())
@@ -4230,6 +4912,16 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_history_query_keeps_typing(&env))
             .and_then(|()| run_chrome_drop_disconnects(&env))
             .and_then(|()| run_drop_order(&env))
+            .and_then(|()| run_chrome_font(&env))
+            .and_then(|()| run_chrome_appearance(&env))
+            .and_then(|()| run_chrome_recovery_appearance(&env))
+            .and_then(|()| run_chrome_control_faces(&env))
+            .and_then(|()| run_chrome_select_popup(&env))
+            .and_then(|()| run_chrome_button_cues(&env))
+            .and_then(|()| run_chrome_active_indicator(&env))
+            .and_then(|()| run_window_surface(&env))
+            .and_then(|()| run_hostile_card(&env))
+            .and_then(|()| run_chrome_corrupt_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))
             .and_then(|()| run_chrome_double_restart_reload(&env))

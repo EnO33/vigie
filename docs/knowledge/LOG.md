@@ -16,6 +16,17 @@ Direct dependencies (crates.io API, non-yanked, checked 2026-12-17)
 
 Plugins (`factory/plugins.lock`, GitHub APIs)
 - ponytail v5.4.0 (2026-12-12, `4b36f09c`) and impeccable `skill-v4.13.16` (2026-12-14) are under 7 days. caveman v5.1.0 is a major bump. ECC, mattpocock/skills, hallmark unchanged. security-audit-skill `main` moved to `ff8913c` (today), held. Recorded on #307.
+## 2026-12-23 — Theme measures, card and gradient on (#945, epic #927)
+
+- Release builds of pre-epic `4589954` and `c18889c`, Xvfb. Startup median 280 ms vs 281 ms (10 runs, target < 1 s met); RSS one tab, median of 3: 713,952 vs 721,816 KiB (+7,864 KiB, +1.1 %). Theme switch (20 Light/Dark switches, key to new chrome class and repainted window background): median 33.0 ms, p95 35.7 ms (target < 200 ms met). `strace -f -e trace=connect` over start + 4 theme changes + one OS scheme change: 0 `AF_INET`/`AF_INET6` (control 1). 0 restarts over a theme/accent/backdrop/card walk, card toggled by Space and seen on its checkbox, not on the layout (5 processes before and after, one ready marker). Hostile page with the card margin: margin and chrome pixels unchanged, chrome click reached. Details and commands: `design-system/themes-measures.md`.
+
+## 2026-12-18 — C1 floating card on the product's `gtk::Layout` (#930, epic #927)
+
+- Prototype branch `spike/927-card-layout` at `14b2b08ba0fcc5e1495fab5a4029316c3371035b`. On `ViewHost` the window grows and shrinks (800x600 to 1500x900 to 600x500, the page view follows), the `Layout` `draw` handler paints tint and gradient (`#FEB348` / `#4876E5` at the ends), a hostile page (`z-index: 2147483647`, `requestFullscreen`) leaves margin and chrome pixels unchanged (the corner held in the `hostile` run, not deterministic at start, lost after a resize or tab switch), a simulated `ensure_native` false gives the square card with its margin. But after a resize or a tab switch the measured corners show the page again although `XShapeGetRectangles` reads the right shape; 7 repaint variants did not fix it, cause not established. Startup 272 ms vs 277 ms, RSS 708,624 vs 711,848 KiB. Xvfb cannot disable SHAPE. Details: `design-spike/c1-layout.md`; ADR-0016 §7 amended: the card ships square.
+
+## 2026-12-17 — OS colour scheme on X11 (#929, epic #927)
+
+- Prototype branch `spike/927-color-scheme` at `2710d442f3ac2b943efc1b6826d7f497187d3539`. XDG portal `org.freedesktop.appearance color-scheme` through `zbus 5.19.0` (`blocking-api`, `async-io`, already enabled by the keyring) reads `dark` and follows `SettingChanged` without restart on a private bus with a fake portal; no bus or no portal fails in 0.7 to 2.3 ms; 0 `AF_INET` (positive control seen, run about 9 s). GTK `Settings` under Xvfb reports `Adwaita`, not the OS preference. Real desktop, Wayland, 30 s strace not verified. Details: `design-system/color-scheme.md`; ADR-0016 §6 amended.
 
 ## 2026-12-17 — ADR-0014, M3 visual capabilities (#865, epic #856)
 
@@ -30,6 +41,14 @@ Plugins (`factory/plugins.lock`, GitHub APIs)
   incoming page widget with `set_opacity` (150 ms). WebKitGTK reads `prefers-reduced-motion` true after `gtk-enable-animations=false` (observed, not read in source).
   0 keystrokes lost under openbox. W costs +29 MB RSS. Prototype on the unmerged branch `spike/m3-motion`. Details: `design-spike/c4-motion.md`.
 
+## 2026-12-17 — Design spike, combined measurement (#864)
+
+- Prototype branch `spike/m3-all` at `aec40502235e7e5d1d95deb5780f195e97d77b74` (card, tint, gradient, compact, motion, font in one binary). `tools/design-spike/all.sh` prints startup (3 programs), RSS on/off, checks and screenshots.
+- Combined startup 277 ms (vigie-shell 271 ms on another page, no effect 283 ms on the same page), RSS 660 MB vs 675 MB without effects (same page and screen). C1/C2 pass; C3 passes with font, but with motion 3 checks of the chosen mechanism fail (rapid shortcut presses, chrome height after a resize); the earlier label filter hid two of them. `capture.sh` needs #874. Details: `design-spike/combined.md`.
+
+## 2026-12-17 — Bundled font facts (#889)
+
+- Prototype branch `spike/886-font` at `76e52983c22a51104768d51638007da3ad6b2b2a`. Under the product CSP, WebKitGTK 2.54.3 blocks a `data:` `@font-face`; `font-src data:` loads it, pixels equal a reference render. WOFF2 from `data:` loads. Subset (a) WOFF2: Regular 37,232 and Bold 38,176 base64 chars (fonttools 4.69.1, brotli 1.2.1 needed for WOFF2; outputs reproducible). 0 `AF_INET` in 30 s. `⚠` U+26A0 in `chrome.html` is outside range (a). Details: `design-system/font.md`.
 ## 2026-12-16 — Design spike C5, bundled font in the chrome (#862, epic #856)
 
 - Chrome font through `@font-face` with a base64 `data:` URL in the `with_html` content: loaded, pixels equal a reference render of the same
@@ -43,12 +62,101 @@ Plugins (`factory/plugins.lock`, GitHub APIs)
   the unmerged branch `spike/m3-design`. Startup median 294 ms (prototype) vs 272 ms (`vigie-shell`), RSS 663 vs 690 MB, both under
   Xvfb. Pixels read from the X server by `tools/design-spike/pixel.sh`. Details: `design-spike/baseline.md`.
 
+## 2026-12-16 — Screenshot procedure for PRs (#859)
+
+- `tools/screenshots/{capture,publish}.sh`: window capture under Xvfb, publication to the orphan branch `screenshots`.
+  Procedure and guards: `design-spike/screenshots.md`.
+
+## 2026-12-16 — Design spike C1/C2, card and background (#860)
+
+- Prototype branch `spike/m3-card` at `c6b96a37ce4541d53f8d1a34b0d8de44be2b0f7b`. Rounded page view: GTK CSS `border-radius` and a cairo clip in the
+  parent's `draw` do not clip a WebKitGTK 2.54.3 view; `ensure_native()` + `shape_combine_region` (X11 Shape) does. No RGBA visual or compositor needed.
+- Tint/gradient: `draw` handler of the parent `gtk::Fixed`. Startup 293 ms and RSS ~655 MB with or without effects (noise). Details: `design-spike/c1-c2-card.md`.
+
+## 2026-12-16 — Design spike C3, compact mode (#861)
+
+- Prototype branch `spike/m3-compact` at `b9e9ce8a9a2514b314f21c65d108cf7901876c41`. Chrome over the page: one `gtk::Fixed`, chrome re-added to the container on show (on wry 0.58.2, with the chrome built below the page, `set_visible(true)` alone did not raise it, on a first show and on show-hide-show; §5 measured the opposite on 0.57.3, cause not established), 24/24 keystrokes reach the clicked view under openbox, a hostile page cannot cover the chrome. A `gtk::Overlay` works only with `pass_through = true` (otherwise page clicks are lost).
+- No startup/RSS cost vs #858. Details and what is not verified (Wayland, compositor, `Layout` host): `design-spike/c3-compact.md`.
+
 ## 2026-12-11 — LLM measurements, part 2 (#243)
 
 - Release `c628176`: witness key in 0 outputs/files (3 real 401s, fake Ollama success, DNS failure); 8 broken-stream cases end
   typed, no panic; cancel seen in < 0.01 ms (test-level, not socket teardown); startup median 270 ms; coverage of the AI
   port, use case and domain types 99.6 %. the old "title readable: yes" result of row 112 (title after a web process crash) no longer reproduces (it now fails): #667.
   Not verified: Ollama `RemoteHost`, Ollama < v0.18.0. Details: `moteur/vigie-shell-mesures.md` §11.
+
+## 2026-12-11 — AI send path network measurements (#243, part 1)
+
+- Release at `8b8b4c0`: M1, M2, M4, M9 pass (0 provider connects at startup and for 60 s, only the provider's host on 443 per send,
+  0 connections to a proxy, 0 network connections with no key). Remote sends reached the real hosts (`InvalidKey`); Ollama is a fake.
+  Details: `moteur/vigie-shell-mesures.md` §11. Remaining rows (M3, M5-M8) in a second PR.
+- `vigie-adapter-llm` ignores `HTTPS_PROXY` by design, so the M4 proxy never sees a connection.
+
+## 2026-12-10 — weekly watch
+
+Toolchain
+- `rustc 1.100.1 (2026-11-25)` / `cargo 1.100.1` = current stable (`channel-rust-stable.toml`, `[pkg.rustc]` version
+  `1.100.1 (20ddd0171 2026-11-25)`). `RELEASES.md` (rust-lang/rust master) has no entry above 1.100.1. No new edition.
+  1.101 expected ~2026-12-24 by the 6-week cycle (assumption, not verified).
+
+Direct dependencies (crates.io API `versions`, non-yanked, checked 2026-12-10)
+- At latest, nothing to do: thiserror 2.0.21, url 2.5.9, proptest 1.12.0, rustix 1.1.6, toml 1.2.3, wry 0.58.2, tao 0.38.0,
+  gtk/gdkx11 0.19.0, sha2 0.11.3, base64 0.23.1, signal-hook 0.4.6, keyring-core 1.1.0,
+  zbus-secret-service-keyring-store 1.0.1, rustls 0.23.48, rustls-native-certs 0.8.5, libc 0.2.191
+  (libc 1.0.0-alpha.* is a pre-release, ignored).
+- Correction to the 2026-12-03 entry: serde 1.0.229 is yanked; the lock stays on 1.0.228. serde 1.0.230 (2026-12-08) becomes
+  eligible 2026-12-15: already tracked by #596.
+- serde_json 1.0.157 (2026-12-07) is in `Cargo.lock` but is under 7 days old (eligible 2026-12-14); no security advisory
+  checked (not verified).
+- Held (< 7 days): rusqlite 0.44.0 (2026-12-10, 0.x minor bump from 0.43.0), ureq 3.6.0 (2026-12-05, eligible 2026-12-12),
+  webkit2gtk 3.1.0 (2026-12-02, eligible 2026-12-09, already in the lock).
+- Major gap: secret-service 6.0.0 (2026-11-22) vs 5.2.0 pinned; blocked by the store on v5, tracked by #509.
+- cargo_metadata 0.23.1: last release 2025-11-12 (~13 months, above the 12-month threshold). Repository
+  `oli-obk/cargo_metadata` not archived, last push 2026-04-10 (GitHub API). No deprecation notice found. Dev tooling only
+  (xtask). Watch, no action.
+
+Plugins (`factory/plugins.lock`, GitHub releases + git tag APIs)
+- ponytail v5.3.3, ECC v2.2.3, mattpocock/skills v1.3.2, hallmark (`04977e1`): still the latest / HEAD equals the pin.
+- impeccable: pin `skill-v4.10.0`. Eligible now: `skill-v4.13.1` (2026-12-02) -> commit
+  `1fa36c1d1b478d7bb3bc8ec51c9a5e94ce2e7b61` (annotated tag `e5ef4aaf…` dereferenced). `skill-v4.13.2` (2026-12-03)
+  is eligible after 2026-12-10 19:48Z.
+- caveman: pin v4.1.0. `v4.2.0` -> commit `70f4f34e…` (see #307). `v5.0.0` (2026-11-29) and `v5.1.0` (2026-11-30) are now
+  past the delay but are a major bump (new compression runtime, per the v5.0.0 release notes): needs its own story.
+- security-audit: pin `c1c8a8c`; `main` HEAD is `b76cf16` (2026-12-09, "Rebuild the skill around a scripted unit review"),
+  < 7 days, held.
+- Action: comment on #307 (impeccable v4.13.1 now the eligible target).
+
+## 2026-12-03 — weekly watch
+
+Toolchain
+- `rustc 1.100.1 (2026-11-25)` / `cargo 1.100.1` = current stable: `channel-rust-stable.toml`
+  (`[pkg.rustc]` version `1.100.1 (20ddd0171 2026-11-25)`). Corrects the 2026-11-26 note: 1.100.1 is now published.
+- 1.100.1 (`RELEASES.md`): only a fix for an `Iterator` (const) inference regression. No new edition,
+  no 1.101 yet (not verified: expected ~2026-12-24 from the 6-week cycle, an assumption).
+- `rust-toolchain.toml` floats on `stable`; Docker `rust:1-trixie` last updated 2026-12-03 (Docker Hub API).
+  Node: `node:26-trixie-slim`; latest LTS per `nodejs.org/dist/index.json` is v26.14.0 (2026-11-30).
+
+Direct dependencies (crates.io API `versions`, `Cargo.lock`)
+- At latest, none yanked: thiserror 2.0.21, serde 1.0.229, serde_json 1.0.154, url 2.5.9, toml 1.2.3,
+  rusqlite 0.43.0, keyring-core 1.1.0, signal-hook 0.4.6, zbus-secret-service-keyring-store 1.0.1.
+  `Cargo.toml` still says `toml = "1.2.2"` (lock has 1.2.3): consistent.
+- Linux UI stack, pinned with `=` (0.x minor gap): wry 0.57.4 -> 0.58.2 (2026-11-26, eligible; 0.58.1 is yanked),
+  tao 0.37.3 -> 0.38.0 (2026-11-24), gtk/gdkx11 0.18.2 -> 0.19.0 (2026-09-08), webkit2gtk 2.0.2 -> 3.0.0 (2026-11-19;
+  3.1.0 is 2026-12-02, too recent). wry CHANGELOG 0.58.0: "Breaking change: On Linux, updated `gtk` and `gdkx11`
+  to 0.19, `webkit2gtk` ... to 3 ... `tao` and any other GTK crates you use must be updated to the matching versions";
+  MSRV 1.92. 0.58.0 also changes `gtk::Fixed` bounds/reparent behaviour; 0.58.2 fixes on Linux X11 "dropping a webview
+  created with `WebViewBuilder::build` destroying the window". Must move as one set. Not verified: that tao 0.38.0
+  depends on gtk 0.19 (dependency query failed), nor the effect on our code.
+- cargo_metadata 0.23.1: last release 2025-11-12, ~12.7 months, above the 12-month threshold. Still the latest, not
+  yanked, no deprecation notice observed (not verified on the repository). Dev tooling only (xtask).
+
+Plugins (`factory/plugins.lock`, GitHub releases API)
+- ponytail v5.3.3, ECC v2.2.3, mattpocock/skills v1.3.2: still the latest release.
+- hallmark (`04977e1`) and security-audit (`c1c8a8c`): HEAD of `main` identical to the pin.
+- impeccable: pin `skill-v4.10.0`. Releases `skill-v4.11.0` (2026-11-24), `skill-v4.11.1` (2026-11-26, eligible) ->
+  commit `2fc5e1459efbbf06d92c7306517c286bf12490cf`; v4.12.0/v4.12.1/v4.13.0/v4.13.1 are < 7 days, held.
+- caveman: pin v4.1.0. `v4.2.0` (2026-11-22, eligible) -> commit `70f4f34e834893ea9af9f4fc6022266bd56d18b1`
+  (annotated tag dereferenced). `v5.0.0` (2026-11-29) and `v5.1.0` (2026-11-30) are < 7 days and a major bump, held.
 
 ## 2026-12-02 — LLM wire facts (#233, ADR-0010)
 
@@ -107,6 +215,12 @@ absent, corrupt, locked or read-only database. Disk full not measured. Commands 
 - The journal and the WAL inherit the permissions of the database file; creating the file as `0600` before SQLite is enough.
 - The `Display` of a rusqlite `CannotOpen` error contains the path: never propagate it.
 - `url` keeps `user:pass@` in `as_str()`. Details: `historique/sqlite.md`, ADR-0008.
+
+## 2026-12-01 — URL bar measurements (#129)
+
+- `vigie-shell` release at commit `9a52128`: 0 `AF_INET`/`AF_INET6` connections during 60 s of typing without Enter and during the
+  search without `config.toml`; median startup 283 ms (10 runs). Details: `moteur/vigie-shell-mesures.md` §8.
+- XTest: remapping a free key (`XChangeKeyboardMapping`, keycode 255) avoids handling Shift and the keyboard layout to type `â`, `?`, `:`.
 
 ## 2026-11-30 — URL bar: `uri` notification and keyboard focus between views (story #119)
 
@@ -478,72 +592,6 @@ All lines are in `R/wry-0.57.3/src/lib.rs`:
   to a request without a URI (the absence of a decision is read, l. 589); effect of `Allow` on Windows; CEF multiple views.
 - `tao` not read.
 
-## 2026-12-10 — weekly watch
-
-Toolchain
-- `rustc 1.100.1 (2026-11-25)` / `cargo 1.100.1` = current stable (`channel-rust-stable.toml`, `[pkg.rustc]` version
-  `1.100.1 (20ddd0171 2026-11-25)`). `RELEASES.md` (rust-lang/rust master) has no entry above 1.100.1. No new edition.
-  1.101 expected ~2026-12-24 by the 6-week cycle (assumption, not verified).
-
-Direct dependencies (crates.io API `versions`, non-yanked, checked 2026-12-10)
-- At latest, nothing to do: thiserror 2.0.21, url 2.5.9, proptest 1.12.0, rustix 1.1.6, toml 1.2.3, wry 0.58.2, tao 0.38.0,
-  gtk/gdkx11 0.19.0, sha2 0.11.3, base64 0.23.1, signal-hook 0.4.6, keyring-core 1.1.0,
-  zbus-secret-service-keyring-store 1.0.1, rustls 0.23.48, rustls-native-certs 0.8.5, libc 0.2.191
-  (libc 1.0.0-alpha.* is a pre-release, ignored).
-- Correction to the 2026-12-03 entry: serde 1.0.229 is yanked; the lock stays on 1.0.228. serde 1.0.230 (2026-12-08) becomes
-  eligible 2026-12-15: already tracked by #596.
-- serde_json 1.0.157 (2026-12-07) is in `Cargo.lock` but is under 7 days old (eligible 2026-12-14); no security advisory
-  checked (not verified).
-- Held (< 7 days): rusqlite 0.44.0 (2026-12-10, 0.x minor bump from 0.43.0), ureq 3.6.0 (2026-12-05, eligible 2026-12-12),
-  webkit2gtk 3.1.0 (2026-12-02, eligible 2026-12-09, already in the lock).
-- Major gap: secret-service 6.0.0 (2026-11-22) vs 5.2.0 pinned; blocked by the store on v5, tracked by #509.
-- cargo_metadata 0.23.1: last release 2025-11-12 (~13 months, above the 12-month threshold). Repository
-  `oli-obk/cargo_metadata` not archived, last push 2026-04-10 (GitHub API). No deprecation notice found. Dev tooling only
-  (xtask). Watch, no action.
-
-Plugins (`factory/plugins.lock`, GitHub releases + git tag APIs)
-- ponytail v5.3.3, ECC v2.2.3, mattpocock/skills v1.3.2, hallmark (`04977e1`): still the latest / HEAD equals the pin.
-- impeccable: pin `skill-v4.10.0`. Eligible now: `skill-v4.13.1` (2026-12-02) -> commit
-  `1fa36c1d1b478d7bb3bc8ec51c9a5e94ce2e7b61` (annotated tag `e5ef4aaf…` dereferenced). `skill-v4.13.2` (2026-12-03)
-  is eligible after 2026-12-10 19:48Z.
-- caveman: pin v4.1.0. `v4.2.0` -> commit `70f4f34e…` (see #307). `v5.0.0` (2026-11-29) and `v5.1.0` (2026-11-30) are now
-  past the delay but are a major bump (new compression runtime, per the v5.0.0 release notes): needs its own story.
-- security-audit: pin `c1c8a8c`; `main` HEAD is `b76cf16` (2026-12-09, "Rebuild the skill around a scripted unit review"),
-  < 7 days, held.
-- Action: comment on #307 (impeccable v4.13.1 now the eligible target).
-
-## 2026-12-03 — weekly watch
-
-Toolchain
-- `rustc 1.100.1 (2026-11-25)` / `cargo 1.100.1` = current stable: `channel-rust-stable.toml`
-  (`[pkg.rustc]` version `1.100.1 (20ddd0171 2026-11-25)`). Corrects the 2026-11-26 note: 1.100.1 is now published.
-- 1.100.1 (`RELEASES.md`): only a fix for an `Iterator` (const) inference regression. No new edition,
-  no 1.101 yet (not verified: expected ~2026-12-24 from the 6-week cycle, an assumption).
-- `rust-toolchain.toml` floats on `stable`; Docker `rust:1-trixie` last updated 2026-12-03 (Docker Hub API).
-  Node: `node:26-trixie-slim`; latest LTS per `nodejs.org/dist/index.json` is v26.14.0 (2026-11-30).
-
-Direct dependencies (crates.io API `versions`, `Cargo.lock`)
-- At latest, none yanked: thiserror 2.0.21, serde 1.0.229, serde_json 1.0.154, url 2.5.9, toml 1.2.3,
-  rusqlite 0.43.0, keyring-core 1.1.0, signal-hook 0.4.6, zbus-secret-service-keyring-store 1.0.1.
-  `Cargo.toml` still says `toml = "1.2.2"` (lock has 1.2.3): consistent.
-- Linux UI stack, pinned with `=` (0.x minor gap): wry 0.57.4 -> 0.58.2 (2026-11-26, eligible; 0.58.1 is yanked),
-  tao 0.37.3 -> 0.38.0 (2026-11-24), gtk/gdkx11 0.18.2 -> 0.19.0 (2026-09-08), webkit2gtk 2.0.2 -> 3.0.0 (2026-11-19;
-  3.1.0 is 2026-12-02, too recent). wry CHANGELOG 0.58.0: "Breaking change: On Linux, updated `gtk` and `gdkx11`
-  to 0.19, `webkit2gtk` ... to 3 ... `tao` and any other GTK crates you use must be updated to the matching versions";
-  MSRV 1.92. 0.58.0 also changes `gtk::Fixed` bounds/reparent behaviour; 0.58.2 fixes on Linux X11 "dropping a webview
-  created with `WebViewBuilder::build` destroying the window". Must move as one set. Not verified: that tao 0.38.0
-  depends on gtk 0.19 (dependency query failed), nor the effect on our code.
-- cargo_metadata 0.23.1: last release 2025-11-12, ~12.7 months, above the 12-month threshold. Still the latest, not
-  yanked, no deprecation notice observed (not verified on the repository). Dev tooling only (xtask).
-
-Plugins (`factory/plugins.lock`, GitHub releases API)
-- ponytail v5.3.3, ECC v2.2.3, mattpocock/skills v1.3.2: still the latest release.
-- hallmark (`04977e1`) and security-audit (`c1c8a8c`): HEAD of `main` identical to the pin.
-- impeccable: pin `skill-v4.10.0`. Releases `skill-v4.11.0` (2026-11-24), `skill-v4.11.1` (2026-11-26, eligible) ->
-  commit `2fc5e1459efbbf06d92c7306517c286bf12490cf`; v4.12.0/v4.12.1/v4.13.0/v4.13.1 are < 7 days, held.
-- caveman: pin v4.1.0. `v4.2.0` (2026-11-22, eligible) -> commit `70f4f34e834893ea9af9f4fc6022266bd56d18b1`
-  (annotated tag dereferenced). `v5.0.0` (2026-11-29) and `v5.1.0` (2026-11-30) are < 7 days and a major bump, held.
-
 ## 2026-11-26 — weekly watch
 
 Toolchain
@@ -588,40 +636,3 @@ Plugins (`factory/plugins.lock`, GitHub releases API)
 - Clippy: lint `assert_is_empty` (pedantic) available; `disallowed-types` reports paths that
   cannot be found unless `allow-invalid = true`.
 
-## 2026-12-01 — URL bar measurements (#129)
-
-- `vigie-shell` release at commit `9a52128`: 0 `AF_INET`/`AF_INET6` connections during 60 s of typing without Enter and during the
-  search without `config.toml`; median startup 283 ms (10 runs). Details: `moteur/vigie-shell-mesures.md` §8.
-- XTest: remapping a free key (`XChangeKeyboardMapping`, keycode 255) avoids handling Shift and the keyboard layout to type `â`, `?`, `:`.
-
-## 2026-12-11 — AI send path network measurements (#243, part 1)
-
-- Release at `8b8b4c0`: M1, M2, M4, M9 pass (0 provider connects at startup and for 60 s, only the provider's host on 443 per send,
-  0 connections to a proxy, 0 network connections with no key). Remote sends reached the real hosts (`InvalidKey`); Ollama is a fake.
-  Details: `moteur/vigie-shell-mesures.md` §11. Remaining rows (M3, M5-M8) in a second PR.
-- `vigie-adapter-llm` ignores `HTTPS_PROXY` by design, so the M4 proxy never sees a connection.
-
-## 2026-12-16 — Screenshot procedure for PRs (#859)
-
-- `tools/screenshots/{capture,publish}.sh`: window capture under Xvfb, publication to the orphan branch `screenshots`.
-  Procedure and guards: `design-spike/screenshots.md`.
-
-## 2026-12-16 — Design spike C1/C2, card and background (#860)
-
-- Prototype branch `spike/m3-card` at `c6b96a37ce4541d53f8d1a34b0d8de44be2b0f7b`. Rounded page view: GTK CSS `border-radius` and a cairo clip in the
-  parent's `draw` do not clip a WebKitGTK 2.54.3 view; `ensure_native()` + `shape_combine_region` (X11 Shape) does. No RGBA visual or compositor needed.
-- Tint/gradient: `draw` handler of the parent `gtk::Fixed`. Startup 293 ms and RSS ~655 MB with or without effects (noise). Details: `design-spike/c1-c2-card.md`.
-
-## 2026-12-16 — Design spike C3, compact mode (#861)
-
-- Prototype branch `spike/m3-compact` at `b9e9ce8a9a2514b314f21c65d108cf7901876c41`. Chrome over the page: one `gtk::Fixed`, chrome re-added to the container on show (on wry 0.58.2, with the chrome built below the page, `set_visible(true)` alone did not raise it, on a first show and on show-hide-show; §5 measured the opposite on 0.57.3, cause not established), 24/24 keystrokes reach the clicked view under openbox, a hostile page cannot cover the chrome. A `gtk::Overlay` works only with `pass_through = true` (otherwise page clicks are lost).
-- No startup/RSS cost vs #858. Details and what is not verified (Wayland, compositor, `Layout` host): `design-spike/c3-compact.md`.
-
-## 2026-12-17 — Design spike, combined measurement (#864)
-
-- Prototype branch `spike/m3-all` at `aec40502235e7e5d1d95deb5780f195e97d77b74` (card, tint, gradient, compact, motion, font in one binary). `tools/design-spike/all.sh` prints startup (3 programs), RSS on/off, checks and screenshots.
-- Combined startup 277 ms (vigie-shell 271 ms on another page, no effect 283 ms on the same page), RSS 660 MB vs 675 MB without effects (same page and screen). C1/C2 pass; C3 passes with font, but with motion 3 checks of the chosen mechanism fail (rapid shortcut presses, chrome height after a resize); the earlier label filter hid two of them. `capture.sh` needs #874. Details: `design-spike/combined.md`.
-
-## 2026-12-17 — Bundled font facts (#889)
-
-- Prototype branch `spike/886-font` at `76e52983c22a51104768d51638007da3ad6b2b2a`. Under the product CSP, WebKitGTK 2.54.3 blocks a `data:` `@font-face`; `font-src data:` loads it, pixels equal a reference render. WOFF2 from `data:` loads. Subset (a) WOFF2: Regular 37,232 and Bold 38,176 base64 chars (fonttools 4.69.1, brotli 1.2.1 needed for WOFF2; outputs reproducible). 0 `AF_INET` in 30 s. `⚠` U+26A0 in `chrome.html` is outside range (a). Details: `design-system/font.md`.

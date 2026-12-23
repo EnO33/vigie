@@ -78,6 +78,7 @@ PY
   [ "$rc" -ne 0 ] && case $out in *"layout: bar color"*) ;; *) false ;; esac || fail "expected 'layout: bar color' (rc=$rc): $out"
   # marker colour has one source; each condition is named.
   [ "$(python3 -I "$here/ui_drive.py" marker-color)" = "#0000ff" ] || fail "marker-color output"
+  [ "$(python3 -I "$here/ui_drive.py" sidebar-colour dark)" = "#1b1c1f" ] || fail "sidebar-colour output"
   python3 -I -B - <<PY || fail "layout conditions are not named"
 import sys
 sys.path.insert(0, "$here")
@@ -114,6 +115,10 @@ assert moves == [(101, 52)], moves
 reads.clear(); frees.clear()
 u.active_row(600)
 assert len(reads) == 1 and len(frees) == 1, (reads, frees)
+# measured on 800x600, AI panel open or closed: address field, active row, "New tab", button row
+measured = [*range(9, 38), *range(63, 91), *range(100, 122), *range(128, 133), *range(144, 150)]
+assert u.first_run(measured) == (76, 90), u.first_run(measured)
+assert u.first_run([]) == (None, None) and u.first_run(list(range(9, 38))) == (None, None)
 u.time.sleep = sleeps.append
 u.pixel = lambda *a: -1
 assert not u.wait_pixel(0, 0, 1, timeout=0.05)
@@ -140,6 +145,7 @@ def run(*argv):
     sys.argv = ["ui_drive.py", *argv]
     u.main()
     return list(log)
+assert u.AI_OPEN == (261, 139) and not hasattr(u, "CUE_AI_OPEN"), u.AI_OPEN  # one AI button constant, measured
 assert run("ai-open") == [
     ("click", *u.AI_OPEN), ("line", "open"), ("line", "ai panel shown"), ("state", u.PANEL_DRAWN),
 ], log
@@ -189,6 +195,15 @@ u.xlib.xtst.XTestFakeKeyEvent = lambda d, code, down, t: released.append((code, 
 u.xlib.release_keys(u.display)  # the atexit handler lets go of Shift too
 assert (u.SHIFT, 0) in released and (u.CONTROL, 0) in released, released
 assert run("ai-key", "enter-repeat") == [("repeat", 0xFF0D, 1.0)], log
+for name, keysym in (("up", 0xFF52), ("down", 0xFF54), ("left", 0xFF51), ("right", 0xFF53)):
+    assert run("ai-key", name) == [("key", keysym)], log
+try:
+    run("ai-key", "bogus")
+except SystemExit as e:
+    assert "unknown key" in str(e.code) and "\n" not in str(e.code), e.code  # one line, no traceback
+    assert not log, log
+else:
+    raise AssertionError("ai-key bogus accepted")
 def exit_code(filled):
     u.AI_STATES[u.FIELD_FILLED] = lambda: filled
     try:
@@ -203,6 +218,128 @@ def sigterm(*a, **k):
     raise SystemExit(143)
 u.wait_state = sigterm
 assert exit_code(True) == 143  # SIGTERM (xlib handler: sys.exit(143)) is not the K3 answer
+PY
+
+  # appearance-walk: bounded Tab search, refusals, and a walk over a model of the section (focus ring drawn on the focused control).
+  python3 -I -B - <<PY || fail "appearance-walk"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.time.sleep = lambda s: None
+u.time.monotonic = iter(range(0, 10**9)).__next__  # polls run out at once
+u.window_geometry = lambda: (0, 0, 800, 600)
+u.mark_driven = lambda: None
+u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
+u.shot = lambda path, w, h: open(path, "wb").close()
+u.observed_theme = lambda h: "light"
+def walk(*argv):
+    sys.argv = ["ui_drive.py", "appearance-walk", *argv]
+    u.main()
+import tempfile, io, contextlib
+out = tempfile.mkdtemp()
+try:
+    walk(out, "purple")
+except SystemExit as e:
+    assert "THEME must be one of" in str(e.code), e.code
+else:
+    raise AssertionError("unknown theme accepted")
+# Nothing ever shows a ring: the Tab search stops at its bound (no hang) and exits non-zero naming the opener.
+presses = []
+u.key = lambda keysym: presses.append(keysym)
+u.colours_in = lambda rect: {0xF6F5F4}
+try:
+    walk(out, "dark")
+except SystemExit as e:
+    assert "#appearance-open not reached within 12 Tab presses" in str(e.code), e.code
+    assert presses == [0xFF09] * 12, presses
+else:
+    raise AssertionError("walk finished without an opener")
+# Model: 6 stops, the opener (7th), the section (theme, accent, backdrop radios, card); Shift+Tab from the card goes back to Close.
+state = {"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True}
+def box_of(focus):
+    kind, *rest = focus if isinstance(focus, tuple) else (focus,)
+    if kind == "opener": return u.APPEARANCE_OPEN_BOX
+    if kind == "close": return u.APPEARANCE_CLOSE_BOX
+    if kind == "opt": return u.option_box(*rest)
+def press(keysym, shift=False):
+    f = state["focus"]
+    if keysym in (0xFF09, 0xFF0D):
+        state["ring"] = True  # a Tab or an Enter draws it again
+    if keysym == 0xFF09 and not shift:
+        if not state["open"]:
+            state["tabs"] += 1
+            state["focus"] = "opener" if state["tabs"] == 7 else "page"
+        else:
+            state["focus"] = {"theme": ("opt", "accent", state["accent"]), "accent": ("opt", "backdrop", state["backdrop"]), "backdrop": ("opt", "card", 0)}[f[1]]
+    elif keysym == 0xFF09:
+        state["focus"] = {"card": ("opt", "backdrop", state["backdrop"]), "backdrop": ("opt", "accent", state["accent"]), "accent": ("opt", "theme", state["theme"]), "theme": "close"}[f[1]]
+    elif keysym == 0xFF0D:
+        if f == "opener":
+            state["open"] = True; state["focus"] = ("opt", "theme", state["theme"])
+        elif f == "close":
+            state["open"] = False; state["focus"] = "opener"
+    elif keysym in (0xFF54, 0xFF52) and isinstance(f, tuple) and not state["ignore"]:
+        d = 1 if keysym == 0xFF54 else -1
+        g = f[1]
+        state[g] = max(0, min(len(u.GROUP_ROWS[g]) - 1, state[g] + d))
+        state["focus"] = ("opt", g, state[g])
+        state["ring"] = False  # the arrow hides the ring: the walk must report it, not pass it
+def colours_in(rect):
+    box = box_of(state["focus"])
+    accents = {u.accent_rgb(t, i) for t in ("light", "dark", "high-contrast") for i in range(5)}
+    if box and state["ring"] and rect in u.ring_bands(box):
+        return accents
+    if state["open"]:
+        for g in ("theme", "accent", "backdrop"):  # the checked radio of each group shows the accent dot
+            x, y, w, h = u.option_box(g, state[g])
+            if rect == (x + w // 2 - 2, y + h // 2 - 2, 5, 5):
+                return accents
+    return {0xF6F5F4}
+presses.clear()
+u.key = lambda keysym: (presses.append(keysym), press(keysym))
+u.key_with = lambda mods, keysym: press(keysym, shift=True)
+u.colours_in = colours_in
+u.observed_theme = lambda h: "dark" if state["theme"] == 2 else "light" if state["theme"] <= 1 else "other"
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    walk(out, "dark")
+lines = buf.getvalue().splitlines()
+shots = [l for l in lines if l.startswith("shot ")]
+assert len(shots) == 15, shots  # 5 down + 2 up + 5 accents + 2 backdrops + 1 card
+assert "opener_tabs=7" in lines and "theme_observed=dark" in lines, lines
+assert "closed_focus_on_opener=yes" in lines and "reopened=yes" in lines, lines
+rings = {l.split()[1].rsplit("/", 1)[1]: l.split("ring=")[1].split()[0] for l in shots}
+tab_reached = {"dark-accent-1.png", "dark-backdrop-1.png", "dark-card-1.png"}  # Tab draws the ring; the theme group starts on Light, so its first stop is reached by an arrow
+assert {n for n, r in rings.items() if r == "yes"} == tab_reached, rings
+assert all(r == "no" for n, r in rings.items() if n not in tab_reached), rings  # arrow-reached: ring hidden, reported not passed
+reached = {l.split()[1].rsplit("/", 1)[1]: l.split("reached=")[1] for l in shots}
+assert all(r == "yes" for r in reached.values()), reached  # ring or checked dot proves each stop
+# Arrows ignored: the focus never moves, so no arrow-reached shot may claim "yes".
+state.update({"focus": "page", "tabs": 0, "open": False, "ignore": True, "theme": 1, "accent": 0, "backdrop": 0, "ring": True})
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    walk(out, "dark")
+ignored = {l.split()[1].rsplit("/", 1)[1]: l.split("reached=")[1] for l in buf.getvalue().splitlines() if l.startswith("shot ")}
+assert ignored and ignored["dark-theme-5.png"] == "no", ignored
+names = sorted(l.split()[1].rsplit("/", 1)[1] for l in shots)
+assert "dark-theme-1.png" in names and "dark-theme-7.png" in names and "dark-card-1.png" in names, names
+PY
+
+  # keys-view-check: the row shifts both probes, the line has the exact format.
+  python3 -I -B - <<PY || fail "keys-view-check"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+seen = []
+def run(answers):
+    seen.clear()
+    u.region_has = lambda rect, test: (seen.append(rect), answers[len(seen) - 1])[1]
+    return u.keys_view_check(1)
+rm, fd = u.KEYS_REMOVE_AREA, u.KEYS_FIELD_AREA
+step = u.KEYS_ROW_STEP
+for answers, want in (((True, False), "configured=yes field_text=no"), ((False, True), "configured=no field_text=yes"), ((True, True), "configured=yes field_text=yes"), ((False, False), "configured=no field_text=no")):
+    assert run(answers) == want, (answers, want)
+    assert seen == [(rm[0], rm[1] + step, rm[2], rm[3]), (fd[0], fd[1] + step, fd[2], fd[3])], seen
 PY
 
   # repeat_key: sets the rate, proves it by read-back, restores the previous state on every exit path.
