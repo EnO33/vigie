@@ -1541,13 +1541,32 @@ fn open_chrome(
     sink: Rc<dyn Fn(Result<UiCommand, UiMessageError>)>,
     on_lost: OnLost,
 ) -> Result<(WryChrome, Rc<Window>, ViewHost), String> {
+    let (chrome, window, host, ()) = open_chrome_in(env, sink, on_lost, None, |_, _| {
+        Ok((
+            PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?,
+            (),
+        ))
+    })?;
+    Ok((chrome, window, host))
+}
+
+/// Like `open_chrome`, with the window resized to `inner` when given and the chrome area
+/// computed once from the window's inner size; `area_of` also returns what else it derived.
+fn open_chrome_in<A>(
+    env: X11Environment,
+    sink: Rc<dyn Fn(Result<UiCommand, UiMessageError>)>,
+    on_lost: OnLost,
+    inner: Option<(u32, u32)>,
+    area_of: impl FnOnce(u32, u32) -> Result<(PageArea, A), String>,
+) -> Result<(WryChrome, Rc<Window>, ViewHost, A), String> {
     let event_loop = EventLoop::new();
-    let window = Rc::new(
-        WindowBuilder::new()
-            .build(&event_loop)
-            .map_err(|err| err.to_string())?,
-    );
-    let area = PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?;
+    let mut builder = WindowBuilder::new();
+    if let Some((width, height)) = inner {
+        builder = builder.with_inner_size(tao::dpi::PhysicalSize::new(width, height));
+    }
+    let window = Rc::new(builder.build(&event_loop).map_err(|err| err.to_string())?);
+    let size = window.inner_size();
+    let (area, derived) = area_of(size.width, size.height)?;
     let host = host_of(&env, &window)?;
     let chrome = WryChrome::new(
         env,
@@ -1559,7 +1578,11 @@ fn open_chrome(
         Accent::Blue,
     )
     .map_err(|e| e.to_string())?;
-    Ok((chrome, window, host))
+    Ok((chrome, window, host, derived))
+}
+
+fn to_i32(v: u32) -> Result<i32, String> {
+    i32::try_from(v).map_err(|e| e.to_string())
 }
 
 /// The bundled Inter face loads under the chrome CSP (`font-src data:`, story #894).
@@ -2329,11 +2352,13 @@ fn pixel(window: &Window, x: i32, y: i32) -> Result<Rgb, String> {
     }
     surface.flush();
     let data = surface.data().map_err(|e| e.to_string())?;
-    // Rgb24 is native-endian 0x00RRGGBB: bytes B, G, R on little-endian.
-    match data.get(..3) {
-        Some(&[blue, green, red]) => Ok(Rgb::new(red, green, blue)),
-        _ => Err("short surface".to_owned()),
-    }
+    // Rgb24 is one native-endian u32, 0x00RRGGBB.
+    let bytes: [u8; 4] = data
+        .get(..4)
+        .and_then(|b| b.try_into().ok())
+        .ok_or("short surface")?;
+    let [_, red, green, blue] = u32::from_ne_bytes(bytes).to_be_bytes();
+    Ok(Rgb::new(red, green, blue))
 }
 
 fn near(got: Rgb, want: Rgb) -> bool {
@@ -2343,63 +2368,74 @@ fn near(got: Rgb, want: Rgb) -> bool {
 }
 
 /// The window background (story #941): tint and gradient show in the card margin, a second
-/// `paint` replaces the first, and the chrome pixels do not change.
+/// `paint` replaces the first, and the chrome pixels do not change. Run at the default size and
+/// in a window narrow enough for `layout` to clamp the margin, with a page view painting red
+/// at the pages area so a probe inside the pages would read red, not the tint.
 fn run_window_surface(env: &X11Environment) -> Result<(), String> {
-    let event_loop = EventLoop::new();
-    let window = Rc::new(
-        WindowBuilder::new()
-            .build(&event_loop)
-            .map_err(|err| err.to_string())?,
-    );
-    let size = window.inner_size();
-    let areas = layout(
-        size.width,
-        size.height,
-        PanelState::Closed,
-        TOKENS.card_margin,
-    )
-    .map_err(|e| e.to_string())?;
-    let host = host_of(env, &window)?;
-    let _chrome = WryChrome::new(
+    window_surface_at(env, None)?;
+    window_surface_at(env, Some((313, 600)))
+}
+
+fn window_surface_at(env: &X11Environment, inner: Option<(u32, u32)>) -> Result<(), String> {
+    let port = serve()?;
+    let (chrome, window, host, areas) = open_chrome_in(
         env.clone(),
-        host.clone(),
-        areas.chrome,
         Rc::new(|_| {}),
         Rc::new(|| {}),
-        Theme::Light,
-        Accent::Blue,
-    )
-    .map_err(|e| e.to_string())?;
-    let margin = i32::try_from(TOKENS.card_margin.get()).map_err(|e| e.to_string())?;
-    let chrome_width = i32::try_from(areas.chrome.width()).map_err(|e| e.to_string())?;
-    let height = i32::try_from(size.height).map_err(|e| e.to_string())?;
-    // Left margin of the pages area, at the top and at the bottom of the window.
-    let (x, top, bottom) = (
-        chrome_width.saturating_add(margin / 2),
-        0,
-        height.saturating_sub(1),
-    );
-    let chrome_probe = (chrome_width / 2, height / 2);
-    let settle = || pump(Duration::from_millis(300), || false);
+        inner,
+        |width, height| {
+            let areas = layout(width, height, PanelState::Closed, TOKENS.card_margin)
+                .map_err(|e| e.to_string())?;
+            Ok((areas.chrome, areas))
+        },
+    )?;
+    let size = window.inner_size();
+    // Last pixel of the margin left of the pages area (`layout` may clamp the margin).
+    check(areas.pages.x() > areas.chrome.width(), "no card margin")?;
+    if inner.is_some() {
+        let margin = areas.pages.x().saturating_sub(areas.chrome.width());
+        check(
+            margin < TOKENS.card_margin.get(),
+            "the margin was not clamped",
+        )?;
+    }
+    let mut engine = WryPageEngine::new(env.clone(), host.clone(), Rc::new(|_| {}));
+    let tab = TabStrip::new()
+        .open(url(port, "/")?)
+        .map_err(|e| e.to_string())?;
+    ok(engine.set_page_area(areas.pages))?;
+    ok(engine.create_view(tab))?;
+    ok(engine.show_view(tab))?;
+    ok(engine.load(tab, &url(port, "/hostile-card")?))?;
+    let x = to_i32(areas.pages.x())?.saturating_sub(1);
+    let (top, bottom) = (0, to_i32(size.height)?.saturating_sub(1));
+    // Mid-height is beside the page (the top and bottom rows are in the vertical margin).
+    let middle = to_i32(size.height)? / 2;
+    let chrome_probe = (to_i32(areas.chrome.width())? / 2, middle);
+    // The chrome document paints over its whole area once loaded: read it only then.
+    wait_until("chrome loaded", || Ok(chrome.is_loaded()))?;
+    wait_until("page painted red", || {
+        Ok(check_page_red(&window, &areas.pages).is_ok())
+    })?;
     let tint = Rgb::new(0x20, 0x80, 0xc0);
     host.paint(WindowBackground {
         start: tint,
         end: None,
     });
-    settle();
-    check(near(pixel(&window, x, top)?, tint), "tint at the top")?;
-    check(near(pixel(&window, x, bottom)?, tint), "tint at the bottom")?;
+    wait_until("tint in the margin", || {
+        [top, middle, bottom].into_iter().try_fold(true, |all, y| {
+            Ok::<_, String>(all && near(pixel(&window, x, y)?, tint))
+        })
+    })?;
     let chrome_before = pixel(&window, chrome_probe.0, chrome_probe.1)?;
     let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
     host.paint(WindowBackground {
         start,
         end: Some(end),
     });
-    settle();
-    let (got_top, got_bottom) = (pixel(&window, x, top)?, pixel(&window, x, bottom)?);
-    check(got_top != got_bottom, "gradient ends differ")?;
-    check(near(got_top, start), "gradient start")?;
-    check(near(got_bottom, end), "gradient end")?;
+    wait_until("gradient in the margin", || {
+        Ok(near(pixel(&window, x, top)?, start) && near(pixel(&window, x, bottom)?, end))
+    })?;
     check(
         pixel(&window, chrome_probe.0, chrome_probe.1)? == chrome_before,
         "chrome pixel changed by paint",
@@ -2408,7 +2444,6 @@ fn run_window_surface(env: &X11Environment) -> Result<(), String> {
 
 /// Positive control of `run_hostile_card`: the hostile page loaded and painted its red over the page area.
 fn check_page_red(window: &Window, pages: &PageArea) -> Result<(), String> {
-    let to_i32 = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
     let x = to_i32(pages.x())?.saturating_add(to_i32(pages.width())? / 2);
     let y = to_i32(pages.y())?.saturating_add(to_i32(pages.height())? / 2);
     check(
@@ -2422,37 +2457,24 @@ fn check_page_red(window: &Window, pages: &PageArea) -> Result<(), String> {
 /// pixel unchanged, and a click on the chrome still reaches the chrome.
 fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
     let port = serve()?;
-    let event_loop = EventLoop::new();
-    let window = Rc::new(
-        WindowBuilder::new()
-            .build(&event_loop)
-            .map_err(|err| err.to_string())?,
-    );
-    let size = window.inner_size();
-    let areas = layout(
-        size.width,
-        size.height,
-        PanelState::Closed,
-        TOKENS.card_margin,
-    )
-    .map_err(|e| e.to_string())?;
-    let host = host_of(env, &window)?;
     let commands: Rc<RefCell<Vec<UiCommand>>> = Rc::default();
     let seen = Rc::clone(&commands);
-    let chrome = WryChrome::new(
+    let (chrome, window, host, areas) = open_chrome_in(
         env.clone(),
-        host.clone(),
-        areas.chrome,
         Rc::new(move |m| {
             if let Ok(c) = m {
                 seen.borrow_mut().push(c);
             }
         }),
         Rc::new(|| {}),
-        Theme::Light,
-        Accent::Blue,
-    )
-    .map_err(|e| e.to_string())?;
+        None,
+        |width, height| {
+            let areas = layout(width, height, PanelState::Closed, TOKENS.card_margin)
+                .map_err(|e| e.to_string())?;
+            Ok((areas.chrome, areas))
+        },
+    )?;
+    let size = window.inner_size();
     let mut engine = WryPageEngine::new(env.clone(), host.clone(), Rc::new(|_| {}));
     let tab = TabStrip::new()
         .open(url(port, "/")?)
@@ -2468,7 +2490,6 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
     });
     let settle = || pump(Duration::from_millis(800), || false);
     settle();
-    let to_i32 = |v: u32| i32::try_from(v).map_err(|e| e.to_string());
     let margin = to_i32(TOKENS.card_margin.get())?;
     // Top margin above the page, left of its centre; a chrome pixel off every control.
     let page_x = to_i32(areas.pages.x())?;
