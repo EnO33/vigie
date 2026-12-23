@@ -896,14 +896,24 @@ struct WireAppearanceView {
     notice: Option<&'static str>,
 }
 
-/// Produces `vigie.setAppearance({"theme":"<name>","accent":"<name>"});`. Both names are fixed
-/// tokens of closed enums (`[a-z-]+`): no user text, nothing to escape.
-#[must_use]
-pub(crate) fn encode_appearance(theme: Theme, accent: Accent) -> String {
-    format!(
-        "vigie.setAppearance({{\"theme\":\"{}\",\"accent\":\"{}\"}});",
-        theme.name(),
-        accent.name()
+/// Produces `vigie.setAppearance({"theme":"<name>","accent":"<name>"});` through `encode_call`.
+/// Both names are fixed tokens of closed enums (`[a-z-]+`): no user text.
+///
+/// # Errors
+///
+/// [`UiMessageError::Encode`] if serialisation fails.
+pub(crate) fn encode_appearance(theme: Theme, accent: Accent) -> Result<String, UiMessageError> {
+    #[derive(Serialize)]
+    struct Wire {
+        theme: &'static str,
+        accent: &'static str,
+    }
+    encode_call(
+        "setAppearance",
+        &Wire {
+            theme: theme.name(),
+            accent: accent.name(),
+        },
     )
 }
 
@@ -1730,7 +1740,7 @@ mod tests {
     #[test]
     fn appearance_script_is_a_fixed_shape() {
         assert_eq!(
-            encode_appearance(Theme::Dark, Accent::Teal),
+            encode_appearance(Theme::Dark, Accent::Teal).unwrap(),
             r#"vigie.setAppearance({"theme":"dark","accent":"teal"});"#
         );
     }
@@ -1739,7 +1749,7 @@ mod tests {
     fn every_appearance_script_names_only_plain_tokens() {
         for theme in Theme::ALL {
             for accent in Accent::ALL {
-                let script = encode_appearance(*theme, *accent);
+                let script = encode_appearance(*theme, *accent).unwrap();
                 let names = format!("{} {}", theme.name(), accent.name());
                 assert!(
                     names
@@ -1747,6 +1757,14 @@ mod tests {
                         .all(|c| c.is_ascii_lowercase() || c == '-' || c == ' ')
                 );
                 assert_eq!(script.matches('"').count(), 8, "{script}");
+                assert_eq!(
+                    script,
+                    format!(
+                        r#"vigie.setAppearance({{"theme":"{}","accent":"{}"}});"#,
+                        theme.name(),
+                        accent.name()
+                    )
+                );
             }
         }
     }

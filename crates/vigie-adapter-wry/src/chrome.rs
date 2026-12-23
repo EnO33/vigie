@@ -458,9 +458,9 @@ impl WryChrome {
     ///
     /// # Errors
     ///
-    /// [`ChromeError::Script`] if wry fails.
+    /// [`ChromeError::Encode`] or [`ChromeError::Script`].
     pub fn set_appearance(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
-        self.send(Slot::Appearance, encode_appearance(theme, accent))
+        self.send(Slot::Appearance, encode_appearance(theme, accent)?)
     }
 
     /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement,
