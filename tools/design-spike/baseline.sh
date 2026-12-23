@@ -12,15 +12,12 @@ die() { echo "baseline.sh: $*" >&2; exit 2; }
 PROTO="$(realpath -- "$1" 2>/dev/null)" && [ -x "$PROTO" ] || die "prototype binary not executable: $1"
 SHELL_BIN="$(realpath -- "${2:-$ROOT/target/release/vigie-shell}" 2>/dev/null)" && [ -x "$SHELL_BIN" ] || die "vigie-shell binary not executable: ${2:-$ROOT/target/release/vigie-shell}"
 
+source "$ROOT/tools/engine/poll.sh"
 if [ "${BASELINE_INNER:-}" != 1 ]; then
   command -v xvfb-run >/dev/null && command -v dbus-run-session >/dev/null || die "xvfb-run and dbus-run-session are required"
   # A bus without activatable services: nothing can start the developer's keyring (as measure-scenarios.sh).
-  CONF="$(mktemp)"
+  CONF="$(nosvc_conf)"
   trap 'rm -f "$CONF"' EXIT
-  cat >"$CONF" <<'XML'
-<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
-<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
-XML
   # A failing inner run must not skip the cleanup: no `exec`.
   BASELINE_INNER=1 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session --config-file="$CONF" -- \
     "$0" "$PROTO" "$SHELL_BIN"

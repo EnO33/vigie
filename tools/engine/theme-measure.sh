@@ -12,12 +12,8 @@
 
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/poll.sh"
-
-# percentile <p> <v>...: nearest-rank percentile of the numbers.
-percentile() {
-  local p=$1; shift
-  printf '%s\n' "$@" | sort -g | awk -v p="$p" '{ v[NR] = $1 } END { r = int((p * NR + 99) / 100); if (r < 1) r = 1; print v[r] }'
-}
+# shellcheck disable=SC1091
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/measure-calc.sh"
 
 # switch_values <driver output>: per switch the slower of chrome_ms and margin_ms, `none` when either was not seen.
 switch_values() {
@@ -68,12 +64,11 @@ if [ "${1:-}" != --inner ]; then
 fi
 what=$2
 source tools/engine/measure-shell.sh
-source tools/engine/measure-calc.sh # descendants
 T=$(mktemp -d)
 trap 'for p in $(jobs -p); do kill "$p" 2>/dev/null || true; done; rm -rf "$T" "${NOSVC_CONF:-}"' EXIT
 temp_home
 # Card on, gradient backdrop, Light theme (the driver's pixel probes read the Light palette).
-printf 'theme = "light"\naccent = "blue"\nbackdrop = "gradient"\ncard = true\n' >"$XDG_CONFIG_HOME/vigie/appearance.toml"
+store_appearance light blue gradient true "$XDG_CONFIG_HOME"
 echo "binary=$BIN"
 echo "appearance=$(tr '\n' ' ' <"$XDG_CONFIG_HOME/vigie/appearance.toml")"
 start "$what"

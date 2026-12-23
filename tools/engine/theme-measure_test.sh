@@ -5,7 +5,6 @@ cd "$(dirname "$0")"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 bash -n theme-measure.sh || fail "bash -n"
 source ./theme-measure.sh
-source ./measure-calc.sh # descendants
 [ "$(percentile 50 5 1 3 2 4)" = 3 ] || fail "median of 5"
 [ "$(percentile 50 4 1 2 3)" = 2 ] || fail "median of an even set is the lower rank (nearest rank)"
 v=$(percentile 95 $(seq 1 20)); [ "$v" = 19 ] || fail "p95 of 20 values is rank 19: $v"

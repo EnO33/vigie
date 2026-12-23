@@ -121,8 +121,6 @@ panic_count() { local f n=0 c; for f in "$@"; do [ ! -e "$f" ] || { c=$(grep -ac
 # Performance helpers (story #772). Values are milliseconds, one per argument.
 # median <values…> : the middle value (measure-calc.sh stats, two decimals); nothing for no value.
 median() { [ $# -gt 0 ] || return 0; stats "$@" | sed -E 's/^median=([^ ]+) .*/\1/'; }
-# percentile <p> <values…> : nearest rank (the smallest value with at least p % of the values at or below it); nothing for no value.
-percentile() { local p=$1; shift; [ $# -gt 0 ] || return 0; printf '%s\n' "$@" | sort -n | awk -v p="$p" '{ v[NR] = $1 } END { r = int(p * NR / 100); if (r < p * NR / 100) r++; if (r < 1) r = 1; print v[r] }'; }
 # max_of <values…> : the largest value; nothing for no value.
 max_of() { percentile 100 "$@"; }
 # max_gap <times…> : the largest difference between two consecutive times in the order given. The caller brackets the capture with its start

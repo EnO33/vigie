@@ -16,6 +16,7 @@ BIN="$ROOT/target/release/vigie-shell"
 D="python3 -I $ROOT/tools/engine/ui_drive.py"
 M=tools/engine/measure-shell.sh
 source tools/engine/measure-calc.sh
+source tools/engine/poll.sh
 source tools/engine/measure-shell.sh
 SECRETS=org.freedesktop.secrets
 LOGIN=/org/freedesktop/secrets/collection/login
@@ -163,16 +164,13 @@ fi
 if [ "$1" != --inner ]; then exec xvfb-run -a "$SELF" --inner "$@"; fi
 shift
 KC_TMP=$(mktemp -d); export KC_TMP
-trap 'rm -rf "$KC_TMP"' EXIT
 # A bus without activatable services: nothing can start gnome-keyring behind our back (« keychain absent »).
-cat >"$KC_TMP/nosvc.conf" <<'XML'
-<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
-<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
-XML
+NOSVC=$(nosvc_conf)
+trap 'rm -rf "$KC_TMP" "$NOSVC"' EXIT
 # session <mode> <function> : runs the function in a fresh D-Bus session set up for the mode.
 session() {
   local config=()
-  [ "$1" != absent ] || config=(--config-file="$KC_TMP/nosvc.conf")
+  [ "$1" != absent ] || config=(--config-file="$NOSVC")
   echo "=== mode=$1 case=$2"
   dbus-run-session "${config[@]}" -- "$SELF" --case "$1" "$2"
 }

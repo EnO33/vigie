@@ -90,11 +90,8 @@ if [ "${ALL_INNER:-}" != 1 ]; then
   BASE="$("$D/baseline.sh" "$PROTO" "$SHELL_BIN")" || status=$?
   exit_ok "baseline.sh failed" "$status"
   echo "$BASE"
-  CONF="$(mktemp)"; trap 'rm -f "$CONF"' EXIT
-  cat >"$CONF" <<'XML'
-<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
-<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
-XML
+  trap 'rm -f "$CONF"' EXIT
+  CONF="$(nosvc_conf)"
   MARK="$(mktemp -u)"   # the inner run creates it once it runs: without it, xvfb-run never started the script (e.g. Xvfb failed)
   ALL_MARK="$MARK" ALL_INNER=1 BASE_OUT="$BASE" xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session --config-file="$CONF" -- \
     "$0" "$PROTO" "$SHELL_BIN" "$FONT" "$OUT" || status=$?
