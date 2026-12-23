@@ -271,6 +271,7 @@ case "$1" in
   reload-time)
     printf '<title>Vigie rouge</title><body style="margin:0;background:#f00">' >"$TMP/site/red.html"; serve
     URL="http://127.0.0.1:$PORT/red.html"
+    card_off "$XDG_CONFIG_HOME" # probe reads the active row at x = 14 of the window: no card inset
     provenance Cargo.lock "$BIN" --ready-marker "$URL"
     # fresh_row <stale>: the interface shows an active row other than <stale>. A probe failure (timeout, X error) is not a row.
     # Each probe spawns python (tens of ms): the figures are upper bounds on purpose, the deadline must cover that latency.

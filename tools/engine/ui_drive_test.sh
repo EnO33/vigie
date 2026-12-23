@@ -140,6 +140,7 @@ def run(*argv):
     sys.argv = ["ui_drive.py", *argv]
     u.main()
     return list(log)
+assert u.AI_OPEN == (261, 139) and not hasattr(u, "CUE_AI_OPEN"), u.AI_OPEN  # one AI button constant, measured
 assert run("ai-open") == [
     ("click", *u.AI_OPEN), ("line", "open"), ("line", "ai panel shown"), ("state", u.PANEL_DRAWN),
 ], log

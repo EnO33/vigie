@@ -319,7 +319,7 @@ def keys_remove(row):
 
 KEYS_REMOVE_AREA = (92, 186, 80, 20)  # where "Retirer" is drawn beside "Enregistrer" of row 0 (measured on 800x600)
 KEYS_FIELD_AREA = (12, 160, 270, 14)  # inside the key field of row 0, off its border (measured on 800x600)
-AI_OPEN = (176, 140)  # "AI" button, measured on an 800x600 screenshot
+AI_OPEN = (261, 139)  # "AI" button of the interface column, measured on an 800x600 screenshot
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
@@ -688,7 +688,6 @@ def appearance_walk(out_dir, theme, width, height):
 
 
 # Chrome cues (story #1001). Positions measured on an 800x600 window, AI panel open, one tab.
-CUE_AI_OPEN = (261, 139)  # "AI" button of the interface column (AI_OPEN is the older layout: it hits "Appearance" now)
 CUE_SELECT_FACE = (500, 21)  # inside the closed #ai-provider, off its border and text
 CUE_POPUP_AREA = (305, 36, 316, 160)  # where the popup list is drawn under the select
 CUE_OPTION = (306, 60)  # window position of an option row: x is its left edge (indicator column)
@@ -751,7 +750,7 @@ def cue_shots(out_dir, theme, width, height):
     os.makedirs(out_dir, exist_ok=True)
     print(f"theme_observed={choose_theme(theme, height)}", flush=True)
     before = region_bytes(AI_MESSAGES)
-    click(*CUE_AI_OPEN)
+    click(*AI_OPEN)
     panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
     print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
     print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)

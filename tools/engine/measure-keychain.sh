@@ -16,6 +16,7 @@ BIN="$ROOT/target/release/vigie-shell"
 D="python3 -I $ROOT/tools/engine/ui_drive.py"
 M=tools/engine/measure-shell.sh
 source tools/engine/measure-calc.sh
+source tools/engine/poll.sh
 source tools/engine/measure-shell.sh
 SECRETS=org.freedesktop.secrets
 LOGIN=/org/freedesktop/secrets/collection/login
@@ -53,6 +54,7 @@ start_daemon() {
 case_setup() { # <mode>
   CASE="$KC_TMP/$1-$2"; mkdir -p "$CASE"/{home,data,config,run}; chmod 700 "$CASE/run"
   export HOME="$CASE/home" XDG_DATA_HOME="$CASE/data" XDG_CONFIG_HOME="$CASE/config" XDG_RUNTIME_DIR="$CASE/run"
+  card_off "$XDG_CONFIG_HOME" # ui_drive.py clicks measured with no card inset
   case "$1" in
     keyring|invalid) start_daemon ;;
     locked)
@@ -95,7 +97,7 @@ c_witness() {
   for w in "$w1" "$w2"; do
     echo "hits[$w]: \$XDG_DATA_HOME/vigie=$(hits "$XDG_DATA_HOME/vigie" "$w") \$XDG_CONFIG_HOME/vigie=$(hits "$XDG_CONFIG_HOME/vigie" "$w") stdout=$(hits "$CASE/run.out" "$w") stderr=$(hits "$CASE/run.err" "$w") whole_XDG_DATA_HOME=$(hits "$XDG_DATA_HOME" "$w") whole_HOME=$(hits "$HOME" "$w")"
   done
-  echo "files_under_vigie_dirs: $(find "$XDG_DATA_HOME/vigie" "$XDG_CONFIG_HOME/vigie" -type f 2>/dev/null | wc -l)"
+  echo "files_under_vigie_dirs: $(find "$XDG_DATA_HOME/vigie" "$XDG_CONFIG_HOME/vigie" -type f ! -name appearance.toml 2>/dev/null | wc -l)"
   echo "stderr_lines=$(wc -l <"$CASE/run.err") (G_MESSAGES_DEBUG=all)"
   [ -z "${KC_KEEP:-}" ] || cp "$CASE"/*.png "$KC_KEEP"/ # KC_KEEP=<dir>: keep the screenshots
 }
