@@ -36,15 +36,21 @@ An earlier run gave median 32.9 ms, p95 38.2 ms. The key's XTest delivery and th
 ## No network
 
 `BIN=... tools/engine/scheme-e2e.sh`, scenario `strace`: `strace -f -e trace=connect` over start + 4 theme changes (Light, Dark, Sage, System, by key)
-+ one OS scheme change (the fake portal of #1032 emits dark), card and gradient on. Result: `inet_connects=0 control_inet_connects=1 theme_changes=4
-light_at_start=PASS light_back_on_system=PASS sidebar_after_scheme_change=#1b1c1f verdict=PASS`. The control is a Python `connect` to `127.0.0.1:9` under the same filter.
++ one OS scheme change (the fake portal of #1032 emits dark), card and gradient on. Raw output (Xvfb run of 2026-12-23):
+```
+picked light sidebar=light
+picked dark sidebar=dark
+picked sage sidebar=sage
+picked system sidebar=light
+strace inet_connects=0 control_inet_connects=1 (want 0, control >= 1) theme_changes=4 (want 4; 3 of 4 seen in pixels, the pick light light shows System's Light already) light_back_on_system=PASS sidebar_after_scheme_change=#1b1c1f verdict=PASS
+``` The control is a Python `connect` to `127.0.0.1:9` under the same filter.
 The run starts Light (the driver reads the Light palette) and ends Dark: the final Dark proves the scheme change reached the shell.
 
 ## Restarts
 
 `BIN=... tools/engine/theme-measure.sh restart`: one `appearance-walk` over the four groups (theme, accent, backdrop, card). Same shell and WebKit
 processes (pid and start time) before and after, ready marker printed once. The walk is checked, not only run: every accent, backdrop and card control
-must be reached (`reached=yes`), and Space on the card checkbox must remove its accent (`card_toggled=yes`), else the verdict is NOT-VERIFIED.
+must be reached (`reached=yes`), and the card checkbox must be seen with its accent before Space and without it after (`card_toggled=yes`), the walk must print the 8 accent, backdrop and card `shot` lines, else the verdict is NOT-VERIFIED.
 Raw: `theme_observed=dark`, `card_toggled=yes`, `restart processes_before=5 processes_after=5 ready_markers=1 verdict=PASS`. 0 restarts for theme, accent, backdrop and card.
 Limits: no page is loaded in this walk, so the card margin shows the same background pixels on or off: the toggle is seen on the checkbox, not on the layout.
 A first replay found the backdrop group entered on Gradient (the saved choice), not Tint: the walk now goes up to the first option before walking down.

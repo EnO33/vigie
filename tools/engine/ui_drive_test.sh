@@ -285,7 +285,7 @@ except SystemExit as e:
 else:
     raise AssertionError("walk finished without an opener")
 # Model: 6 stops, the opener (7th), the section (theme, accent, backdrop radios, card); Shift+Tab from the card goes back to Close.
-state = {"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True}
+state = {"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": True}
 def box_of(focus):
     kind, *rest = focus if isinstance(focus, tuple) else (focus,)
     if kind == "opener": return u.APPEARANCE_OPEN_BOX
@@ -308,6 +308,8 @@ def press(keysym, shift=False):
             state["open"] = True; state["focus"] = ("opt", "theme", state["theme"])
         elif f == "close":
             state["open"] = False; state["focus"] = "opener"
+    elif keysym == 0x20 and f == ("opt", "card", 0) and not state.get("space_dead"):
+        state["card"] = not state["card"]
     elif keysym in (0xFF54, 0xFF52) and isinstance(f, tuple) and not state["ignore"]:
         d = 1 if keysym == 0xFF54 else -1
         g = f[1]
@@ -324,6 +326,9 @@ def colours_in(rect):
             x, y, w, h = u.option_box(g, state[g])
             if rect == (x + w // 2 - 2, y + h // 2 - 2, 5, 5):
                 return accents
+        x, y, w, h = u.option_box("card", 0)
+        if state["card"] and rect == (x + w // 2 - 2, y + h // 2 - 2, 5, 5):
+            return accents
     return {0xF6F5F4}
 presses.clear()
 u.key = lambda keysym: (presses.append(keysym), press(keysym))
@@ -338,12 +343,19 @@ shots = [l for l in lines if l.startswith("shot ")]
 assert len(shots) == 15, shots  # 5 down + 2 up + 5 accents + 2 backdrops + 1 card
 assert "opener_tabs=7" in lines and "theme_observed=dark" in lines, lines
 assert "closed_focus_on_opener=yes" in lines and "reopened=yes" in lines, lines
+assert "card_toggled=yes" in lines, lines  # card on, Space turns it off: seen on, then off
 rings = {l.split()[1].rsplit("/", 1)[1]: l.split("ring=")[1].split()[0] for l in shots}
 tab_reached = {"dark-accent-1.png", "dark-backdrop-1.png", "dark-card-1.png"}  # Tab draws the ring; the theme group starts on Light, so its first stop is reached by an arrow
 assert {n for n, r in rings.items() if r == "yes"} == tab_reached, rings
 assert all(r == "no" for n, r in rings.items() if n not in tab_reached), rings  # arrow-reached: ring hidden, reported not passed
 reached = {l.split()[1].rsplit("/", 1)[1]: l.split("reached=")[1] for l in shots}
 assert all(r == "yes" for r in reached.values()), reached  # ring or checked dot proves each stop
+# Card off at start and its dot never seen on: the dot reads "no" after Space too, which is not a toggle seen.
+state.update({"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": False, "space_dead": True})
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    walk(out, "dark")
+assert "card_toggled=yes" not in buf.getvalue().splitlines() and "card_toggled=no" in buf.getvalue().splitlines(), buf.getvalue()
 # Arrows ignored: the focus never moves, so no arrow-reached shot may claim "yes".
 state.update({"focus": "page", "tabs": 0, "open": False, "ignore": True, "theme": 1, "accent": 0, "backdrop": 0, "ring": True})
 buf = io.StringIO()

@@ -34,13 +34,20 @@ restart_verdict() { if [ -z "$1" ]; then echo NOT-VERIFIED; elif [ "$1" = "$2" ]
 # walk_verdict <walk output> <base verdict>: PASS only when the card really toggled and every accent, backdrop and card control was reached.
 walk_verdict() {
   if [ "$2" != PASS ]; then echo "$2"; return; fi
-  if grep -aq '^card_toggled=yes$' "$1" && ! grep -a '^shot .*-\(accent\|backdrop\|card\)-' "$1" | grep -qv 'reached=yes'; then echo PASS; else echo NOT-VERIFIED; fi
+  # 5 accents + 2 backdrops + 1 card: fewer lines than that would pass on missing observations
+  local shots reached
+  shots=$(grep -ac '^shot .*-\(accent\|backdrop\|card\)-' "$1" || true); reached=$(grep -ac '^shot .*-\(accent\|backdrop\|card\)-.* reached=yes$' "$1" || true)
+  if grep -aq '^card_toggled=yes$' "$1" && [ "$shots" = 8 ] && [ "$reached" = 8 ]; then echo PASS; else echo NOT-VERIFIED; fi
 }
+
+# count_seen <values>: switches seen, i.e. values that are not `none` (an empty list is 0, not one empty line).
+count_seen() { printf '%s\n' $1 | grep -v '^$' | grep -vc none || true; }
 
 # procs <pid>: pid and start time of the process and its descendants, one line each, sorted.
 procs() {
   local p
-  for p in $(descendants "$1"); do echo "$p $(awk '{ print $22 }' "/proc/$p/stat" 2>/dev/null)"; done | sort
+  # fields after the last ")" (comm may hold spaces): state is the 1st, starttime the 20th
+  for p in $(descendants "$1"); do echo "$p $(sed 's/.*) //' "${PROC_ROOT:-/proc}/$p/stat" 2>/dev/null | awk '{ print $20 }')"; done | sort
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
@@ -72,7 +79,7 @@ case $what in
 switch)
   drive theme-switch 20 >"$T/switch.out" 2>"$T/switch.err" || { cat "$T/switch.err" >&2; echo "switch NOT-VERIFIED: driver failed"; exit 1; }
   cat "$T/switch.out"
-  values=$(switch_values "$T/switch.out"); seen=$(printf '%s\n' $values | grep -vc none || true)
+  values=$(switch_values "$T/switch.out"); seen=$(count_seen "$values")
   # shellcheck disable=SC2086
   med=$(percentile 50 $(printf '%s\n' $values | grep -v none)); p95=$(percentile 95 $(printf '%s\n' $values | grep -v none))
   v=$(switch_verdict "${p95:-999}" "$seen" 20)

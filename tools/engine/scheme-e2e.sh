@@ -122,7 +122,7 @@ chmod +x "$T/strace-bin"
 # Starts Light: the driver's row probe reads the Light palette; the closing Dark proves the scheme change (not the fallback).
 portal_start 2 || exit 2
 BIN="$T/strace-bin" start strace || exit 2
-pre=$(pixel_verdict "$LIGHT" "$(await "$LIGHT")")
+await "$LIGHT" >/dev/null # the shell is up and Light before the first key
 # Four picks by key (arrows also pass through the radios in between: more changes happen, 4 are checked), the last back to System: the portal change below is seen.
 pick_out=$(drive theme-pick light dark sage system 2>"$T/pick.err" || true)
 [ -s "$T/pick.err" ] && cat "$T/pick.err" >&2
@@ -144,6 +144,6 @@ v=$(net_verdict "$shell_n" "$control_n")
 [ "$v" != PASS ] || [ "$(pixel_verdict "$DARK" "$seen")" = PASS ] || v=NOT-VERIFIED
 # fewer than 4 theme changes driven, or System not back (Light again) before the scheme change: the 0 covers less than claimed
 [ "$v" != PASS ] || { [ "$picked" = 4 ] && [ "$pre_system" = PASS ]; } || v=NOT-VERIFIED
-report strace "$v" "inet_connects=$shell_n control_inet_connects=$control_n (want 0, control >= 1) theme_changes=$picked (want 4) light_at_start=$pre light_back_on_system=$pre_system sidebar_after_scheme_change=$seen"
+report strace "$v" "inet_connects=$shell_n control_inet_connects=$control_n (want 0, control >= 1) theme_changes=$picked (want 4; 3 of 4 seen in pixels, the pick light light shows System's Light already) light_back_on_system=$pre_system sidebar_after_scheme_change=$seen"
 
 exit "$(exit_code "${VERDICTS[@]}")"
