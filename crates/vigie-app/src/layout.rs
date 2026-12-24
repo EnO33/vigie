@@ -1,4 +1,5 @@
-//! Window layout: a 300 px chrome on the left, pages on the right; the AI panel widens the chrome.
+//! Window layout: a 300 px chrome on the left, pages on the right (the whole window when the
+//! chrome overlays them); the AI panel widens the chrome.
 
 use crate::design::Px;
 use crate::ports::{PageArea, PageAreaError};
@@ -29,7 +30,8 @@ pub const MIN_PAGES_WIDTH: u32 = 1;
 /// Why a window cannot be laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LayoutError {
-    /// The window does not leave at least [`MIN_PAGES_WIDTH`] px of pages beside the chrome.
+    /// The window does not leave at least [`MIN_PAGES_WIDTH`] px of pages (beside the chrome when
+    /// docked).
     #[error("window too narrow: {width} px")]
     TooNarrow {
         /// Width provided.
@@ -103,9 +105,8 @@ pub fn layout(
         ChromeMode::Docked => chrome_width,
         ChromeMode::Overlay => 0,
     };
-    let pages_width = width
-        .checked_sub(docked_inset)
-        .ok_or(LayoutError::TooNarrow { width })?;
+    // Cannot underflow: `chrome_width <= max_chrome < width`.
+    let pages_width = width.saturating_sub(docked_inset);
     let margin = card_margin.get();
     let mx = margin.min(pages_width.saturating_sub(MIN_PAGES_WIDTH) / 2);
     let my = margin.min(height.saturating_sub(1) / 2);
@@ -343,7 +344,22 @@ mod tests {
     fn overlay_extreme_sizes() {
         let l = overlay(u32::MAX, u32::MAX, PanelState::Open, 0).unwrap();
         assert_eq!(l.pages.width(), u32::MAX);
-        assert!(overlay(u32::MAX, u32::MAX, PanelState::Open, u32::MAX).is_ok());
+        let m = overlay(u32::MAX, u32::MAX, PanelState::Open, u32::MAX).unwrap();
+        assert_eq!(
+            m.pages,
+            PageArea::new(2_147_483_647, 2_147_483_647, 1, 1).unwrap()
+        );
+        // 2 * margin overflows u32: the margin is reduced, not wrapped.
+        let h = overlay(u32::MAX, 768, PanelState::Closed, 1 << 31).unwrap();
+        assert_eq!(h.pages.x(), 2_147_483_647);
+    }
+
+    #[test]
+    fn overlay_cutoff_is_301() {
+        assert_eq!(
+            overlay(301, 768, PanelState::Closed, 0).unwrap().pages,
+            area(0, 301, 768)
+        );
     }
 
     proptest! {
@@ -362,7 +378,11 @@ mod tests {
             prop_assert!(o.pages.y().checked_add(o.pages.height()).is_some_and(|e| e <= height));
             let right = width.saturating_sub(o.pages.x()).saturating_sub(o.pages.width());
             prop_assert_eq!(o.pages.x(), right);
-            if width >= margin.saturating_mul(2).saturating_add(MIN_PAGES_WIDTH) {
+            if margin
+                .checked_mul(2)
+                .and_then(|n| n.checked_add(MIN_PAGES_WIDTH))
+                .is_some_and(|n| width >= n)
+            {
                 prop_assert_eq!(o.pages.x(), margin);
             }
         }
