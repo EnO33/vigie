@@ -36,6 +36,30 @@ shot_count() { local n; n=$(grep -ac "^shot .* $2=$3\( \|\$\)" "$1" 2>/dev/null 
 # value <walk output> <key> : the value of the `key=value` line (empty when absent).
 value() { { grep -a "^$2=" "$1" 2>/dev/null | tail -n1; } | cut -d= -f2- || true; }
 
+# walk_rows <theme> <walk ok 1|0> <walk output> : the reach, ring and close rows of one walk. Each row blames its own cause:
+# a walk that exited non-zero after its shots (Close not reached) is the close row's FAIL, not the reach row's.
+walk_rows() {
+  local theme=$1 ok=$2 w=$3 want have yes no unknown r_yes r_no observed closed reopened close_reached
+  want=$(expected_shots "$theme")
+  have=$(grep -ac '^shot ' "$w" || true) # the walk's own shot lines: stale PNGs of older runs do not count
+  yes=$(shot_count "$w" ring yes); no=$(shot_count "$w" ring no); unknown=$(shot_count "$w" ring unknown)
+  r_yes=$(shot_count "$w" reached yes); r_no=$(shot_count "$w" reached no)
+  # reach: every shot carries a proof that the focus was on that control (ring, or the checked dot of a radio); no proof is NOT-VERIFIED
+  row "$theme-reach" "$([ "$have" = "$want" ] && [ "$r_no" = 0 ] && echo 1 || echo 0)" "$([ "$r_yes" = "$want" ] && echo 1 || echo 0)" "walk_ok=$ok opener_tabs=$(value "$w" opener_tabs) shots=$have (want $want) reached_yes=$r_yes reached_no=$r_no (want yes=$want)"
+  observed=$(value "$w" theme_observed)
+  row "$theme-ring" "$([ "$no" = 0 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$unknown" = 0 ] && [ "$yes" = "$want" ] && [ "$observed" = "$theme" ] && echo 1 || echo 0)" "ring_yes=$yes ring_no=$no ring_unknown=$unknown (want yes=$want) theme_observed=$observed (want $theme)"
+  close_reached=$(value "$w" close_reached); closed=$(value "$w" closed_focus_on_opener); reopened=$(value "$w" reopened)
+  row "$theme-close" "$([ "$close_reached" != no ] && [ "$closed" != no ] && [ "$reopened" != no ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$closed" = yes ] && [ "$reopened" = yes ] && echo 1 || echo 0)" "close_reached=$close_reached closed_focus_on_opener=$closed reopened=$reopened (want yes yes yes)"
+}
+
+# keys_row <driven ok 1|0> <keys-view-check output> <out dir> : a view that could not be driven is NOT-VERIFIED, not a FAIL of the view.
+keys_row() {
+  local pass=0
+  # `row` FAILs a violated check whatever `reached` says: an undriven view is not a violated check, whatever keys-view-check read.
+  { [ "$1" = 0 ] || [ "$2" = "configured=yes field_text=no" ]; } && pass=1
+  row keys "$pass" "$1" "driven=$1 $2 (want configured=yes field_text=no); review $3/keys-view.png by hand before linking it"
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
 CALLER=$PWD
@@ -77,17 +101,7 @@ for theme in $THEMES; do
   drive appearance-walk "$OUT" "$theme" >"$T/walk-$theme.out" 2>"$T/walk-$theme.msg" || ok=0
   sed 's/^/  /' "$T/walk-$theme.out" "$T/walk-$theme.msg"
   stop
-  want=$(expected_shots "$theme")
-  w="$T/walk-$theme.out"
-  have=$(grep -ac '^shot ' "$w" || true) # the walk's own shot lines: stale PNGs of older runs do not count
-  yes=$(shot_count "$w" ring yes); no=$(shot_count "$w" ring no); unknown=$(shot_count "$w" ring unknown)
-  r_yes=$(shot_count "$w" reached yes); r_no=$(shot_count "$w" reached no)
-  # reach: every shot carries a proof that the focus was on that control (ring, or the checked dot of a radio); no proof is NOT-VERIFIED
-  row "$theme-reach" "$([ "$ok" = 1 ] && [ "$have" = "$want" ] && [ "$r_no" = 0 ] && echo 1 || echo 0)" "$([ "$r_yes" = "$want" ] && echo 1 || echo 0)" "walk_ok=$ok opener_tabs=$(value "$w" opener_tabs) shots=$have (want $want) reached_yes=$r_yes reached_no=$r_no (want yes=$want)"
-  observed=$(value "$w" theme_observed)
-  row "$theme-ring" "$([ "$no" = 0 ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$unknown" = 0 ] && [ "$yes" = "$want" ] && [ "$observed" = "$theme" ] && echo 1 || echo 0)" "ring_yes=$yes ring_no=$no ring_unknown=$unknown (want yes=$want) theme_observed=$observed (want $theme)"
-  closed=$(value "$w" closed_focus_on_opener); reopened=$(value "$w" reopened)
-  row "$theme-close" "$([ "$closed" != no ] && [ "$reopened" != no ] && echo 1 || echo 0)" "$([ "$ok" = 1 ] && [ "$closed" = yes ] && [ "$reopened" = yes ] && echo 1 || echo 0)" "closed_focus_on_opener=$closed reopened=$reopened (want yes yes)"
+  walk_rows "$theme" "$ok" "$T/walk-$theme.out"
 done
 
 echo "=== keys: AI keys view with one saved test key"
@@ -99,6 +113,6 @@ drive shot "$OUT/keys-view.png" || ok=0
 view=$(drive keys-view-check 0 2>"$T/view.msg") || ok=0
 echo "  $view"; sed 's/^/  /' "$T/view.msg"
 stop
-row keys "$([ "$view" = "configured=yes field_text=no" ] && echo 1 || echo 0)" "$ok" "driven=$ok $view (want configured=yes field_text=no); review $OUT/keys-view.png by hand before linking it"
+keys_row "$ok" "$view" "$OUT"
 
 exit "$FAILED"

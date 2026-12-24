@@ -353,7 +353,7 @@ def press(keysym, shift=False):
             state["focus"] = "opener" if state["tabs"] == 7 else "page"
         else:
             state["focus"] = {"theme": ("opt", "accent", state["accent"]), "accent": ("opt", "backdrop", state["backdrop"]), "backdrop": ("opt", "card", 0)}[f[1]]
-    elif keysym == 0xFF09:
+    elif keysym == 0xFF09 and isinstance(f, tuple):
         state["focus"] = {"card": ("opt", "backdrop", state["backdrop"]), "backdrop": ("opt", "accent", state["accent"]), "accent": ("opt", "theme", state["theme"]), "theme": "close"}[f[1]]
     elif keysym == 0xFF0D:
         if f == "opener":
@@ -368,9 +368,12 @@ def press(keysym, shift=False):
         state[g] = max(0, min(len(u.GROUP_ROWS[g]) - 1, state[g] + d))
         state["focus"] = ("opt", g, state[g])
         state["ring"] = False  # the arrow hides the ring: the walk must report it, not pass it
+def painted():
+    """Theme on screen: the stored one, or the first (light) when the repaint never comes."""
+    return "light" if state.get("stuck") or state["theme"] == 0 else u.THEMES[state["theme"]]
 def colours_in(rect):
     box = box_of(state["focus"])
-    accents = {u.accent_rgb(t, i) for t in ("light", "dark", "high-contrast") for i in range(5)}
+    accents = {u.accent_rgb(painted(), state["accent"])}  # the one accent of the chosen accent group: a wrong index must not match
     if box and state["ring"] and rect in u.ring_bands(box):
         return accents
     if state["open"]:
@@ -386,7 +389,7 @@ presses.clear()
 u.key = lambda keysym: (presses.append(keysym), press(keysym))
 u.key_with = lambda mods, keysym: press(keysym, shift=True)
 u.colours_in = colours_in
-u.observed_theme = lambda h: "dark" if state["theme"] == 2 else "light" if state["theme"] <= 1 else "other"
+u.observed_theme = lambda h: painted()
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     walk(out, "dark")
@@ -402,6 +405,31 @@ assert {n for n, r in rings.items() if r == "yes"} == tab_reached, rings
 assert all(r == "no" for n, r in rings.items() if n not in tab_reached), rings  # arrow-reached: ring hidden, reported not passed
 reached = {l.split()[1].rsplit("/", 1)[1]: l.split("reached=")[1] for l in shots}
 assert all(r == "yes" for r in reached.values()), reached  # ring or checked dot proves each stop
+# Theme never repainted: the colours are unknown (NOT-VERIFIED, not FAIL) and the walk still closes and reopens with the light accent.
+state.update({"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": True, "space_dead": False, "stuck": True})
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    walk(out, "dark")
+stuck_lines = buf.getvalue().splitlines()
+stuck = {l.split()[1].rsplit("/", 1)[1]: l.split("ring=")[1] for l in stuck_lines if l.startswith("shot ")}
+assert all(v == "unknown reached=unknown" for n, v in stuck.items() if n.split("-")[1] != "theme"), stuck
+assert stuck["dark-theme-3.png"] == "unknown reached=unknown" and stuck["dark-theme-5.png"] == "unknown reached=unknown", stuck  # Dark / Sage not painted
+assert "close_reached=yes" in stuck_lines and "closed_focus_on_opener=yes" in stuck_lines and "reopened=yes" in stuck_lines, stuck_lines
+state["stuck"] = False
+# Close never reached: the walk says so before it exits.
+state.update({"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": True, "space_dead": False})
+real_press = press
+press = lambda keysym, shift=False: real_press(keysym, shift) if not (shift and keysym == 0xFF09) else None
+buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(buf):
+        walk(out, "dark")
+except SystemExit as e:
+    assert "close button was not reached" in str(e.code), e.code
+else:
+    raise AssertionError("walk finished without reaching Close")
+assert "close_reached=no" in buf.getvalue().splitlines(), buf.getvalue()
+press = real_press
 # Card off at start and its dot never seen on: the dot reads "no" after Space too, which is not a toggle seen.
 state.update({"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": False, "space_dead": True})
 buf = io.StringIO()
@@ -411,12 +439,37 @@ assert "card_toggled=yes" not in buf.getvalue().splitlines() and "card_toggled=n
 # Arrows ignored: the focus never moves, so no arrow-reached shot may claim "yes".
 state.update({"focus": "page", "tabs": 0, "open": False, "ignore": True, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": True, "space_dead": False})
 buf = io.StringIO()
-with contextlib.redirect_stdout(buf):
-    walk(out, "dark")
+try:
+    with contextlib.redirect_stdout(buf):
+        walk(out, "dark")
+except SystemExit:
+    pass  # the accent never changed, so the Close search (Orange) finds nothing: the shots are what this case reads
 ignored = {l.split()[1].rsplit("/", 1)[1]: l.split("reached=")[1] for l in buf.getvalue().splitlines() if l.startswith("shot ")}
-assert ignored and ignored["dark-theme-5.png"] == "no", ignored
+assert ignored and ignored["dark-theme-5.png"] != "yes", ignored  # the theme never repaints either: unknown, never a claimed reach
 names = sorted(l.split()[1].rsplit("/", 1)[1] for l in shots)
 assert "dark-theme-1.png" in names and "dark-theme-7.png" in names and "dark-card-1.png" in names, names
+PY
+
+  # Palette gate: ACCENT_RGB and SIDEBAR_BG are hand copies of crates/vigie-app/src/design.rs; a drift must fail here.
+  python3 -I -B - <<PY || fail "palette copy drifted from design.rs"
+import re, sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+src = open("$here/../../crates/vigie-app/src/design.rs").read()
+accents = ["Blue", "Teal", "Violet", "Magenta", "Orange"]
+group = {"Light": "on-light", "Sage": "on-light", "Dark": "dark", "HighContrast": "high-contrast"}
+want = {}
+for acc, themes, r, g, b in re.findall(r"\(Accent::(\w+), ([\w:| ]+)\) => Rgb::new\((0x\w+), (0x\w+), (0x\w+)\)", src):
+    for t in re.findall(r"Theme::(\w+)", themes):
+        want.setdefault(group[t], {})[accent_i := accents.index(acc)] = int(r, 16) << 16 | int(g, 16) << 8 | int(b, 16)
+assert want.keys() == u.ACCENT_RGB.keys() and all(len(v) == 5 for v in want.values()), want
+for g, row in want.items():
+    assert tuple(row[i] for i in range(5)) == u.ACCENT_RGB[g], (g, row, u.ACCENT_RGB[g])
+names = {"LIGHT": "light", "DARK": "dark", "HIGH_CONTRAST": "high-contrast", "SAGE": "sage"}
+side = {}
+for const, r, g, b in re.findall(r"const (\w+): Palette = Palette \{\s*sidebar_bg: Rgb::new\((0x\w+), (0x\w+), (0x\w+)\)", src):
+    side[int(r, 16) << 16 | int(g, 16) << 8 | int(b, 16)] = names[const]
+assert side == u.SIDEBAR_BG, (side, u.SIDEBAR_BG)
 PY
 
   # keys-view-check: the row shifts both probes, the line has the exact format.
