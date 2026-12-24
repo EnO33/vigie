@@ -139,20 +139,39 @@ def refused(call, text):
         assert text in str(e.code), e.code
     else:
         raise AssertionError("accepted: " + text)
+u.STABLE_READ_TIMEOUT = 0.1
+def ai_y(ys, caller="ai-open", light=False):
+    u.white_ys = lambda h: ys
+    u.observed_theme = lambda h: "light" if light else "dark"
+    return u.ai_button_y(600, caller)
 # ai-open y: one tab -> 139; two tabs (inactive row between the active one and "New tab") -> refused
-assert u.one_tab_ai_y(measured) == 139
+assert ai_y(measured) == 139
 # non-Light palettes: the fixed y, any-theme and cue-shots have one tab
-assert u.one_tab_ai_y([]) == 139
-assert u.one_tab_ai_y([8, 38, 99, 122]) == 139  # high-contrast: 1 px borders
-assert u.one_tab_ai_y([*range(9, 38), *range(100, 122)]) == 139  # Sage: #fff field and button, row not #fff
+assert ai_y([]) == 139
+assert ai_y([8, 38, 99, 122]) == 139  # high-contrast: 1 px borders
+assert ai_y([*range(9, 38), *range(100, 122)]) == 139  # Sage: #fff field and button, row not #fff
 # Light with unpainted rows: refused, not the fixed y
-refused(lambda: u.one_tab_ai_y([*range(9, 38), *range(100, 122)], "cue-shots", light=True), "cue-shots: Light theme")
-refused(lambda: u.one_tab_ai_y([], light=True), "Light theme")
+refused(lambda: ai_y([*range(9, 38), *range(100, 122)], "cue-shots", light=True), "cue-shots: Light theme")
+refused(lambda: ai_y([], light=True), "Light theme")
+# unknown theme: refused, not the fixed y
+u.white_ys = lambda h: []
+u.observed_theme = lambda h: None
+refused(lambda: u.ai_button_y(600), "theme is not readable")
+# stray white pixel between the field and an active row with a row above it: refused
+refused(lambda: ai_y([*range(9, 38), 97, *range(100, 128), *range(137, 159)]), "does not show exactly one tab")
+# frame partial for several polls (no "New tab" yet), then complete: retried, not refused
+u.STABLE_READ_TIMEOUT = 2.0
+partial = [*range(9, 38), *range(63, 91)]
+frames = iter([partial] * 6)
+u.white_ys = lambda h: next(frames, column)
+u.observed_theme = lambda h: "light"
+assert u.ai_button_y(600) == 139
+u.STABLE_READ_TIMEOUT = 0.1
 # stray white run above the field: still one tab
-assert u.one_tab_ai_y([*range(2, 5), *column]) == 139
+assert ai_y([*range(2, 5), *column]) == 139
 two = [*range(9, 38), *range(63, 91), *range(140, 162)]
 for bad in (two, [*range(9, 38), *range(95, 123), *range(133, 155)], [*range(9, 38), *range(63, 91)]):  # last: "New tab" missing (not below)
-    refused(lambda: u.one_tab_ai_y(bad, "cue-shots"), "cue-shots: the tab list does not show exactly one tab")
+    refused(lambda: ai_y(bad, "cue-shots"), "cue-shots: the tab list does not show exactly one tab")
 # keys-open follows the row bottom: two tabs are refused, not clicked at the fixed y
 u.observed_theme = lambda h: "light"
 u.white_ys = lambda h: column
@@ -174,6 +193,15 @@ u.time.sleep = sleeps.append
 u.pixel = lambda *a: -1
 assert not u.wait_pixel(0, 0, 1, timeout=0.05)
 assert sleeps, "wait_pixel busy-waits"
+# VIGIE_ORIGIN: two integers or exit 2 with a usage line
+assert u.parse_origin(None) is None and u.parse_origin("12 40") == (12, 40)
+for bad in ("12", "12,40", "a b", "1 2 3"):
+    try:
+        u.parse_origin(bad)
+    except SystemExit as e:
+        assert e.code == 2, e.code
+    else:
+        raise AssertionError("accepted " + bad)
 PY
 
   # AI panel actions: each one clicks its own control (window-relative) and types only in the message field.

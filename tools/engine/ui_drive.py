@@ -24,7 +24,7 @@
   ui_drive.py keys-view-check ROW      view open: prints `configured=yes|no field_text=yes|no` (a "Retirer" button drawn; dark text pixels inside the key field)
   ui_drive.py keys-remove ROW          "Retirer" (two clicks); view open
   ui_drive.py keys-cycle SECONDS      opens the view, then saves, replaces, removes (OpenAI) in a loop
-  ui_drive.py probe-stable             like probe, printed only when two reads 50 ms apart agree on a row (exit 1 otherwise)
+  ui_drive.py probe-stable             like probe, printed only when two reads agree on a one-tab row within 1 s (exit 1 otherwise)
   ui_drive.py ai-open                  waits up to 20 s for the interface, opens the AI panel with its "AI" button (not the Ctrl+Shift+A chord)
   ui_drive.py ai-select N              picks the Nth provider of the panel list (1 Anthropic, 2 OpenAI, 3 Mistral, 4 Ollama): select, Down x N, Return
   ui_drive.py ai-type TEXT             clicks the message field, types TEXT (lower case only)
@@ -250,6 +250,7 @@ KEYS_BELOW_ROW = 50  # y of the "Clés IA" button below the bottom of the only r
 ROW_TOP_GAP = 30  # white gap between the address field and the first row (26 measured); more means a row above the active one
 ONE_TAB_GAP = 12  # white gap between the only row and the "New tab" button (10 measured); more means another row sits between
 STABLE_READ_TIMEOUT = 2.0
+PROBE_STABLE_TIMEOUT = 1.0  # under the 3 s `timeout` of fresh_row in measure-scenarios.sh
 
 
 def runs(ys):
@@ -271,48 +272,71 @@ def first_run(ys):
     return tall[1] if len(tall) > 1 else None
 
 
+def one_tab_shape(ys):
+    """((top, bottom) of the only row or None, failure text or None). The gap above the row is measured from the end of the address field run,
+    so a stray white pixel between the field and the row cannot hide a row above it."""
+    tall = [(first, last) for first, last in runs(ys) if last - first + 1 >= MIN_ROW]
+    if len(tall) < 2:
+        return None, None
+    (_, field_end), (top, bottom) = tall[0], tall[1]
+    below = [y for y in ys if y > bottom]
+    if top - field_end > ROW_TOP_GAP or not below or below[0] - bottom > ONE_TAB_GAP:
+        return None, "the tab list does not show exactly one tab; the button position is only known with one tab"
+    return (top, bottom), None
+
+
 def one_tab_row_bottom(ys, caller, light=False):
     """Bottom y of the only row, valid with one tab only. No readable active row and not Light (high-contrast has 1 px #fff borders,
     Sage a #fff field on a non-#fff row) -> the fixed bottom, since any-theme and cue-shots run with one tab by construction.
     In Light a row must be readable (not painted yet -> exit); a readable row with another row around it exits."""
-    row = first_run(ys)
-    if row is None:
-        if light:
-            sys.exit(f"{caller}: Light theme but the tab rows are not painted; the button position cannot be checked")
-        return ONE_TAB_BOTTOM
-    top, bottom = row
-    above = [y for y in ys if y < top]
-    below = [y for y in ys if y > bottom]
-    if top - above[-1] > ROW_TOP_GAP or not below or below[0] - bottom > ONE_TAB_GAP:
-        sys.exit(f"{caller}: the tab list does not show exactly one tab; the button position is only known with one tab")
-    return bottom
+    row, failure = one_tab_shape(ys)
+    if failure is None and row is None and light:
+        failure = "Light theme but the tab rows are not painted; the button position cannot be checked"
+    if failure:
+        sys.exit(f"{caller}: {failure}")
+    return ONE_TAB_BOTTOM if row is None else row[1]
 
 
-def one_tab_ai_y(ys, caller="ai-open", light=False):
-    return one_tab_row_bottom(ys, caller, light) + AI_BELOW_ROW
+def stable_read(height, caller, judge, timeout=STABLE_READ_TIMEOUT):
+    """The one stability rule: polls the column until two reads in a row agree and judge(ys) -> (value, failure) accepts it; returns value.
 
+    A partial frame that holds still is retried until the deadline. Exits when unreadable, or with the last failure at the deadline."""
+    last, failed = [], []
 
-def stable_white_ys(height, caller):
-    """white_ys once two reads in a row agree (a frame still painting must not pass for the final column); exits when unreadable or never stable."""
-    last = []
-
-    def agreed():
+    def accepted():
         ys = white_ys(height)
         if ys is None:
             sys.exit(f"{caller}: the tab list column could not be read")  # an X failure must not pass for a non-Light theme
         same = bool(last) and last[0] == ys
         last[:] = [ys]
-        return (ys,) if same else None  # boxed: an empty column is a valid, falsy read
+        if not same:
+            return None
+        value, failure = judge(ys)
+        failed[:] = [failure] if failure else []
+        return None if failure else (value,)  # boxed: a falsy value is a valid read
 
-    agreed_read = wait_until(agreed, STABLE_READ_TIMEOUT, interval=0.02)
-    if agreed_read is None:
-        sys.exit(f"{caller}: the tab list column kept changing for {STABLE_READ_TIMEOUT} s")
-    return agreed_read[0]
+    boxed = wait_until(accepted, timeout, interval=0.02)
+    if boxed is None:
+        sys.exit(f"{caller}: {failed[0]}" if failed else f"{caller}: the tab list column kept changing for {timeout} s")
+    return boxed[0]
+
+
+def probe_judge(ys):
+    row, failure = one_tab_shape(ys)
+    return row, failure or (None if row else "no active row")
 
 
 def one_tab_row_bottom_live(height, caller):
-    ys = stable_white_ys(height, caller)
-    return one_tab_row_bottom(ys, caller, light=observed_theme(height) == "light")
+    def judge(ys):
+        theme = observed_theme(height)  # right after the column read: same frame in practice
+        if theme is None:
+            return None, "the theme is not readable; the button position cannot be checked"
+        row, failure = one_tab_shape(ys)
+        if failure is None and row is None and theme == "light":
+            failure = "Light theme but the tab rows are not painted; the button position cannot be checked"
+        return (ONE_TAB_BOTTOM if row is None else row[1]), failure
+
+    return stable_read(height, caller, judge)
 
 
 def ai_button_y(height, caller="ai-open"):
@@ -410,7 +434,7 @@ def keys_remove(row):
 
 KEYS_REMOVE_AREA = (92, 186, 80, 20)  # where "Retirer" is drawn beside "Enregistrer" of row 0 (measured on 800x600)
 KEYS_FIELD_AREA = (12, 160, 270, 14)  # inside the key field of row 0, off its border (measured on 800x600)
-AI_OPEN_X = 261  # "AI" button of the interface column, measured on an 800x600 screenshot; y: one_tab_ai_y
+AI_OPEN_X = 261  # "AI" button of the interface column, measured on an 800x600 screenshot; y: ai_button_y
 AI_SELECT = (460, 22)
 AI_PROMPT = (490, 515)
 AI_SEND = (365, 570)
@@ -937,6 +961,18 @@ def keys_view_check(row):
     return f"configured={probe(KEYS_REMOVE_AREA)} field_text={probe(KEYS_FIELD_AREA)}"
 
 
+def parse_origin(text):
+    """VIGIE_ORIGIN "X Y": the client origin when the window manager's frame shifts the window origin (wm_focus_scenario.sh); None when unset."""
+    if not text:
+        return None
+    try:
+        x, y = (int(v) for v in text.split())
+    except ValueError:
+        sys.stderr.write(f'usage: VIGIE_ORIGIN="X Y" (two integers), got {text!r}\n')
+        sys.exit(2)
+    return x, y
+
+
 def main():
     global ORIGIN
     if sys.argv[1:2] == ["marker-color"]:
@@ -949,20 +985,18 @@ def main():
             sys.exit(f"sidebar-colour: unknown theme {theme!r}, want one of {sorted(SIDEBAR_BG.values())}")
         print(found[0])
         return
+    origin = parse_origin(os.environ.get("VIGIE_ORIGIN"))
     x, y, width, height = window_geometry()
     ORIGIN = (x, y)
-    if os.environ.get("VIGIE_ORIGIN"):  # "X Y": the client origin when the window manager's frame shifts the window origin (wm_focus_scenario.sh)
-        ORIGIN = tuple(int(v) for v in os.environ["VIGIE_ORIGIN"].split())
+    if origin is not None:
+        ORIGIN = origin
     page = (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, height // 2)
     cmd = sys.argv[1]
     if cmd == "probe":
         print(*active_row(height))
-    elif cmd == "probe-stable":  # one process, two reads 50 ms apart: the row counts once both agree (fresh_row of measure-scenarios.sh)
-        first = active_row(height)
-        time.sleep(0.05)
-        if first[0] is None or active_row(height) != first:
-            sys.exit(1)
-        print(*first)
+    elif cmd == "probe-stable":  # one process, stable_read: the row counts once two reads agree and one tab shows (fresh_row of measure-scenarios.sh)
+        top_bottom = stable_read(height, "probe-stable", probe_judge, PROBE_STABLE_TIMEOUT)
+        print((top_bottom[0] + top_bottom[1]) // 2, top_bottom[1])
     elif cmd == "open":
         print(*open_tabs(int(sys.argv[2]), height))
     elif cmd == "switch":
