@@ -150,9 +150,13 @@ run() {
   return "$rc"
 }
 
+# Shell log lines of $1 other than the interface-shown notification.
+config_lines() { grep '^vigie-shell : ' "$1" | grep -vxF 'vigie-shell : interface shown'; true; }
+
 # Configuration: started with XDG_CONFIG_HOME=$1 (optional config.toml), the shell starts (the
 # marker appears), logs no "vigie-shell : " line if $1 = missing, and otherwise one such line
-# without the secret SECRET-TOKEN. Only non-fatality is checked (process alive), not the exit code.
+# without the secret SECRET-TOKEN. The "interface shown" notification is not a config line: it
+# arrives a frame after the marker, so it is filtered out. Only non-fatality is checked (process alive), not the exit code.
 config_case() {
   local cfg out err pid rc=1 mode=$1
   cfg=$(mktemp -d) out=$(mktemp) err=$(mktemp)
@@ -163,10 +167,10 @@ config_case() {
   if wait_ready "$pid" "$out" "config scenario ($mode)"; then
     kill -0 "$pid" && rc=0
     if [ "$mode" = invalid ]; then
-      grep -q '^vigie-shell : ' "$err" || rc=1
+      config_lines "$err" | grep -q . || rc=1
       ! grep -q SECRET-TOKEN "$err" || rc=1
     else
-      ! grep -q '^vigie-shell : ' "$err" || rc=1
+      ! config_lines "$err" | grep -q . || rc=1
     fi
   fi
   [ "$rc" -eq 0 ] || { echo "config scenario ($mode) failed" >&2; cat "$err" >&2; }

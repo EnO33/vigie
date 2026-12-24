@@ -162,6 +162,7 @@ enum WireCommand {
     AiStop {},
     AiNew {},
     AiShown {},
+    InterfaceShown {},
     // Appearance wire shape: `{"cmd":"appearance_theme","value":"dark"}`; `value` is the
     // vocabulary name (`system` included for the theme) or a boolean for the card.
     AppearanceOpen {},
@@ -310,6 +311,7 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
             Ok(UiCommand::Keys(KeyCommand::Remove(provider.into())))
         }
         WireCommand::AiShown {} => Ok(UiCommand::AiPanelShown),
+        WireCommand::InterfaceShown {} => Ok(UiCommand::InterfaceShown),
         WireCommand::AiOpen {} => Ok(UiCommand::Ai(AiCommand::Open)),
         WireCommand::AiClose {} => Ok(UiCommand::Ai(AiCommand::Close)),
         WireCommand::AiSelect { provider } => Ok(UiCommand::Ai(AiCommand::Select(provider.into()))),
@@ -1853,6 +1855,7 @@ mod tests {
         ("ai_stop", &[]),
         ("ai_new", &[]),
         ("ai_shown", &[]),
+        ("interface_shown", &[]),
         ("appearance_open", &[]),
         ("appearance_close", &[]),
         ("appearance_theme", &[("value", r#""dark""#)]),
@@ -1888,6 +1891,7 @@ mod tests {
             WireCommand::AiStop {} => "ai_stop",
             WireCommand::AiNew {} => "ai_new",
             WireCommand::AiShown {} => "ai_shown",
+            WireCommand::InterfaceShown {} => "interface_shown",
             WireCommand::AppearanceOpen {} => "appearance_open",
             WireCommand::AppearanceClose {} => "appearance_close",
             WireCommand::AppearanceTheme { .. } => "appearance_theme",
@@ -2393,6 +2397,15 @@ mod keys_tests {
     fn ai_shown_decodes_and_rejects_fields() {
         assert_eq!(decode(r#"{"cmd":"ai_shown"}"#), Ok(UiCommand::AiPanelShown));
         assert!(decode(r#"{"cmd":"ai_shown","text":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn interface_shown_decodes_and_rejects_fields() {
+        assert_eq!(
+            decode(r#"{"cmd":"interface_shown"}"#),
+            Ok(UiCommand::InterfaceShown)
+        );
+        assert!(decode(r#"{"cmd":"interface_shown","text":"x"}"#).is_err());
     }
 
     #[test]

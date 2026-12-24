@@ -548,7 +548,7 @@ def log_size():
         return 0
 
 
-def expect_line(token, timeout=5.0, since=0, prefix="ai command received: "):
+def expect_line(token, timeout=5.0, since=0, prefix="ai command received: ", who="ai panel"):
     """Waits for the shell's '<prefix><token>' stderr line written at or after byte offset `since`
     (log_size() before the click: an older line must not confirm this click). Needs --ready-marker."""
     path = shell_err_path()
@@ -563,7 +563,7 @@ def expect_line(token, timeout=5.0, since=0, prefix="ai command received: "):
             return False
         return wanted in text.splitlines()
 
-    wait_until(seen, timeout, f"ai panel: expected shell line not seen within {timeout:g} s: {wanted}")
+    wait_until(seen, timeout, f"{who}: expected shell line not seen within {timeout:g} s: {wanted}")
 
 
 def wait_state(name, timeout=5.0):
@@ -849,11 +849,9 @@ def hover(x, y):
 
 
 def wait_drawn(height, who):
-    """Waits for the sidebar colour (any theme), then lets the first paint settle. Returns the theme shown."""
-    wait_until(lambda: observed_theme(height), 20.0, f"{who}: the interface was not drawn within 20 s")
-    time.sleep(1.0)  # no row to prove the tab list is up: let the first paint settle
-    # the first frame can be another theme (Light) that turns into the stored one within the settle: read again
-    return wait_until(lambda: observed_theme(height), 5.0, f"{who}: the interface theme was not readable after the settle")
+    """Waits for the shell's `interface shown` line (layout done), then reads the theme on screen. Returns it."""
+    expect_line("shown", timeout=20.0, prefix="interface ", who=who)
+    return wait_until(lambda: observed_theme(height), 5.0, f"{who}: the interface theme was not readable after `interface shown`")
 
 
 def open_appearance(height, who):

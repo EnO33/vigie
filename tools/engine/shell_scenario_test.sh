@@ -114,6 +114,11 @@ if config_case missing 2>"$tmp/err"; then fail "config_case passed a shell that 
 elapsed_under 2
 grep -q "exited before ready marker (code 4)" "$tmp/err" || fail "config_case message: $(cat "$tmp/err")"
 
+# The interface-shown notification, whenever it arrives, is not a config line: "missing" still passes.
+printf '#!/usr/bin/env bash\necho "vigie-shell : interface shown" >&2\necho VIGIE_SPIKE_READY\nwhile :; do sleep 0.1; done\n' >"$tmp/target/debug/vigie-shell"
+config_case missing 2>"$tmp/err" || fail "config_case counted the interface shown line: $(cat "$tmp/err")"
+printf '#!/usr/bin/env bash\nexit 4\n' >"$tmp/target/debug/vigie-shell"
+
 # The other cases fail fast and clean on a shell that exits before the marker (stub still exits 4), with no display.
 # Each case must name itself and the code, finish in time, and leave no listener, local server or temp file.
 unset DISPLAY

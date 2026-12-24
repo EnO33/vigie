@@ -162,6 +162,7 @@ refused(lambda: ai_y([], light=True), "Light theme")
 # unknown theme: refused, not the fixed y
 u.white_ys = lambda h: []
 u.observed_theme = lambda h: None
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 refused(lambda: u.ai_button_y(600), "theme is not readable")
 # stray white pixel between the field and an active row with a row above it: refused
 refused(lambda: ai_y([*range(9, 38), 97, *range(100, 128), *range(137, 159)]), "does not show exactly one tab")
@@ -171,6 +172,7 @@ partial = [*range(9, 38), *range(63, 91)]
 frames = iter([partial] * 6)
 u.white_ys = lambda h: next(frames, column)
 u.observed_theme = lambda h: "light"
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 assert u.ai_button_y(600) == 139
 u.STABLE_READ_TIMEOUT = 0.1
 # stray white run above the field: still one tab
@@ -180,6 +182,7 @@ for bad in (two, [*range(9, 38), *range(95, 123), *range(133, 155)], [*range(9, 
     refused(lambda: ai_y(bad, "cue-shots"), "cue-shots: the tab list does not show exactly one tab")
 # keys-open follows the row bottom: two tabs are refused, not clicked at the fixed y
 u.observed_theme = lambda h: "light"
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 u.white_ys = lambda h: column
 assert u.keys_open_xy(600) == (125, 140) and u.ai_button_y(600) == 139
 u.white_ys = lambda h: two
@@ -337,6 +340,7 @@ $model_setup
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
 u.white_ys = lambda h: $one_tab_column
 u.observed_theme = lambda h: "light"
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 def walk(*argv):
     sys.argv = ["ui_drive.py", "appearance-walk", *argv]
     u.main()
@@ -413,6 +417,7 @@ u.key = lambda keysym: (presses.append(keysym), press(keysym))
 u.key_with = lambda mods, keysym: press(keysym, shift=True)
 u.colours_in = colours_in
 u.observed_theme = lambda h: painted()
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     walk(out, "dark")
@@ -535,19 +540,33 @@ import os
 assert sorted(os.listdir(out)) == ["dark-button-hover.png", "dark-option-hover.png", "dark-select-closed.png"], os.listdir(out)
 PY
 
-  # wait_drawn: the theme it returns is the one read after the settle (a first frame in Light turns into the stored theme).
+  # wait_drawn: waits for the `interface shown` line (no fixed sleep), then returns the theme read.
   python3 -I -B - <<PY || fail "wait-drawn"
 import sys
 sys.path.insert(0, "$tmp")
 import ui_drive as u
 $model_setup
-settled = {"yes": False}
-u.time.sleep = lambda s: settled.update(yes=True)
-u.observed_theme = lambda h: "dark" if settled["yes"] else "light"
+import os, tempfile
+err = tempfile.mkdtemp() + "/shell.err"
+os.environ["VIGIE_SHELL_ERR"] = err
+def no_sleep(s):
+    raise AssertionError("fixed sleep")
+u.time.sleep = no_sleep
+u.observed_theme = lambda h: "dark"
+open(err, "w").write("vigie-shell : interface shown\\n")
 assert u.wait_drawn(600, "test") == "dark"
+open(err, "w").write("")  # line missing: exits non-zero naming who
+real_line = u.expect_line
+u.expect_line = lambda token, timeout=5.0, **kw: real_line(token, timeout=0.01, **kw)
+try:
+    u.wait_drawn(600, "test")
+except SystemExit as e:
+    assert "test:" in str(e.code) and "interface shown" in str(e.code), e.code
+else:
+    raise AssertionError("missing line did not exit")
 PY
 
-  # open_appearance: waits on the sidebar colour (Sage has no #fff row), settles, and only then sends the first Tab.
+  # open_appearance: waits on the sidebar colour (Sage has no #fff row) and only then sends the first Tab.
   python3 -I -B - <<PY || fail "open-appearance"
 import sys
 sys.path.insert(0, "$tmp")
@@ -558,6 +577,7 @@ u.time.monotonic = iter(range(0, 10**9)).__next__
 u.wait_row = lambda *a, **k: events.append("wait_row") or (0, 0)  # would match a #fff button face in Sage
 themes = iter([None, None, "sage"] + ["sage"] * 50)
 u.observed_theme = lambda h: (events.append("theme"), next(themes))[1]
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 u.key = lambda keysym: events.append("key")
 u.ring_state = lambda box, colours, timeout=0.3: "yes"
 u.ring_now = lambda box, colours: "yes"
@@ -567,8 +587,8 @@ assert shown == "sage", shown
 assert "wait_row" not in events, events
 first_key = events.index("key")
 before_tab = events[:first_key]
-assert before_tab.count("theme") == 4 and ("sleep", 1.0) in before_tab, events
-assert before_tab[-1] == "theme" and ("sleep", 1.0) in before_tab[:-1], events  # the last theme read comes after the settle
+assert ("sleep", 1.0) not in before_tab, events  # no fixed settle
+assert before_tab[-1] == "theme" and "theme" in before_tab, events  # the theme is read before the first Tab
 PY
 
   # poll.sh keeps the theme list the scenarios loop over: it must be the driver's, minus System.

@@ -498,7 +498,8 @@ impl Browser {
             UiCommand::Keys(_)
             | UiCommand::Ai(_)
             | UiCommand::Appearance(_)
-            | UiCommand::AiPanelShown => Err(BrowseError::NotABrowseCommand),
+            | UiCommand::AiPanelShown
+            | UiCommand::InterfaceShown => Err(BrowseError::NotABrowseCommand),
         }
     }
 
@@ -1596,6 +1597,7 @@ mod tests {
                 | UiCommand::Ai(_)
                 | UiCommand::Appearance(_)
                 | UiCommand::AiPanelShown
+                | UiCommand::InterfaceShown
                 | UiCommand::HistoryClose
                 | UiCommand::HistoryClear
                 | UiCommand::HistoryRecover
