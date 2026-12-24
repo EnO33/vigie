@@ -4,7 +4,6 @@ set -uo pipefail
 cd "$(dirname "$0")"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 bash -n appearance-restart.sh || fail "bash -n"
-source ./poll.sh
 source ./appearance-restart.sh
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 verdict() { FAILED=0; row x "$@" d | sed 's/.*verdict=//'; }
@@ -20,7 +19,11 @@ printf 'picked dark sidebar=dark\n' >"$t/seen"; printf 'picked dark sidebar=ligh
 [ "$(verdict $(restart_checks 1 light light))" = FAIL ] || fail "choice lost everywhere must FAIL"
 [ "$(verdict $(restart_checks 0 dark dark))" = NOT-VERIFIED ] || fail "unobserved pick must be NOT-VERIFIED"
 [ "$(verdict $(restart_checks 0 light dark))" = FAIL ] || fail "unobserved pick with the choice lost must FAIL"
+[ "$(verdict $(restart_checks 0 light light))" = NOT-VERIFIED ] || fail "unobserved pick with nothing saved is a driver problem: NOT-VERIFIED"
 [ "$(verdict $(restart_checks 1 '' dark))" = FAIL ] || fail "nothing readable after restart must FAIL"
+printf '[x]\ntheme = "dark"\n' >"$t/a"; mkdir -p "$t/h/vigie"; cp "$t/a" "$t/h/vigie/appearance.toml"
+[ "$(stored_theme "$t/h")" = dark ] || fail "stored_theme reads the value"
+[ -z "$(stored_theme "$t/none")" ] || fail "stored_theme: absent file is empty"
 # unreadable_checks <shown> <driven 0|1>
 [ "$(verdict $(unreadable_checks light 1))" = PASS ] || fail "defaults shown must PASS"
 [ "$(verdict $(unreadable_checks dark 1))" = FAIL ] || fail "a stale dark must FAIL"
