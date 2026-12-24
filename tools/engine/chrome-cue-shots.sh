@@ -14,7 +14,6 @@
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/poll.sh"
 
-THEMES="light dark high-contrast sage"
 
 # Copy of crates/vigie-app/src/design.rs: accent_colour(Accent::Blue, theme) and the palette `control` of each theme.
 # expected_accent <theme> / expected_control <theme> : the colour as #rrggbb.
@@ -36,9 +35,6 @@ shot_names() {
   case $1 in light|dark|high-contrast|sage) ;; *) echo "shot_names: unknown theme $1" >&2; return 1 ;; esac
   printf '%s\n' "$1-option-hover.png" "$1-button-hover.png" "$1-select-closed.png"
 }
-
-# value <driver output> <key> : the value of the `key=value` line (empty when absent).
-value() { { grep -a "^$2=" "$1" 2>/dev/null | tail -n1; } | cut -d= -f2- || true; }
 
 # cue_reached <precondition yes|other> <pixel>... : 1 when the precondition held and every pixel was read (the row is NOT-VERIFIED otherwise).
 cue_reached() {
