@@ -5,7 +5,7 @@
 #               Dark shows and appearance.toml says theme = "dark"
 #   unreadable  malformed appearance.toml, Appearance section opened: the defaults show (Light sidebar); the PNG
 #               OUT_DIR/unreadable-notice.png is reviewed by hand (the notice text is not read from the pixels)
-# Requirements: cargo build --release -p vigie-shell; xvfb-run, python3.
+# Requirements: cargo build --release -p vigie-shell; xvfb-run, dbus-run-session, python3.
 # Every row prints the raw values and PASS, FAIL or NOT-VERIFIED (a row whose precondition did not hold is never PASS).
 # Sourced by appearance-restart_test.sh: only the helpers below run then.
 
@@ -28,10 +28,10 @@ unreadable_checks() { echo "$([ "$1" = light ] && echo 1 || echo 0) $2"; }
 # colour <light|dark> : sidebar colour of the theme, from ui_drive.py (not copied here, as scheme-e2e.sh does).
 colour() { python3 -I "$ROOT/tools/engine/ui_drive.py" sidebar-colour "$1"; }
 
-# shown_theme : theme whose sidebar colour is on screen now (empty when none is known). Needs $ROOT, $T, $LABEL.
+# shown_theme : theme whose sidebar colour is on screen now (empty when none is known). Needs $LIGHT, $DARK, $T, $LABEL.
 shown_theme() {
   case $(drive sidebar-pixel 2>/dev/null) in
-    "$(colour light)") echo light ;; "$(colour dark)") echo dark ;; *) echo ;;
+    "$LIGHT") echo light ;; "$DARK") echo dark ;; *) echo ;;
   esac
 }
 drawn() { [ -n "$(shown_theme)" ]; }
@@ -39,7 +39,7 @@ shown_dark() { [ "$(shown_theme)" = dark ]; }
 stored_dark() { [ "$(stored_theme "$XDG_CONFIG_HOME")" = dark ]; }
 
 # stored_theme <config home> : the `theme` value of appearance.toml (empty when absent).
-stored_theme() { { grep -a '^theme *=' "$1/vigie/appearance.toml" 2>/dev/null | head -n1; } | cut -d'"' -f2 || true; }
+stored_theme() { { grep -a '^theme *=' "$1/vigie/appearance.toml" 2>/dev/null | head -n1; } | cut -s -d'"' -f2 || true; }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
@@ -54,8 +54,9 @@ if [ "${1:-}" != --inner ]; then
   [ -x "$BIN" ] || { echo "missing $BIN: cargo build --release -p vigie-shell" >&2; exit 1; }
   case $1 in /*) ;; *) set -- "$CALLER/$1" ;; esac # relative to the caller, not to the repo root
   mkdir -p "$1"
+  # own session bus: no host portal (colour scheme) or Secret Service reaches the run
   # 24-bit screen: the driver reads BGRX pixels; the positions of ui_drive.py are measured on an 800x600 window
-  exec xvfb-run -a -s "-screen 0 1280x800x24" "$SELF" --inner "$(cd "$1" && pwd)"
+  exec xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- "$SELF" --inner "$(cd "$1" && pwd)"
 fi
 T=$(mktemp -d)
 cleanup() {
@@ -67,6 +68,8 @@ trap cleanup EXIT
 temp_home # card_off: Light, no card
 FAILED=0
 LABEL=
+LIGHT=$(colour light)
+DARK=$(colour dark)
 
 echo "=== restart: pick Dark, restart on the same profile"
 start restart-1
