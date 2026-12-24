@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-dONbvo4EVlQ0I80C04Weh4gSapHjOhRlpJe1mbtfGLM='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-8/rk4I9FiX7VPJJtRLptkSodJTDeAII2nmz/m6RE8wg='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -464,9 +464,14 @@ window.vigie.setAppearance = (state) => {
   list.add(`theme-${state.theme}`, `accent-${state.accent}`);
   // The engine keeps the base-select popup and option faces of the previous theme: drop the
   // select and put it back, so the engine rebuilds its popup in place (no reload).
+  // Detaching drops the focus to `body`: give it back. Only one `base-select` exists today;
+  // a second one needs the same remount.
+  const select = document.getElementById("ai-provider");
+  const had = document.activeElement === select;
   const mark = document.createComment("");
-  aiSelect.replaceWith(mark);
-  mark.replaceWith(aiSelect);
+  select.replaceWith(mark);
+  mark.replaceWith(select);
+  if (had) select.focus({ preventScroll: true });
 };
 window.vigie.renderHistory = (state) => {
   const was = focusedRowControl();

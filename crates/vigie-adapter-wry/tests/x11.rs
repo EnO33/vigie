@@ -1806,16 +1806,24 @@ fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
                  document.getElementById('ai-prompt').value + '|' + \
                  getComputedStyle(s, '::picker(select)').backgroundColor + '|' + \
                  getComputedStyle(s.options[s.selectedIndex]).boxShadow + '|' + \
-                 getComputedStyle(s.options[s.selectedIndex]).color; })()";
+                 getComputedStyle(s.options[s.selectedIndex]).color + '|' + \
+                 getComputedStyle(s.options[s.selectedIndex]).backgroundColor + '|' + \
+                 document.activeElement.id; })()";
     chrome_js(
         &chrome,
         "(() => { document.getElementById('ai-prompt').value = 'draft'; \
          document.getElementById('ai-provider').append(new Option('y', 'y')); return 1; })()",
     )?;
     // One document for every theme: the faces must follow a live switch.
-    for &theme in Theme::ALL {
+    // The first theme again at the end: the reverse switch is checked too. The select holds the
+    // focus throughout (a live switch must not drop it).
+    for &theme in Theme::ALL.iter().chain(Theme::ALL.first()) {
         let accent = Accent::Blue;
         let t = tokens(theme, accent);
+        chrome_js(
+            &chrome,
+            "document.getElementById('ai').hidden = false; document.getElementById('ai-provider').focus(); 1",
+        )?;
         let face = rgb(t.control);
         let bar = format!(
             "{} {}px 0px 0px 0px inset",
@@ -1823,10 +1831,11 @@ fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
             t.indicator_width.get()
         );
         let expected = format!(
-            "\"theme-{} accent-{}|{face}|{face}|{face}|{face}|base-select|{face}|{face}|draft|{face}|{bar}|{}\"",
+            "\"theme-{} accent-{}|{face}|{face}|{face}|{face}|base-select|{face}|{face}|draft|{face}|{bar}|{}|{}|ai-provider\"",
             theme.name(),
             accent.name(),
-            rgb(t.text)
+            rgb(t.text),
+            rgb(t.user_turn)
         );
         chrome
             .set_appearance(theme, accent)
