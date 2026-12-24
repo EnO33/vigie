@@ -45,13 +45,11 @@ cue_reached() {
 }
 # cue_ok <precondition> <observed> <expected> : 1 unless the pixel was read and differs (an unread one is NOT-VERIFIED, not FAIL).
 cue_ok() { if [ "$(cue_reached "$1" "$2")" != 1 ] || [ "$2" = "$3" ]; then echo 1; else echo 0; fi; }
-# hover_ok <precondition> <rest> <observed> <expected> : cue_ok on the hovered pixel.
-hover_ok() { cue_ok "$1" "$3" "$4"; }
 # hover_reached <precondition> <rest> <observed> : cue_reached, and the hover must also have changed the resting pixel (else it proved nothing).
 hover_reached() { if [ "$(cue_reached "$1" "$2" "$3")" = 1 ] && [ "$2" != "$3" ]; then echo 1; else echo 0; fi; }
 
 # start_theme <theme> : the stored theme the run starts from, never the theme under test (so `switched=yes` proves the arrow keys switched it).
-# Guaranteed: the driver reads the start theme from its sidebar colour after the first paint settled (wait_drawn), so any theme of SIDEBAR_BG works.
+# The driver reads the start theme from its sidebar colour after a fixed 1 s settle (wait_drawn); a slow paint can still read Light.
 start_theme() {
   case $1 in light) echo sage ;; dark|high-contrast|sage) echo light ;; *) echo "start_theme: unknown theme $1" >&2; return 1 ;; esac
 }
@@ -96,13 +94,13 @@ for theme in $THEMES; do
   w="$T/cue-$theme.out"
   accent=$(expected_accent "$theme"); control=$(expected_control "$theme")
   switched=no; [ "$(value "$w" theme_observed)" = "$theme" ] && switched=yes
-  popup=no; [ "$switched" = yes ] && [ "$ok" = 1 ] && [ "$(value "$w" popup_observed)" = yes ] && popup=yes
+  popup=no; [ "$switched" = yes ] && [ "$ok" = 1 ] && [ "$(value "$w" popup_observed)" = yes ] && [ "$(value "$w" popup_settled)" = yes ] && popup=yes
   panel=no; [ "$switched" = yes ] && [ "$ok" = 1 ] && [ "$(value "$w" panel_observed)" = yes ] && panel=yes
   for shot in $(shot_names "$theme"); do [ -s "$OUT/$shot" ] || { panel=no; popup=no; }; done
   o=$(value "$w" option_hover_pixel); b=$(value "$w" button_hover_pixel); f=$(value "$w" select_face_pixel)
   or=$(value "$w" option_rest_pixel); br=$(value "$w" button_rest_pixel)
-  row "$theme-option-hover" "$(hover_ok "$popup" "$or" "$o" "$accent")" "$(hover_reached "$popup" "$or" "$o")" "rest=$or pixel=$o want=$accent (--accent) switched=$switched popup=$popup"
-  row "$theme-button-hover" "$(hover_ok "$panel" "$br" "$b" "$accent")" "$(hover_reached "$panel" "$br" "$b")" "rest=$br pixel=$b want=$accent (--accent) switched=$switched panel=$panel"
+  row "$theme-option-hover" "$(cue_ok "$popup" "$o" "$accent")" "$(hover_reached "$popup" "$or" "$o")" "rest=$or pixel=$o want=$accent (--accent) switched=$switched popup=$popup"
+  row "$theme-button-hover" "$(cue_ok "$panel" "$b" "$accent")" "$(hover_reached "$panel" "$br" "$b")" "rest=$br pixel=$b want=$accent (--accent) switched=$switched panel=$panel"
   row "$theme-select-closed" "$(cue_ok "$panel" "$f" "$control")" "$(cue_reached "$panel" "$f")" "face=$f want=$control (--control) switched=$switched panel=$panel; review $OUT/$theme-select-closed.png by hand"
 done
 

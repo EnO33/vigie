@@ -481,19 +481,22 @@ import ui_drive as u
 $model_setup
 u.choose_theme = lambda theme, h: theme
 u.ai_button_y = lambda h, who="": 100
-u.click = lambda *a: None
 lines = []
 u.log_size = lambda: 0
 u.expect_line = lambda token, timeout=5.0, since=0, prefix="ai command received: ": lines.append(prefix + token)
 # The popup shows a half-drawn frame, then the settled one; the pixel under the pointer follows the frame last read.
-model = {"hover": False, "frame": b"closed", "popup": None}
+model = {"hover": False, "frame": b"closed", "popup": None, "panel": False, "opens": True}
 def region_bytes(rect):
+    if rect == u.AI_MESSAGES:
+        return b"panel" if model["panel"] else b"blank"
     if model["popup"] is not None:
         model["frame"] = next(model["popup"], b"full")
     return model["frame"]
 u.region_bytes = region_bytes
 u.hex_pixel = lambda x, y: "#ff0000" if model["hover"] else {b"closed": "#111111", b"half": "#333333", b"full": "#222222"}[model["frame"]]
 def click(x, y):
+    if x == u.AI_OPEN_X:
+        model["panel"] = model["opens"]
     if (x, y) == u.AI_SELECT:
         model["popup"] = iter([b"half", b"full"])
 u.click = click
@@ -519,9 +522,15 @@ got = cue("dark")
 assert "theme_observed=dark" in got and "panel_observed=yes" in got and "popup_observed=yes" in got, got
 assert lines == ["ai command received: open", "ai panel shown"], lines  # the panel is proven by the shell lines
 assert "option_rest_pixel=#222222" in got, got  # the settled popup frame, not the first changed one
-assert "option_hover_pixel=#ff0000" in got and "option_hover_pixel=#ff0000" in got, got
+assert "option_hover_pixel=#ff0000" in got and "popup_settled=yes" in got, got
 assert "button_rest_pixel=#111111" in got and "button_hover_pixel=#ff0000" in got, got
 assert got.index("option_rest_pixel=#222222") < got.index("option_hover_pixel=#ff0000"), got  # rest read before the hover
+# The panel region never paints: no pixel may be claimed on it.
+model.update(panel=False, opens=False)
+real_wait = u.wait_until
+u.wait_until = lambda pred, timeout, *a, **k: real_wait(pred, 0, *a, **k)
+assert "panel_observed=no" in cue("dark"), "unpainted panel reported as observed"
+u.wait_until = real_wait
 import os
 assert sorted(os.listdir(out)) == ["dark-button-hover.png", "dark-option-hover.png", "dark-select-closed.png"], os.listdir(out)
 PY
@@ -557,7 +566,9 @@ assert tabs == 1, tabs
 assert shown == "sage", shown
 assert "wait_row" not in events, events
 first_key = events.index("key")
-assert events[:first_key].count("theme") == 4 and ("sleep", 1.0) in events[:first_key], events  # theme read, then settle, then Tab
+before_tab = events[:first_key]
+assert before_tab.count("theme") == 4 and ("sleep", 1.0) in before_tab, events
+assert before_tab[-1] == "theme" and ("sleep", 1.0) in before_tab[:-1], events  # the last theme read comes after the settle
 PY
 
   # poll.sh keeps the theme list the scenarios loop over: it must be the driver's, minus System.

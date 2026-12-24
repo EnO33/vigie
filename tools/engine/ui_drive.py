@@ -476,8 +476,8 @@ def area_region(args):
     sys.exit(f"ai-area: unknown argument {args!r}; usage: ai-area [address]")
 
 
-def stable_hash(read, give_up=5.0):
-    """Two reads 200 ms apart must agree: a region still being painted is not measured."""
+def stable_hash(read, give_up=5.0, msg="ai-area: the region keeps changing"):
+    """Two reads 200 ms apart must agree: a region still being painted is not measured. Without msg, returns None instead of exiting."""
     last = [read()]
 
     def settled():
@@ -487,7 +487,7 @@ def stable_hash(read, give_up=5.0):
         last[0] = again
         return again if agreed else None
 
-    return wait_until(settled, give_up, "ai-area: the region keeps changing", interval=0)
+    return wait_until(settled, give_up, msg, interval=0)
 
 
 def dark_columns(rect):
@@ -943,23 +943,23 @@ def cue_shots(out_dir, theme, width, height):
         sys.exit(f"cue-shots: THEME must be one of {', '.join(THEMES[1:])}, got {theme!r}")
     os.makedirs(out_dir, exist_ok=True)
     print(f"theme_observed={choose_theme(theme, height)}", flush=True)
+    before = region_bytes(AI_MESSAGES)
     since = log_size()
     click(AI_OPEN_X, ai_button_y(height, "cue-shots"))
     # The shell lines prove the click opened the panel; PANEL_DRAWN is not used: it reads dark text, the Dark themes draw light text.
     expect_line("open", since=since)
     expect_line("shown", since=since, prefix="ai panel ")
-    print("panel_observed=yes", flush=True)  # expect_line exits when the shell never said the panel is shown
+    # The shell line proves the layout, not the paint (X gets it later): wait for the message list to change before reading pixels.
+    panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
+    print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
     print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)
     shot(os.path.join(out_dir, f"{theme}-select-closed.png"), width, height)
     closed = region_bytes(CUE_POPUP_AREA)
     click(*AI_SELECT)
     opened = wait_until(lambda: region_bytes(CUE_POPUP_AREA) != closed, 3.0)
     print(f"popup_observed={'yes' if opened else 'no'}", flush=True)
-    last = []  # the popup animates: read the rest pixel once two reads in a row are equal
-    def settled():
-        last.append(region_bytes(CUE_POPUP_AREA))
-        return len(last) > 1 and last[-1] == last[-2]
-    wait_until(settled, 3.0)
+    settled = stable_hash(lambda: region_bytes(CUE_POPUP_AREA), 3.0, msg=None)  # the popup animates: rest pixel only once two reads agree
+    print(f"popup_settled={'yes' if settled else 'no'}", flush=True)
     print(f"option_rest_pixel={hex_pixel(*CUE_OPTION)}", flush=True)  # before the pointer arrives: the probe must change
     hover(*CUE_OPTION)
     print(f"option_hover_pixel={hex_pixel(*CUE_OPTION)}", flush=True)

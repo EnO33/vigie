@@ -23,7 +23,7 @@ verdict() { FAILED=0; row cue "$(cue_ok "$1" "$2" "$3")" "$(cue_reached "$1" "$2
 [ "$(verdict yes none '#aa')" = NOT-VERIFIED ] || fail "unread pixel (none) is NOT-VERIFIED, not FAIL"
 [ "$(verdict yes '' '#aa')" = NOT-VERIFIED ] || fail "absent pixel is NOT-VERIFIED, not FAIL"
 # hover rows: PASS needs the resting pixel to differ from the hovered one; rest == hover is NOT-VERIFIED, never FAIL
-hverdict() { FAILED=0; row cue "$(hover_ok "$1" "$2" "$3" "$4")" "$(hover_reached "$1" "$2" "$3")" x | sed 's/.*verdict=//'; }
+hverdict() { FAILED=0; row cue "$(cue_ok "$1" "$3" "$4")" "$(hover_reached "$1" "$2" "$3")" x | sed 's/.*verdict=//'; }
 [ "$(hverdict yes '#00' '#aa' '#aa')" = PASS ] || fail "hover PASS"
 [ "$(hverdict yes '#aa' '#aa' '#aa')" = NOT-VERIFIED ] || fail "rest == hover == accent: the hover proved nothing"
 [ "$(hverdict yes '#00' '#bb' '#aa')" = FAIL ] || fail "hover FAIL"
