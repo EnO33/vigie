@@ -496,6 +496,27 @@ import os
 assert sorted(os.listdir(out)) == ["dark-button-hover.png", "dark-option-hover.png", "dark-select-closed.png"], os.listdir(out)
 PY
 
+  # open_appearance: waits on the sidebar colour (Sage has no #fff row), settles, and only then sends the first Tab.
+  python3 -I -B - <<PY || fail "open-appearance"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+events = []
+u.time.sleep = lambda s: events.append(("sleep", s))
+u.time.monotonic = iter(range(0, 10**9)).__next__
+u.wait_row = lambda *a, **k: events.append("wait_row") or (0, 0)  # would match a #fff button face in Sage
+themes = iter([None, None, "sage"] + ["sage"] * 50)
+u.observed_theme = lambda h: (events.append("theme"), next(themes))[1]
+u.key = lambda keysym: events.append("key")
+u.ring_state = lambda box, colours, timeout=0.3: "yes"
+u.ring_now = lambda box, colours: "yes"
+shown, start = u.open_appearance(600, "test")
+assert shown == "sage", shown
+assert "wait_row" not in events, events
+first_key = events.index("key")
+assert events[:first_key].count("theme") == 3 and ("sleep", 1.0) in events[:first_key], events  # theme read, then settle, then Tab
+PY
+
   # Palette gate: ACCENT_RGB and SIDEBAR_BG are hand copies of crates/vigie-app/src/design.rs; a drift must fail here.
   python3 -I -B - <<PY || fail "palette copy drifted from design.rs"
 import re, sys

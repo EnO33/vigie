@@ -849,10 +849,17 @@ def hover(x, y):
     time.sleep(0.5)
 
 
+def wait_drawn(height, who):
+    """Waits for the sidebar colour (any theme), then lets the first paint settle. Returns the theme shown."""
+    shown = wait_until(lambda: observed_theme(height), 20.0, f"{who}: the interface was not drawn within 20 s")
+    time.sleep(1.0)  # no row to prove the tab list is up: let the first paint settle
+    return shown
+
+
 def open_appearance(height, who):
     """Tab to #appearance-open and Enter. Returns (theme shown before, 1-based index of the focused theme radio)."""
     # the sidebar colour, not the #fff active row: Sage has no #fff row, the check would match a button face
-    shown = wait_until(lambda: observed_theme(height), 20.0, f"{who}: the interface was not drawn within 20 s")
+    shown = wait_drawn(height, who)
     for _ in range(TAB_LIMIT):
         key(KEY_NAMES["tab"])
         if ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown, 0)], timeout=0.3) == "yes":
@@ -1101,9 +1108,7 @@ def main():
         time.sleep(0.5)
     elif cmd == "ai-open":
         if sys.argv[2:] == ["any-theme"]:  # story #945: the active row is read in the Light palette, any theme shows the sidebar colour
-            if not wait_until(lambda: observed_theme(height), 20.0):
-                sys.exit("ai panel: the interface was not drawn within 20 s")
-            time.sleep(1.0)  # no row to prove the tab list is up: let the first paint settle
+            wait_drawn(height, "ai panel")
         else:
             wait_row(height, None, timeout=20.0, failure="ai panel: the interface was not drawn within 20 s")  # the first paint after the ready marker can be slow
         since = log_size()
