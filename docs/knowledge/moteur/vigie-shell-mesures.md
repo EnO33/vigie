@@ -699,3 +699,5 @@ Findings:
 | text read from the tree after the send | `Answer complete` / `Answer stopped` | same |
 
   A plain `<span>` is not exposed as an AT child (the `status bar` node keeps 0 children), so it gives no event: the variant does not work. The base column is 1 run. Not tested: a child with its own role or `aria-label`, or `aria-live` / `aria-atomic` on the node; the a11y follow-up under #704 decides.
+
+Method change (#1067, 2026-12-23): `probe-stable` shares the stability rule of `ai-open` / `keys-open` (`stable_read` in `ui_drive.py`): it polls every 20 ms until two consecutive reads agree and the one-tab shape holds (a row, the "New tab" button below it), within 1 s, instead of comparing two reads 50 ms apart once. A frame that is still partial is retried rather than counted, so `fresh_row` accepts a row slightly later and never a half-painted one. Figures taken before this change are not strictly comparable with later ones.
