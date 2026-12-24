@@ -183,6 +183,11 @@ def main():
         if where is None:
             sys.exit(1)
         print(*where)
+    elif cmd == "size":  # the client's own width and height, not the window manager frame's
+        attrs = xlib.Attributes()
+        if not x11.XGetWindowAttributes(display, window, ctypes.byref(attrs)):
+            sys.exit(1)
+        print(attrs.width, attrs.height)
     elif cmd == "resize":
         try:
             width, height = int(sys.argv[2]), int(sys.argv[3])

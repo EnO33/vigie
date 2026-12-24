@@ -14,7 +14,6 @@
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/poll.sh"
 
-THEMES="light dark high-contrast sage"
 
 # Copy of crates/vigie-app/src/design.rs: accent_colour(Accent::Blue, theme) and the palette `control` of each theme.
 # expected_accent <theme> / expected_control <theme> : the colour as #rrggbb.

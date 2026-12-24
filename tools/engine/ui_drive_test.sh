@@ -202,9 +202,27 @@ for bad in ("12", "12,40", "a b", "1 2 3"):
         assert e.code == 2, e.code
     else:
         raise AssertionError("accepted " + bad)
-# client height: the frame (y 100, 620 tall) holds a client whose origin sits 20 px lower
-assert u.client_height((0, 100, 800, 620), None) == 620
-assert u.client_height((0, 100, 800, 620), (4, 120)) == 600
+# client size under VIGIE_ORIGIN: the frame (y 100, 808x626) has borders on every side; the client is read from X, not derived from the frame
+import os, subprocess, types
+assert u.client_size((0, 100, 800, 620), None) == (800, 620)
+real_run = subprocess.run
+asked = []
+def fake_run(cmd, **kw):
+    asked.append(cmd[-2:])
+    return types.SimpleNamespace(stdout="800 600\n", stderr="")
+subprocess.run = fake_run
+assert u.client_size((0, 100, 808, 626), (4, 120)) == (800, 600) and asked[0][1] == "size", asked
+seen = {}
+u.window_geometry = lambda: (0, 100, 808, 626)
+u.active_row = lambda h: seen.setdefault("height", h) and (0, 0)
+sys.argv = ["ui_drive.py", "probe"]
+os.environ["VIGIE_ORIGIN"] = "4 120"
+u.main()
+assert seen["height"] == 600 and u.ORIGIN == (4, 120), seen  # main() wires the client height
+subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout="", stderr="no window")
+refused(lambda: u.client_size((0, 100, 808, 626), (4, 120)), "client size not readable")
+subprocess.run = real_run
+del os.environ["VIGIE_ORIGIN"]
 PY
 
   # AI panel actions: each one clicks its own control (window-relative) and types only in the message field.
@@ -399,7 +417,7 @@ with contextlib.redirect_stdout(buf):
 lines = buf.getvalue().splitlines()
 shots = [l for l in lines if l.startswith("shot ")]
 assert len(shots) == 15, shots  # 5 down + 2 up + 5 accents + 2 backdrops + 1 card
-assert "opener_tabs=7" in lines and "theme_observed=dark" in lines, lines
+assert "opener_tabs=7" in lines and "theme_observed=dark" in lines and "expected_shots=15" in lines, lines
 assert "closed_focus_on_opener=yes" in lines and "reopened=yes" in lines, lines
 assert "card_toggled=yes" in lines, lines  # card on, Space turns it off: seen on, then off
 rings = {l.split()[1].rsplit("/", 1)[1]: l.split("ring=")[1].split()[0] for l in shots}
@@ -513,12 +531,16 @@ u.observed_theme = lambda h: (events.append("theme"), next(themes))[1]
 u.key = lambda keysym: events.append("key")
 u.ring_state = lambda box, colours, timeout=0.3: "yes"
 u.ring_now = lambda box, colours: "yes"
-shown, start = u.open_appearance(600, "test")
+shown, start, tabs = u.open_appearance(600, "test")
+assert tabs == 1, tabs
 assert shown == "sage", shown
 assert "wait_row" not in events, events
 first_key = events.index("key")
 assert events[:first_key].count("theme") == 3 and ("sleep", 1.0) in events[:first_key], events  # theme read, then settle, then Tab
 PY
+
+  # poll.sh keeps the theme list the scenarios loop over: it must be the driver's, minus System.
+  [ "$(bash -c 'source "$1/poll.sh"; echo "$THEMES"' _ "$here")" = "$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import ui_drive as u; print(*u.THEMES[1:])' "$here")" ] || fail "THEMES of poll.sh drifted from ui_drive.py"
 
   # Palette gate: ACCENT_RGB and SIDEBAR_BG are hand copies of crates/vigie-app/src/design.rs; a drift must fail here.
   python3 -I -B - <<PY || fail "palette copy drifted from design.rs"

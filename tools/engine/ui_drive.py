@@ -114,7 +114,7 @@ def pixel(x, y):
 
 
 def click_root(x, y):
-    xtst.XTestFakeMotionEvent(display, -1, x, y, 0)
+    move_root(x, y)
     xtst.XTestFakeButtonEvent(display, 1, 1, 0)
     xtst.XTestFakeButtonEvent(display, 1, 0, 0)
     x11.XFlush(display)
@@ -449,16 +449,8 @@ AI_FIELD = (320, 494, 340, 44)  # message field, past the caret column: dark tex
 
 
 def region_has(rect, test):
-    """True when a pixel of the window rectangle (x, y, w, h) satisfies test(0xRRGGBB)."""
-    x, y, w, h = rect
-    image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
-    if not image:
-        return False
-    try:
-        img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
-        return any(test(color_at(img, i, j)) for j in range(img.height) for i in range(img.width))
-    finally:
-        x11.XDestroyImage(image)
+    """True when a pixel of the window rectangle (x, y, w, h) satisfies test(0xRRGGBB); False when it cannot be read."""
+    return any(test(c) for c in colours_in(rect) or ())
 
 
 def dark(c):
@@ -528,7 +520,7 @@ def region_bytes(rect):
 
 def wheel(x, y, button):
     """One wheel step (button 4 up, 5 down) with the pointer at (x, y) of the window."""
-    xtst.XTestFakeMotionEvent(display, -1, ORIGIN[0] + x, ORIGIN[1] + y, 0)
+    move_root(ORIGIN[0] + x, ORIGIN[1] + y)
     xtst.XTestFakeButtonEvent(display, button, 1, 0)
     xtst.XTestFakeButtonEvent(display, button, 0, 0)
     x11.XFlush(display)
@@ -635,10 +627,18 @@ def window_geometry():
     return geometry
 
 
-def client_height(geometry, origin):
-    """Height below the client origin: the frame's bottom edge minus the origin when VIGIE_ORIGIN moves it, else the frame height."""
-    _, y, _, height = geometry
-    return height if origin is None else y + height - origin[1]
+def client_size(geometry, origin):
+    """(width, height) of the client area: the frame's from window_tree.py, or, when VIGIE_ORIGIN says a frame surrounds the client, the client's own from X (wm_probe.py size)."""
+    if origin is None:
+        return geometry[2], geometry[3]
+    import subprocess
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wm_probe.py")
+    result = subprocess.run([sys.executable, "-I", tool, "size"], capture_output=True, text=True)
+    try:
+        width, height = (int(v) for v in result.stdout.split())
+    except ValueError:
+        sys.exit(f"client size not readable: {result.stderr.strip()}")
+    return width, height
 
 
 def layout_failure(w, h):
@@ -722,11 +722,14 @@ def dot_now(box, colours):
 
 def ring_state(box, colours, timeout=1.0):
     """ring_now, polled: the paint reaches X after the key; a ring that never shows costs the whole timeout."""
-    state = ring_now(box, colours)
-    end = time.monotonic() + timeout
-    while state == "no" and time.monotonic() < end:
-        time.sleep(0.1)
+    state = "no"
+
+    def seen():
+        nonlocal state
         state = ring_now(box, colours)
+        return state != "no"
+
+    wait_until(seen, timeout, interval=0.1)
     return state
 
 
@@ -744,11 +747,18 @@ def appearance_walk(out_dir, theme, width, height):
     if theme not in THEMES[1:]:
         sys.exit(f"appearance-walk: THEME must be one of {', '.join(THEMES[1:])}, got {theme!r}")
     os.makedirs(out_dir, exist_ok=True)
-    wait_row(height, None, timeout=20.0, failure="appearance-walk: the interface was not drawn within 20 s")
-    shown = [observed_theme(height) or "light"]  # theme on screen now: the ring colours follow it
+    try:
+        shown, start, first = open_appearance(height, "appearance-walk")  # the theme on screen now: the ring colours follow it
+    except SystemExit:
+        shot(os.path.join(out_dir, f"{theme}-not-open.png"), width, height)  # diagnostics
+        raise
+    print(f"opener_tabs={first}")
+    # Theme group: down through every option, then up to the wanted theme, so the other groups are walked in THEME.
+    path_ = list(range(len(THEMES))) + list(range(len(THEMES) - 2, THEMES.index(theme) - 1, -1))
+    print(f"expected_shots={len(path_) + len(ACCENTS) + len(BACKDROPS) + 1}")  # the scenario counts the PNGs against this: one walk, one path
 
     def snap(group, n, box, accent_index, verified=True):
-        colours = [accent_rgb(t, accent_index) for t in (("light", "dark") if shown[0] == "system" else (shown[0],))]
+        colours = [accent_rgb(t, accent_index) for t in (("light", "dark") if shown == "system" else (shown,))]
         state = ring_state(box, colours)
         # Proof that focus is on this control: its ring, or (a radio is checked by the arrow) the accent dot in it.
         reached = state if state == "yes" else dot_now(box, colours)
@@ -756,44 +766,27 @@ def appearance_walk(out_dir, theme, width, height):
         shot(path, width, height)
         print(f"shot {path} ring={state if verified else 'unknown'} reached={reached if verified else 'unknown'}", flush=True)
 
-    first = None
-    for presses in range(1, TAB_LIMIT + 1):
-        key(KEY_NAMES["tab"])
-        if ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown[0], 0)], timeout=0.3) == "yes":
-            first = presses
-            break
-    if first is None:
-        sys.exit(f"appearance-walk: #appearance-open not reached within {TAB_LIMIT} Tab presses")
-    print(f"opener_tabs={first}")
-    key(KEY_NAMES["enter"])
-    # The focus lands on the checked theme radio (the saved choice, System by default): find it, then go back up to the first option.
-    start = wait_until(lambda: next((i + 1 for i in range(len(THEMES)) if ring_now(option_box("theme", i), [accent_rgb(shown[0], 0)]) == "yes"), None), 5.0)
-    if start is None:
-        shot(os.path.join(out_dir, f"{theme}-not-open.png"), width, height)  # diagnostics
-        sys.exit("appearance-walk: the section did not open with the focus on a theme radio")
+    # The focus lands on the checked theme radio (the saved choice, System by default): go back up to the first option.
     for _ in range(start - 1):  # start is the 1-based index: 0 is falsy for wait_until
         key(KEY_NAMES["up"])
         time.sleep(0.3)
 
-    # Theme group: down through every option, then up to the wanted one, so the other groups are walked in THEME.
-    wanted = THEMES.index(theme)
-    path_ = list(range(len(THEMES))) + list(range(len(THEMES) - 2, wanted - 1, -1))
     for n, index in enumerate(path_, 1):
         if n > 1:
             key(KEY_NAMES["down"] if index > path_[n - 2] else KEY_NAMES["up"])
             time.sleep(0.3)
-        shown[0] = THEMES[index]  # System: the desktop scheme decides, so snap accepts the Light and the Dark accent
+        shown = THEMES[index]  # System: the desktop scheme decides, so snap accepts the Light and the Dark accent
         # A theme the sidebar does not show (not repainted in time) leaves the ring colours unknown: NOT-VERIFIED, not FAIL.
         painted = index == 0 or bool(wait_until(lambda: observed_theme(height) == THEMES[index], 2.0))
         snap("theme", n, option_box("theme", index), 0, painted)
     observed = observed_theme(height)
     print(f"theme_observed={observed}")
     switched = observed == theme
-    shown[0] = theme if switched else (observed or "light")  # the colours really on screen follow what the sidebar shows
+    shown = theme if switched else (observed or "light")  # the colours really on screen follow what the sidebar shows
     for group, count in (("accent", len(ACCENTS)), ("backdrop", len(BACKDROPS))):
         key(KEY_NAMES["tab"])
         # Tab lands on the checked radio (the saved choice): find it, go up to the first option, then walk down.
-        ring = [accent_rgb(shown[0], 0 if group == "accent" else len(ACCENTS) - 1)]
+        ring = [accent_rgb(shown, 0 if group == "accent" else len(ACCENTS) - 1)]
         landed = wait_until(lambda: next((i + 1 for i in range(count) if ring_now(option_box(group, i), ring) == "yes"), None), 3.0)
         for _ in range((landed or 1) - 1):
             key(KEY_NAMES["up"])
@@ -808,25 +801,25 @@ def appearance_walk(out_dir, theme, width, height):
     # Space toggles the card (on at start): the checkbox must lose its accent. No page is loaded in this walk, so the margin
     # (window background around a page) shows the same pixels either way: the layout effect is not observed here.
     # Only a card seen on before Space can be seen toggled: a card that started off would also read "no" afterwards.
-    was_on = dot_now(option_box("card", 0), [accent_rgb(shown[0], 4)]) == "yes"
+    was_on = dot_now(option_box("card", 0), [accent_rgb(shown, 4)]) == "yes"
     key(KEY_NAMES["space"])
-    flipped = was_on and wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(shown[0], 4)]) == "no", 3.0)
+    flipped = was_on and wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(shown, 4)]) == "no", 3.0)
     print(f"card_toggled={'yes' if flipped else 'no'}", flush=True)
 
     # The close button comes before the groups in the document: Shift+Tab from the card reaches it in 4 presses.
     reached = False
     for _ in range(TAB_LIMIT):
         key_with((SHIFT,), KEY_NAMES["tab"])
-        if ring_state(APPEARANCE_CLOSE_BOX, [accent_rgb(shown[0], 4)], timeout=0.3) == "yes":
+        if ring_state(APPEARANCE_CLOSE_BOX, [accent_rgb(shown, 4)], timeout=0.3) == "yes":
             reached = True
             break
     print(f"close_reached={'yes' if reached else 'no'}", flush=True)  # the scenario tells FAIL (no) from a walk that died earlier
     if not reached:
         sys.exit(f"appearance-walk: the close button was not reached within {TAB_LIMIT} Shift+Tab presses")
     key(KEY_NAMES["enter"])
-    print(f"closed_focus_on_opener={ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown[0], 4)], timeout=3.0)}")
+    print(f"closed_focus_on_opener={ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown, 4)], timeout=3.0)}")
     key(KEY_NAMES["enter"])
-    print(f"reopened={ring_state(option_box('theme', wanted), [accent_rgb(shown[0], 4)], timeout=5.0)}")
+    print(f"reopened={ring_state(option_box('theme', THEMES.index(theme)), [accent_rgb(shown, 4)], timeout=5.0)}")
 
 
 # Chrome cues (story #1001). Positions measured on an 800x600 window, AI panel open, one tab.
@@ -863,10 +856,10 @@ def wait_drawn(height, who):
 
 
 def open_appearance(height, who):
-    """Tab to #appearance-open and Enter. Returns (theme shown before, 1-based index of the focused theme radio)."""
+    """Tab to #appearance-open and Enter. Returns (theme shown before, 1-based index of the focused theme radio, Tab presses to the opener)."""
     # the sidebar colour, not the #fff active row: Sage has no #fff row, the check would match a button face
     shown = wait_drawn(height, who)
-    for _ in range(TAB_LIMIT):
+    for tabs in range(1, TAB_LIMIT + 1):
         key(KEY_NAMES["tab"])
         if ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown, 0)], timeout=0.3) == "yes":
             break
@@ -877,12 +870,12 @@ def open_appearance(height, who):
     start = wait_until(focused, 5.0)  # 1-based: 0 would be falsy
     if not start:
         sys.exit(f"{who}: the section did not open with the focus on a theme radio")
-    return shown, start
+    return shown, start, tabs
 
 
 def choose_theme(theme, height):
     """Tab to #appearance-open, Enter, arrow to THEME, Shift+Tab to the close button, Enter. Returns the theme observed after."""
-    shown, start = open_appearance(height, "cue-shots")
+    shown, start, _ = open_appearance(height, "cue-shots")
     wanted = THEMES.index(theme)
     for _ in range(abs(wanted - (start - 1))):
         key(KEY_NAMES["down"] if wanted > start - 1 else KEY_NAMES["up"])
@@ -908,7 +901,7 @@ def theme_switch(count, width, height):
     """COUNT switches Light <-> Dark by arrow key from the Appearance section (story #945). Per switch, the time from the key
     to the new sidebar colour (chrome class) and to a changed margin pixel (window background repainted), in ms; `none` when
     not seen within 2 s. The key's XTest delivery is inside the time: an upper bound of the UI message to paint time."""
-    shown, start = open_appearance(height, "theme-switch")
+    shown, start, _ = open_appearance(height, "theme-switch")
     if shown != "light" or start != THEMES.index("light") + 1:
         sys.exit(f"theme-switch: start from the stored Light theme, got shown={shown} focus={start}")
     for n in range(1, count + 1):
@@ -930,7 +923,7 @@ def theme_switch(count, width, height):
 
 def theme_pick(themes, height):
     """Choose each of THEMES in turn by arrow key (strace scenario: several theme changes in one run)."""
-    shown, start = open_appearance(height, "theme-pick")
+    shown, start, _ = open_appearance(height, "theme-pick")
     at = start - 1
     for theme in themes:
         wanted = THEMES.index(theme)
@@ -1008,8 +1001,8 @@ def main():
         return
     origin = parse_origin(os.environ.get("VIGIE_ORIGIN"))
     geometry = window_geometry()
-    x, y, width, _ = geometry
-    height = client_height(geometry, origin)
+    x, y = geometry[:2]
+    width, height = client_size(geometry, origin)
     ORIGIN = (x, y) if origin is None else origin
     page = (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, height // 2)
     cmd = sys.argv[1]

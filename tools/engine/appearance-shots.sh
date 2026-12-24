@@ -14,21 +14,8 @@
 # shellcheck disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/poll.sh"
 
-THEMES="light dark high-contrast sage"
-
 # shot_name <theme> <group> <n> : file name of the PNG of the nth control of a group, as appearance-walk writes it.
 shot_name() { echo "$1-$2-$3.png"; }
-
-# expected_shots <theme> : PNGs of one walk. The theme group goes down the 5 options (System first), then up to the wanted theme;
-# then 5 accents, 2 backdrops, 1 card.
-expected_shots() {
-  local up
-  case $1 in
-    light) up=3 ;; dark) up=2 ;; high-contrast) up=1 ;; sage) up=0 ;;
-    *) echo "expected_shots: unknown theme $1" >&2; return 1 ;;
-  esac
-  echo $((5 + up + 5 + 2 + 1))
-}
 
 # shot_count <walk output> <ring|reached> <yes|no|unknown> : `shot FILE ring=<v> reached=<v>` lines with that value (0 for a missing file).
 shot_count() { local n; n=$(grep -ac "^shot .* $2=$3\( \|\$\)" "$1" 2>/dev/null || true); echo "${n:-0}"; }
@@ -37,7 +24,7 @@ shot_count() { local n; n=$(grep -ac "^shot .* $2=$3\( \|\$\)" "$1" 2>/dev/null 
 # a walk that exited non-zero after its shots (Close not reached) is the close row's FAIL, not the reach row's.
 walk_rows() {
   local theme=$1 ok=$2 w=$3 want have yes no unknown r_yes r_no observed closed reopened close_reached
-  want=$(expected_shots "$theme")
+  want=$(value "$w" expected_shots) # the walk counts its own path
   have=$(grep -ac '^shot ' "$w" || true) # the walk's own shot lines: stale PNGs of older runs do not count
   yes=$(shot_count "$w" ring yes); no=$(shot_count "$w" ring no); unknown=$(shot_count "$w" ring unknown)
   r_yes=$(shot_count "$w" reached yes); r_no=$(shot_count "$w" reached no)
