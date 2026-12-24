@@ -1700,6 +1700,10 @@ fn run_chrome_active_indicator(env: &X11Environment) -> Result<(), String> {
     Ok(())
 }
 
+fn rgb(c: Rgb) -> String {
+    format!("rgb({}, {}, {})", c.r(), c.g(), c.b())
+}
+
 /// Appearance (story #935): the switch recolours the open page, an unknown name changes
 /// nothing, and a reload loads the theme and accent it is given.
 fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
@@ -1725,7 +1729,7 @@ fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
     // Computed `--accent` and `color-scheme` follow the tokens, for a light and a dark theme.
     let scheme_probe = "getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() + '|' + \
                         getComputedStyle(document.documentElement).colorScheme";
-    for (theme, accent) in [(Theme::Light, Accent::Orange), (Theme::Dark, Accent::Teal)] {
+    for (theme, accent) in [(Theme::Dark, Accent::Teal), (Theme::Light, Accent::Orange)] {
         let t = tokens(theme, accent);
         chrome
             .set_appearance(theme, accent)
@@ -1798,14 +1802,28 @@ fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
                  ['new', 'address', 'ai-provider', 'ai-prompt'].map(f).join('|') + '|' + \
                  getComputedStyle(s).appearance + '|' + \
                  getComputedStyle(s.options[1]).backgroundColor + '|' + \
+                 getComputedStyle(s.options[s.options.length - 1]).backgroundColor + '|' + \
+                 document.getElementById('ai-prompt').value + '|' + \
                  getComputedStyle(s, '::picker(select)').backgroundColor + '|' + \
                  getComputedStyle(s.options[s.selectedIndex]).boxShadow + '|' + \
-                 getComputedStyle(s.options[s.selectedIndex]).color; })()";
-    // One document per theme: a live switch leaves the select popup faces stale in this engine.
-    for &theme in Theme::ALL {
+                 getComputedStyle(s.options[s.selectedIndex]).color + '|' + \
+                 getComputedStyle(s.options[s.selectedIndex]).backgroundColor + '|' + \
+                 document.activeElement.id; })()";
+    chrome_js(
+        &chrome,
+        "(() => { document.getElementById('ai-prompt').value = 'draft'; \
+         document.getElementById('ai-provider').append(new Option('y', 'y')); return 1; })()",
+    )?;
+    // One document for every theme: the faces must follow a live switch.
+    // The first theme again at the end: the reverse switch is checked too. The select holds the
+    // focus throughout (a live switch must not drop it).
+    for &theme in Theme::ALL.iter().chain(Theme::ALL.first()) {
         let accent = Accent::Blue;
         let t = tokens(theme, accent);
-        let rgb = |c: Rgb| format!("rgb({}, {}, {})", c.r(), c.g(), c.b());
+        chrome_js(
+            &chrome,
+            "document.getElementById('ai').hidden = false; document.getElementById('ai-provider').focus(); 1",
+        )?;
         let face = rgb(t.control);
         let bar = format!(
             "{} {}px 0px 0px 0px inset",
@@ -1813,22 +1831,24 @@ fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
             t.indicator_width.get()
         );
         let expected = format!(
-            "\"theme-{} accent-{}|{face}|{face}|{face}|{face}|base-select|{face}|{face}|{bar}|{}\"",
+            "\"theme-{} accent-{}|{face}|{face}|{face}|{face}|base-select|{face}|{face}|draft|{face}|{bar}|{}|{}|ai-provider\"",
             theme.name(),
             accent.name(),
-            rgb(t.text)
+            rgb(t.text),
+            rgb(t.user_turn)
         );
-        chrome.reload(theme, accent).map_err(|e| e.to_string())?;
-        wait_until("document loaded", || {
-            Ok(chrome.is_loaded()
-                && chrome_js(&chrome, "document.documentElement.className")?
-                    == format!("\"theme-{} accent-{}\"", theme.name(), accent.name()))
+        chrome
+            .set_appearance(theme, accent)
+            .map_err(|e| e.to_string())?;
+        wait_until("appearance applied", || {
+            Ok(chrome_js(&chrome, "document.documentElement.className")?
+                == format!("\"theme-{} accent-{}\"", theme.name(), accent.name()))
         })?;
-        // Added after the load, once per document: the probe must not grow the select per poll.
+        // Added after the switch, once per theme: the probe must not grow the select per poll.
         chrome_js(
             &chrome,
             "(() => { const s = document.getElementById('ai-provider'); \
-             s.append(new Option('x', 'x'), new Option('y', 'y')); return 1; })()",
+             s.append(new Option('x', 'x')); return 1; })()",
         )?;
         let mut seen = String::new();
         wait_until(&format!("{} control faces", theme.name()), || {
@@ -1848,7 +1868,6 @@ fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
         .set_appearance(Theme::Dark, Accent::Blue)
         .map_err(|e| e.to_string())?;
     let t = tokens(Theme::Dark, Accent::Blue);
-    let rgb = |c: Rgb| format!("rgb({}, {}, {})", c.r(), c.g(), c.b());
     let (accent, border, pressed) = (rgb(t.accent), rgb(t.border), rgb(t.user_turn));
     let (_, ox, oy) = gtk::prelude::WidgetExt::window(window.gtk_window())
         .ok_or("window not realized")?

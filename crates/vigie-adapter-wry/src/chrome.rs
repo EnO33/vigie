@@ -905,7 +905,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-mUjAz83RHcC9iNCr91gcvJ6WEkUXo6QebkqOIN2GeJU='"
+             script-src 'sha256-8/rk4I9FiX7VPJJtRLptkSodJTDeAII2nmz/m6RE8wg='"
         );
     }
 

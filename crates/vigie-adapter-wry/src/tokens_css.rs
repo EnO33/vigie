@@ -86,11 +86,12 @@ mod tests {
         assert!(!css.contains("color-scheme:light"), "{css}");
     }
 
+    const TAGS: [&str; 4] = ["button", "input", "select", "textarea"];
+
     /// Every rule whose selector targets a form control (by tag, or by the id of one in the
     /// body) paints its background with `--control`, nothing else (ADR-0016 §2).
     #[test]
     fn controls_take_their_face_from_the_control_token() {
-        const TAGS: [&str; 4] = ["button", "input", "select", "textarea"];
         let body = CHROME_HTML.split("</style>").last().unwrap_or_default();
         let ids: Vec<&str> = body
             .split('<')
@@ -121,8 +122,8 @@ mod tests {
         assert!(targets("#ai-provider") && targets("button.tab") && !targets("#tabs li"));
     }
 
-    /// Classes the script gives to controls: `class=` on a control tag, and the lowercase
-    /// literals of the lines that build buttons (`button(..., "remove")`, `className = "entry"`).
+    /// Classes the script gives to controls: the lowercase (hyphens allowed) literals of the
+    /// lines that build buttons (`button(..., "remove")`, `className = "entry"`).
     fn control_classes(html: &str) -> Vec<String> {
         let mut found: Vec<String> = Vec::new();
         for line in html
@@ -134,7 +135,9 @@ mod tests {
             found.extend(
                 parts
                     .step_by(2)
-                    .filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase()))
+                    .filter(|w| {
+                        !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                    })
                     .map(str::to_owned),
             );
         }
@@ -144,7 +147,6 @@ mod tests {
     /// Whether the last compound of any comma-separated selector is a control tag, the id of a
     /// control, or a class a control carries.
     fn selector_targets_control(selector: &str, ids: &[&str], classes: &[String]) -> bool {
-        const TAGS: [&str; 4] = ["button", "input", "select", "textarea"];
         selector.split(',').any(|s| {
             let last = s.split_whitespace().last().unwrap_or_default();
             let name = last.split([':', '.', '[']).next().unwrap_or_default();
