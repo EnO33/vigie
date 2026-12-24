@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 /// Under the mutation timeout: a loop that stops answering fails the test instead of timing out.
-const LIMIT: Duration = Duration::from_secs(10);
+const LIMIT: Duration = Duration::from_secs(5);
 
 /// Answers every connection with a small HTML page, until the test process ends.
 fn serve_pages() -> io::Result<u16> {
