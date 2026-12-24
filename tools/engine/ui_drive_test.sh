@@ -202,6 +202,9 @@ for bad in ("12", "12,40", "a b", "1 2 3"):
         assert e.code == 2, e.code
     else:
         raise AssertionError("accepted " + bad)
+# client height: the frame (y 100, 620 tall) holds a client whose origin sits 20 px lower
+assert u.client_height((0, 100, 800, 620), None) == 620
+assert u.client_height((0, 100, 800, 620), (4, 120)) == 600
 PY
 
   # AI panel actions: each one clicks its own control (window-relative) and types only in the message field.

@@ -635,6 +635,12 @@ def window_geometry():
     return geometry
 
 
+def client_height(geometry, origin):
+    """Height below the client origin: the frame's bottom edge minus the origin when VIGIE_ORIGIN moves it, else the frame height."""
+    _, y, _, height = geometry
+    return height if origin is None else y + height - origin[1]
+
+
 def layout_failure(w, h):
     """Name of the first failed layout condition, or None."""
     bar = [(2, 2), (CHROME_WIDTH - 3, 2), (2, h - 3), (CHROME_WIDTH - 3, h - 3)]
@@ -1001,10 +1007,10 @@ def main():
         print(found[0])
         return
     origin = parse_origin(os.environ.get("VIGIE_ORIGIN"))
-    x, y, width, height = window_geometry()
-    ORIGIN = (x, y)
-    if origin is not None:
-        ORIGIN = origin
+    geometry = window_geometry()
+    x, y, width, _ = geometry
+    height = client_height(geometry, origin)
+    ORIGIN = (x, y) if origin is None else origin
     page = (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, height // 2)
     cmd = sys.argv[1]
     if cmd == "probe":

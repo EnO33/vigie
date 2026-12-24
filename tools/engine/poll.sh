@@ -98,3 +98,6 @@ nosvc_conf() {
     '<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>' >"$f"
   echo "$f"
 }
+
+# value <driver output> <key> : the value of the `key=value` line (empty when absent).
+value() { { grep -a "^$2=" "$1" 2>/dev/null | tail -n1; } | cut -d= -f2- || true; }

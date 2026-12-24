@@ -33,9 +33,6 @@ expected_shots() {
 # shot_count <walk output> <ring|reached> <yes|no|unknown> : `shot FILE ring=<v> reached=<v>` lines with that value (0 for a missing file).
 shot_count() { local n; n=$(grep -ac "^shot .* $2=$3\( \|\$\)" "$1" 2>/dev/null || true); echo "${n:-0}"; }
 
-# value <walk output> <key> : the value of the `key=value` line (empty when absent).
-value() { { grep -a "^$2=" "$1" 2>/dev/null | tail -n1; } | cut -d= -f2- || true; }
-
 # walk_rows <theme> <walk ok 1|0> <walk output> : the reach, ring and close rows of one walk. Each row blames its own cause:
 # a walk that exited non-zero after its shots (Close not reached) is the close row's FAIL, not the reach row's.
 walk_rows() {

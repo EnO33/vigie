@@ -37,9 +37,6 @@ shot_names() {
   printf '%s\n' "$1-option-hover.png" "$1-button-hover.png" "$1-select-closed.png"
 }
 
-# value <driver output> <key> : the value of the `key=value` line (empty when absent).
-value() { { grep -a "^$2=" "$1" 2>/dev/null | tail -n1; } | cut -d= -f2- || true; }
-
 # cue_reached <precondition yes|other> <pixel>... : 1 when the precondition held and every pixel was read (the row is NOT-VERIFIED otherwise).
 cue_reached() {
   local pre=$1 p; shift
