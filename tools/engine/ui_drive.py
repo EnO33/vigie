@@ -38,7 +38,7 @@
                                        line per PNG, then `opener_tabs=`, `theme_observed=`, `closed_focus_on_opener=` and `reopened=`; THEME: light|dark|high-contrast|sage
   ui_drive.py cue-shots OUT_DIR THEME  story #1001: THEME chosen in the Appearance section by keys, then in the AI panel `THEME-select-closed.png`, `THEME-option-hover.png`
                                        (pointer on an option of the open provider popup) and `THEME-button-hover.png` (pointer on an enabled button);
-                                       prints `theme_observed=`, `panel_observed=`, `popup_observed=` and per cue `<cue>_rest_pixel=` (before the hover) and `<cue>_hover_pixel=` (`#rrggbb`, `none` when unread)
+                                       prints `theme_observed=`, `panel_observed=`, `select_face_pixel=`, `popup_observed=` and per cue `<cue>_rest_pixel=` (before the hover) and `<cue>_hover_pixel=` (`#rrggbb`, `none` when unread)
   ui_drive.py ai-chord                 Ctrl+Shift+A
   ui_drive.py ai-wait-panel [SECONDS]  waits for the panel pixels, no click (panel opened by a key or a replay)
   ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 3 when it stays empty (1 or other: the driver failed)
@@ -476,8 +476,8 @@ def area_region(args):
     sys.exit(f"ai-area: unknown argument {args!r}; usage: ai-area [address]")
 
 
-def stable_hash(read, give_up=5.0):
-    """Two reads 200 ms apart must agree: a region still being painted is not measured."""
+def stable_hash(read, give_up=5.0, msg="ai-area: the region keeps changing"):
+    """Two reads 200 ms apart must agree: a region still being painted is not measured. Without msg, returns None instead of exiting."""
     last = [read()]
 
     def settled():
@@ -487,7 +487,7 @@ def stable_hash(read, give_up=5.0):
         last[0] = again
         return again if agreed else None
 
-    return wait_until(settled, give_up, "ai-area: the region keeps changing", interval=0)
+    return wait_until(settled, give_up, msg, interval=0)
 
 
 def dark_columns(rect):
@@ -850,9 +850,10 @@ def hover(x, y):
 
 def wait_drawn(height, who):
     """Waits for the sidebar colour (any theme), then lets the first paint settle. Returns the theme shown."""
-    shown = wait_until(lambda: observed_theme(height), 20.0, f"{who}: the interface was not drawn within 20 s")
+    wait_until(lambda: observed_theme(height), 20.0, f"{who}: the interface was not drawn within 20 s")
     time.sleep(1.0)  # no row to prove the tab list is up: let the first paint settle
-    return shown
+    # the first frame can be another theme (Light) that turns into the stored one within the settle: read again
+    return wait_until(lambda: observed_theme(height), 5.0, f"{who}: the interface theme was not readable after the settle")
 
 
 def open_appearance(height, who):
@@ -948,6 +949,7 @@ def cue_shots(out_dir, theme, width, height):
     # The shell lines prove the click opened the panel; PANEL_DRAWN is not used: it reads dark text, the Dark themes draw light text.
     expect_line("open", since=since)
     expect_line("shown", since=since, prefix="ai panel ")
+    # The shell line proves the layout, not the paint (X gets it later): wait for the message list to change before reading pixels.
     panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
     print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
     print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)
@@ -956,6 +958,8 @@ def cue_shots(out_dir, theme, width, height):
     click(*AI_SELECT)
     opened = wait_until(lambda: region_bytes(CUE_POPUP_AREA) != closed, 3.0)
     print(f"popup_observed={'yes' if opened else 'no'}", flush=True)
+    settled = stable_hash(lambda: region_bytes(CUE_POPUP_AREA), 3.0, msg=None)  # the popup animates: rest pixel only once two reads agree
+    print(f"popup_settled={'yes' if settled else 'no'}", flush=True)
     print(f"option_rest_pixel={hex_pixel(*CUE_OPTION)}", flush=True)  # before the pointer arrives: the probe must change
     hover(*CUE_OPTION)
     print(f"option_hover_pixel={hex_pixel(*CUE_OPTION)}", flush=True)

@@ -4,6 +4,12 @@
 set -uo pipefail
 # Light column of one tab on 800x600: address field, active row, "New tab".
 one_tab_column="[*range(9, 38), *range(63, 91), *range(100, 122)]"
+# stubs shared by the appearance-walk and cue-shots models: no sleeping, no X server, a fixed window
+model_setup='u.time.sleep = lambda s: None
+u.time.monotonic = iter(range(0, 10**9)).__next__  # polls run out at once
+u.window_geometry = lambda: (0, 0, 800, 600)
+u.mark_driven = lambda: None
+u.shot = lambda path, w, h: open(path, "wb").close()'
 self=$(readlink -f "$0"); cd "$(dirname "$0")"; here=$PWD
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -327,13 +333,9 @@ PY
 import sys
 sys.path.insert(0, "$tmp")
 import ui_drive as u
-u.time.sleep = lambda s: None
-u.time.monotonic = iter(range(0, 10**9)).__next__  # polls run out at once
-u.window_geometry = lambda: (0, 0, 800, 600)
-u.mark_driven = lambda: None
+$model_setup
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
 u.white_ys = lambda h: $one_tab_column
-u.shot = lambda path, w, h: open(path, "wb").close()
 u.observed_theme = lambda h: "light"
 def walk(*argv):
     sys.argv = ["ui_drive.py", "appearance-walk", *argv]
@@ -476,24 +478,33 @@ PY
 import sys, tempfile, io, contextlib
 sys.path.insert(0, "$tmp")
 import ui_drive as u
-u.time.sleep = lambda s: None
-u.time.monotonic = iter(range(0, 10**9)).__next__
-u.window_geometry = lambda: (0, 0, 800, 600)
-u.mark_driven = lambda: None
+$model_setup
 u.choose_theme = lambda theme, h: theme
 u.ai_button_y = lambda h, who="": 100
-u.click = lambda *a: None
-u.shot = lambda path, w, h: open(path, "wb").close()
 lines = []
 u.log_size = lambda: 0
-u.expect_line = lambda token, timeout=5.0, since=0, prefix="": lines.append(prefix + token)
-model = {"hover": False, "panel": False}
-u.region_bytes = lambda rect: b"a" if not model["panel"] else b"b"
-u.hex_pixel = lambda x, y: "#ff0000" if model["hover"] else "#111111"
-u.wait_until = lambda f, *a, **k: (model.__setitem__("panel", True), f())[1] if not model["panel"] else f()
+u.expect_line = lambda token, timeout=5.0, since=0, prefix="ai command received: ": lines.append(prefix + token)
+# The popup shows a half-drawn frame, then the settled one; the pixel under the pointer follows the frame last read.
+model = {"hover": False, "frame": b"closed", "popup": None, "panel": False, "opens": True}
+def region_bytes(rect):
+    if rect == u.AI_MESSAGES:
+        return b"panel" if model["panel"] else b"blank"
+    if model["popup"] is not None:
+        model["frame"] = next(model["popup"], b"full")
+    return model["frame"]
+u.region_bytes = region_bytes
+u.hex_pixel = lambda x, y: "#ff0000" if model["hover"] else {b"closed": "#111111", b"half": "#333333", b"full": "#222222"}[model["frame"]]
+def click(x, y):
+    if x == u.AI_OPEN_X:
+        model["panel"] = model["opens"]
+    if (x, y) == u.AI_SELECT:
+        model["popup"] = iter([b"half", b"full"])
+u.click = click
 def hover(x, y): model["hover"] = True
 u.hover = hover
-u.key = lambda k: model.__setitem__("hover", False)  # Escape closes the popup: the pointer is off its option
+def key(k):  # Escape closes the popup: the pointer is off its option
+    model.update(hover=False, popup=None, frame=b"closed")
+u.key = key
 def cue(theme):
     sys.argv = ["ui_drive.py", "cue-shots", out, theme]
     buf = io.StringIO()
@@ -508,13 +519,32 @@ except SystemExit as e:
 else:
     raise AssertionError("unknown theme accepted")
 got = cue("dark")
-assert "theme_observed=dark" in got and "panel_observed=yes" in got, got
-assert lines == ["open", "ai panel shown"], lines  # the panel is proven by the shell lines
-assert "option_rest_pixel=#111111" in got and "option_hover_pixel=#ff0000" in got, got
+assert "theme_observed=dark" in got and "panel_observed=yes" in got and "popup_observed=yes" in got, got
+assert lines == ["ai command received: open", "ai panel shown"], lines  # the panel is proven by the shell lines
+assert "option_rest_pixel=#222222" in got, got  # the settled popup frame, not the first changed one
+assert "option_hover_pixel=#ff0000" in got and "popup_settled=yes" in got, got
 assert "button_rest_pixel=#111111" in got and "button_hover_pixel=#ff0000" in got, got
-assert got.index("option_rest_pixel=#111111") < got.index("option_hover_pixel=#ff0000"), got  # rest read before the hover
+assert got.index("option_rest_pixel=#222222") < got.index("option_hover_pixel=#ff0000"), got  # rest read before the hover
+# The panel region never paints: no pixel may be claimed on it.
+model.update(panel=False, opens=False)
+real_wait = u.wait_until
+u.wait_until = lambda pred, timeout, *a, **k: real_wait(pred, 0, *a, **k)
+assert "panel_observed=no" in cue("dark"), "unpainted panel reported as observed"
+u.wait_until = real_wait
 import os
 assert sorted(os.listdir(out)) == ["dark-button-hover.png", "dark-option-hover.png", "dark-select-closed.png"], os.listdir(out)
+PY
+
+  # wait_drawn: the theme it returns is the one read after the settle (a first frame in Light turns into the stored theme).
+  python3 -I -B - <<PY || fail "wait-drawn"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+$model_setup
+settled = {"yes": False}
+u.time.sleep = lambda s: settled.update(yes=True)
+u.observed_theme = lambda h: "dark" if settled["yes"] else "light"
+assert u.wait_drawn(600, "test") == "dark"
 PY
 
   # open_appearance: waits on the sidebar colour (Sage has no #fff row), settles, and only then sends the first Tab.
@@ -536,7 +566,9 @@ assert tabs == 1, tabs
 assert shown == "sage", shown
 assert "wait_row" not in events, events
 first_key = events.index("key")
-assert events[:first_key].count("theme") == 3 and ("sleep", 1.0) in events[:first_key], events  # theme read, then settle, then Tab
+before_tab = events[:first_key]
+assert before_tab.count("theme") == 4 and ("sleep", 1.0) in before_tab, events
+assert before_tab[-1] == "theme" and ("sleep", 1.0) in before_tab[:-1], events  # the last theme read comes after the settle
 PY
 
   # poll.sh keeps the theme list the scenarios loop over: it must be the driver's, minus System.
