@@ -1678,6 +1678,7 @@ mod tests {
                 accent: Accent::Orange,
                 backdrop: BackdropStyle::Gradient,
                 card: false,
+                ..Appearance::default()
             },
             open: true,
             notice: Some(AppearanceNotice::ChoiceNotSaved),
