@@ -77,6 +77,7 @@ pub(crate) fn log_ai_event(
     let line = match event {
         ShellEvent::Ui(Ok(UiCommand::Ai(command))) => ai_command_line(command),
         ShellEvent::Ui(Ok(UiCommand::AiPanelShown)) => "ai panel shown".to_owned(),
+        ShellEvent::Ui(Ok(UiCommand::InterfaceShown)) => "interface shown".to_owned(),
         ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
@@ -133,6 +134,13 @@ mod tests {
     fn the_panel_shown_line_follows_the_flag() {
         let event = ShellEvent::Ui(Ok(UiCommand::AiPanelShown));
         assert_eq!(logged(true, &event), "vigie-shell : ai panel shown\n");
+        assert_eq!(logged(false, &event), "");
+    }
+
+    #[test]
+    fn the_interface_shown_line_follows_the_flag() {
+        let event = ShellEvent::Ui(Ok(UiCommand::InterfaceShown));
+        assert_eq!(logged(true, &event), "vigie-shell : interface shown\n");
         assert_eq!(logged(false, &event), "");
     }
 

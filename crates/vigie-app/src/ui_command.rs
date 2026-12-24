@@ -38,6 +38,8 @@ pub enum UiCommand {
     Appearance(AppearanceCommand),
     /// Notification: the interface view has laid out the open AI panel (one frame later; the pixels reach X asynchronously). Not a user command.
     AiPanelShown,
+    /// Notification: the interface view has laid out its first tab list (one frame later; the pixels reach X asynchronously). Not a user command.
+    InterfaceShown,
 }
 
 /// What the AI panel can ask for.

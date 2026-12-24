@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-8/rk4I9FiX7VPJJtRLptkSodJTDeAII2nmz/m6RE8wg='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-B+9qRGDXsmFvffvAwU+2tofgdUZQogaDT8ONKHAHI9k='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -146,6 +146,7 @@
 </section>
 <script data-vigie>
 "use strict";
+let interfaceAnnounced = false;
 const post = (payload) => window.ipc.postMessage(JSON.stringify(payload));
 const send = (cmd, tab) => post(tab === undefined ? { cmd } : { cmd, tab });
 const encoder = new TextEncoder();
@@ -222,6 +223,11 @@ window.vigie = {
     if (was !== null && list.children.length > 0) {
       const row = list.children[Math.min(was.index, list.children.length - 1)];
       (row.querySelector("button." + was.kind) ?? row.querySelector("button.tab")).focus();
+    }
+    // One announcement per document: two frames, so the first layout has been committed and painted.
+    if (!interfaceAnnounced && state.tabs.length > 0) {
+      interfaceAnnounced = true;
+      requestAnimationFrame(() => requestAnimationFrame(() => post({ cmd: "interface_shown" })));
     }
   },
 };

@@ -2396,10 +2396,17 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
         ui.chrome.evaluate_with_callback("1", |_| {}).is_err(),
         "evaluate refused while the page is gone",
     )?;
+    ui.received.borrow_mut().clear();
     ui.chrome
         .reload(Theme::Light, Accent::Blue)
         .map_err(|e| e.to_string())?;
     wait_until("state replayed after the reload", || replayed(&ui))?;
+    // The new document announces itself again (ADR-0012 recovery reload).
+    expect_sent(
+        &ui,
+        &[Ok(UiCommand::InterfaceShown)],
+        "interface shown after the reload",
+    )?;
     check(
         chrome_js(&ui.chrome, "typeof window.oldPage")? == "\"undefined\"",
         "the old page is still there",
@@ -3358,12 +3365,21 @@ fn expect_sent(
     expected: &[Result<UiCommand, UiMessageError>],
     what: &str,
 ) -> Result<(), String> {
-    check(
-        pump(TIMEOUT, || ui.received.borrow().len() >= expected.len()),
-        what,
-    )?;
+    // The one-per-document `InterfaceShown` arrives whenever the frames run: it only counts when expected.
+    let sent = || -> Vec<Result<UiCommand, UiMessageError>> {
+        ui.received
+            .borrow()
+            .iter()
+            .filter(|m| {
+                expected.contains(&Ok(UiCommand::InterfaceShown))
+                    || *m != &Ok(UiCommand::InterfaceShown)
+            })
+            .cloned()
+            .collect()
+    };
+    check(pump(TIMEOUT, || sent().len() >= expected.len()), what)?;
     pump(Duration::from_millis(300), || false);
-    check(ui.received.borrow().as_slice() == expected, what)?;
+    check(sent().as_slice() == expected, what)?;
     ui.received.borrow_mut().clear();
     Ok(())
 }
@@ -4682,7 +4698,14 @@ fn hostile_labels(ui: &mut Ui) -> Result<(), String> {
         )?;
         check(shown == format!("{:?}", r.label.as_str()), "texte affiché")?;
     }
-    no_message(ui, "message reçu après rendu hostile")
+    // The first render with tabs announces the interface once; nothing else may arrive.
+    pump(Duration::from_millis(500), || false);
+    check(
+        ui.received.borrow().as_slice() == [Ok(UiCommand::InterfaceShown)],
+        "message reçu après rendu hostile",
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(())
 }
 
 /// Clic sur « fermer » de l'onglet 3 ; renvoie les lignes affichées.
