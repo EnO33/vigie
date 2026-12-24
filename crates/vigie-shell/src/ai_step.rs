@@ -225,6 +225,22 @@ mod tests {
     }
 
     #[test]
+    fn the_interface_shown_notification_changes_nothing() {
+        let mut panel = AiPanel::new(None);
+        let before = panel.view().open;
+        let mut worker = None;
+        let step = ai_step(
+            &mut panel,
+            &mut worker,
+            no_worker,
+            ShellEvent::Ui(Ok(UiCommand::InterfaceShown)),
+        );
+        assert!(matches!(step, Ok(AiStep::Nothing)));
+        assert_eq!(panel.view().open, before);
+        assert!(worker.is_none());
+    }
+
+    #[test]
     fn opening_the_panel_builds_no_worker() {
         let mut panel = AiPanel::new(None);
         let mut worker = None;

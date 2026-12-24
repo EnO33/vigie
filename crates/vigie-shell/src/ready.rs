@@ -64,8 +64,9 @@ pub(crate) fn ai_command_line(command: &AiCommand) -> String {
 
 /// Writes the `--ready-marker` line of an AI command event to `out` when `enabled`; nothing otherwise.
 ///
-/// `ai panel shown` means the panel is open and laid out in the interface view, one frame later.
-/// It does not prove that the pixels reached the X server: that happens asynchronously.
+/// `ai panel shown` means the panel is open and laid out in the interface view, plus one animation
+/// frame; `interface shown` means the first tab list is laid out, two animation frames later.
+/// Neither proves that the pixels reached the X server: that happens asynchronously.
 pub(crate) fn log_ai_event(
     enabled: bool,
     event: &ShellEvent,
