@@ -38,7 +38,7 @@
                                        line per PNG, then `opener_tabs=`, `theme_observed=`, `closed_focus_on_opener=` and `reopened=`; THEME: light|dark|high-contrast|sage
   ui_drive.py cue-shots OUT_DIR THEME  story #1001: THEME chosen in the Appearance section by keys, then in the AI panel `THEME-select-closed.png`, `THEME-option-hover.png`
                                        (pointer on an option of the open provider popup) and `THEME-button-hover.png` (pointer on an enabled button);
-                                       prints `theme_observed=`, `panel_observed=`, `popup_observed=` and one `<cue>_pixel=#rrggbb` (`none` when unread) per cue
+                                       prints `theme_observed=`, `panel_observed=`, `popup_observed=` and per cue `<cue>_rest_pixel=` (before the hover) and `<cue>_hover_pixel=` (`#rrggbb`, `none` when unread)
   ui_drive.py ai-chord                 Ctrl+Shift+A
   ui_drive.py ai-wait-panel [SECONDS]  waits for the panel pixels, no click (panel opened by a key or a replay)
   ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 3 when it stays empty (1 or other: the driver failed)
@@ -826,7 +826,7 @@ def appearance_walk(out_dir, theme, width, height):
 # Chrome cues (story #1001). Positions measured on an 800x600 window, AI panel open, one tab.
 CUE_SELECT_FACE = (500, 21)  # inside the closed #ai-provider, off its border and text
 CUE_POPUP_AREA = (305, 36, 316, 160)  # where the popup list is drawn under the select
-CUE_OPTION = (306, 60)  # window position of an option row: x is its left edge (indicator column)
+CUE_OPTION = (306, 72)  # window position of an option row: x is its left edge (indicator column); mid-row, clear of the checked row's accent down to y=58
 CUE_BUTTON = (365, 570)  # centre of an enabled button of the panel
 CUE_BUTTON_BORDER = (305, 570)  # a pixel of that button's border, on its left edge
 
@@ -849,10 +849,17 @@ def hover(x, y):
     time.sleep(0.5)
 
 
+def wait_drawn(height, who):
+    """Waits for the sidebar colour (any theme), then lets the first paint settle. Returns the theme shown."""
+    shown = wait_until(lambda: observed_theme(height), 20.0, f"{who}: the interface was not drawn within 20 s")
+    time.sleep(1.0)  # no row to prove the tab list is up: let the first paint settle
+    return shown
+
+
 def open_appearance(height, who):
     """Tab to #appearance-open and Enter. Returns (theme shown before, 1-based index of the focused theme radio)."""
-    wait_row(height, None, timeout=20.0, failure=f"{who}: the interface was not drawn within 20 s")
-    shown = observed_theme(height) or "light"
+    # the sidebar colour, not the #fff active row: Sage has no #fff row, the check would match a button face
+    shown = wait_drawn(height, who)
     for _ in range(TAB_LIMIT):
         key(KEY_NAMES["tab"])
         if ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown, 0)], timeout=0.3) == "yes":
@@ -937,21 +944,26 @@ def cue_shots(out_dir, theme, width, height):
     os.makedirs(out_dir, exist_ok=True)
     print(f"theme_observed={choose_theme(theme, height)}", flush=True)
     before = region_bytes(AI_MESSAGES)
+    since = log_size()
     click(AI_OPEN_X, ai_button_y(height, "cue-shots"))
+    # The shell lines prove the click opened the panel; PANEL_DRAWN is not used: it reads dark text, the Dark themes draw light text.
+    expect_line("open", since=since)
+    expect_line("shown", since=since, prefix="ai panel ")
     panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
     print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
     print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)
     shot(os.path.join(out_dir, f"{theme}-select-closed.png"), width, height)
     closed = region_bytes(CUE_POPUP_AREA)
     click(*AI_SELECT)
-    time.sleep(0.5)
     opened = wait_until(lambda: region_bytes(CUE_POPUP_AREA) != closed, 3.0)
     print(f"popup_observed={'yes' if opened else 'no'}", flush=True)
+    print(f"option_rest_pixel={hex_pixel(*CUE_OPTION)}", flush=True)  # before the pointer arrives: the probe must change
     hover(*CUE_OPTION)
     print(f"option_hover_pixel={hex_pixel(*CUE_OPTION)}", flush=True)
     shot(os.path.join(out_dir, f"{theme}-option-hover.png"), width, height)
     key(KEY_NAMES["escape"])
     time.sleep(0.5)
+    print(f"button_rest_pixel={hex_pixel(*CUE_BUTTON_BORDER)}", flush=True)
     hover(*CUE_BUTTON)
     print(f"button_hover_pixel={hex_pixel(*CUE_BUTTON_BORDER)}", flush=True)
     shot(os.path.join(out_dir, f"{theme}-button-hover.png"), width, height)
@@ -1096,9 +1108,7 @@ def main():
         time.sleep(0.5)
     elif cmd == "ai-open":
         if sys.argv[2:] == ["any-theme"]:  # story #945: the active row is read in the Light palette, any theme shows the sidebar colour
-            if not wait_until(lambda: observed_theme(height), 20.0):
-                sys.exit("ai panel: the interface was not drawn within 20 s")
-            time.sleep(1.0)  # no row to prove the tab list is up: let the first paint settle
+            wait_drawn(height, "ai panel")
         else:
             wait_row(height, None, timeout=20.0, failure="ai panel: the interface was not drawn within 20 s")  # the first paint after the ready marker can be slow
         since = log_size()

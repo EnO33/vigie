@@ -450,6 +450,73 @@ names = sorted(l.split()[1].rsplit("/", 1)[1] for l in shots)
 assert "dark-theme-1.png" in names and "dark-theme-7.png" in names and "dark-card-1.png" in names, names
 PY
 
+  # cue-shots: a model of the panel and the pointer. Prints the rest pixel before each hover, waits for the shell lines, refuses a bad theme.
+  python3 -I -B - <<PY || fail "cue-shots"
+import sys, tempfile, io, contextlib
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.time.sleep = lambda s: None
+u.time.monotonic = iter(range(0, 10**9)).__next__
+u.window_geometry = lambda: (0, 0, 800, 600)
+u.mark_driven = lambda: None
+u.choose_theme = lambda theme, h: theme
+u.ai_button_y = lambda h, who="": 100
+u.click = lambda *a: None
+u.shot = lambda path, w, h: open(path, "wb").close()
+lines = []
+u.log_size = lambda: 0
+u.expect_line = lambda token, timeout=5.0, since=0, prefix="": lines.append(prefix + token)
+model = {"hover": False, "panel": False}
+u.region_bytes = lambda rect: b"a" if not model["panel"] else b"b"
+u.hex_pixel = lambda x, y: "#ff0000" if model["hover"] else "#111111"
+u.wait_until = lambda f, *a, **k: (model.__setitem__("panel", True), f())[1] if not model["panel"] else f()
+def hover(x, y): model["hover"] = True
+u.hover = hover
+u.key = lambda k: model.__setitem__("hover", False)  # Escape closes the popup: the pointer is off its option
+def cue(theme):
+    sys.argv = ["ui_drive.py", "cue-shots", out, theme]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        u.main()
+    return buf.getvalue().splitlines()
+out = tempfile.mkdtemp()
+try:
+    cue("purple")
+except SystemExit as e:
+    assert "THEME must be one of" in str(e.code), e.code
+else:
+    raise AssertionError("unknown theme accepted")
+got = cue("dark")
+assert "theme_observed=dark" in got and "panel_observed=yes" in got, got
+assert lines == ["open", "ai panel shown"], lines  # the panel is proven by the shell lines
+assert "option_rest_pixel=#111111" in got and "option_hover_pixel=#ff0000" in got, got
+assert "button_rest_pixel=#111111" in got and "button_hover_pixel=#ff0000" in got, got
+assert got.index("option_rest_pixel=#111111") < got.index("option_hover_pixel=#ff0000"), got  # rest read before the hover
+import os
+assert sorted(os.listdir(out)) == ["dark-button-hover.png", "dark-option-hover.png", "dark-select-closed.png"], os.listdir(out)
+PY
+
+  # open_appearance: waits on the sidebar colour (Sage has no #fff row), settles, and only then sends the first Tab.
+  python3 -I -B - <<PY || fail "open-appearance"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+events = []
+u.time.sleep = lambda s: events.append(("sleep", s))
+u.time.monotonic = iter(range(0, 10**9)).__next__
+u.wait_row = lambda *a, **k: events.append("wait_row") or (0, 0)  # would match a #fff button face in Sage
+themes = iter([None, None, "sage"] + ["sage"] * 50)
+u.observed_theme = lambda h: (events.append("theme"), next(themes))[1]
+u.key = lambda keysym: events.append("key")
+u.ring_state = lambda box, colours, timeout=0.3: "yes"
+u.ring_now = lambda box, colours: "yes"
+shown, start = u.open_appearance(600, "test")
+assert shown == "sage", shown
+assert "wait_row" not in events, events
+first_key = events.index("key")
+assert events[:first_key].count("theme") == 3 and ("sleep", 1.0) in events[:first_key], events  # theme read, then settle, then Tab
+PY
+
   # Palette gate: ACCENT_RGB and SIDEBAR_BG are hand copies of crates/vigie-app/src/design.rs; a drift must fail here.
   python3 -I -B - <<PY || fail "palette copy drifted from design.rs"
 import re, sys

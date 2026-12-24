@@ -14,14 +14,26 @@ for f in expected_accent expected_control shot_names; do "$f" bogus 2>/dev/null 
 [ "$(shot_names sage | wc -l)" = 3 ] || fail "3 shots per theme"
 printf 'theme_observed=dark\noption_hover_pixel=#7fb0ff\n' >"$t/out"
 [ "$(value "$t/out" option_hover_pixel)" = '#7fb0ff' ] && [ -z "$(value "$t/out" absent)" ] || fail "value"
-# verdicts, through row: PASS equal, FAIL different, NOT-VERIFIED when the precondition did not hold (even on equal or different colours)
+# verdicts, through row: PASS equal, FAIL different, NOT-VERIFIED when the precondition did not hold or a pixel was not read
 verdict() { FAILED=0; row cue "$(cue_ok "$1" "$2" "$3")" "$(cue_reached "$1" "$2")" x | sed 's/.*verdict=//'; }
 [ "$(verdict yes '#aa' '#aa')" = PASS ] || fail "PASS"
 [ "$(verdict yes '#bb' '#aa')" = FAIL ] || fail "FAIL"
 [ "$(verdict no '#aa' '#aa')" = NOT-VERIFIED ] || fail "precondition not held, equal: never PASS"
 [ "$(verdict no '#bb' '#aa')" = NOT-VERIFIED ] || fail "precondition not held, different"
-[ "$(verdict yes none '#aa')" != PASS ] || fail "unread pixel is never PASS"
-[ "$(verdict yes '' '#aa')" != PASS ] || fail "absent pixel is never PASS"
-# usage and unknown theme exit codes of the script itself
+[ "$(verdict yes none '#aa')" = NOT-VERIFIED ] || fail "unread pixel (none) is NOT-VERIFIED, not FAIL"
+[ "$(verdict yes '' '#aa')" = NOT-VERIFIED ] || fail "absent pixel is NOT-VERIFIED, not FAIL"
+# hover rows: the resting pixel must differ from the hovered one
+hverdict() { FAILED=0; row cue "$(hover_ok "$1" "$2" "$3" "$4")" "$(cue_reached "$1" "$2" "$3")" x | sed 's/.*verdict=//'; }
+[ "$(hverdict yes '#00' '#aa' '#aa')" = PASS ] || fail "hover PASS"
+[ "$(hverdict yes '#aa' '#aa' '#aa')" = FAIL ] || fail "hover without change is FAIL, not PASS"
+[ "$(hverdict yes '#00' '#bb' '#aa')" = FAIL ] || fail "hover FAIL"
+[ "$(hverdict yes '' '#aa' '#aa')" = NOT-VERIFIED ] || fail "no resting pixel"
+[ "$(hverdict yes '#00' none '#aa')" = NOT-VERIFIED ] || fail "no hovered pixel"
+[ "$(hverdict no '#00' '#aa' '#aa')" = NOT-VERIFIED ] || fail "hover precondition not held"
+# the start theme is never the one under test, and is one the driver can read before the first switch
+for th in $THEMES; do [ "$(start_theme $th)" != "$th" ] || fail "start_theme $th is the theme under test"; done
+[ "$(start_theme light)" = sage ] || fail "light starts from sage"
+start_theme bogus 2>/dev/null && fail "start_theme accepts an unknown theme"
+# usage exit code of the script itself
 ./chrome-cue-shots.sh 2>/dev/null; [ $? = 2 ] || fail "no argument must exit 2"
 echo ok
