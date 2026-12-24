@@ -47,7 +47,7 @@ type WindowSurface<'a> = Surface<
 >;
 
 /// What the window shows: the engine, the interface view, the window and the layout episode.
-pub(crate) struct Screen {
+struct Screen {
     engine: WryPageEngine,
     chrome: WryChrome,
     window: Rc<Window>,
@@ -57,7 +57,7 @@ pub(crate) struct Screen {
 impl Screen {
     /// The window's side of [`Surface`]: the real engine, chrome and window. `active` is the tab
     /// the page focus returns to.
-    pub(crate) fn surface(&mut self, margin: Px, active: Option<TabId>) -> WindowSurface<'_> {
+    fn surface(&mut self, margin: Px, active: Option<TabId>) -> WindowSurface<'_> {
         let chrome = &self.chrome;
         Surface {
             engine: &mut self.engine,
@@ -138,7 +138,7 @@ struct Ai {
 }
 
 /// What recovers a lost or hung interface view.
-struct Recovery {
+struct RecoveryGuards {
     budget: RebuildBudget,
     watch: ReloadWatch,
     start_timer: Box<dyn Fn(ReloadTicket)>,
@@ -150,7 +150,7 @@ pub(crate) struct WindowLoop {
     browse: Browse,
     look: Look,
     ai: Ai,
-    recovery: Recovery,
+    recovery: RecoveryGuards,
 }
 
 impl WindowLoop {
@@ -202,7 +202,7 @@ impl WindowLoop {
                 keys_gate: KeysGate::default(),
                 log_events: args.ready_marker,
             },
-            recovery: Recovery {
+            recovery: RecoveryGuards {
                 budget: RebuildBudget::default(),
                 watch,
                 start_timer: Box::new(start_timer),

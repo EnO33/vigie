@@ -493,8 +493,7 @@ fn on_dock<E, C, R, F, G>(
     }
 }
 
-/// Tout ce que la boucle d'événements possède.
-/// Any drop order of `window`, `engine` and `chrome` is safe: `run_drop_order` in the wry adapter's
+/// What startup builds and `WindowLoop::new` takes over. Any drop order of `window`, `engine` and `chrome` is safe: `run_drop_order` in the wry adapter's
 /// `tests/x11.rs` checks every permutation.
 struct Shell {
     window: Rc<Window>,
