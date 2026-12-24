@@ -2,6 +2,22 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2026-12-24 — weekly watch
+
+Toolchain
+- Stable is `1.101.0 (4fe83d837 2026-12-22)` (`channel-rust-stable.toml`, `[pkg.rustc]`); the local `rustc`/`cargo` are still 1.100.1. `RELEASES.md` on rust-lang/rust master: "Version 1.101.0 (2026-12-24)". No new edition.
+- 1.101 highlights (RELEASES.md): `#[optimize]` stabilised; new rustc lint `let_underscore_drop_guard` (default level not verified); `profile.trim-paths` and `build.profile` / `install.profile` in Cargo; stabilised `Result::into_ok`/`into_err`, `String::into_chars`, `Vec::try_remove`, `<[T]>::split_once`/`rsplit_once`. Compatibility notes: stricter `#[cfg]` on expressions, match-guard mutation rules. No new Clippy section in the notes. Whether the workspace builds warning-free on 1.101 not verified (not run).
+
+Direct dependencies (crates.io API with a User-Agent; the API answers 403 without one; checked 2026-12-24)
+- At latest and in the lock: serde 1.0.230, serde_json 1.0.157, toml 1.2.3, wry 0.58.2, tao 0.38.0, webkit2gtk 3.1.0, gtk/gdkx11 0.19.0, sha2 0.11.3, base64 0.23.1, signal-hook 0.4.6, keyring-core 1.1.0, ureq 3.6.0, rustls-native-certs 0.8.5, rusqlite 0.44.0, url 2.5.9, proptest 1.12.0.
+- rustls 0.23.49 (2026-12-11) is past the delay and already in `Cargo.lock`.
+- Held, under 7 days: thiserror 2.0.24 (2026-12-23, eligible 2026-12-30), rustix 1.1.7 (2026-12-22, eligible 2026-12-29), libc 0.2.192 (2026-12-20, eligible 2026-12-27). All patch bumps.
+- Major gap: `zbus-secret-service-keyring-store` 2.0.0 (2026-12-23, MSRV 1.89) depends on `secret-service ^6`, `zbus ^6`, `keyring-core ^1`; secret-service 6.0.0 (2026-11-22) vs 5.2.0 in use; zbus 6.8.0 (2026-12-19) vs `=5.19.0` pinned (latest 5.x is 5.19.0). Eligible 2026-12-30; already tracked on #509.
+- cargo_metadata 0.23.1: last release 2025-11-12 (> 12 months), dev tooling only, no deprecation found. Watch.
+
+Plugins (`factory/plugins.lock`, GitHub APIs)
+- ponytail v5.4.0 (2026-12-12) is now past 7 days; pinned v5.3.3. caveman v5.1.0 (2026-11-30) is a major bump over pinned v4.1.0. impeccable `skill-v4.13.20` (2026-12-21) is under 7 days. ECC v2.2.3 and mattpocock/skills v1.3.2 unchanged; hallmark `main` unchanged (`04977e1`, 2026-11-11). security-audit-skill `main` at `ff8913c` (2026-12-17, past 7 days). Tracked on #307; the lock file is protected.
+
 ## 2026-12-17 — weekly watch
 
 Toolchain
