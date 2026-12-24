@@ -35,7 +35,8 @@ grep -q 'start restart-1 || exit 2' appearance-restart.sh && grep -q 'start rest
 grep -q '^colour()' scheme-e2e.sh appearance-restart.sh && fail "colour() lives in poll.sh"
 grep -q '^colour()' poll.sh || fail "colour() missing from poll.sh"
 mkdir -p "$t/bin"; for c in bash dirname mktemp rm; do ln -s "$(command -v $c)" "$t/bin/$c"; done
-out=$(PATH="$t/bin" ./appearance-restart.sh "$t/out" 2>&1); rc=$?
+printf '#!/bin/sh\n' >"$t/fakebin"; chmod +x "$t/fakebin" # executable BIN: only the tool check can fail
+out=$(PATH="$t/bin" BIN="$t/fakebin" ./appearance-restart.sh "$t/out" 2>&1); rc=$?
 [ "$rc" = 2 ] || fail "missing tool must exit 2 (got $rc)"
-echo "$out" | grep -q 'missing' || fail "missing tool message: $out"
+echo "$out" | grep -q 'xvfb-run missing' || fail "missing tool message: $out"
 echo ok

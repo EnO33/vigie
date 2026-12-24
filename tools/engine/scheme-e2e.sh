@@ -58,7 +58,6 @@ if [ "${1:-}" != --inner ]; then
 fi
 
 source tools/engine/measure-shell.sh
-UI="$ROOT/tools/engine/ui_drive.py"
 T=$(mktemp -d)
 VERDICTS=()
 BUS_PID="" PORTAL_PID="" BUS_CONF=""
