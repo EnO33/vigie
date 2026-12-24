@@ -514,7 +514,8 @@ mod tests {
                 theme: ThemeChoice::Fixed(Theme::Sage),
                 accent: Accent::Violet,
                 backdrop: BackdropStyle::Gradient,
-                card: false
+                card: false,
+                ..Appearance::default()
             })
         );
     }

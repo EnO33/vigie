@@ -84,6 +84,7 @@ impl Document {
             accent: Accent::parse(&self.accent)?,
             backdrop: BackdropStyle::parse(&self.backdrop)?,
             card: self.card,
+            ..Appearance::default()
         })
     }
 }
@@ -287,6 +288,7 @@ mod tests {
                 accent: Accent::Teal,
                 backdrop: BackdropStyle::Gradient,
                 card: false,
+                ..Appearance::default()
             }))
         );
     }
@@ -478,6 +480,7 @@ mod tests {
                             accent,
                             backdrop,
                             card,
+                            ..Appearance::default()
                         };
                         assert_eq!(store.save(&a), Ok(()));
                         assert_eq!(store.load(), Ok(Some(a)));
