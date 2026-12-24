@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-mUjAz83RHcC9iNCr91gcvJ6WEkUXo6QebkqOIN2GeJU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-dONbvo4EVlQ0I80C04Weh4gSapHjOhRlpJe1mbtfGLM='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -462,6 +462,11 @@ window.vigie.setAppearance = (state) => {
     if (name.startsWith("theme-") || name.startsWith("accent-")) list.remove(name);
   }
   list.add(`theme-${state.theme}`, `accent-${state.accent}`);
+  // The engine keeps the base-select popup and option faces of the previous theme: drop the
+  // select and put it back, so the engine rebuilds its popup in place (no reload).
+  const mark = document.createComment("");
+  aiSelect.replaceWith(mark);
+  mark.replaceWith(aiSelect);
 };
 window.vigie.renderHistory = (state) => {
   const was = focusedRowControl();
