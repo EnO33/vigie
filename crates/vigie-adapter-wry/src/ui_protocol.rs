@@ -2405,7 +2405,10 @@ mod keys_tests {
             decode(r#"{"cmd":"interface_shown"}"#),
             Ok(UiCommand::InterfaceShown)
         );
-        assert!(decode(r#"{"cmd":"interface_shown","text":"x"}"#).is_err());
+        assert_eq!(
+            decode(r#"{"cmd":"interface_shown","text":"x"}"#),
+            Err(UiMessageError::Malformed)
+        );
     }
 
     #[test]

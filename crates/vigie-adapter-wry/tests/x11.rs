@@ -3366,14 +3366,12 @@ fn expect_sent(
     what: &str,
 ) -> Result<(), String> {
     // The one-per-document `InterfaceShown` arrives whenever the frames run: it only counts when expected.
+    let announced = expected.contains(&Ok(UiCommand::InterfaceShown));
     let sent = || -> Vec<Result<UiCommand, UiMessageError>> {
         ui.received
             .borrow()
             .iter()
-            .filter(|m| {
-                expected.contains(&Ok(UiCommand::InterfaceShown))
-                    || *m != &Ok(UiCommand::InterfaceShown)
-            })
+            .filter(|m| announced || *m != &Ok(UiCommand::InterfaceShown))
             .cloned()
             .collect()
     };
@@ -4698,14 +4696,12 @@ fn hostile_labels(ui: &mut Ui) -> Result<(), String> {
         )?;
         check(shown == format!("{:?}", r.label.as_str()), "texte affiché")?;
     }
-    // The first render with tabs announces the interface once; nothing else may arrive.
-    pump(Duration::from_millis(500), || false);
-    check(
-        ui.received.borrow().as_slice() == [Ok(UiCommand::InterfaceShown)],
+    // The first render with tabs announces the interface once; nothing else may follow.
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::InterfaceShown)],
         "message reçu après rendu hostile",
-    )?;
-    ui.received.borrow_mut().clear();
-    Ok(())
+    )
 }
 
 /// Clic sur « fermer » de l'onglet 3 ; renvoie les lignes affichées.
