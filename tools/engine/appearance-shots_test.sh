@@ -28,6 +28,7 @@ out=$(walk_rows light 0 "$t/w1")
 { shots 16; echo "theme_observed=light"; echo "close_reached=yes"; echo "closed_focus_on_opener=yes"; echo "reopened=yes"; } >"$t/w3"
 [ "$(verdict "$(walk_rows light 1 "$t/w3")" light-close)" = PASS ] || fail "close PASS"
 out=$(keys_row 0 "" "$t"); [ "$(verdict "$out" keys)" = NOT-VERIFIED ] || fail "keys not driven must be NOT-VERIFIED: $out"
+out=$(keys_row 0 "configured=no field_text=no" "$t"); [ "$(verdict "$out" keys)" = NOT-VERIFIED ] || fail "keys not driven, view printed: $out"
 out=$(keys_row 1 "configured=yes field_text=no" "$t"); [ "$(verdict "$out" keys)" = PASS ] || fail "keys PASS: $out"
 out=$(keys_row 1 "configured=no field_text=no" "$t"); [ "$(verdict "$out" keys)" = FAIL ] || fail "keys wrong view must be FAIL: $out"
 echo ok

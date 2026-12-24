@@ -55,7 +55,8 @@ walk_rows() {
 # keys_row <driven ok 1|0> <keys-view-check output> <out dir> : a view that could not be driven is NOT-VERIFIED, not a FAIL of the view.
 keys_row() {
   local pass=0
-  { [ "$2" = "configured=yes field_text=no" ] || { [ "$1" = 0 ] && [ -z "$2" ]; }; } && pass=1
+  # `row` FAILs a violated check whatever `reached` says: an undriven view is not a violated check, whatever keys-view-check read.
+  { [ "$1" = 0 ] || [ "$2" = "configured=yes field_text=no" ]; } && pass=1
   row keys "$pass" "$1" "driven=$1 $2 (want configured=yes field_text=no); review $3/keys-view.png by hand before linking it"
 }
 
