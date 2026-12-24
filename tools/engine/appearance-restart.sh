@@ -25,9 +25,6 @@ restart_checks() {
 # unreadable_checks <theme shown> <driven 0|1> : arguments of `row` (ok, reached).
 unreadable_checks() { echo "$([ "$1" = light ] && echo 1 || echo 0) $2"; }
 
-# colour <light|dark> : sidebar colour of the theme, from ui_drive.py (not copied here, as scheme-e2e.sh does).
-colour() { python3 -I "$ROOT/tools/engine/ui_drive.py" sidebar-colour "$1"; }
-
 # shown_theme : theme whose sidebar colour is on screen now (empty when none is known). Needs $LIGHT, $DARK, $T, $LABEL.
 shown_theme() {
   case $(drive sidebar-pixel 2>/dev/null) in
@@ -51,18 +48,20 @@ BIN="${BIN:-$ROOT/target/release/vigie-shell}"
 OUT=${2:-}
 if [ "${1:-}" != --inner ]; then
   [ -n "${1:-}" ] || { echo "usage: appearance-restart.sh OUT_DIR" >&2; exit 2; }
-  [ -x "$BIN" ] || { echo "missing $BIN: cargo build --release -p vigie-shell" >&2; exit 1; }
+  for c in xvfb-run dbus-run-session python3; do command -v "$c" >/dev/null || { echo "appearance-restart: $c missing" >&2; exit 2; }; done
+  [ -x "$BIN" ] || { echo "appearance-restart: missing $BIN (cargo build --release -p vigie-shell)" >&2; exit 2; }
   case $1 in /*) ;; *) set -- "$CALLER/$1" ;; esac # relative to the caller, not to the repo root
   mkdir -p "$1"
-  # own session bus: no host portal (colour scheme) or Secret Service reaches the run
+  # own session bus without activatable services: no host portal (colour scheme) or Secret Service starts on demand
+  NOSVC_CONF=$(nosvc_conf); export NOSVC_CONF
   # 24-bit screen: the driver reads BGRX pixels; the positions of ui_drive.py are measured on an 800x600 window
-  exec xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- "$SELF" --inner "$(cd "$1" && pwd)"
+  exec xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session --config-file="$NOSVC_CONF" -- "$SELF" --inner "$(cd "$1" && pwd)"
 fi
 T=$(mktemp -d)
 cleanup() {
   local p
   for p in $(jobs -p); do kill "$p" 2>/dev/null || true; done
-  rm -rf "$T"
+  rm -rf "$T" "${NOSVC_CONF:-}"
 }
 trap cleanup EXIT
 temp_home # card_off: Light, no card
@@ -72,14 +71,14 @@ LIGHT=$(colour light)
 DARK=$(colour dark)
 
 echo "=== restart: pick Dark, restart on the same profile"
-start restart-1
+start restart-1 || exit 2
 drive theme-pick dark >"$T/pick.out" 2>"$T/pick.msg" || true
 sed 's/^/  /' "$T/pick.out" "$T/pick.msg"
 picked=$(picked_seen "$T/pick.out" dark)
 # the save runs after the paint, in another process: wait for it before the kill
 [ "$picked" = 0 ] || poll 5 stored_dark || true
 stop
-start restart-2
+start restart-2 || exit 2
 poll 20 shown_dark || poll 1 drawn || true # a Light first frame must not end the wait
 after=$(shown_theme)
 stop
@@ -88,8 +87,9 @@ stored=$(stored_theme "$XDG_CONFIG_HOME")
 row restart $(restart_checks "$picked" "$after" "$stored") "pick_seen=$picked shown_after_restart=${after:-none} stored_theme=${stored:-none} (want 1 dark dark)"
 
 echo "=== unreadable: malformed appearance.toml, Appearance section open"
+# the malformed file also drops card = false: this row runs with the default card inset, which the probes do not assume (poll.sh); it passes, check it if the probe moves
 printf 'theme = [this is not toml\n' >"$XDG_CONFIG_HOME/vigie/appearance.toml"
-start unreadable
+start unreadable || exit 2
 poll 20 drawn || true
 driven=1
 drive theme-pick >/dev/null 2>"$T/open.msg" || driven=0 # no theme: opens the section only

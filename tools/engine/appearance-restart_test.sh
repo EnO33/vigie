@@ -28,4 +28,14 @@ printf '[x]\ntheme = "dark"\n' >"$t/a"; mkdir -p "$t/h/vigie"; cp "$t/a" "$t/h/v
 [ "$(verdict $(unreadable_checks light 1))" = PASS ] || fail "defaults shown must PASS"
 [ "$(verdict $(unreadable_checks dark 1))" = FAIL ] || fail "a stale dark must FAIL"
 [ "$(verdict $(unreadable_checks light 0))" = NOT-VERIFIED ] || fail "section not opened must be NOT-VERIFIED"
+# Environment (#1081): own session bus without activatable services, requirements checked before exec, start failures exit 2.
+grep -q 'exec xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session --config-file="\$NOSVC_CONF" -- ' appearance-restart.sh || fail "must run under a session bus without activatable services"
+grep -q 'rm -rf "\$T" "\${NOSVC_CONF:-}"' appearance-restart.sh || fail "cleanup must remove NOSVC_CONF"
+grep -q 'start restart-1 || exit 2' appearance-restart.sh && grep -q 'start restart-2 || exit 2' appearance-restart.sh && grep -q 'start unreadable || exit 2' appearance-restart.sh || fail "a failed start must exit 2"
+grep -q '^colour()' scheme-e2e.sh appearance-restart.sh && fail "colour() lives in poll.sh"
+grep -q '^colour()' poll.sh || fail "colour() missing from poll.sh"
+mkdir -p "$t/bin"; for c in bash dirname mktemp rm; do ln -s "$(command -v $c)" "$t/bin/$c"; done
+out=$(PATH="$t/bin" ./appearance-restart.sh "$t/out" 2>&1); rc=$?
+[ "$rc" = 2 ] || fail "missing tool must exit 2 (got $rc)"
+echo "$out" | grep -q 'missing' || fail "missing tool message: $out"
 echo ok
