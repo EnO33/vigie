@@ -15,14 +15,9 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/poll.sh"
 
 
-# Copy of crates/vigie-app/src/design.rs: accent_colour(Accent::Blue, theme) and the palette `control` of each theme.
-# expected_accent <theme> / expected_control <theme> : the colour as #rrggbb.
-expected_accent() {
-  case $1 in
-    light|sage) echo '#0b57d0' ;; dark) echo '#7fb0ff' ;; high-contrast) echo '#6cb6ff' ;;
-    *) echo "expected_accent: unknown theme $1" >&2; return 1 ;;
-  esac
-}
+# Copy of crates/vigie-app/src/design.rs: the palette `control` of each theme.
+# expected_accent <theme> : the Blue accent from ui_drive.py (one table); expected_control <theme> : the colour as #rrggbb.
+expected_accent() { python3 -I "$(dirname "${BASH_SOURCE[0]}")/ui_drive.py" accent-colour "$1"; }
 expected_control() {
   case $1 in
     light|sage) echo '#ffffff' ;; dark) echo '#2c2d32' ;; high-contrast) echo '#000000' ;;
@@ -49,7 +44,7 @@ cue_ok() { if [ "$(cue_reached "$1" "$2")" != 1 ] || [ "$2" = "$3" ]; then echo 
 hover_reached() { if [ "$(cue_reached "$1" "$2" "$3")" = 1 ] && [ "$2" != "$3" ]; then echo 1; else echo 0; fi; }
 
 # start_theme <theme> : the stored theme the run starts from, never the theme under test (so `switched=yes` proves the arrow keys switched it).
-# The driver reads the start theme from its sidebar colour after a fixed 1 s settle (wait_drawn); a slow paint can still read Light.
+# The driver reads the start theme from its sidebar colour once wait_drawn saw the `interface shown` line.
 start_theme() {
   case $1 in light) echo sage ;; dark|high-contrast|sage) echo light ;; *) echo "start_theme: unknown theme $1" >&2; return 1 ;; esac
 }

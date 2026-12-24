@@ -2,13 +2,19 @@
 # Test of the helpers of chrome-cue-shots.sh (not of the scenario, which needs a display and a release build).
 set -uo pipefail
 cd "$(dirname "$0")"
+# ui_drive.py opens the X display when imported (accent-colour): one Xvfb for the whole test
+if [ -z "${CUE_TEST_XVFB:-}" ]; then
+  command -v xvfb-run >/dev/null || { echo "FAIL: xvfb-run not found" >&2; exit 1; }
+  CUE_TEST_XVFB=1 exec xvfb-run -a bash "$PWD/$(basename "$0")"
+fi
 fail() { echo "FAIL: $*" >&2; exit 1; }
 bash -n chrome-cue-shots.sh || fail "bash -n"
 source ./chrome-cue-shots.sh
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-# one table, copied from design.rs (Blue accent, palette control)
+# accent: read from ui_drive.py (one table, gated against design.rs by ui_drive_test.sh); control: copied from design.rs
 [ "$(expected_accent light)" = '#0b57d0' ] && [ "$(expected_accent sage)" = '#0b57d0' ] && [ "$(expected_accent dark)" = '#7fb0ff' ] && [ "$(expected_accent high-contrast)" = '#6cb6ff' ] || fail "expected_accent"
 [ "$(expected_control light)" = '#ffffff' ] && [ "$(expected_control sage)" = '#ffffff' ] && [ "$(expected_control dark)" = '#2c2d32' ] && [ "$(expected_control high-contrast)" = '#000000' ] || fail "expected_control"
+[ "$(python3 -I ui_drive.py accent-colour dark)" = "$(expected_accent dark)" ] || fail "expected_accent does not read ui_drive.py"
 for f in expected_accent expected_control shot_names; do "$f" bogus 2>/dev/null && fail "$f accepts an unknown theme"; done
 [ "$(shot_names dark | tr '\n' ' ')" = 'dark-option-hover.png dark-button-hover.png dark-select-closed.png ' ] || fail "shot_names"
 [ "$(shot_names sage | wc -l)" = 3 ] || fail "3 shots per theme"
