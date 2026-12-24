@@ -1,0 +1,332 @@
+//! The window's event loop state, split by concern so that each handler borrows only its own part.
+
+use std::io;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoop};
+use tao::platform::unix::WindowExtUnix;
+use tao::window::Window;
+use vigie_adapter_config::TomlSettings;
+use vigie_adapter_wry::{ChromeError, WryChrome, WryPageEngine, on_panel_toggle};
+use vigie_app::ai_panel::{AiPanel, AiPanelView};
+use vigie_app::appearance::{Accent, AppearanceView, Theme};
+use vigie_app::browse::Browser;
+use vigie_app::design::Px;
+use vigie_app::ports::{PageArea, PageEngineError};
+use vigie_domain::TabId;
+
+use crate::ai::AiWorker;
+use crate::ai_dock::dock_step;
+use crate::ai_step::ai_step;
+use crate::appearance::Look;
+use crate::args::Args;
+use crate::events::{
+    KeysGate, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown, appearance_step,
+    keys_step,
+};
+use crate::fit::LayoutEpisode;
+use crate::keys::KeysWorker;
+use crate::ready::{ReadyMarker, emit, log_ai_event};
+use crate::{
+    Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, guard_first_load,
+    logical_size, mark_ready, on_dock, on_window_resized, read_panel_keys, recover_chrome,
+    reload_wanted, replay_interface, report, run_keys_step, timer_starter, toggle_poster,
+    unavailable_line,
+};
+
+/// [`Surface`] over the real window; boxed so the type can be named.
+type WindowSurface<'a> = Surface<
+    'a,
+    WryPageEngine,
+    Box<dyn FnMut(PageArea) + 'a>,
+    Box<dyn FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError> + 'a>,
+    Box<dyn FnOnce(&mut WryPageEngine) -> Result<(), PageEngineError> + 'a>,
+    Box<dyn FnOnce() -> Result<(), ChromeError> + 'a>,
+>;
+
+/// What the window shows: the engine, the interface view, the window and the layout episode.
+struct Screen {
+    engine: WryPageEngine,
+    chrome: WryChrome,
+    window: Rc<Window>,
+    episode: LayoutEpisode,
+}
+
+impl Screen {
+    /// The window's side of [`Surface`]: the real engine, chrome and window. `active` is the tab
+    /// the page focus returns to.
+    fn surface(&mut self, margin: Px, active: Option<TabId>) -> WindowSurface<'_> {
+        let chrome = &self.chrome;
+        Surface {
+            engine: &mut self.engine,
+            size: logical_size(&self.window),
+            margin,
+            episode: &mut self.episode,
+            set_chrome: Box::new(|a| chrome.set_area(a)),
+            render: Box::new(|v| chrome.render_ai(v)),
+            focus: Box::new(move |e| active.map_or(Ok(()), |tab| e.focus_view(tab))),
+            focus_interface: Box::new(|| chrome.focus()),
+        }
+    }
+
+    /// Sets the theme and accent on the interface.
+    fn set_look(&self) -> impl Fn(Theme, Accent) -> Result<(), ChromeError> + Copy + '_ {
+        |t, a| self.chrome.set_appearance(t, a)
+    }
+
+    /// Repaints the appearance section.
+    fn render_look(&self) -> impl Fn(AppearanceView) -> Result<(), ChromeError> + Copy + '_ {
+        |v| self.chrome.render_appearance(&v)
+    }
+}
+
+/// The browser, what the interface shows of it, and the lines the host waits for.
+struct Browse {
+    browser: Browser,
+    shown: Shown,
+    marker: ReadyMarker,
+    /// Where the history file lives; `None` when the environment gives no usable location.
+    history_path: Option<PathBuf>,
+}
+
+impl Browse {
+    /// A browser event: marks the ready line and applies the event.
+    fn on_event(&mut self, engine: &mut WryPageEngine, event: ShellEvent) {
+        mark_ready(&mut self.marker, &event, || emit(&mut io::stdout()));
+        apply_event(
+            &mut self.browser,
+            engine,
+            &mut self.shown,
+            event,
+            self.history_path.as_deref(),
+        );
+    }
+
+    /// Brings the interface up to date with the browser; failures are reported.
+    fn refresh_all(&mut self, screen: &Screen) {
+        let chrome = &screen.chrome;
+        self.shown.refresh_all(
+            &self.browser,
+            (
+                |rows: &[_], bar: &_| chrome.render(rows, bar),
+                |title: &str| screen.window.set_title(title),
+            ),
+            (
+                |view: Option<&_>| chrome.render_history(view),
+                |error| report(&unavailable_line(error)),
+            ),
+            report,
+        );
+    }
+}
+
+/// The AI panel, its worker and the keys view.
+struct Ai {
+    panel: AiPanel,
+    /// No worker until the first send: no thread, no keychain, no connection.
+    worker: Option<AiWorker>,
+    new_worker: Box<dyn Fn() -> AiWorker>,
+    default_read: bool,
+    settings: TomlSettings,
+    /// `None` when the thread could not start: browsing runs without the AI keys view.
+    keys: Option<KeysWorker>,
+    keys_gate: KeysGate,
+    /// Whether the AI events are logged (the ready-marker mode).
+    log_events: bool,
+}
+
+/// What recovers a lost or hung interface view.
+struct RecoveryGuards {
+    budget: RebuildBudget,
+    watch: ReloadWatch,
+    start_timer: Box<dyn Fn(ReloadTicket)>,
+}
+
+/// Everything the loop closure owns.
+pub(crate) struct WindowLoop {
+    screen: Screen,
+    browse: Browse,
+    look: Look,
+    ai: Ai,
+    recovery: RecoveryGuards,
+}
+
+impl WindowLoop {
+    /// Takes over the shell: guards the first load and hooks the panel chord (never disconnected).
+    pub(crate) fn new(event_loop: &EventLoop<ShellEvent>, shell: Shell, args: &Args) -> Self {
+        let Shell {
+            window,
+            window_title,
+            engine,
+            chrome,
+            browser,
+            marker,
+            keys,
+            settings,
+            look,
+            history_path,
+        } = shell;
+        // The first render is already out, and an opening failure of the history was already logged.
+        let shown = Shown::recorded(&browser, window_title);
+        let mut watch = ReloadWatch::default();
+        let start_timer = timer_starter(event_loop.create_proxy());
+        // The first load is guarded like any reload: a hang is recovered by the same path.
+        guard_first_load(&mut watch, &start_timer);
+        drop(on_panel_toggle(
+            window.gtk_window(),
+            toggle_poster(event_loop.create_proxy()),
+        ));
+        Self {
+            screen: Screen {
+                engine,
+                chrome,
+                window,
+                episode: LayoutEpisode::default(),
+            },
+            browse: Browse {
+                browser,
+                shown,
+                marker,
+                history_path,
+            },
+            look,
+            ai: Ai {
+                panel: AiPanel::new(None),
+                worker: None,
+                new_worker: Box::new(ai_worker_factory(event_loop.create_proxy())),
+                default_read: false,
+                settings,
+                keys,
+                keys_gate: KeysGate::default(),
+                log_events: args.ready_marker,
+            },
+            recovery: RecoveryGuards {
+                budget: RebuildBudget::default(),
+                watch,
+                start_timer: Box::new(start_timer),
+            },
+        }
+    }
+
+    /// One turn of the loop. The branch order is the contract: shutdown, interface recovery, user
+    /// events (appearance, keys, dock, AI, browser), then window events.
+    pub(crate) fn handle(&mut self, event: Event<'_, ShellEvent>) -> ControlFlow {
+        let mut flow = ControlFlow::Wait;
+        if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
+            exit(&mut self.ai.worker, &mut flow);
+        } else if let Some(result) = self.recover(&event) {
+            if let Err(error) = result {
+                report(&error);
+                flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
+            }
+        } else if let Event::UserEvent(event) = event {
+            self.on_user_event(event);
+        } else if let Event::WindowEvent { event, .. } = event {
+            if let WindowEvent::Resized(_) = event {
+                self.on_resized();
+            } else if matches!(event, WindowEvent::CloseRequested) {
+                exit(&mut self.ai.worker, &mut flow);
+            }
+        }
+        flow
+    }
+
+    fn recover(&mut self, event: &Event<'_, ShellEvent>) -> Option<Result<(), ShellError>> {
+        let (screen, browse, look, ai, recovery) = (
+            &self.screen,
+            &mut self.browse,
+            &self.look,
+            &mut self.ai,
+            &mut self.recovery,
+        );
+        let wanted = reload_wanted(event, &mut recovery.watch, || screen.chrome.is_loaded());
+        let (set_look, render_look) = (screen.set_look(), screen.render_look());
+        recover_chrome(
+            wanted,
+            &mut recovery.budget,
+            &mut recovery.watch,
+            || look.recover(|t, a| screen.chrome.reload(t, a)),
+            || look.recover(|t, a| screen.chrome.restart(t, a)),
+            &recovery.start_timer,
+            || {
+                look.resend(set_look, render_look);
+                ai.keys_gate.reloaded();
+                browse.shown.reset();
+                replay_interface(
+                    &ai.panel,
+                    || browse.refresh_all(screen),
+                    |v| screen.chrome.replay_ai(v),
+                );
+            },
+        )
+    }
+
+    fn on_resized(&mut self) {
+        let surface = self
+            .screen
+            .surface(self.look.margin(), self.browse.browser.active_id());
+        on_window_resized(surface, &mut self.ai.panel);
+    }
+
+    fn on_user_event(&mut self, event: ShellEvent) {
+        log_ai_event(self.ai.log_events, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
+        let event = match appearance_step(event) {
+            Ok(step) => {
+                let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
+                if self.look.step(set_look, render_look, step, report) {
+                    self.on_resized();
+                }
+                return;
+            }
+            Err(event) => event,
+        };
+        let event = match keys_step(&mut self.ai.keys_gate, event) {
+            Ok(step) => {
+                let chrome = &self.screen.chrome;
+                let render_keys =
+                    |view: &_, n| chrome.render_keys(view, n).unwrap_or_else(|e| report(&e));
+                run_keys_step(
+                    step,
+                    &self.ai.keys_gate,
+                    &mut self.ai.keys,
+                    &mut self.ai.panel,
+                    render_keys,
+                    |v| chrome.render_ai(v),
+                );
+                return;
+            }
+            Err(event) => event,
+        };
+        let ai = &mut self.ai;
+        let event = match dock_step(&mut ai.panel, &mut ai.default_read, &ai.settings, event) {
+            Ok(dock) => {
+                let surface = self
+                    .screen
+                    .surface(self.look.margin(), self.browse.browser.active_id());
+                on_dock(&dock, surface, &mut ai.panel);
+                // After the layout: a refused open leaves no panel, so no keychain read.
+                let chrome = &self.screen.chrome;
+                read_panel_keys(&mut ai.panel, &mut ai.keys, |v| chrome.render_ai(v));
+                return;
+            }
+            Err(event) => event,
+        };
+        let event = match ai_step(&mut ai.panel, &mut ai.worker, &ai.new_worker, event) {
+            Ok(step) => {
+                let chrome = &self.screen.chrome;
+                draw_ai(
+                    step,
+                    &ai.panel,
+                    |v| chrome.render_ai(v),
+                    |t| chrome.append_ai(t),
+                );
+                return;
+            }
+            Err(event) => event,
+        };
+        self.browse.on_event(&mut self.screen.engine, event);
+        self.browse.refresh_all(&self.screen);
+    }
+}
