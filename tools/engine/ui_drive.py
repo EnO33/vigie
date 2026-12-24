@@ -851,8 +851,8 @@ def hover(x, y):
 
 def open_appearance(height, who):
     """Tab to #appearance-open and Enter. Returns (theme shown before, 1-based index of the focused theme radio)."""
-    wait_row(height, None, timeout=20.0, failure=f"{who}: the interface was not drawn within 20 s")
-    shown = observed_theme(height) or "light"
+    # the sidebar colour, not the #fff active row: Sage has no #fff row, the check would match a button face
+    shown = wait_until(lambda: observed_theme(height), 20.0, f"{who}: the interface was not drawn within 20 s")
     for _ in range(TAB_LIMIT):
         key(KEY_NAMES["tab"])
         if ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown, 0)], timeout=0.3) == "yes":

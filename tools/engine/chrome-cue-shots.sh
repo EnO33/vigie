@@ -53,7 +53,7 @@ cue_ok() { if [ "$(cue_reached "$1" "$2")" != 1 ] || [ "$2" = "$3" ]; then echo 
 hover_ok() { if [ "$(cue_reached "$1" "$2" "$3")" != 1 ] || { [ "$3" = "$4" ] && [ "$2" != "$3" ]; }; then echo 1; else echo 0; fi; }
 
 # start_theme <theme> : the stored theme the run starts from, never the theme under test (so `switched=yes` proves the arrow keys switched it).
-# Sage, not Dark, for Light: the driver reads the active row as #fff before the first switch (Light and Sage share it).
+# Any other theme works: the driver waits on the sidebar colour of the start theme (observed_theme), not on a #fff row.
 start_theme() {
   case $1 in light) echo sage ;; dark|high-contrast|sage) echo light ;; *) echo "start_theme: unknown theme $1" >&2; return 1 ;; esac
 }
