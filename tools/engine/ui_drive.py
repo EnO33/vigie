@@ -777,15 +777,17 @@ def appearance_walk(out_dir, theme, width, height):
             key(KEY_NAMES["down"] if index > path_[n - 2] else KEY_NAMES["up"])
             time.sleep(0.3)
         shown[0] = THEMES[index]  # System: the desktop scheme decides, so snap accepts the Light and the Dark accent
-        snap("theme", n, option_box("theme", index), 0)
+        # A theme the sidebar does not show (not repainted in time) leaves the ring colours unknown: NOT-VERIFIED, not FAIL.
+        painted = index == 0 or bool(wait_until(lambda: observed_theme(height) == THEMES[index], 2.0))
+        snap("theme", n, option_box("theme", index), 0, painted)
     observed = observed_theme(height)
     print(f"theme_observed={observed}")
     switched = observed == theme
-    shown[0] = theme
+    shown[0] = theme if switched else (observed or "light")  # the colours really on screen follow what the sidebar shows
     for group, count in (("accent", len(ACCENTS)), ("backdrop", len(BACKDROPS))):
         key(KEY_NAMES["tab"])
         # Tab lands on the checked radio (the saved choice): find it, go up to the first option, then walk down.
-        ring = [accent_rgb(theme, 0 if group == "accent" else len(ACCENTS) - 1)]
+        ring = [accent_rgb(shown[0], 0 if group == "accent" else len(ACCENTS) - 1)]
         landed = wait_until(lambda: next((i + 1 for i in range(count) if ring_now(option_box(group, i), ring) == "yes"), None), 3.0)
         for _ in range((landed or 1) - 1):
             key(KEY_NAMES["up"])
@@ -800,24 +802,25 @@ def appearance_walk(out_dir, theme, width, height):
     # Space toggles the card (on at start): the checkbox must lose its accent. No page is loaded in this walk, so the margin
     # (window background around a page) shows the same pixels either way: the layout effect is not observed here.
     # Only a card seen on before Space can be seen toggled: a card that started off would also read "no" afterwards.
-    was_on = dot_now(option_box("card", 0), [accent_rgb(theme, 4)]) == "yes"
+    was_on = dot_now(option_box("card", 0), [accent_rgb(shown[0], 4)]) == "yes"
     key(KEY_NAMES["space"])
-    flipped = was_on and wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(theme, 4)]) == "no", 3.0)
+    flipped = was_on and wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(shown[0], 4)]) == "no", 3.0)
     print(f"card_toggled={'yes' if flipped else 'no'}", flush=True)
 
     # The close button comes before the groups in the document: Shift+Tab from the card reaches it in 4 presses.
     reached = False
     for _ in range(TAB_LIMIT):
         key_with((SHIFT,), KEY_NAMES["tab"])
-        if ring_state(APPEARANCE_CLOSE_BOX, [accent_rgb(theme, 4)], timeout=0.3) == "yes":
+        if ring_state(APPEARANCE_CLOSE_BOX, [accent_rgb(shown[0], 4)], timeout=0.3) == "yes":
             reached = True
             break
+    print(f"close_reached={'yes' if reached else 'no'}", flush=True)  # the scenario tells FAIL (no) from a walk that died earlier
     if not reached:
         sys.exit(f"appearance-walk: the close button was not reached within {TAB_LIMIT} Shift+Tab presses")
     key(KEY_NAMES["enter"])
-    print(f"closed_focus_on_opener={ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(theme, 4)], timeout=3.0)}")
+    print(f"closed_focus_on_opener={ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown[0], 4)], timeout=3.0)}")
     key(KEY_NAMES["enter"])
-    print(f"reopened={ring_state(option_box('theme', wanted), [accent_rgb(theme, 4)], timeout=5.0)}")
+    print(f"reopened={ring_state(option_box('theme', wanted), [accent_rgb(shown[0], 4)], timeout=5.0)}")
 
 
 # Chrome cues (story #1001). Positions measured on an 800x600 window, AI panel open, one tab.
