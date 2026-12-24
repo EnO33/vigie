@@ -14,6 +14,7 @@ mod history;
 mod keys;
 mod ready;
 mod signals;
+mod window_loop;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -22,7 +23,7 @@ use std::time::Duration;
 
 use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::error::OsError;
-use tao::event::{Event, WindowEvent};
+use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::{Window, WindowBuilder};
@@ -32,7 +33,6 @@ use vigie_adapter_portal::{CALL_BOUND, PortalColorScheme};
 use vigie_adapter_sqlite::data_path;
 use vigie_adapter_wry::{
     ChromeError, EnvironmentError, ViewHost, WryChrome, WryPageEngine, X11Environment,
-    on_panel_toggle,
 };
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::appearance::{AppearanceSession, ColorScheme};
@@ -46,22 +46,23 @@ use vigie_app::ports::{
 use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
-use crate::ai_dock::{Dock, Focus, close, dock_step, wanted};
-use crate::ai_step::{AiStep, ai_step};
+use crate::ai_dock::{Dock, Focus, close, wanted};
+use crate::ai_step::AiStep;
 use crate::appearance::{Look, card_margin, paint};
 use crate::args::{Args, ArgsError, parse_args};
 use crate::deadline::spawn_after;
 use crate::events::{
-    KeysGate, KeysStep, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown,
-    appearance_step, applied_lines, apply, keys_step,
+    KeysGate, KeysStep, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown, applied_lines,
+    apply,
 };
 use crate::fit::{LayoutEpisode, on_resize};
 use crate::history::{compose_history, unavailable_line};
 use crate::keys::{
     KeysWorker, dispatch, dispatch_panel, spawn_keys_worker, unavailable, worker_or_unavailable,
 };
-use crate::ready::{ReadyMarker, emit, log_ai_event};
+use crate::ready::{ReadyMarker, emit};
 use crate::signals::{SignalsError, spawn_signal_watcher};
+use crate::window_loop::WindowLoop;
 
 /// Erreur racine : une variante par code de sortie.
 #[derive(Debug, thiserror::Error)]
@@ -107,6 +108,12 @@ impl ShellError {
 
     fn exit_code(&self) -> ExitCode {
         ExitCode::from(self.exit_status())
+    }
+
+    /// Reports the error and returns the process exit code for it.
+    fn fail(&self) -> ExitCode {
+        report(self);
+        self.exit_code()
     }
 }
 
@@ -486,64 +493,10 @@ fn on_dock<E, C, R, F, G>(
     }
 }
 
-/// The window's side of [`Surface`]: the real engine, chrome and window. A macro, not a
-/// function: the closures keep their own types.
-macro_rules! fit {
-    ($engine:expr, $browser:expr, $chrome:expr, $window:expr, $look:expr, $ep:expr) => {
-        Surface {
-            engine: &mut $engine,
-            size: logical_size(&$window),
-            margin: $look.margin(),
-            episode: &mut $ep,
-            set_chrome: |a| $chrome.set_area(a),
-            render: |v: &AiPanelView<'_>| $chrome.render_ai(v),
-            focus: |e: &mut WryPageEngine| {
-                $browser.active_id().map_or(Ok(()), |tab| e.focus_view(tab))
-            },
-            focus_interface: || $chrome.focus(),
-        }
-    };
-}
-
-/// Brings the interface up to date with the browser; failures are reported. A macro, like
-/// [`fit!`]: the closures stay inline in the loop that owns the window.
-macro_rules! refresh_all {
-    ($shown:expr, $browser:expr, $chrome:expr, $window:expr) => {
-        $shown.refresh_all(
-            &$browser,
-            (
-                |rows: &[_], bar: &_| $chrome.render(rows, bar),
-                |title: &str| $window.set_title(title),
-            ),
-            (
-                |view: Option<&_>| $chrome.render_history(view),
-                |error| report(&unavailable_line(error)),
-            ),
-            report,
-        )
-    };
-}
-
-/// A browser event: marks the ready line and applies the event. A
-/// macro, like [`fit!`]: the closures stay inline in the loop that owns the window.
-macro_rules! browse {
-    ($marker:expr, $browser:expr, $engine:expr, $shown:expr, $event:expr, $history:expr) => {
-        mark_ready(&mut $marker, &$event, || emit(&mut io::stdout()));
-        apply_event(
-            &mut $browser,
-            &mut $engine,
-            &mut $shown,
-            $event,
-            $history.as_deref(),
-        );
-    };
-}
-
 /// Tout ce que la boucle d'événements possède.
 /// Any drop order of `window`, `engine` and `chrome` is safe: `run_drop_order` in the wry adapter's
 /// `tests/x11.rs` checks every permutation.
 struct Shell {
-    event_loop: EventLoop<ShellEvent>,
     window: Rc<Window>,
     /// The title the window was built with, before the first tab opened.
     window_title: String,
@@ -585,7 +538,7 @@ fn initial_scheme(
     first.unwrap_or(Ok(ColorScheme::Light))
 }
 
-fn start(args: &Args) -> Result<Shell, ShellError> {
+fn start(args: &Args) -> Result<(EventLoop<ShellEvent>, Shell), ShellError> {
     // Avant `EventLoop::new()` : tao panique sans display.
     let env = X11Environment::check()?;
     let event_loop = EventLoopBuilder::<ShellEvent>::with_user_event().build();
@@ -677,8 +630,7 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         // Un échec d'écriture sur stdout n'a nulle part où être signalé.
         emit(&mut io::stdout()).ok();
     }
-    Ok(Shell {
-        event_loop,
+    let shell = Shell {
         window,
         window_title,
         engine,
@@ -689,7 +641,8 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         settings,
         look: Look::new(session, store, host),
         history_path,
-    })
+    };
+    Ok((event_loop, shell))
 }
 
 fn main() -> ExitCode {
@@ -718,40 +671,6 @@ fn toggle_poster(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() + 'static {
     }
 }
 
-/// Guards the first load, hooks the panel chord (never disconnected), returns the deadline timer.
-fn arm(
-    event_loop: &EventLoop<ShellEvent>,
-    window: &Window,
-    watch: &mut ReloadWatch,
-) -> impl Fn(ReloadTicket) + use<> {
-    let start_timer = timer_starter(event_loop.create_proxy());
-    guard_first_load(watch, &start_timer);
-    drop(on_panel_toggle(
-        window.gtk_window(),
-        toggle_poster(event_loop.create_proxy()),
-    ));
-    start_timer
-}
-
-fn failed(error: &ShellError) -> ExitCode {
-    report(error);
-    error.exit_code()
-}
-
-/// The two chrome calls the appearance wiring needs: set the theme and accent, repaint the section.
-/// A macro, not a function: closures are not mutated, and `run_window` is at the line limit.
-macro_rules! look_io {
-    ($chrome:expr) => {
-        (
-            |t, a| $chrome.set_appearance(t, a),
-            |v| $chrome.render_appearance(&v),
-        )
-    };
-}
-
-/// What keeps the loop from repeating itself: keys reads, rebuilds, reloads, layout reports.
-type Guards = (KeysGate, RebuildBudget, ReloadWatch, LayoutEpisode);
-
 /// Leaves the loop. Dropping the worker cancels a running send: it goes before the loop exits.
 fn exit(ai_worker: &mut Option<AiWorker>, flow: &mut ControlFlow) {
     *ai_worker = None;
@@ -759,108 +678,12 @@ fn exit(ai_worker: &mut Option<AiWorker>, flow: &mut ControlFlow) {
 }
 
 fn run_window(args: &Args) -> ExitCode {
-    let Shell {
-        event_loop,
-        window,
-        window_title,
-        mut engine,
-        chrome,
-        mut browser,
-        mut marker,
-        mut keys,
-        settings,
-        mut look,
-        history_path,
-    } = match start(args) {
-        Ok(shell) => shell,
-        Err(error) => return failed(&error),
+    let (event_loop, shell) = match start(args) {
+        Ok(started) => started,
+        Err(error) => return error.fail(),
     };
-    // The first render is already out, and an opening failure of the history was already logged.
-    let mut shown = Shown::recorded(&browser, window_title);
-    let (mut keys_gate, mut budget, mut watch, mut ep) = Guards::default();
-    // The first load is guarded like any reload: a hang is recovered by the same path.
-    let start_timer = arm(&event_loop, &window, &mut watch);
-    let (mut default_read, ai_lines) = (false, args.ready_marker); // 'static closure: no borrow of `args`
-    // No worker until the first send: no thread, no keychain, no connection.
-    let (mut ai, mut ai_worker) = (AiPanel::new(None), None::<AiWorker>);
-    let new_ai_worker = ai_worker_factory(event_loop.create_proxy());
-    event_loop.run(move |event, _, flow| {
-        *flow = ControlFlow::Wait;
-        let render_keys = |view: &_, n| chrome.render_keys(view, n).unwrap_or_else(|e| report(&e));
-        let render_ai = |v: &AiPanelView<'_>| chrome.render_ai(v);
-        let (set_look, render_look) = look_io!(chrome);
-        if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
-            exit(&mut ai_worker, flow);
-        } else if let Some(result) = recover_chrome(
-            reload_wanted(&event, &mut watch, || chrome.is_loaded()),
-            &mut budget,
-            &mut watch,
-            || look.recover(|t, a| chrome.reload(t, a)),
-            || look.recover(|t, a| chrome.restart(t, a)),
-            &start_timer,
-            || {
-                look.resend(set_look, render_look);
-                keys_gate.reloaded();
-                shown.reset();
-                replay_interface(
-                    &ai,
-                    || refresh_all!(shown, browser, chrome, window),
-                    |v| chrome.replay_ai(v),
-                );
-            },
-        ) {
-            if let Err(error) = result {
-                report(&error);
-                *flow = ControlFlow::ExitWithCode(i32::from(error.exit_status()));
-            }
-        } else if let Event::UserEvent(event) = event {
-            log_ai_event(ai_lines, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
-            let event = match appearance_step(event) {
-                Ok(step) => {
-                    if look.step(set_look, render_look, step, report) {
-                        on_window_resized(fit!(engine, browser, chrome, window, look, ep), &mut ai);
-                    }
-                    return;
-                }
-                Err(event) => event,
-            };
-            let event = match keys_step(&mut keys_gate, event) {
-                Ok(step) => {
-                    run_keys_step(step, &keys_gate, &mut keys, &mut ai, render_keys, render_ai);
-                    return;
-                }
-                Err(event) => event,
-            };
-            let event = match dock_step(&mut ai, &mut default_read, &settings, event) {
-                Ok(dock) => {
-                    on_dock(
-                        &dock,
-                        fit!(engine, browser, chrome, window, look, ep),
-                        &mut ai,
-                    );
-                    // After the layout: a refused open leaves no panel, so no keychain read.
-                    read_panel_keys(&mut ai, &mut keys, render_ai);
-                    return;
-                }
-                Err(event) => event,
-            };
-            let event = match ai_step(&mut ai, &mut ai_worker, &new_ai_worker, event) {
-                Ok(step) => {
-                    draw_ai(step, &ai, render_ai, |t| chrome.append_ai(t));
-                    return;
-                }
-                Err(event) => event,
-            };
-            browse!(marker, browser, engine, shown, event, history_path);
-            refresh_all!(shown, browser, chrome, window);
-        } else if let Event::WindowEvent { event, .. } = event {
-            if let WindowEvent::Resized(_) = event {
-                on_window_resized(fit!(engine, browser, chrome, window, look, ep), &mut ai);
-            } else if matches!(event, WindowEvent::CloseRequested) {
-                exit(&mut ai_worker, flow);
-            }
-        }
-    })
+    let mut state = WindowLoop::new(&event_loop, shell, args);
+    event_loop.run(move |e, _, flow| *flow = state.handle(e))
 }
 
 #[cfg(test)]
@@ -1309,6 +1132,16 @@ mod tests {
     }
 
     #[test]
+    fn fail_returns_the_code_of_the_exit_status() {
+        assert_eq!(ShellError::InterfaceLost.fail(), ExitCode::from(1));
+        assert_eq!(ShellError::NoWindowBox.fail(), ExitCode::from(1));
+        assert_eq!(
+            ShellError::Args(ArgsError::TooManyArguments).fail(),
+            ExitCode::from(2)
+        );
+    }
+
+    #[test]
     fn interface_lost_exits_with_failure() {
         assert_eq!(ShellError::InterfaceLost.exit_code(), ExitCode::FAILURE);
         assert_eq!(ShellError::InterfaceLost.exit_status(), 1);
@@ -1428,7 +1261,7 @@ mod tests {
         interface_focused: bool,
     }
 
-    macro_rules! surface_of {
+    macro_rules! recorded_surface {
         ($engine:expr, $width:expr, $episode:expr, $seen:expr) => {
             Surface {
                 engine: &mut $engine,
@@ -1465,7 +1298,7 @@ mod tests {
             state: PanelState::Open,
             focus: Focus::Keep,
         };
-        on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
+        on_dock(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
         let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
         let seen = seen.into_inner();
         assert_eq!(
@@ -1489,7 +1322,7 @@ mod tests {
             state: PanelState::Open,
             focus: Focus::Interface,
         };
-        on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
+        on_dock(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
         assert!(seen.into_inner().interface_focused);
     }
 
@@ -1506,7 +1339,7 @@ mod tests {
             state: PanelState::Open,
             focus: Focus::Interface,
         };
-        on_dock(&dock, surface_of!(engine, 480, ep, seen), &mut p);
+        on_dock(&dock, recorded_surface!(engine, 480, ep, seen), &mut p);
         let seen = seen.into_inner();
         assert_eq!(
             (seen.drawn, seen.focused, seen.interface_focused),
@@ -1524,7 +1357,7 @@ mod tests {
         );
         let mut p = open_panel();
         let dock = close(&mut p);
-        on_dock(&dock, surface_of!(engine, 1024, ep, seen), &mut p);
+        on_dock(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
         let seen = seen.into_inner();
         assert_eq!((seen.drawn, seen.focused), (vec![false], true));
     }
@@ -1537,7 +1370,7 @@ mod tests {
             std::cell::RefCell::<Seen>::default(),
         );
         let mut p = open_panel();
-        on_window_resized(surface_of!(engine, 480, ep, seen), &mut p);
+        on_window_resized(recorded_surface!(engine, 480, ep, seen), &mut p);
         let seen = seen.into_inner();
         assert!(!p.is_open());
         assert_eq!((seen.drawn, seen.focused), (vec![false], true));
@@ -1551,7 +1384,7 @@ mod tests {
             std::cell::RefCell::<Seen>::default(),
         );
         let mut p = open_panel();
-        on_window_resized(surface_of!(engine, 1024, ep, seen), &mut p);
+        on_window_resized(recorded_surface!(engine, 1024, ep, seen), &mut p);
         let seen = seen.into_inner();
         assert!(p.is_open());
         assert_eq!(
