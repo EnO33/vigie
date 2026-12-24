@@ -9,6 +9,7 @@ model_setup='u.time.sleep = lambda s: None
 u.time.monotonic = iter(range(0, 10**9)).__next__  # polls run out at once
 u.window_geometry = lambda: (0, 0, 800, 600)
 u.mark_driven = lambda: None
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 u.shot = lambda path, w, h: open(path, "wb").close()'
 self=$(readlink -f "$0"); cd "$(dirname "$0")"; here=$PWD
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -68,7 +69,8 @@ PY
   [ "$(mapping)" = "$before" ] || fail "keycode 255 changed by a refused text"
 
   # SIGTERM (how measure.sh stops a driver) restores keycode 255 too.
-  python3 -I "$tmp/ui_drive.py" keys-cycle 30 & pid=$!
+  # the bare root is black: an unpainted window is no longer read as high-contrast, so the theme is stubbed
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import ui_drive as u; u.observed_theme = lambda h: "dark"; sys.argv = ["ui_drive.py", "keys-cycle", "30"]; u.main()' "$tmp" & pid=$!
   for _ in $(seq 100); do [ "$(mapping)" != "$before" ] && break; sleep 0.1; done
   [ "$(mapping)" != "$before" ] || { kill "$pid"; fail "driver never remapped keycode 255"; }
   kill -TERM "$pid"; wait "$pid"
@@ -109,6 +111,7 @@ PY
 import sys
 sys.path.insert(0, "$here")
 import ui_drive as u
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 u.ORIGIN = (100, 50)
 reads, moves, frees, sleeps = [], [], [], []
 real_get, real_free = u.x11.XGetImage, u.x11.XDestroyImage
@@ -162,7 +165,6 @@ refused(lambda: ai_y([], light=True), "Light theme")
 # unknown theme: refused, not the fixed y
 u.white_ys = lambda h: []
 u.observed_theme = lambda h: None
-u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 refused(lambda: u.ai_button_y(600), "theme is not readable")
 # stray white pixel between the field and an active row with a row above it: refused
 refused(lambda: ai_y([*range(9, 38), 97, *range(100, 128), *range(137, 159)]), "does not show exactly one tab")
@@ -172,7 +174,6 @@ partial = [*range(9, 38), *range(63, 91)]
 frames = iter([partial] * 6)
 u.white_ys = lambda h: next(frames, column)
 u.observed_theme = lambda h: "light"
-u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 assert u.ai_button_y(600) == 139
 u.STABLE_READ_TIMEOUT = 0.1
 # stray white run above the field: still one tab
@@ -182,7 +183,6 @@ for bad in (two, [*range(9, 38), *range(95, 123), *range(133, 155)], [*range(9, 
     refused(lambda: ai_y(bad, "cue-shots"), "cue-shots: the tab list does not show exactly one tab")
 # keys-open follows the row bottom: two tabs are refused, not clicked at the fixed y
 u.observed_theme = lambda h: "light"
-u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 u.white_ys = lambda h: column
 assert u.keys_open_xy(600) == (125, 140) and u.ai_button_y(600) == 139
 u.white_ys = lambda h: two
@@ -340,7 +340,6 @@ $model_setup
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
 u.white_ys = lambda h: $one_tab_column
 u.observed_theme = lambda h: "light"
-u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 def walk(*argv):
     sys.argv = ["ui_drive.py", "appearance-walk", *argv]
     u.main()
@@ -417,7 +416,6 @@ u.key = lambda keysym: (presses.append(keysym), press(keysym))
 u.key_with = lambda mods, keysym: press(keysym, shift=True)
 u.colours_in = colours_in
 u.observed_theme = lambda h: painted()
-u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     walk(out, "dark")
@@ -545,6 +543,7 @@ PY
 import sys
 sys.path.insert(0, "$tmp")
 import ui_drive as u
+real_line = u.expect_line  # before the shared stub: this case tests the real one
 $model_setup
 import os, tempfile
 err = tempfile.mkdtemp() + "/shell.err"
@@ -556,7 +555,6 @@ u.observed_theme = lambda h: "dark"
 open(err, "w").write("vigie-shell : interface shown\\n")
 assert u.wait_drawn(600, "test") == "dark"
 open(err, "w").write("")  # line missing: exits non-zero naming who
-real_line = u.expect_line
 u.expect_line = lambda token, timeout=5.0, **kw: real_line(token, timeout=0.01, **kw)
 try:
     u.wait_drawn(600, "test")
@@ -571,13 +569,13 @@ PY
 import sys
 sys.path.insert(0, "$tmp")
 import ui_drive as u
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 events = []
 u.time.sleep = lambda s: events.append(("sleep", s))
 u.time.monotonic = iter(range(0, 10**9)).__next__
 u.wait_row = lambda *a, **k: events.append("wait_row") or (0, 0)  # would match a #fff button face in Sage
 themes = iter([None, None, "sage"] + ["sage"] * 50)
 u.observed_theme = lambda h: (events.append("theme"), next(themes))[1]
-u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 u.key = lambda keysym: events.append("key")
 u.ring_state = lambda box, colours, timeout=0.3: "yes"
 u.ring_now = lambda box, colours: "yes"
@@ -588,7 +586,7 @@ assert "wait_row" not in events, events
 first_key = events.index("key")
 before_tab = events[:first_key]
 assert ("sleep", 1.0) not in before_tab, events  # no fixed settle
-assert before_tab[-1] == "theme" and "theme" in before_tab, events  # the theme is read before the first Tab
+assert before_tab[-1] == "theme", events  # the theme is read before the first Tab
 PY
 
   # poll.sh keeps the theme list the scenarios loop over: it must be the driver's, minus System.
@@ -632,6 +630,43 @@ for answers, want in (((True, False), "configured=yes field_text=no"), ((False, 
     assert run(answers) == want, (answers, want)
     assert seen == [(rm[0], rm[1] + step, rm[2], rm[3]), (fd[0], fd[1] + step, fd[2], fd[3])], seen
 PY
+
+  # observed_theme: black alone is an unpainted window, high-contrast needs a second signal (a white border pixel).
+  python3 -I -B - <<PY || fail "observed_theme black"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.pixel = lambda x, y: 0x000000
+u.white_ys = lambda h: []
+assert u.observed_theme(600) is None
+u.white_ys = lambda h: None
+assert u.observed_theme(600) is None
+u.white_ys = lambda h: [8, 38]
+assert u.observed_theme(600) == "high-contrast"
+u.pixel = lambda x, y: 0x1B1C1F
+u.white_ys = lambda h: []
+assert u.observed_theme(600) == "dark"
+PY
+
+  # keys view: the field border grey (design.rs LIGHT border 0x6b6b6b) is not text.
+  python3 -I -B - <<PY || fail "keys-view-check border"
+import re, sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+src = open("$here/../../crates/vigie-app/src/design.rs").read()
+r, g, b = re.search(r"const LIGHT: Palette = Palette \{.*?border: Rgb::new\((0x\w+), (0x\w+), (0x\w+)\)", src, re.S).groups()
+border = int(r, 16) << 16 | int(g, 16) << 8 | int(b, 16)
+text = 0x222222
+u.colours_in = lambda rect: [border]
+assert u.keys_view_check(0) == "configured=no field_text=no"
+u.colours_in = lambda rect: [border, text]
+assert u.keys_view_check(0) == "configured=yes field_text=yes"
+PY
+
+  # accent-colour: same table as ACCENT_RGB (Blue), unknown theme refused.
+  [ "$(python3 -I "$here/ui_drive.py" accent-colour dark)" = "#7fb0ff" ] || fail "accent-colour dark"
+  [ "$(python3 -I "$here/ui_drive.py" accent-colour sage)" = "#0b57d0" ] || fail "accent-colour sage"
+  python3 -I "$here/ui_drive.py" accent-colour bogus 2>/dev/null && fail "accent-colour accepts an unknown theme"
 
   # repeat_key: sets the rate, proves it by read-back, restores the previous state on every exit path.
   python3 -I -B - <<PY || fail "repeat_key auto-repeat read-back / restore"

@@ -14,6 +14,7 @@
                                        Needs the scenario page of shell_scenario.sh (white body, marker block); views are
                                        no longer X windows (ADR-0011), so layout is read from pixels
   ui_drive.py marker-color             prints MARKER_COLOR as #rrggbb (needs DISPLAY, not the shell window); shell_scenario.sh builds its page with it
+  ui_drive.py accent-colour THEME      prints the Blue accent of THEME as #rrggbb (no window needed); chrome-cue-shots.sh takes its expected accent here
   ui_drive.py sidebar-colour THEME     prints the SIDEBAR_BG colour of THEME as #rrggbb (no window needed); scheme-e2e.sh takes its expected colours here
   ui_drive.py sidebar-pixel            prints the chrome sidebar pixel (below the controls) as #rrggbb, `none` when unreadable
   ui_drive.py shot FICHIER             PNG screenshot of the shell window (diagnostics)
@@ -457,6 +458,11 @@ def dark(c):
     return (c >> 16) < 0x90 and (c >> 8 & 0xFF) < 0x90 and (c & 0xFF) < 0x90
 
 
+def text_dark(c):
+    """Darker than the Light border grey 0x6b6b6b (design.rs), so a field border is not read as text; the Light text is 0x222222."""
+    return (c >> 16) < 0x60 and (c >> 8 & 0xFF) < 0x60 and (c & 0xFF) < 0x60
+
+
 FIELD_FILLED = "message field not empty (dark text pixels)"
 AI_STATES = {  # the failure message of an action quotes the name
     FIELD_FILLED: lambda: region_has(AI_FIELD, dark),
@@ -536,7 +542,7 @@ def provider_index(arg):
 def shell_err_path():
     path = os.environ.get("VIGIE_SHELL_ERR")
     if not path:
-        sys.exit("ai panel: VIGIE_SHELL_ERR is not set (path of the shell stderr file)")
+        sys.exit("VIGIE_SHELL_ERR is not set (path of the shell stderr file)")
     return path
 
 
@@ -740,7 +746,11 @@ def sidebar_probe(height):
 
 def observed_theme(height):
     """Theme whose sidebar colour shows below the controls of the interface column, or None."""
-    return SIDEBAR_BG.get(pixel(*sidebar_probe(height)))
+    theme = SIDEBAR_BG.get(pixel(*sidebar_probe(height)))
+    # Black is also an unpainted window: high-contrast needs a second signal, a white border pixel in the column.
+    if theme == "high-contrast" and not white_ys(height):
+        return None
+    return theme
 
 
 def appearance_walk(out_dir, theme, width, height):
@@ -973,7 +983,7 @@ def cue_shots(out_dir, theme, width, height):
 def keys_view_check(row):
     """`configured=yes|no field_text=yes|no` of the provider row of the open keys view."""
     dy = row * KEYS_ROW_STEP
-    probe = lambda r: "yes" if region_has((r[0], r[1] + dy, r[2], r[3]), dark) else "no"
+    probe = lambda r: "yes" if region_has((r[0], r[1] + dy, r[2], r[3]), text_dark) else "no"
     return f"configured={probe(KEYS_REMOVE_AREA)} field_text={probe(KEYS_FIELD_AREA)}"
 
 
@@ -1000,6 +1010,12 @@ def main():
         if not found:
             sys.exit(f"sidebar-colour: unknown theme {theme!r}, want one of {sorted(SIDEBAR_BG.values())}")
         print(found[0])
+        return
+    if sys.argv[1:2] == ["accent-colour"]:
+        theme = sys.argv[2] if len(sys.argv) > 2 else ""
+        if theme not in SIDEBAR_BG.values():
+            sys.exit(f"accent-colour: unknown theme {theme!r}, want one of {sorted(SIDEBAR_BG.values())}")
+        print(f"#{accent_rgb(theme, 0):06x}")  # Blue, the default accent
         return
     origin = parse_origin(os.environ.get("VIGIE_ORIGIN"))
     geometry = window_geometry()
