@@ -44,11 +44,7 @@ fn fit(
     mut report: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<PanelState> {
     let result = layout(size.width, size.height, state, margin);
-    if episode.should_report(&result)
-        && let Err(error) = &result
-    {
-        report(error);
-    }
+    let fresh = episode.should_report(&result);
     match result {
         Ok(l) => {
             if let Err(error) = engine.set_page_area(l.pages) {
@@ -57,7 +53,12 @@ fn fit(
             set_chrome(l.chrome);
             Some(l.panel)
         }
-        Err(_) => None,
+        Err(error) => {
+            if fresh {
+                report(&error);
+            }
+            None
+        }
     }
 }
 

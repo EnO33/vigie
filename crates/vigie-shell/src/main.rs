@@ -506,7 +506,7 @@ macro_rules! fit {
 }
 
 /// Brings the interface up to date with the browser; failures are reported. A macro, like
-/// [`Surface`]: the closures stay inline in the loop that owns the window.
+/// [`fit!`]: the closures stay inline in the loop that owns the window.
 macro_rules! refresh_all {
     ($shown:expr, $browser:expr, $chrome:expr, $window:expr) => {
         $shown.refresh_all(
@@ -525,7 +525,7 @@ macro_rules! refresh_all {
 }
 
 /// A browser event: marks the ready line and applies the event. A
-/// macro, like [`Surface`]: the closures stay inline in the loop that owns the window.
+/// macro, like [`fit!`]: the closures stay inline in the loop that owns the window.
 macro_rules! browse {
     ($marker:expr, $browser:expr, $engine:expr, $shown:expr, $event:expr, $history:expr) => {
         mark_ready(&mut $marker, &$event, || emit(&mut io::stdout()));
@@ -919,6 +919,15 @@ mod tests {
                 proptest::prop_assert!(c.y().saturating_add(c.height()) <= size.height);
             }
         }
+    }
+
+    #[test]
+    fn exit_drops_the_worker_and_stops_the_loop() {
+        let mut worker = Some(AiWorker::new(|_| {}, |_| {}));
+        let mut flow = ControlFlow::Wait;
+        exit(&mut worker, &mut flow);
+        assert!(worker.is_none());
+        assert!(matches!(flow, ControlFlow::Exit));
     }
 
     /// Double qui enregistre les zones reçues ; le reste du port ne sert pas ici.
