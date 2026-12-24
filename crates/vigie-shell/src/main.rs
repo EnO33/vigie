@@ -9,13 +9,13 @@ mod args;
 mod clock;
 mod deadline;
 mod events;
+mod fit;
 mod history;
 mod keys;
 mod ready;
 mod signals;
 
 use std::io::{self, Write};
-use std::mem::{Discriminant, discriminant};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Duration;
@@ -55,6 +55,7 @@ use crate::events::{
     KeysGate, KeysStep, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown,
     appearance_step, applied_lines, apply, keys_step,
 };
+use crate::fit::{LayoutEpisode, on_resize};
 use crate::history::{compose_history, unavailable_line};
 use crate::keys::{
     KeysWorker, dispatch, dispatch_panel, spawn_keys_worker, unavailable, worker_or_unavailable,
@@ -134,49 +135,6 @@ fn logical_size(window: &Window) -> LogicalSize<u32> {
 /// Physical to logical size; `dpi` rounds, so no cast is needed.
 fn to_logical(physical: PhysicalSize<u32>, scale: f64) -> LogicalSize<u32> {
     physical.to_logical(scale)
-}
-
-/// Fits the bar and the pages in the window; a failure is reported without stopping the shell.
-/// A layout error is reported once per episode: `episode` holds its kind until a valid size.
-fn fit(
-    engine: &mut impl PageEngine,
-    set_chrome: impl FnOnce(PageArea),
-    size: LogicalSize<u32>,
-    state: PanelState,
-    margin: Px,
-    episode: &mut Option<Discriminant<LayoutError>>,
-    mut report: impl FnMut(&dyn std::fmt::Display),
-) -> Option<PanelState> {
-    match layout(size.width, size.height, state, margin) {
-        Ok(l) => {
-            *episode = None;
-            if let Err(error) = engine.set_page_area(l.pages) {
-                report(&error);
-            }
-            set_chrome(l.chrome);
-            Some(l.panel)
-        }
-        Err(error) => {
-            let kind = discriminant(&error);
-            if *episode != Some(kind) {
-                report(&error);
-            }
-            *episode = Some(kind);
-            None
-        }
-    }
-}
-
-/// Fits the window and reports a failure on stderr. Returns the panel state actually applied.
-fn on_resize(
-    engine: &mut impl PageEngine,
-    set_chrome: impl FnOnce(PageArea),
-    size: LogicalSize<u32>,
-    state: PanelState,
-    margin: Px,
-    episode: &mut Option<Discriminant<LayoutError>>,
-) -> Option<PanelState> {
-    fit(engine, set_chrome, size, state, margin, episode, report)
 }
 
 /// Whether the layout did not apply `Open` to a panel that is open: it closed it (#726), or
@@ -451,7 +409,7 @@ struct Surface<'a, E, C, R, F, G> {
     size: LogicalSize<u32>,
     /// Margin around the pages: the card's, or none.
     margin: Px,
-    episode: &'a mut Option<Discriminant<LayoutError>>,
+    episode: &'a mut LayoutEpisode,
     set_chrome: C,
     render: R,
     /// Gives the keyboard focus back to the page view.
@@ -530,13 +488,13 @@ fn on_dock<E, C, R, F, G>(
 
 /// The window's side of [`Surface`]: the real engine, chrome and window. A macro, not a
 /// function: the closures keep their own types.
-macro_rules! surface {
-    ($engine:expr, $browser:expr, $chrome:expr, $window:expr, $look:expr) => {
+macro_rules! fit {
+    ($engine:expr, $browser:expr, $chrome:expr, $window:expr, $look:expr, $ep:expr) => {
         Surface {
             engine: &mut $engine,
             size: logical_size(&$window),
             margin: $look.margin(),
-            episode: &mut $look.episode,
+            episode: &mut $ep,
             set_chrome: |a| $chrome.set_area(a),
             render: |v: &AiPanelView<'_>| $chrome.render_ai(v),
             focus: |e: &mut WryPageEngine| {
@@ -548,7 +506,7 @@ macro_rules! surface {
 }
 
 /// Brings the interface up to date with the browser; failures are reported. A macro, like
-/// [`surface!`]: the closures stay inline in the loop that owns the window.
+/// [`Surface`]: the closures stay inline in the loop that owns the window.
 macro_rules! refresh_all {
     ($shown:expr, $browser:expr, $chrome:expr, $window:expr) => {
         $shown.refresh_all(
@@ -567,7 +525,7 @@ macro_rules! refresh_all {
 }
 
 /// A browser event: marks the ready line and applies the event. A
-/// macro, like [`surface!`]: the closures stay inline in the loop that owns the window.
+/// macro, like [`Surface`]: the closures stay inline in the loop that owns the window.
 macro_rules! browse {
     ($marker:expr, $browser:expr, $engine:expr, $shown:expr, $event:expr, $history:expr) => {
         mark_ready(&mut $marker, &$event, || emit(&mut io::stdout()));
@@ -791,7 +749,14 @@ macro_rules! look_io {
     };
 }
 
-type Guards = (KeysGate, RebuildBudget, ReloadWatch);
+/// What keeps the loop from repeating itself: keys reads, rebuilds, reloads, layout reports.
+type Guards = (KeysGate, RebuildBudget, ReloadWatch, LayoutEpisode);
+
+/// Leaves the loop. Dropping the worker cancels a running send: it goes before the loop exits.
+fn exit(ai_worker: &mut Option<AiWorker>, flow: &mut ControlFlow) {
+    *ai_worker = None;
+    *flow = ControlFlow::Exit;
+}
 
 fn run_window(args: &Args) -> ExitCode {
     let Shell {
@@ -812,7 +777,7 @@ fn run_window(args: &Args) -> ExitCode {
     };
     // The first render is already out, and an opening failure of the history was already logged.
     let mut shown = Shown::recorded(&browser, window_title);
-    let (mut keys_gate, mut budget, mut watch) = Guards::default();
+    let (mut keys_gate, mut budget, mut watch, mut ep) = Guards::default();
     // The first load is guarded like any reload: a hang is recovered by the same path.
     let start_timer = arm(&event_loop, &window, &mut watch);
     let (mut default_read, ai_lines) = (false, args.ready_marker); // 'static closure: no borrow of `args`
@@ -825,9 +790,7 @@ fn run_window(args: &Args) -> ExitCode {
         let render_ai = |v: &AiPanelView<'_>| chrome.render_ai(v);
         let (set_look, render_look) = look_io!(chrome);
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
-            // Dropping the worker cancels a running send; do it before the loop exits.
-            ai_worker = None;
-            *flow = ControlFlow::Exit;
+            exit(&mut ai_worker, flow);
         } else if let Some(result) = recover_chrome(
             reload_wanted(&event, &mut watch, || chrome.is_loaded()),
             &mut budget,
@@ -855,7 +818,7 @@ fn run_window(args: &Args) -> ExitCode {
             let event = match appearance_step(event) {
                 Ok(step) => {
                     if look.step(set_look, render_look, step, report) {
-                        on_window_resized(surface!(engine, browser, chrome, window, look), &mut ai);
+                        on_window_resized(fit!(engine, browser, chrome, window, look, ep), &mut ai);
                     }
                     return;
                 }
@@ -872,7 +835,7 @@ fn run_window(args: &Args) -> ExitCode {
                 Ok(dock) => {
                     on_dock(
                         &dock,
-                        surface!(engine, browser, chrome, window, look),
+                        fit!(engine, browser, chrome, window, look, ep),
                         &mut ai,
                     );
                     // After the layout: a refused open leaves no panel, so no keychain read.
@@ -892,11 +855,9 @@ fn run_window(args: &Args) -> ExitCode {
             refresh_all!(shown, browser, chrome, window);
         } else if let Event::WindowEvent { event, .. } = event {
             if let WindowEvent::Resized(_) = event {
-                on_window_resized(surface!(engine, browser, chrome, window, look), &mut ai);
+                on_window_resized(fit!(engine, browser, chrome, window, look, ep), &mut ai);
             } else if matches!(event, WindowEvent::CloseRequested) {
-                // Dropping the worker cancels a running send; do it before the loop exits.
-                ai_worker = None;
-                *flow = ControlFlow::Exit;
+                exit(&mut ai_worker, flow);
             }
         }
     })
@@ -962,7 +923,7 @@ mod tests {
 
     /// Double qui enregistre les zones reçues ; le reste du port ne sert pas ici.
     #[derive(Default)]
-    struct Recorder(Vec<PageArea>, bool);
+    pub(crate) struct Recorder(pub(crate) Vec<PageArea>, pub(crate) bool);
 
     impl PageEngine for Recorder {
         fn create_view(&mut self, _: TabId) -> Result<(), PageEngineError> {
@@ -1377,26 +1338,6 @@ mod tests {
     }
 
     #[test]
-    fn fit_sends_the_layout_areas() {
-        let mut engine = Recorder::default();
-        let mut chrome = None;
-        fit(
-            &mut engine,
-            |a| {
-                chrome = Some(a);
-            },
-            LogicalSize::new(1024, 768),
-            PanelState::Closed,
-            Px::new(0),
-            &mut None,
-            |_| {},
-        );
-        let l = layout(1024, 768, PanelState::Closed, Px::new(0)).unwrap();
-        assert_eq!(engine.0, [l.pages]);
-        assert_eq!(chrome, Some(l.chrome));
-    }
-
-    #[test]
     fn a_resize_with_the_panel_open_keeps_it_open() {
         let mut engine = Recorder::default();
         let mut chrome = None;
@@ -1406,7 +1347,7 @@ mod tests {
             LogicalSize::new(1024, 768),
             PanelState::Open,
             Px::new(0),
-            &mut None,
+            &mut LayoutEpisode::default(),
         );
         let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
         assert_eq!(applied, Some(PanelState::Open));
@@ -1424,7 +1365,7 @@ mod tests {
             LogicalSize::new(480, 768),
             PanelState::Open,
             Px::new(0),
-            &mut None,
+            &mut LayoutEpisode::default(),
         );
         assert_eq!(applied, Some(PanelState::Closed));
         assert!(forced_closed(&open_panel(), applied));
@@ -1442,7 +1383,7 @@ mod tests {
             LogicalSize::new(480, 768),
             PanelState::Open,
             Px::new(0),
-            &mut None,
+            &mut LayoutEpisode::default(),
         );
         follow_layout(&mut p, applied);
         assert!(!p.is_open());
@@ -1506,7 +1447,7 @@ mod tests {
     fn an_open_that_fits_lays_out_draws_and_keeps_the_focus() {
         let (mut engine, mut ep, seen) = (
             Recorder::default(),
-            None,
+            LayoutEpisode::default(),
             std::cell::RefCell::<Seen>::default(),
         );
         let mut p = AiPanel::new(None);
@@ -1530,7 +1471,7 @@ mod tests {
     fn an_open_that_fits_hands_the_keyboard_to_the_interface() {
         let (mut engine, mut ep, seen) = (
             Recorder::default(),
-            None,
+            LayoutEpisode::default(),
             std::cell::RefCell::<Seen>::default(),
         );
         let mut p = AiPanel::new(None);
@@ -1547,7 +1488,7 @@ mod tests {
     fn an_open_the_window_cannot_hold_is_refused_without_a_focus_change() {
         let (mut engine, mut ep, seen) = (
             Recorder::default(),
-            None,
+            LayoutEpisode::default(),
             std::cell::RefCell::<Seen>::default(),
         );
         let mut p = AiPanel::new(None);
@@ -1569,7 +1510,7 @@ mod tests {
     fn a_close_gives_the_focus_back_to_the_page() {
         let (mut engine, mut ep, seen) = (
             Recorder::default(),
-            None,
+            LayoutEpisode::default(),
             std::cell::RefCell::<Seen>::default(),
         );
         let mut p = open_panel();
@@ -1583,7 +1524,7 @@ mod tests {
     fn a_resize_below_the_minimum_closes_the_open_panel_and_focuses_the_page() {
         let (mut engine, mut ep, seen) = (
             Recorder::default(),
-            None,
+            LayoutEpisode::default(),
             std::cell::RefCell::<Seen>::default(),
         );
         let mut p = open_panel();
@@ -1597,7 +1538,7 @@ mod tests {
     fn a_resize_that_fits_leaves_the_panel_and_the_focus_alone() {
         let (mut engine, mut ep, seen) = (
             Recorder::default(),
-            None,
+            LayoutEpisode::default(),
             std::cell::RefCell::<Seen>::default(),
         );
         let mut p = open_panel();
@@ -1630,117 +1571,6 @@ mod tests {
         let mut p = AiPanel::new(None);
         p.set_open(true);
         p
-    }
-
-    #[test]
-    fn fit_sends_nothing_for_a_too_narrow_window() {
-        let mut engine = Recorder::default();
-        let mut called = false;
-        fit(
-            &mut engine,
-            |_| {
-                called = true;
-            },
-            LogicalSize::new(200, 768),
-            PanelState::Closed,
-            Px::new(0),
-            &mut None,
-            |_| {},
-        );
-        assert_eq!(engine.0.len(), 0);
-        assert!(!called);
-    }
-
-    #[test]
-    fn narrow_window_is_reported_once_per_episode() {
-        let mut engine = Recorder::default();
-        let mut episode = None;
-        let mut lines = 0;
-        for width in [200, 200, 250, 280, 299, 1024, 200] {
-            fit(
-                &mut engine,
-                |_| {},
-                LogicalSize::new(width, 768),
-                PanelState::Closed,
-                Px::new(0),
-                &mut episode,
-                |_| lines += 1,
-            );
-        }
-        assert_eq!(lines, 2);
-    }
-
-    #[test]
-    fn a_different_layout_error_is_reported_within_an_episode() {
-        let mut engine = Recorder::default();
-        let mut episode = None;
-        let mut lines = 0;
-        for (width, height) in [(1024, 0), (250, 768)] {
-            fit(
-                &mut engine,
-                |_| {},
-                LogicalSize::new(width, height),
-                PanelState::Closed,
-                Px::new(0),
-                &mut episode,
-                |_| lines += 1,
-            );
-        }
-        assert_eq!(lines, 2);
-    }
-
-    #[test]
-    fn episode_resets_after_a_valid_size_between_two_kinds() {
-        let mut engine = Recorder::default();
-        let mut episode = None;
-        let mut lines = 0;
-        for (width, height) in [(250, 768), (1024, 0), (1024, 768), (1024, 0)] {
-            fit(
-                &mut engine,
-                |_| {},
-                LogicalSize::new(width, height),
-                PanelState::Closed,
-                Px::new(0),
-                &mut episode,
-                |_| lines += 1,
-            );
-        }
-        assert_eq!(lines, 3);
-    }
-
-    #[test]
-    fn an_engine_error_is_reported_every_time() {
-        let mut engine = Recorder(Vec::new(), true);
-        let mut episode = None;
-        let mut lines = 0;
-        for _ in 0..2 {
-            fit(
-                &mut engine,
-                |_| {},
-                LogicalSize::new(1024, 768),
-                PanelState::Closed,
-                Px::new(0),
-                &mut episode,
-                |_| lines += 1,
-            );
-        }
-        assert_eq!(lines, 2);
-    }
-
-    #[test]
-    fn on_resize_applies_the_layout() {
-        let mut engine = Recorder::default();
-        let mut chrome = None;
-        on_resize(
-            &mut engine,
-            |a| chrome = Some(a),
-            LogicalSize::new(1024, 768),
-            PanelState::Closed,
-            Px::new(0),
-            &mut None,
-        );
-        assert_eq!(engine.0.len(), 1);
-        assert!(chrome.is_some());
     }
 
     #[test]

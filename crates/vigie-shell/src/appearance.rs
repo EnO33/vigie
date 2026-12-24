@@ -12,9 +12,6 @@ use vigie_app::ports::{AppearanceStore, AppearanceStoreError, ColorSchemeError, 
 
 use std::fmt::Display;
 use std::io::{self, Write};
-use std::mem::Discriminant;
-
-use vigie_app::layout::LayoutError;
 
 use crate::events::LookStep;
 use crate::ready::LINE_PREFIX;
@@ -28,8 +25,6 @@ pub(crate) struct Look<S = ViewHost, St = TomlAppearanceStore> {
     session: AppearanceSession,
     store: St,
     host: S,
-    /// Kind of the layout error being reported, until a valid size.
-    pub(crate) episode: Option<Discriminant<LayoutError>>,
     /// The scheme error being reported, until a successful reading.
     scheme_error: Option<ColorSchemeError>,
 }
@@ -40,7 +35,6 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
             session,
             store,
             host,
-            episode: None,
             scheme_error: None,
         }
     }
