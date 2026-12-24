@@ -13,7 +13,9 @@ use vigie_app::appearance::ColorScheme;
 use vigie_app::ports::{ColorSchemeError, SchemeSink};
 use zbus::blocking::Connection;
 use zbus::blocking::connection::Builder;
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::export::serde::Serialize;
+use zbus::object_server::Interface;
+use zbus::zvariant::{DynamicType, OwnedValue, Value};
 
 pub(crate) const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -150,44 +152,18 @@ enum Failure {
 }
 
 /// A portal whose `ReadOne` reply is a bare `u32`, not a `v`.
-pub(crate) struct BareReplyPortal {
-    value: u32,
-}
+pub(crate) struct BareReplyPortal;
 
 #[zbus::interface(name = "org.freedesktop.portal.Settings")]
 impl BareReplyPortal {
+    #[expect(clippy::unused_self, reason = "zbus interface methods take &self")]
     fn read_one(&self, namespace: &str, key: &str) -> u32 {
         assert_eq!(
             (namespace, key),
             ("org.freedesktop.appearance", "color-scheme")
         );
-        self.value
+        1
     }
-}
-
-/// Owns `PORTAL` on `address` and answers `ReadOne` with a bare `u32`.
-pub(crate) fn serve_bare(address: &str) -> Connection {
-    Builder::address(address)
-        .expect("address")
-        .name(PORTAL)
-        .expect("name")
-        .serve_at(PATH, BareReplyPortal { value: 1 })
-        .expect("serve")
-        .build()
-        .expect("serve connection")
-}
-
-/// Emits a `SettingChanged` whose body is `(ssu)`, not `(ssv)`.
-pub(crate) fn emit_bare(connection: &Connection, value: u32) {
-    connection
-        .emit_signal(
-            None::<&str>,
-            PATH,
-            INTERFACE,
-            "SettingChanged",
-            &("org.freedesktop.appearance", "color-scheme", value),
-        )
-        .expect("emit signal");
 }
 
 impl FakePortal {
@@ -217,13 +193,14 @@ impl FakePortal {
             (namespace.as_str(), key.as_str()),
             ("org.freedesktop.appearance", "color-scheme")
         );
-        match self.outcome {
-            Outcome::Hang => std::future::pending::<()>().await,
+        let reply = match self.outcome {
+            Outcome::Hang => std::future::pending().await,
             Outcome::NotFound => return Err(Failure::NotFound),
             Outcome::UnknownMethod => return Err(Failure::UnknownMethod),
             Outcome::UnknownInterface => return Err(Failure::UnknownInterface),
-            Outcome::Value | Outcome::Text => {}
-        }
+            Outcome::Text => OwnedValue::try_from(Value::from("dark")).expect("owned value"),
+            Outcome::Value => owned(self.value),
+        };
         std::thread::sleep(self.delay);
         if let Some(value) = self.emit_before_reply {
             connection
@@ -241,44 +218,47 @@ impl FakePortal {
                 .await
                 .expect("emit");
         }
-        Ok(match self.outcome {
-            Outcome::Text => OwnedValue::try_from(Value::from("dark")).expect("owned value"),
-            Outcome::Value
-            | Outcome::Hang
-            | Outcome::NotFound
-            | Outcome::UnknownMethod
-            | Outcome::UnknownInterface => owned(self.value),
-        })
+        Ok(reply)
     }
 }
 
-/// Owns `PORTAL` on `address` and serves `fake`.
-pub(crate) fn serve(address: &str, fake: FakePortal) -> Connection {
+/// Owns `PORTAL` on `address` and serves `interface` at the portal path.
+pub(crate) fn serve<I: Interface>(address: &str, interface: I) -> Connection {
     Builder::address(address)
         .expect("address")
         .name(PORTAL)
         .expect("name")
-        .serve_at(PATH, fake)
+        .serve_at(PATH, interface)
         .expect("serve")
         .build()
         .expect("serve connection")
 }
 
+/// Emits a `SettingChanged` with the given body from `connection`.
+fn emit_body<B: Serialize + DynamicType>(connection: &Connection, body: &B) {
+    connection
+        .emit_signal(None::<&str>, PATH, INTERFACE, "SettingChanged", body)
+        .expect("emit signal");
+}
+
 /// Emits `SettingChanged(appearance, color-scheme, value)` from `connection`.
 pub(crate) fn emit(connection: &Connection, value: u32) {
-    connection
-        .emit_signal(
-            None::<&str>,
-            PATH,
-            INTERFACE,
-            "SettingChanged",
-            &(
-                "org.freedesktop.appearance",
-                "color-scheme",
-                Value::U32(value),
-            ),
-        )
-        .expect("emit signal");
+    emit_body(
+        connection,
+        &(
+            "org.freedesktop.appearance",
+            "color-scheme",
+            Value::U32(value),
+        ),
+    );
+}
+
+/// Emits a `SettingChanged` whose body is `(ssu)`, not `(ssv)`.
+pub(crate) fn emit_bare(connection: &Connection, value: u32) {
+    emit_body(
+        connection,
+        &("org.freedesktop.appearance", "color-scheme", value),
+    );
 }
 
 /// A sink that forwards to a channel; the channel closes when the worker drops the sink.
