@@ -64,6 +64,8 @@ fn page_load_prints_ready_and_sigterm_exits_cleanly() {
         let (tx_done, rx_done) = mpsc::channel();
         thread::spawn(move || tx_done.send(child.wait()).ok());
         let status = rx_done.recv_timeout(LIMIT);
+        // A loop that ignored SIGTERM must not outlive the test.
+        Command::new("kill").args(["-KILL", &pid]).status().ok();
         assert_eq!(ready.as_deref(), Ok("VIGIE_SPIKE_READY"));
         assert_eq!(
             status.expect("exit within limit").expect("wait").code(),
