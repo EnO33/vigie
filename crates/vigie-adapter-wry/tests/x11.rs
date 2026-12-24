@@ -30,7 +30,7 @@ use vigie_app::browse::HistoryStatus;
 use vigie_app::design::{Rgb, TOKENS, tokens};
 use vigie_app::history_view::{HistoryLabel, HistoryRow, HistoryView};
 use vigie_app::keys_view::{KeyNotice, KeyRow, KeyState, KeychainState, KeysView};
-use vigie_app::layout::{PanelState, layout};
+use vigie_app::layout::{ChromeMode, PanelState, layout};
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind, WindowSurface,
 };
@@ -2474,8 +2474,14 @@ fn window_surface_at(env: &X11Environment, inner: Option<(u32, u32)>) -> Result<
         Rc::new(|| {}),
         inner,
         |width, height| {
-            let areas = layout(width, height, PanelState::Closed, TOKENS.card_margin)
-                .map_err(|e| e.to_string())?;
+            let areas = layout(
+                width,
+                height,
+                PanelState::Closed,
+                TOKENS.card_margin,
+                ChromeMode::Docked,
+            )
+            .map_err(|e| e.to_string())?;
             Ok((areas.chrome, areas))
         },
     )?;
@@ -2562,8 +2568,14 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
         Rc::new(|| {}),
         None,
         |width, height| {
-            let areas = layout(width, height, PanelState::Closed, TOKENS.card_margin)
-                .map_err(|e| e.to_string())?;
+            let areas = layout(
+                width,
+                height,
+                PanelState::Closed,
+                TOKENS.card_margin,
+                ChromeMode::Docked,
+            )
+            .map_err(|e| e.to_string())?;
             Ok((areas.chrome, areas))
         },
     )?;
