@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-zFfkdDiMeRy6w5sbKvlx2kiLfIlXrscZKMF1WOB3Kg0='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-uT8tNJXYXiq7bT39vICIVz+okw1nT7tUGd2hbtaIPKQ='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -125,6 +125,13 @@
 </fieldset>
 <fieldset><legend>Card</legend>
 <label><input type="checkbox" id="appearance-card"> Show pages on a card</label>
+</fieldset>
+<fieldset><legend>Compact mode</legend>
+<label><input type="checkbox" id="appearance-compact"> Use compact mode</label>
+</fieldset>
+<fieldset><legend>Density</legend>
+<label><input type="radio" name="appearance-density" value="standard"> Standard</label>
+<label><input type="radio" name="appearance-density" value="dense"> Dense</label>
 </fieldset>
 <p id="appearance-notice" role="status"></p>
 </section>
@@ -751,19 +758,21 @@ aiSendButton.onclick = () => {
   post({ cmd: "ai_send", text: text.toWellFormed() });
 };
 // "Appearance" section. A change of one control posts one command; the shell answers with `renderAppearance`.
-const APPEARANCE_GROUPS = { "appearance-theme": "appearance_theme", "appearance-accent": "appearance_accent", "appearance-backdrop": "appearance_backdrop" };
+const APPEARANCE_GROUPS = { "appearance-theme": "appearance_theme", "appearance-accent": "appearance_accent", "appearance-backdrop": "appearance_backdrop", "appearance-density": "appearance_density" };
 const APPEARANCE_NOTICES = {
   stored_choice_unreadable: "The saved appearance could not be read. Defaults are in use.",
   choice_not_saved: "The change could not be saved. It stays applied until you quit.",
   system_scheme_unavailable: "The system colour scheme is unavailable. Light is used.",
 };
 const appearanceCard = document.getElementById("appearance-card");
+const appearanceCompact = document.getElementById("appearance-compact");
 const appearanceNotice = document.getElementById("appearance-notice");
 const appearanceClose = document.getElementById("appearance-close");
 let appearanceOpening = false; // the first render after opening moves focus to the checked theme
 appearancePanel.addEventListener("change", (event) => {
   const target = event.target;
   if (target === appearanceCard) post({ cmd: "appearance_card", value: appearanceCard.checked });
+  else if (target === appearanceCompact) post({ cmd: "appearance_compact", value: appearanceCompact.checked });
   else if (target.type === "radio" && known(APPEARANCE_GROUPS, target.name)) {
     post({ cmd: known(APPEARANCE_GROUPS, target.name), value: target.value });
   }
@@ -796,6 +805,7 @@ window.vigie.renderAppearance = (state) => {
     }
   }
   appearanceCard.checked = state?.card === true;
+  appearanceCompact.checked = state?.compact === true;
   appearanceNotice.textContent = known(APPEARANCE_NOTICES, state?.notice) ?? "";
   if (appearanceOpening && appearanceShown) {
     appearanceOpening = false;

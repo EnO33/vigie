@@ -650,7 +650,7 @@ mod tests {
 
     #[test]
     fn appearance_radios_match_the_closed_enums() {
-        use vigie_app::appearance::{Accent, BackdropStyle, ThemeChoice};
+        use vigie_app::appearance::{Accent, BackdropStyle, Density, ThemeChoice};
         let radio =
             |group: &str, name: &str| format!(r#"name="appearance-{group}" value="{name}""#);
         for v in ThemeChoice::ALL {
@@ -674,6 +674,14 @@ mod tests {
                 v.name()
             );
         }
+        for v in Density::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("density", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+        assert!(CHROME_HTML.contains(r#"<input type="checkbox" id="appearance-compact">"#));
     }
 
     #[test]
@@ -927,7 +935,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-zFfkdDiMeRy6w5sbKvlx2kiLfIlXrscZKMF1WOB3Kg0='"
+             script-src 'sha256-uT8tNJXYXiq7bT39vICIVz+okw1nT7tUGd2hbtaIPKQ='"
         );
     }
 

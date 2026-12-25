@@ -23,8 +23,8 @@ use vigie_app::address_bar::AddressBar;
 use vigie_app::ai::{ProviderKind, Role};
 use vigie_app::ai_panel::{AiPanelView, TurnState, TurnView};
 use vigie_app::appearance::{
-    Accent, Appearance, AppearanceCommand, AppearanceNotice, AppearanceView, Theme, ThemeChoice,
-    WindowBackground,
+    Accent, Appearance, AppearanceCommand, AppearanceNotice, AppearanceView, Density, Theme,
+    ThemeChoice, WindowBackground,
 };
 use vigie_app::browse::HistoryStatus;
 use vigie_app::design::{Rgb, TOKENS, tokens};
@@ -4467,6 +4467,8 @@ fn appearance_section(ui: &Ui) -> Result<(), String> {
     let view = AppearanceView {
         choice: Appearance {
             theme: ThemeChoice::Fixed(Theme::Sage),
+            compact: true,
+            density: Density::Dense,
             ..Appearance::default()
         },
         open: true,
@@ -4481,6 +4483,20 @@ fn appearance_section(ui: &Ui) -> Result<(), String> {
             "document.querySelector('input[name=appearance-theme]:checked').value",
         )? == "\"sage\"")
     })?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('appearance-compact').checked",
+        )? == "true",
+        "compact checked after render",
+    )?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.querySelector('input[name=appearance-density]:checked').value",
+        )? == "\"dense\"",
+        "dense checked after render",
+    )?;
     // On screen: the section and the focused radio lie inside the chrome webview.
     check(
         chrome_js(
@@ -4525,6 +4541,8 @@ fn appearance_section(ui: &Ui) -> Result<(), String> {
         )))],
         "one appearance_theme",
     )?;
+    appearance_switches(ui)?;
+    appearance_keyboard(ui)?;
     eval_ok(ui, "document.getElementById('appearance-close').click(); 1")?;
     expect_sent(
         ui,
@@ -4537,6 +4555,80 @@ fn appearance_section(ui: &Ui) -> Result<(), String> {
     )?;
     ui.received.borrow_mut().clear();
     Ok(())
+}
+
+/// Clicks on the compact switch and a density radio each post one command.
+fn appearance_switches(ui: &Ui) -> Result<(), String> {
+    // The partial render above left compact unchecked, so a click turns it on.
+    eval_ok(
+        ui,
+        "document.getElementById('appearance-compact').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::SetCompact(
+            true,
+        )))],
+        "one appearance_compact",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelector('input[name=appearance-density][value=standard]').click(); 1",
+    )?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::SetDensity(
+            Density::Standard,
+        )))],
+        "one appearance_density",
+    )?;
+    Ok(())
+}
+
+/// Keyboard path: Tab reaches the compact switch, Space toggles it, arrows move the density
+/// choice, and the panel carries `kbd-focus` (the focus ring workaround, #997).
+fn appearance_keyboard(ui: &Ui) -> Result<(), String> {
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    eval_ok(ui, "document.getElementById('appearance-card').focus(); 1")?;
+    xtest(&["key", "tab"])?;
+    wait_until("Tab did not reach compact", || {
+        Ok(chrome_js(&ui.chrome, "document.activeElement.id")? == "\"appearance-compact\"")
+    })?;
+    check(
+        chrome_js(
+            &ui.chrome,
+            "document.getElementById('appearance').classList.contains('kbd-focus')",
+        )? == "true",
+        "kbd-focus after a key press",
+    )?;
+    ui.received.borrow_mut().clear();
+    xtest(&["key", "space"])?;
+    wait_until("Space posted nothing", || {
+        Ok(!ui.received.borrow().is_empty())
+    })?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::SetCompact(
+            false,
+        )))],
+        "one appearance_compact from Space",
+    )?;
+    eval_ok(
+        ui,
+        "document.querySelector('input[name=appearance-density][value=standard]').focus(); 1",
+    )?;
+    ui.received.borrow_mut().clear();
+    xtest(&["key", "down"])?;
+    wait_until("arrow posted nothing", || {
+        Ok(!ui.received.borrow().is_empty())
+    })?;
+    expect_sent(
+        ui,
+        &[Ok(UiCommand::Appearance(AppearanceCommand::SetDensity(
+            Density::Dense,
+        )))],
+        "one appearance_density from an arrow",
+    )
 }
 
 fn keys_set(provider: ProviderKind, key: &str) -> UiCommand {

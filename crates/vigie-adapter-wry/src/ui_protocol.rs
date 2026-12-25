@@ -9,7 +9,8 @@ use vigie_app::address_bar::{AddressBar, AddressNotice, AddressText};
 use vigie_app::ai::{ApiKey, ApiKeyError, MessageText, MessageTextError, ProviderKind, Role};
 use vigie_app::ai_panel::{AiNotice, AiPanelView, TurnState};
 use vigie_app::appearance::{
-    Accent, AppearanceCommand, AppearanceNotice, AppearanceView, BackdropStyle, Theme, ThemeChoice,
+    Accent, AppearanceCommand, AppearanceNotice, AppearanceView, BackdropStyle, Density, Theme,
+    ThemeChoice,
 };
 use vigie_app::browse::HistoryStatus;
 use vigie_app::history_view::{HistoryView, RecoveryOffer};
@@ -165,7 +166,8 @@ enum WireCommand {
     InterfaceShown {},
     Conceal {},
     // Appearance wire shape: `{"cmd":"appearance_theme","value":"dark"}`; `value` is the
-    // vocabulary name (`system` included for the theme) or a boolean for the card.
+    // vocabulary name (`system` included for the theme, `standard`/`dense` for the density) or a
+    // boolean for the card and compact switches.
     AppearanceOpen {},
     AppearanceClose {},
     AppearanceTheme {
@@ -179,6 +181,12 @@ enum WireCommand {
     },
     AppearanceCard {
         value: bool,
+    },
+    AppearanceCompact {
+        value: bool,
+    },
+    AppearanceDensity {
+        value: String,
     },
     #[serde(other)]
     Unknown,
@@ -343,6 +351,12 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
             .map(|v| appearance(AppearanceCommand::SetBackdrop(v)))
             .map_err(|_| UiMessageError::Malformed),
         WireCommand::AppearanceCard { value } => Ok(appearance(AppearanceCommand::SetCard(value))),
+        WireCommand::AppearanceCompact { value } => {
+            Ok(appearance(AppearanceCommand::SetCompact(value)))
+        }
+        WireCommand::AppearanceDensity { value } => Density::parse(&value)
+            .map(|v| appearance(AppearanceCommand::SetDensity(v)))
+            .map_err(|_| UiMessageError::Malformed),
         WireCommand::Unknown => Err(UiMessageError::Unknown),
     }
 }
@@ -882,6 +896,8 @@ pub fn encode_appearance_view(view: &AppearanceView) -> Result<String, UiMessage
         accent: view.choice.accent.name(),
         backdrop: view.choice.backdrop.name(),
         card: view.choice.card,
+        compact: view.choice.compact,
+        density: view.choice.density.name(),
         notice: view.notice.map(|n| match n {
             AppearanceNotice::StoredChoiceUnreadable => "stored_choice_unreadable",
             AppearanceNotice::ChoiceNotSaved => "choice_not_saved",
@@ -897,6 +913,8 @@ struct WireAppearanceView {
     accent: &'static str,
     backdrop: &'static str,
     card: bool,
+    compact: bool,
+    density: &'static str,
     notice: Option<&'static str>,
 }
 
@@ -1680,14 +1698,15 @@ mod tests {
                 accent: Accent::Orange,
                 backdrop: BackdropStyle::Gradient,
                 card: false,
-                ..Appearance::default()
+                compact: true,
+                density: Density::Dense,
             },
             open: true,
             notice: Some(AppearanceNotice::ChoiceNotSaved),
         };
         assert_eq!(
             encode_appearance_view(&view).unwrap(),
-            r#"vigie.renderAppearance({"theme":"high-contrast","accent":"orange","backdrop":"gradient","card":false,"notice":"choice_not_saved"});"#
+            r#"vigie.renderAppearance({"theme":"high-contrast","accent":"orange","backdrop":"gradient","card":false,"compact":true,"density":"dense","notice":"choice_not_saved"});"#
         );
         let none = AppearanceView {
             notice: None,
@@ -1738,6 +1757,36 @@ mod tests {
                 "backdrop",
                 v.name(),
                 AppearanceCommand::SetBackdrop(*v),
+            );
+        }
+        for on in [false, true] {
+            let choice = Appearance {
+                compact: on,
+                ..Appearance::default()
+            };
+            let view = AppearanceView {
+                choice,
+                open: false,
+                notice: None,
+            };
+            let js = encode_appearance_view(&view).unwrap();
+            assert!(js.contains(&format!(r#""compact":{on}"#)));
+            let raw = format!(r#"{{"cmd":"appearance_compact","value":{on}}}"#);
+            assert_eq!(
+                decode(&raw),
+                Ok(UiCommand::Appearance(AppearanceCommand::SetCompact(on)))
+            );
+        }
+        for v in Density::ALL {
+            let choice = Appearance {
+                density: *v,
+                ..Appearance::default()
+            };
+            round(
+                choice,
+                "density",
+                v.name(),
+                AppearanceCommand::SetDensity(*v),
             );
         }
     }
@@ -1866,6 +1915,8 @@ mod tests {
         ("appearance_accent", &[("value", r#""teal""#)]),
         ("appearance_backdrop", &[("value", r#""tint""#)]),
         ("appearance_card", &[("value", "true")]),
+        ("appearance_compact", &[("value", "true")]),
+        ("appearance_density", &[("value", r#""dense""#)]),
     ];
 
     /// Exhaustive on purpose: a new `WireCommand` variant does not compile until it is listed
@@ -1903,6 +1954,8 @@ mod tests {
             WireCommand::AppearanceAccent { .. } => "appearance_accent",
             WireCommand::AppearanceBackdrop { .. } => "appearance_backdrop",
             WireCommand::AppearanceCard { .. } => "appearance_card",
+            WireCommand::AppearanceCompact { .. } => "appearance_compact",
+            WireCommand::AppearanceDensity { .. } => "appearance_density",
             WireCommand::Unknown => return None,
         })
     }
@@ -2162,6 +2215,14 @@ mod keys_tests {
                 r#"{"cmd":"appearance_card","value":false}"#,
                 AppearanceCommand::SetCard(false),
             ),
+            (
+                r#"{"cmd":"appearance_compact","value":true}"#,
+                AppearanceCommand::SetCompact(true),
+            ),
+            (
+                r#"{"cmd":"appearance_density","value":"dense"}"#,
+                AppearanceCommand::SetDensity(Density::Dense),
+            ),
         ];
         for (raw, cmd) in cases {
             assert_eq!(decode(raw), Ok(UiCommand::Appearance(cmd)), "{raw}");
@@ -2180,6 +2241,11 @@ mod keys_tests {
             r#"{"cmd":"appearance_backdrop","value":"system"}"#,
             r#"{"cmd":"appearance_card","value":"true"}"#,
             r#"{"cmd":"appearance_card"}"#,
+            r#"{"cmd":"appearance_compact","value":"true"}"#,
+            r#"{"cmd":"appearance_compact"}"#,
+            r#"{"cmd":"appearance_density","value":"Dense"}"#,
+            r#"{"cmd":"appearance_density","value":1}"#,
+            r#"{"cmd":"appearance_density"}"#,
             r#"{"cmd":"appearance_open","x":1}"#,
         ] {
             assert_eq!(decode(raw), Err(UiMessageError::Malformed), "{raw}");
