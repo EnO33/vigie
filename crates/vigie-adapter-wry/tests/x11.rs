@@ -3279,7 +3279,6 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
             &format!("document.getElementById('{open}').onclick(); 1"),
         )?;
         ui.received.borrow_mut().clear();
-        eval_ok(ui, "document.getElementById('new').focus(); 1")?;
         let focus = format!("document.querySelector('#{panel} button').focus(); 1");
         eval_ok(ui, &focus)?;
         eval_ok(
@@ -3323,16 +3322,54 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
         "\"draft\"",
         "the draft changed",
     )?;
-    // A real held Escape in the unedited address bar conceals exactly once.
+    // The server auto-repeats a really held Escape: the probe proves repeated keydowns reached the document.
     eval_ok(
         ui,
-        "document.getElementById('address').value = lastAddress; 1",
+        "window.repeats = 0; document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.repeat) window.repeats += 1; }, true); 1",
+    )?;
+    // A held Escape in the open history panel closes it and does not conceal.
+    eval_ok(
+        ui,
+        "document.getElementById('history-open').onclick(); document.getElementById('history-query').focus(); 1",
+    )?;
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    ui.received.borrow_mut().clear();
+    xtest(&["hold-escape"])?;
+    wait_js(
+        ui,
+        "String(window.repeats > 0)",
+        "\"true\"",
+        "no repeated Escape keydown reached the document",
+    )?;
+    wait_js(
+        ui,
+        "String(document.getElementById('history').hidden)",
+        "\"true\"",
+        "a held Escape did not close the history panel",
+    )?;
+    check(
+        !ui.received.borrow().contains(&Ok(UiCommand::Conceal)),
+        "a held Escape in the history panel concealed",
+    )?;
+    // A held Escape in the unedited address bar conceals exactly once.
+    eval_ok(
+        ui,
+        "window.repeats = 0; document.getElementById('address').value = lastAddress; 1",
     )?;
     ui.chrome.focus().map_err(|e| e.to_string())?;
     focus_field(ui)?;
     ui.received.borrow_mut().clear();
     xtest(&["hold-escape"])?;
+    wait_js(
+        ui,
+        "String(window.repeats > 0)",
+        "\"true\"",
+        "no repeated Escape keydown reached the document",
+    )?;
     expect_sent(ui, &[Ok(UiCommand::Conceal)], "a held escape conceals once")?;
+    // Later scenarios start from a quiet queue: the closed panels may still post state messages.
+    pump(Duration::from_millis(300), || false);
+    ui.received.borrow_mut().clear();
     Ok(())
 }
 

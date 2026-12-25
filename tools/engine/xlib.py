@@ -249,30 +249,39 @@ def save_keycode(display):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # sys.exit runs atexit, a bare SIGTERM does not
 
 
+def keycode(display, keysym, name):
+    """Real keycode of keysym; exits with a message when the keymap has none."""
+    code = x11.XKeysymToKeycode(display, keysym)
+    if code == 0:
+        sys.exit(f"no key for {name!r}")
+    return code
+
+
 def press_keysym(display, keysym, name):
     """Presses and releases the real keycode of keysym; exits with a message when the keymap has none.
 
     Used by xtest_input.py: its caller (the Rust x11 test) handles the events only after the process has exited,
     by when a remapped spare keycode would already be restored."""
-    code = x11.XKeysymToKeycode(display, keysym)
-    if code == 0:
-        sys.exit(f"no key for {name!r}")
+    code = keycode(display, keysym, name)
     xtst.XTestFakeKeyEvent(display, code, 1, 0)
     xtst.XTestFakeKeyEvent(display, code, 0, 0)
     x11.XFlush(display)
 
 
-def hold_keysym(display, keysym, name, repeats=5):
-    """Presses keysym, repeats the press as the X server's auto-repeat does, then releases it once."""
-    code = x11.XKeysymToKeycode(display, keysym)
-    if code == 0:
-        sys.exit(f"no key for {name!r}")
-    for _ in range(repeats):
-        xtst.XTestFakeKeyEvent(display, code, 1, 0)
-        x11.XFlush(display)
-        time.sleep(0.03)
-    xtst.XTestFakeKeyEvent(display, code, 0, 0)
+HOLD_S = 1.5  # longer than the X server's auto-repeat delay: the server then sends the repeated key presses itself
+
+
+def hold_keysym(display, keysym, name):
+    """Presses keysym once, holds it so the X server auto-repeats it, then releases it (also on SIGTERM)."""
+    code = keycode(display, keysym, name)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # sys.exit unwinds the finally, a bare SIGTERM does not
+    xtst.XTestFakeKeyEvent(display, code, 1, 0)
     x11.XFlush(display)
+    try:
+        time.sleep(HOLD_S)
+    finally:
+        xtst.XTestFakeKeyEvent(display, code, 0, 0)
+        x11.XFlush(display)
 
 
 def remap_spare(display, keysym):
