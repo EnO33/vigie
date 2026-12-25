@@ -575,6 +575,22 @@ impl WryChrome {
             .map_err(|e| script_error(&e))
     }
 
+    /// Reports each time the keyboard focus enters (`true`) or leaves (`false`) the interface
+    /// view. Call it once: every call adds a listener.
+    pub fn on_focus(&self, sink: impl Fn(bool) + 'static) {
+        let sink = Rc::new(sink);
+        let on_in = Rc::clone(&sink);
+        let webview = self.view.webview();
+        gtk::prelude::WidgetExt::connect_focus_in_event(&webview, move |_, _| {
+            on_in(true);
+            gtk::glib::Propagation::Proceed
+        });
+        gtk::prelude::WidgetExt::connect_focus_out_event(&webview, move |_, _| {
+            sink(false);
+            gtk::glib::Propagation::Proceed
+        });
+    }
+
     /// Gives the keyboard focus to the interface view (the AI panel opened by its chord).
     ///
     /// # Errors
@@ -905,7 +921,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-B+9qRGDXsmFvffvAwU+2tofgdUZQogaDT8ONKHAHI9k='"
+             script-src 'sha256-zFfkdDiMeRy6w5sbKvlx2kiLfIlXrscZKMF1WOB3Kg0='"
         );
     }
 
@@ -1107,6 +1123,30 @@ mod tests {
     // The text from `start` up to the first `end` after it, and what follows `end`.
     fn block_after<'a>(html: &'a str, start: &str, end: &str) -> Option<(&'a str, &'a str)> {
         html.get(html.find(start)?..)?.split_once(end)
+    }
+
+    #[test]
+    fn unconsumed_escape_conceals_after_every_consumer() {
+        let conceal = r#"document.addEventListener("keydown", (event) => {
+  // Escape in the open provider picker closes the picker (its default action): it is not ours to take.
+  if (event.key !== "Escape" || event.defaultPrevented || composing(event) || aiSelect.matches(":open")) return;
+  post({ cmd: "conceal" });
+});"#;
+        let at = CHROME_HTML.find(conceal);
+        assert!(at.is_some(), "conceal listener");
+        assert_eq!(CHROME_HTML.matches(r#"cmd: "conceal""#).count(), 1);
+        // Registered last: after the history panel (closeHistory) and AI stop consumers.
+        let last_consumer = CHROME_HTML.rfind(r#"post({ cmd: "ai_stop" })"#);
+        assert!(at > last_consumer);
+        assert!(at > CHROME_HTML.find("closeHistory();\n});"));
+        // Each consumer marks the key as handled.
+        for consumed in [
+            "event.preventDefault();\n  closeHistory();",
+            "{ event.preventDefault(); post({ cmd: \"ai_stop\" }); }",
+            "if (input.value !== lastAddress) event.preventDefault();",
+        ] {
+            assert!(CHROME_HTML.contains(consumed), "{consumed}");
+        }
     }
 
     #[test]

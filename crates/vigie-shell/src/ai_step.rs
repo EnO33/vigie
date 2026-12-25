@@ -66,7 +66,9 @@ pub(crate) fn ai_step(
             AiCommand::Open | AiCommand::Close | AiCommand::Toggle => AiStep::Nothing,
         },
         // A notification from the view: nothing to decide, nothing to draw.
-        ShellEvent::Ui(Ok(UiCommand::AiPanelShown | UiCommand::InterfaceShown)) => AiStep::Nothing,
+        ShellEvent::Ui(Ok(
+            UiCommand::AiPanelShown | UiCommand::InterfaceShown | UiCommand::Conceal,
+        )) => AiStep::Nothing,
         ShellEvent::Ai(AiEvent::Ready(id)) => match take_active(panel, worker.as_ref(), id) {
             Some(text) => {
                 panel.append(&text);

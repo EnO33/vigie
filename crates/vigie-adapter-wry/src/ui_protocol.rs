@@ -163,6 +163,7 @@ enum WireCommand {
     AiNew {},
     AiShown {},
     InterfaceShown {},
+    Conceal {},
     // Appearance wire shape: `{"cmd":"appearance_theme","value":"dark"}`; `value` is the
     // vocabulary name (`system` included for the theme) or a boolean for the card.
     AppearanceOpen {},
@@ -312,6 +313,7 @@ pub fn decode(raw: &str) -> Result<UiCommand, UiMessageError> {
         }
         WireCommand::AiShown {} => Ok(UiCommand::AiPanelShown),
         WireCommand::InterfaceShown {} => Ok(UiCommand::InterfaceShown),
+        WireCommand::Conceal {} => Ok(UiCommand::Conceal),
         WireCommand::AiOpen {} => Ok(UiCommand::Ai(AiCommand::Open)),
         WireCommand::AiClose {} => Ok(UiCommand::Ai(AiCommand::Close)),
         WireCommand::AiSelect { provider } => Ok(UiCommand::Ai(AiCommand::Select(provider.into()))),
@@ -1857,6 +1859,7 @@ mod tests {
         ("ai_new", &[]),
         ("ai_shown", &[]),
         ("interface_shown", &[]),
+        ("conceal", &[]),
         ("appearance_open", &[]),
         ("appearance_close", &[]),
         ("appearance_theme", &[("value", r#""dark""#)]),
@@ -1893,6 +1896,7 @@ mod tests {
             WireCommand::AiNew {} => "ai_new",
             WireCommand::AiShown {} => "ai_shown",
             WireCommand::InterfaceShown {} => "interface_shown",
+            WireCommand::Conceal {} => "conceal",
             WireCommand::AppearanceOpen {} => "appearance_open",
             WireCommand::AppearanceClose {} => "appearance_close",
             WireCommand::AppearanceTheme { .. } => "appearance_theme",
@@ -2410,6 +2414,16 @@ mod keys_tests {
             decode(r#"{"cmd":"interface_shown","text":"x"}"#),
             Err(UiMessageError::Malformed)
         );
+    }
+
+    #[test]
+    fn conceal_decodes_and_rejects_fields_and_case() {
+        assert_eq!(decode(r#"{"cmd":"conceal"}"#), Ok(UiCommand::Conceal));
+        assert_eq!(
+            decode(r#"{"cmd":"conceal","x":1}"#),
+            Err(UiMessageError::Malformed)
+        );
+        assert!(decode(r#"{"cmd":"Conceal"}"#).is_err());
     }
 
     #[test]

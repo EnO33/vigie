@@ -79,6 +79,7 @@ pub(crate) fn log_ai_event(
         ShellEvent::Ui(Ok(UiCommand::Ai(command))) => ai_command_line(command),
         ShellEvent::Ui(Ok(UiCommand::AiPanelShown)) => "ai panel shown".to_owned(),
         ShellEvent::Ui(Ok(UiCommand::InterfaceShown)) => "interface shown".to_owned(),
+        ShellEvent::Ui(Ok(UiCommand::Conceal)) => "conceal".to_owned(),
         ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)

@@ -40,6 +40,8 @@ pub enum UiCommand {
     AiPanelShown,
     /// Notification: the interface view has laid out its first tab list (two animation frames later; the pixels reach X asynchronously). Not a user command.
     InterfaceShown,
+    /// Notification: an `Escape` no control of the interface consumed; the chrome asks to be hidden.
+    Conceal,
 }
 
 /// What the AI panel can ask for.
