@@ -4,8 +4,8 @@
 use vigie_adapter_config::TomlAppearanceStore;
 use vigie_adapter_wry::{ChromeError, ViewHost};
 use vigie_app::appearance::{
-    Accent, Appearance, AppearanceCommand, AppearanceSession, AppearanceView, ColorScheme, Shown,
-    Theme, window_background,
+    Accent, Appearance, AppearanceCommand, AppearanceSession, AppearanceView, ColorScheme, Density,
+    Shown, Theme, window_background,
 };
 use vigie_app::design::{Px, TOKENS};
 use vigie_app::ports::{AppearanceStore, AppearanceStoreError, ColorSchemeError, WindowSurface};
@@ -59,19 +59,19 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
     }
 
     /// Reloads or restarts the interface in the session's theme and accent (ADR-0016).
-    pub(crate) fn recover(&self, load: impl FnOnce(Theme, Accent) -> Sent) -> Sent {
-        let (theme, accent) = recovery_look(&self.session);
-        load(theme, accent)
+    pub(crate) fn recover(&self, load: impl FnOnce(Theme, Accent, Density) -> Sent) -> Sent {
+        let (theme, accent, density) = recovery_look(&self.session);
+        load(theme, accent, density)
     }
 
     /// First batch after a recovery: idempotent with the document's own theme.
     pub(crate) fn resend(
         &self,
-        set: impl FnOnce(Theme, Accent) -> Sent,
+        set: impl FnOnce(Theme, Accent, Density) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
     ) {
-        let (theme, accent) = recovery_look(&self.session);
-        set(theme, accent)
+        let (theme, accent, density) = recovery_look(&self.session);
+        set(theme, accent, density)
             .and_then(|()| render(self.session.view()))
             .unwrap_or_else(|e| report(&e));
     }
@@ -80,7 +80,7 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
     /// never saves. The card is not touched, so the layout does not move.
     fn scheme(
         &mut self,
-        set: impl FnOnce(Theme, Accent) -> Sent,
+        set: impl FnOnce(Theme, Accent, Density) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
         scheme: Result<ColorScheme, ColorSchemeError>,
         mut report: impl FnMut(&dyn Display),
@@ -101,7 +101,7 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
     /// Runs one step. Returns whether the layout margin changed: only a command can move it.
     pub(crate) fn step(
         &mut self,
-        set: impl FnOnce(Theme, Accent) -> Sent,
+        set: impl FnOnce(Theme, Accent, Density) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
         step: LookStep,
         report: impl FnMut(&dyn Display),
@@ -118,7 +118,7 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
     /// Runs a user command. Returns whether the layout margin changed: the pages must follow.
     fn command(
         &mut self,
-        set: impl FnOnce(Theme, Accent) -> Sent,
+        set: impl FnOnce(Theme, Accent, Density) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
         command: AppearanceCommand,
     ) -> bool {
@@ -138,25 +138,25 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
     }
 }
 
-/// Paints `now`, and sends `set` only if the page's theme or accent differ: the card changes
-/// nothing the page's colours show.
+/// Paints `now`, and sends `set` only if the page's theme, accent or density differ: the card
+/// changes nothing the page shows.
 fn show(
     host: &impl WindowSurface,
-    page: (Theme, Accent),
-    set: impl FnOnce(Theme, Accent) -> Sent,
+    page: (Theme, Accent, Density),
+    set: impl FnOnce(Theme, Accent, Density) -> Sent,
     now: Shown,
 ) {
     paint(host, now);
-    if (now.theme, now.accent) != page {
-        set(now.theme, now.accent).unwrap_or_else(|e| report(&e));
+    if (now.theme, now.accent, now.density) != page {
+        set(now.theme, now.accent, now.density).unwrap_or_else(|e| report(&e));
     }
 }
 
-/// The theme and accent a recovered interface document must load in: the session's, shown or not
+/// The theme, accent and density a recovered interface document must load in: the session's, shown or not
 /// yet shown by the page (a failed `setAppearance` must not lose them).
-pub(crate) fn recovery_look(session: &AppearanceSession) -> (Theme, Accent) {
+pub(crate) fn recovery_look(session: &AppearanceSession) -> (Theme, Accent, Density) {
     let now = session.shown();
-    (now.theme, now.accent)
+    (now.theme, now.accent, now.density)
 }
 
 /// The margin the layout leaves around the pages: the card's, or none without a card.
@@ -249,7 +249,7 @@ mod tests {
         }
     }
 
-    type Call = (&'static str, Option<(Theme, Accent)>);
+    type Call = (&'static str, Option<(Theme, Accent, Density)>);
 
     #[derive(Default)]
     struct Chrome {
@@ -258,7 +258,7 @@ mod tests {
     }
 
     impl Chrome {
-        fn log(&self, name: &'static str, look: Option<(Theme, Accent)>) {
+        fn log(&self, name: &'static str, look: Option<(Theme, Accent, Density)>) {
             self.calls.borrow_mut().push((name, look));
         }
     }
@@ -274,8 +274,8 @@ mod tests {
 
     fn step(look: &mut Look<Surface, Store>, chrome: &Chrome, s: LookStep) -> bool {
         look.step(
-            |t, a| {
-                chrome.log("set", Some((t, a)));
+            |t, a, d| {
+                chrome.log("set", Some((t, a, d)));
                 Ok(())
             },
             |_| {
@@ -308,16 +308,21 @@ mod tests {
             &chrome,
             AppearanceCommand::SetAccent(Accent::Violet),
         );
+        cmd(
+            &mut look,
+            &chrome,
+            AppearanceCommand::SetDensity(Density::Dense),
+        );
         chrome.calls.borrow_mut().clear();
-        let dark_violet = Some((Theme::Dark, Accent::Violet));
-        let at = |name, t, a| {
-            chrome.log(name, Some((t, a)));
+        let dark_violet = Some((Theme::Dark, Accent::Violet, Density::Dense));
+        let at = |name, t, a, d| {
+            chrome.log(name, Some((t, a, d)));
             Ok(())
         };
-        assert!(look.recover(|t, a| at("reload", t, a)).is_ok());
-        assert!(look.recover(|t, a| at("restart", t, a)).is_ok());
+        assert!(look.recover(|t, a, d| at("reload", t, a, d)).is_ok());
+        assert!(look.recover(|t, a, d| at("restart", t, a, d)).is_ok());
         look.resend(
-            |t, a| at("set", t, a),
+            |t, a, d| at("set", t, a, d),
             |_| {
                 chrome.log("render", None);
                 Ok(())
@@ -364,7 +369,14 @@ mod tests {
         assert_eq!(look.host.0.get(), 1);
         assert_eq!(
             *chrome.calls.borrow(),
-            [("set", Some((Theme::Dark, recovery_look(&look.session).1)))]
+            [(
+                "set",
+                Some((
+                    Theme::Dark,
+                    recovery_look(&look.session).1,
+                    Density::Standard
+                ))
+            )]
         );
         assert!(look.store.saved.borrow().is_empty());
     }
@@ -465,7 +477,10 @@ mod tests {
             AppearanceCommand::SetTheme(ThemeChoice::Fixed(Theme::Dark)),
         );
         go(&mut s, &store, AppearanceCommand::SetAccent(Accent::Violet));
-        assert_eq!(recovery_look(&s), (Theme::Dark, Accent::Violet));
+        assert_eq!(
+            recovery_look(&s),
+            (Theme::Dark, Accent::Violet, Density::Standard)
+        );
     }
 
     #[test]
@@ -588,6 +603,28 @@ mod tests {
             |_| {},
         );
         assert_eq!(text(out), "");
+    }
+
+    #[test]
+    fn a_density_change_alone_sends_set_appearance() {
+        let (mut look, chrome) = (look(), Chrome::default());
+        cmd(
+            &mut look,
+            &chrome,
+            AppearanceCommand::SetDensity(Density::Dense),
+        );
+        let sets: Vec<_> = chrome
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.0 == "set")
+            .map(|c| c.1)
+            .collect();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(
+            sets.first().and_then(|s| s.map(|l| l.2)),
+            Some(Density::Dense)
+        );
     }
 
     #[test]

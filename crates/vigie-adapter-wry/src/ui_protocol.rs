@@ -918,23 +918,29 @@ struct WireAppearanceView {
     notice: Option<&'static str>,
 }
 
-/// Produces `vigie.setAppearance({"theme":"<name>","accent":"<name>"});` through `encode_call`.
-/// Both names are fixed tokens of closed enums (`[a-z-]+`): no user text.
+/// Produces `vigie.setAppearance({"theme":"<name>","accent":"<name>","density":"<name>"});`
+/// through `encode_call`. The names are fixed tokens of closed enums (`[a-z-]+`): no user text.
 ///
 /// # Errors
 ///
 /// [`UiMessageError::Encode`] if serialisation fails.
-pub(crate) fn encode_appearance(theme: Theme, accent: Accent) -> Result<String, UiMessageError> {
+pub(crate) fn encode_appearance(
+    theme: Theme,
+    accent: Accent,
+    density: Density,
+) -> Result<String, UiMessageError> {
     #[derive(Serialize)]
     struct Wire {
         theme: &'static str,
         accent: &'static str,
+        density: &'static str,
     }
     encode_call(
         "setAppearance",
         &Wire {
             theme: theme.name(),
             accent: accent.name(),
+            density: density.name(),
         },
     )
 }
@@ -1794,29 +1800,34 @@ mod tests {
     #[test]
     fn appearance_script_is_a_fixed_shape() {
         assert_eq!(
-            encode_appearance(Theme::Dark, Accent::Teal).unwrap(),
-            r#"vigie.setAppearance({"theme":"dark","accent":"teal"});"#
+            encode_appearance(Theme::Dark, Accent::Teal, Density::Dense).unwrap(),
+            r#"vigie.setAppearance({"theme":"dark","accent":"teal","density":"dense"});"#
         );
     }
 
     #[test]
     fn every_appearance_script_names_only_plain_tokens() {
-        for theme in Theme::ALL {
-            for accent in Accent::ALL {
-                let script = encode_appearance(*theme, *accent).unwrap();
-                let names = format!("{} {}", theme.name(), accent.name());
+        for (theme, accent, density) in Theme::ALL.iter().flat_map(|t| {
+            Accent::ALL
+                .iter()
+                .flat_map(move |a| Density::ALL.iter().map(move |d| (t, a, d)))
+        }) {
+            {
+                let script = encode_appearance(*theme, *accent, *density).unwrap();
+                let names = format!("{} {} {}", theme.name(), accent.name(), density.name());
                 assert!(
                     names
                         .chars()
                         .all(|c| c.is_ascii_lowercase() || c == '-' || c == ' ')
                 );
-                assert_eq!(script.matches('"').count(), 8, "{script}");
+                assert_eq!(script.matches('"').count(), 12, "{script}");
                 assert_eq!(
                     script,
                     format!(
-                        r#"vigie.setAppearance({{"theme":"{}","accent":"{}"}});"#,
+                        r#"vigie.setAppearance({{"theme":"{}","accent":"{}","density":"{}"}});"#,
                         theme.name(),
-                        accent.name()
+                        accent.name(),
+                        density.name()
                     )
                 );
             }

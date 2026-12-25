@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-uT8tNJXYXiq7bT39vICIVz+okw1nT7tUGd2hbtaIPKQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-AGqaiX6R6CBh4M6VZjH9ZhlqA5bGUeV+tYtmwqU9idI='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -13,6 +13,8 @@
   #tabs li { padding-left: calc(var(--indicator-width) + var(--space-4)); }
   #tabs li.active { background: var(--surface); font-weight: var(--font-weight-bold); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
   button, input, select, textarea { box-sizing: border-box; font: inherit; background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); }
+  button, input, select, textarea, [role=button] { min-height: var(--target-min); }
+  button, select, input[type=radio], input[type=checkbox] { min-width: var(--target-min); }
   ::placeholder { color: var(--text-muted); }
   button { cursor: pointer; }
   button.tab { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -46,7 +48,7 @@
   #keys-rows input:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #ai { flex: 1; min-width: 0; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; padding: var(--space-2); border-left: var(--border-width) solid var(--border); }
   #ai-head { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
-  #ai-provider { flex: 1; min-width: 0; }
+  #ai-provider { flex: 1; min-width: var(--target-min); }
   /* base-select: the engine draws the popup as a styleable list instead of a user-agent menu; only declared pairs (text on control, text on user-turn). */
   #ai-provider, #ai-provider::picker(select) { appearance: base-select; }
   #ai-provider::picker(select) { background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); }
@@ -473,14 +475,15 @@ const restoreRowFocus = (was) => {
 };
 const THEMES = Array.of("light", "dark", "high-contrast", "sage");
 const ACCENTS = Array.of("blue", "teal", "violet", "magenta", "orange");
+const DENSITIES = Array.of("standard", "dense");
 // Classes only; an unknown name changes nothing.
 window.vigie.setAppearance = (state) => {
-  if (!THEMES.includes(state?.theme) || !ACCENTS.includes(state?.accent)) return;
+  if (!THEMES.includes(state?.theme) || !ACCENTS.includes(state?.accent) || !DENSITIES.includes(state?.density)) return;
   const list = document.documentElement.classList;
   for (const name of [...list]) {
-    if (name.startsWith("theme-") || name.startsWith("accent-")) list.remove(name);
+    if (/^(theme|accent|density)-/.test(name)) list.remove(name);
   }
-  list.add(`theme-${state.theme}`, `accent-${state.accent}`);
+  list.add(`theme-${state.theme}`, `accent-${state.accent}`, `density-${state.density}`);
   // The engine keeps the base-select popup and option faces of the previous theme: drop the
   // select and put it back, so the engine rebuilds its popup in place (no reload).
   // Detaching drops the focus to `body`: give it back. Only one `base-select` exists today;
