@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
-use vigie_app::appearance::{Accent, Appearance, BackdropStyle, ThemeChoice};
+use vigie_app::appearance::{Accent, Appearance, BackdropStyle, Density, ThemeChoice};
 use vigie_app::ports::{AppearanceStore, AppearanceStoreError};
 
 use crate::guard::{self, ReadError};
@@ -75,6 +75,14 @@ struct Document {
     accent: String,
     backdrop: String,
     card: bool,
+    #[serde(default)]
+    compact: bool,
+    #[serde(default = "default_density")]
+    density: String,
+}
+
+fn default_density() -> String {
+    Density::Standard.name().to_owned()
 }
 
 impl Document {
@@ -84,18 +92,21 @@ impl Document {
             accent: Accent::parse(&self.accent)?,
             backdrop: BackdropStyle::parse(&self.backdrop)?,
             card: self.card,
-            ..Appearance::default()
+            compact: self.compact,
+            density: Density::parse(&self.density)?,
         })
     }
 }
 
 fn render(a: Appearance) -> String {
     format!(
-        "theme = \"{}\"\naccent = \"{}\"\nbackdrop = \"{}\"\ncard = {}\n",
+        "theme = \"{}\"\naccent = \"{}\"\nbackdrop = \"{}\"\ncard = {}\ncompact = {}\ndensity = \"{}\"\n",
         a.theme.name(),
         a.accent.name(),
         a.backdrop.name(),
-        a.card
+        a.card,
+        a.compact,
+        a.density.name()
     )
 }
 
@@ -313,6 +324,96 @@ mod tests {
     }
 
     #[test]
+    fn old_file_loads_with_defaults_and_is_not_rewritten() {
+        let d = Dir::new("old");
+        let store = store_with(&d, VALID.as_bytes());
+        let before = fs::metadata(d.file())
+            .expect("stat")
+            .modified()
+            .expect("mtime");
+        let got = store.load().expect("load").expect("some");
+        assert!(!got.compact);
+        assert_eq!(got.density, Density::Standard);
+        assert_eq!(fs::read(d.file()).expect("read"), VALID.as_bytes());
+        assert_eq!(
+            fs::metadata(d.file())
+                .expect("stat")
+                .modified()
+                .expect("mtime"),
+            before
+        );
+    }
+
+    #[test]
+    fn save_writes_exactly_six_keys_and_new_fields_round_trip() {
+        let d = Dir::new("six");
+        let store = TomlAppearanceStore::at(d.file());
+        let a = Appearance {
+            compact: true,
+            density: Density::Dense,
+            ..Appearance::default()
+        };
+        assert_eq!(store.save(&a), Ok(()));
+        let text = fs::read_to_string(d.file()).expect("read");
+        assert_eq!(text.lines().count(), 6);
+        assert!(text.contains("compact = true\ndensity = \"dense\"\n"));
+        assert_eq!(store.load(), Ok(Some(a)));
+    }
+
+    #[test]
+    fn one_new_key_alone_leaves_the_other_at_its_default() {
+        let d = Dir::new("half");
+        let only_compact = format!("{VALID}compact = true\n");
+        let got = store_with(&d, only_compact.as_bytes())
+            .load()
+            .expect("l")
+            .expect("s");
+        assert!(got.compact);
+        assert_eq!(got.density, Density::Standard);
+        let only_density = format!("{VALID}density = \"dense\"\n");
+        let got2 = store_with(&d, only_density.as_bytes())
+            .load()
+            .expect("l")
+            .expect("s");
+        assert!(!got2.compact);
+        assert_eq!(got2.density, Density::Dense);
+    }
+
+    #[test]
+    fn bad_new_keys_and_adversarial_inputs_are_malformed_and_untouched() {
+        let bad = [
+            "density = \"tiny\"\n",
+            "density = 3\n",
+            "compact = \"yes\"\n",
+            "motion = true\n",
+            "density = \"dense\"\ndensity = \"dense\"\n",
+            "density = { a = 1 }\n",
+            "[density]\na = 1\n",
+        ];
+        for extra in bad {
+            let d = Dir::new("bad2");
+            let bytes = format!("{VALID}{extra}").into_bytes();
+            let store = store_with(&d, &bytes);
+            assert_eq!(
+                store.load(),
+                Err(AppearanceStoreError::Malformed),
+                "{extra}"
+            );
+            assert_eq!(fs::read(d.file()).expect("read"), bytes);
+        }
+        // CRLF and BOM never panic, never rewrite.
+        for bytes in [
+            VALID.replace('\n', "\r\n").into_bytes(),
+            [b"\xef\xbb\xbf".as_slice(), VALID.as_bytes()].concat(),
+        ] {
+            let d = Dir::new("crlf");
+            let store = store_with(&d, &bytes);
+            store.load().ok();
+            assert_eq!(fs::read(d.file()).expect("read"), bytes);
+        }
+    }
+
+    #[test]
     fn oversized_file_is_too_large() {
         let d = Dir::new("big");
         let store = store_with(&d, &vec![b' '; 5 * 1024]);
@@ -475,15 +576,20 @@ mod tests {
             for &accent in Accent::ALL {
                 for &backdrop in BackdropStyle::ALL {
                     for card in [true, false] {
-                        let a = Appearance {
-                            theme,
-                            accent,
-                            backdrop,
-                            card,
-                            ..Appearance::default()
-                        };
-                        assert_eq!(store.save(&a), Ok(()));
-                        assert_eq!(store.load(), Ok(Some(a)));
+                        for compact in [true, false] {
+                            for &density in Density::ALL {
+                                let a = Appearance {
+                                    theme,
+                                    accent,
+                                    backdrop,
+                                    card,
+                                    compact,
+                                    density,
+                                };
+                                assert_eq!(store.save(&a), Ok(()));
+                                assert_eq!(store.load(), Ok(Some(a)));
+                            }
+                        }
                     }
                 }
             }
