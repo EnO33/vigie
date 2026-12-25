@@ -2697,11 +2697,75 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     escape_conceals_only_when_unconsumed(&ui)?;
     focus_sink_sees_in_then_out(&ui, &chrome_view)?;
     panel_chord_reaches_the_handler(&ui)?;
+    pointer_watch_reports_zone_changes(&ui)?;
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?.0;
     abandoned_draft(&ui)?;
     // Last: its turn adds a `li`, which the row counts above would see.
     ai_rendering(&ui)?;
     ai_picker_keys(&ui)
+}
+
+/// `watch_pointer` reports zone changes only, with a real `XTest` pointer, with and without
+/// animations (reduced motion), and stops when dropped.
+fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
+    use vigie_app::reveal::PointerZone::{Chrome, Edge, Outside, Page};
+    let window = ui.window.gtk_window();
+    let gdk_window = gtk::prelude::WidgetExt::window(window).ok_or("window not realized")?;
+    let (_, ox, oy) = gdk_window.origin();
+    let (w, h) = (gdk_window.width(), gdk_window.height());
+    let settings = gtk::Settings::default().ok_or("no gtk settings")?;
+    for animations in [true, false] {
+        gtk::prelude::GtkSettingsExt::set_gtk_enable_animations(&settings, animations);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&seen);
+        let watch = vigie_adapter_wry::watch_pointer(
+            window,
+            || (200, 800),
+            move |zone| sink.borrow_mut().push(zone),
+        )
+        .map_err(|e| e.to_string())?;
+        let at = |dx: i32, dy: i32| {
+            xtest(&[
+                "move",
+                &ox.saturating_add(dx).to_string(),
+                &oy.saturating_add(dy).to_string(),
+            ])
+        };
+        for (dx, dy, zone) in [
+            (1, 10, Edge),
+            (150, 10, Chrome),
+            (700, 10, Page),
+            (w.saturating_add(20), 10, Outside),
+        ] {
+            at(dx, dy)?;
+            wait_until(&format!("zone {zone:?}"), || {
+                Ok(seen.borrow().last() == Some(&zone))
+            })?;
+            // Staying still reports nothing more.
+            pump(Duration::from_millis(100), || false);
+        }
+        let before = seen.borrow().len();
+        at(1, h.saturating_add(50))?;
+        pump(Duration::from_millis(100), || false);
+        check(
+            seen.borrow().len() == before,
+            "below the window must stay Outside",
+        )?;
+        check(
+            seen.borrow().ends_with(&[Edge, Chrome, Page, Outside]),
+            &format!("zones reported: {:?}", seen.borrow()),
+        )?;
+        drop(watch);
+        at(1, 10)?;
+        pump(Duration::from_millis(100), || false);
+        check(
+            seen.borrow().len() == before,
+            "reported after the watch was dropped",
+        )?;
+        at(0, 0)?;
+    }
+    gtk::prelude::GtkSettingsExt::set_gtk_enable_animations(&settings, true);
+    Ok(())
 }
 
 /// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real `XTest` keys on the toplevel.
