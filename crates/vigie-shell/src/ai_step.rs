@@ -212,7 +212,11 @@ mod tests {
 
     #[test]
     fn the_shown_notifications_change_nothing() {
-        for command in [UiCommand::AiPanelShown, UiCommand::InterfaceShown] {
+        for command in [
+            UiCommand::AiPanelShown,
+            UiCommand::InterfaceShown,
+            UiCommand::Conceal,
+        ] {
             let mut panel = AiPanel::new(None);
             let before = panel.view().open;
             let mut worker = None;

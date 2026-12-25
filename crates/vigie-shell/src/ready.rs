@@ -65,7 +65,7 @@ pub(crate) fn ai_command_line(command: &AiCommand) -> String {
 /// Writes the `--ready-marker` line of an AI command or interface notification to `out` when `enabled`; nothing otherwise.
 ///
 /// `ai panel shown` means the panel is open and its box fits the viewport in the interface view, plus
-/// one animation frame (the page gives up after 10 s and sends nothing); `interface shown` means the
+/// one animation frame (the page sends nothing if the panel closes, a newer announcement replaces this one, or 10 s pass); `interface shown` means the
 /// first tab list of each document is laid out, two animation frames later (again after a recovery reload).
 /// Neither proves that the pixels reached the X server: that happens asynchronously.
 pub(crate) fn log_ai_event(
