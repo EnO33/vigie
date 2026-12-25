@@ -3267,6 +3267,40 @@ fn escape_on(
     expect_sent(ui, expected, what)
 }
 
+/// After Save the panel disables the focused button: focus must stay in the panel, so a real Escape closes it.
+fn escape_after_save(ui: &Ui) -> Result<(), String> {
+    eval_ok(
+        ui,
+        "document.getElementById('keys-open').onclick(); window.vigie.renderKeys({opening: keysOpening, keychain: 'available', rows: [{provider: 'openai', state: 'not_configured'}]}); 1",
+    )?;
+    eval_ok(
+        ui,
+        "{ const f = document.querySelector('#keys-rows input'); f.value = 'sk-test'; document.querySelector('#keys-rows .save').focus(); document.querySelector('#keys-rows .save').click(); } 1",
+    )?;
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    ui.received.borrow_mut().clear();
+    xtest(&["escape"])?;
+    wait_js(
+        ui,
+        "String(document.getElementById('keys').hidden)",
+        "\"true\"",
+        "Escape after Save did not close the keys panel",
+    )?;
+    wait_js(
+        ui,
+        "document.activeElement.id",
+        "\"keys-open\"",
+        "focus did not return to the keys opener",
+    )?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        !ui.received.borrow().contains(&Ok(UiCommand::Conceal)),
+        "Escape after Save concealed",
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
 /// Panels consume Escape, a draft does not, and a real held Escape conceals once.
 fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
     // Escape closes an open appearance or keys panel, focuses its opener, and does not conceal.
@@ -3304,6 +3338,7 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
         )?;
         ui.received.borrow_mut().clear();
     }
+    escape_after_save(ui)?;
     // A draft in the AI prompt does not consume Escape and survives it.
     eval_ok(
         ui,

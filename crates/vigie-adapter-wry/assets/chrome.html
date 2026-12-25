@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-QQQMWINlPe4gs8vkMLZkIJKWfYh3J3oz5DEH6QUtz1c='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-TVQn8AyTlCwpMrDJiDhPLCW7ZndMcyIRwgqIN38xqkc='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -576,11 +576,17 @@ const keysNotice = document.getElementById("keys-notice");
 const keysRows = document.getElementById("keys-rows");
 const removal = twoStep("Retirer");
 const resetRemoval = removal.reset;
+const keysClose = document.getElementById("keys-close");
+// Disabling or replacing the focused control drops focus to the body, where Escape would conceal
+// the chrome with the panel still open: keep focus inside the panel.
+// A just-disabled button is still `activeElement` until WebKit's next focus fixup, so test `disabled` too.
+const keysKeepFocus = () => { const a = document.activeElement; if (!keysPanel.contains(a) || a.disabled) keysClose.focus(); };
 // Between sending and the next `renderKeys` (the worker may wait on an unlock prompt).
 const keysWorking = () => {
   resetRemoval();
   for (const control of keysRows.querySelectorAll("button, input")) control.disabled = true;
   keysNotice.textContent = KEY_WORKING;
+  keysKeepFocus();
 };
 const saveKey = (provider, field) => {
   const value = field.value;
@@ -607,9 +613,9 @@ keysOpenButton.onclick = () => {
   layout();
   keysNotice.textContent = KEY_WORKING;
   post({ cmd: "keys_open" });
-  document.getElementById("keys-close").focus();
+  keysClose.focus();
 };
-document.getElementById("keys-close").onclick = () => {
+keysClose.onclick = () => {
   resetRemoval();
   keysRows.replaceChildren();
   keysBanner.textContent = "";
@@ -656,6 +662,7 @@ window.vigie.renderKeys = (state) => {
     }
     keysRows.appendChild(item);
   }
+  keysKeepFocus();
 };
 
 // AI panel. Every turn and every appended chunk goes in as text (`textContent` / `Text.appendData`)
@@ -940,7 +947,7 @@ appearancePanel.addEventListener("keydown", (event) => {
 keysPanel.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || composing(event)) return;
   event.preventDefault();
-  document.getElementById("keys-close").onclick();
+  keysClose.onclick();
 });
 // Registered last: a plain, first Escape no control above consumed asks the host to hide the chrome.
 document.addEventListener("keydown", (event) => {

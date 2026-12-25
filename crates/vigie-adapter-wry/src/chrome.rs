@@ -1001,7 +1001,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-QQQMWINlPe4gs8vkMLZkIJKWfYh3J3oz5DEH6QUtz1c='"
+             script-src 'sha256-TVQn8AyTlCwpMrDJiDhPLCW7ZndMcyIRwgqIN38xqkc='"
         );
     }
 
@@ -1256,7 +1256,7 @@ mod tests {
             "appearancePanel.addEventListener(\"keydown\"",
             "if (event.key !== \"Escape\" || composing(event)) return;\n  event.preventDefault();\n  appearanceClose.onclick();",
             "keysPanel.addEventListener(\"keydown\"",
-            "event.preventDefault();\n  document.getElementById(\"keys-close\").onclick();",
+            "event.preventDefault();\n  keysClose.onclick();",
         ] {
             assert!(CHROME_HTML.contains(needle), "{needle}");
         }
