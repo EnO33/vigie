@@ -1006,7 +1006,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-KAUhGAZre1cqcMZDCMDTIpRUuGDTQLJ6MNrIAn86vaU='"
+             script-src 'sha256-chymCaCfRhR03XC/hzkFC6Ojr0ztN8eb+Cr/HdYajng='"
         );
     }
 

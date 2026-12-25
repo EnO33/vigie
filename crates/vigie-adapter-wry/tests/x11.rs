@@ -3456,6 +3456,24 @@ fn late_keys_render_keeps_focus(ui: &Ui) -> Result<(), String> {
     eval_ok(ui, "document.getElementById('keys-close').onclick(); 1")
 }
 
+/// Reopening keys while a save is in flight must not hand focus to a row of the previous opening.
+fn reopen_keys_drops_stale_row_focus(ui: &Ui) -> Result<(), String> {
+    let one_row = "{opening: keysOpening, keychain: 'available', rows: [{provider: 'openai', state: 'not_configured'}]}";
+    eval_ok(
+        ui,
+        &format!(
+            "document.getElementById('keys-open').onclick(); window.vigie.renderKeys({one_row}); document.querySelector('#keys-rows .save').focus(); document.querySelector('#keys-rows .save').click(); document.getElementById('keys-open').onclick(); window.vigie.renderKeys({one_row}); 1"
+        ),
+    )?;
+    wait_js(
+        ui,
+        "document.activeElement.id",
+        "\"keys-close\"",
+        "a stale save focus jumped to a row after reopening",
+    )?;
+    eval_ok(ui, "document.getElementById('keys-close').onclick(); 1")
+}
+
 /// After Save the panel disables the focused button: focus must stay in the panel, so a real Escape closes it.
 fn escape_after_save(ui: &Ui) -> Result<(), String> {
     eval_ok(
@@ -3508,11 +3526,13 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
         ui.received.borrow_mut().clear();
     }
     late_keys_render_keeps_focus(ui)?;
+    reopen_keys_drops_stale_row_focus(ui)?;
     escape_after_save(ui)?;
     // A draft in the AI prompt does not consume Escape and survives it.
+    render_ai_panel(ui, true, false)?;
     eval_ok(
         ui,
-        "document.getElementById('ai-open').onclick(); { const p = document.getElementById('ai-prompt'); p.value = 'draft'; p.focus(); } 1",
+        "{ const p = document.getElementById('ai-prompt'); p.value = 'draft'; p.focus(); } 1",
     )?;
     escape_on(
         ui,
@@ -3528,6 +3548,7 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
         "the draft changed",
     )?;
     eval_ok(ui, "document.getElementById('ai-prompt').value = ''; 1")?;
+    render_ai_panel(ui, false, false)?;
     // The server auto-repeats a really held Escape: the probe proves repeated keydowns reached the document.
     eval_ok(
         ui,
@@ -3565,11 +3586,11 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
         "no repeated Escape keydown reached the document",
     )?;
     expect_sent(ui, &[Ok(UiCommand::Conceal)], "a held escape conceals once")?;
+    escape_panel_cases(ui)?;
     eval_ok(
         ui,
         "document.removeEventListener('keydown', window.probe, true); 1",
     )?;
-    escape_panel_cases(ui)?;
     // Later scenarios start from a quiet queue: the closed panels may still post state messages.
     pump(Duration::from_millis(300), || false);
     ui.received.borrow_mut().clear();
@@ -3615,7 +3636,14 @@ fn escape_panel_cases(ui: &Ui) -> Result<(), String> {
         ui,
         "document.getElementById('appearance-open').onclick(); 1",
     )?;
+    eval_ok(ui, "window.repeats = 0; 1")?;
     hold_escape(ui)?;
+    wait_js(
+        ui,
+        "String(window.repeats > 0)",
+        "\"true\"",
+        "no repeated Escape keydown reached the document",
+    )?;
     escape_closed_panel(
         ui,
         "appearance",
@@ -3654,17 +3682,16 @@ fn escape_panel_cases(ui: &Ui) -> Result<(), String> {
     )?;
     eval_ok(ui, "document.getElementById('keys-close').onclick(); 1")?;
     // One stop per press while an answer streams.
-    let view = AiPanelView {
-        open: true,
-        selected: None,
-        providers: ProviderKind::ALL.map(|p| (p, KeyState::NotConfigured)),
-        turns: vec![],
-        sending: true,
-        notice: None,
-    };
-    ui.chrome.render_ai(&view).map_err(|e| e.to_string())?;
+    render_ai_panel(ui, true, true)?;
     eval_ok(ui, "document.getElementById('ai-prompt').focus(); 1")?;
+    eval_ok(ui, "window.repeats = 0; 1")?;
     hold_escape(ui)?;
+    wait_js(
+        ui,
+        "String(window.repeats > 0)",
+        "\"true\"",
+        "no repeated Escape keydown reached the document",
+    )?;
     pump(Duration::from_millis(300), || false);
     let stops = ui
         .received
@@ -3673,8 +3700,22 @@ fn escape_panel_cases(ui: &Ui) -> Result<(), String> {
         .filter(|m| *m == &Ok(UiCommand::Ai(AiCommand::Stop)))
         .count();
     check(stops == 1, &format!("a held Escape posted {stops} stops"))?;
+    render_ai_panel(ui, false, false)?;
     ui.received.borrow_mut().clear();
     Ok(())
+}
+
+/// Renders an empty AI panel, open or closed, so `#ai` really shows (the harness renders nothing back).
+fn render_ai_panel(ui: &Ui, open: bool, sending: bool) -> Result<(), String> {
+    let view = AiPanelView {
+        open,
+        selected: None,
+        providers: ProviderKind::ALL.map(|p| (p, KeyState::NotConfigured)),
+        turns: vec![],
+        sending,
+        notice: None,
+    };
+    ui.chrome.render_ai(&view).map_err(|e| e.to_string())
 }
 
 /// Only an `Escape` that no control consumed, and that is not part of an IME composition, posts `conceal`.
