@@ -30,7 +30,7 @@ use vigie_app::browse::HistoryStatus;
 use vigie_app::design::{Px, Rgb, TOKENS, tokens};
 use vigie_app::history_view::{HistoryLabel, HistoryRow, HistoryView};
 use vigie_app::keys_view::{KeyNotice, KeyRow, KeyState, KeychainState, KeysView};
-use vigie_app::layout::{ChromeMode, PanelState, layout};
+use vigie_app::layout::{ChromeMode, Layout, PanelState, layout};
 use vigie_app::ports::{
     HistoryStep, PageArea, PageEngine, PageEngineError, PageEvent, PageEventKind, WindowSurface,
 };
@@ -134,6 +134,7 @@ fn page(path: &str) -> &'static str {
             "try { v.webkitEnterFullscreen() } catch (e) {} setTimeout(() => { try { v.webkitEnterFullscreen() } catch (e) {} }, 500);",
             "setTimeout(report, 1500) })</script>"
         ),
+        "/input-card" => INPUT_CARD,
         "/hostile" => r#"<script>document.title = "a\u0001b\u202e  c"</script>"#,
         "/untitle" => concat!(
             "<script>document.title = \"A\";",
@@ -2663,9 +2664,28 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
     check(reached, "a click on the chrome did not reach the chrome")
 }
 
-/// Reveal and conceal (story #1108): the chrome view, created before the page view, is raised above it
-/// and hidden again; a click goes to whichever is on top and the page view's allocation never changes.
-fn run_chrome_reveal(env: &X11Environment) -> Result<(), String> {
+/// A chrome created before its page, the product order, over a hostile or input page.
+struct RevealFixture {
+    chrome: WryChrome,
+    window: Rc<Window>,
+    engine: WryPageEngine,
+    areas: Layout,
+    commands: Rc<RefCell<Vec<UiCommand>>>,
+    events: Events,
+}
+
+fn overlay_areas(width: u32, height: u32, margin: Px) -> Result<Layout, String> {
+    layout(
+        width,
+        height,
+        PanelState::Closed,
+        margin,
+        ChromeMode::Overlay,
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn reveal_fixture(env: &X11Environment, margin: Px, path: &str) -> Result<RevealFixture, String> {
     let port = serve()?;
     let commands: Rc<RefCell<Vec<UiCommand>>> = Rc::default();
     let seen = Rc::clone(&commands);
@@ -2679,52 +2699,147 @@ fn run_chrome_reveal(env: &X11Environment) -> Result<(), String> {
         Rc::new(|| {}),
         None,
         |width, height| {
-            let areas = layout(
-                width,
-                height,
-                PanelState::Closed,
-                Px::new(0),
-                ChromeMode::Overlay,
-            )
-            .map_err(|e| e.to_string())?;
+            let areas = overlay_areas(width, height, margin)?;
             Ok((areas.chrome, areas))
         },
     )?;
-    let mut engine = WryPageEngine::new(env.clone(), host, Rc::new(|_| {}));
+    let events: Events = Rc::default();
+    let page_sink = Rc::clone(&events);
+    let mut engine = WryPageEngine::new(
+        env.clone(),
+        host.clone(),
+        Rc::new(move |ev| page_sink.borrow_mut().push(ev)),
+    );
     let tab = TabStrip::new()
         .open(url(port, "/")?)
         .map_err(|e| e.to_string())?;
     ok(engine.set_page_area(areas.pages))?;
     ok(engine.create_view(tab))?;
     ok(engine.show_view(tab))?;
-    ok(engine.load(tab, &url(port, "/hostile-card")?))?;
+    ok(engine.load(tab, &url(port, path)?))?;
     wait_until("chrome loaded", || Ok(chrome.is_loaded()))?;
-    let page_view = webviews()
-        .into_iter()
-        .find(|w| allocation(w).2 > to_i32(areas.chrome.width()).unwrap_or(0))
-        .ok_or("page view not found")?;
-    let settle = || pump(Duration::from_millis(800), || false);
-    settle();
-    let probe = (
-        to_i32(areas.chrome.width())? / 2,
-        to_i32(areas.chrome.height())?.saturating_sub(10),
-    );
-    check_page_red(&window, &areas.pages)?;
-    let red = |on: bool| -> Result<(), String> {
-        let shows_page = near(pixel(&window, probe.0, probe.1)?, Rgb::new(0xff, 0, 0));
-        check(
-            shows_page == on,
-            "unexpected view on top at the chrome pixel",
-        )
+    wait_until("page painted red", || {
+        Ok(check_page_red(&window, &areas.pages).is_ok())
+    })?;
+    Ok(RevealFixture {
+        chrome,
+        window,
+        engine,
+        areas,
+        commands,
+        events,
+    })
+}
+
+/// The pixel of `window` inside the chrome area and the page area, off every control, shows the page's red.
+fn shows_page(window: &Window, areas: &Layout) -> Result<bool, String> {
+    let x = to_i32(areas.chrome.x())?.saturating_add(to_i32(areas.chrome.width())? / 2);
+    let y = to_i32(areas.pages.y())?
+        .saturating_add(to_i32(areas.pages.height())?)
+        .saturating_sub(10);
+    Ok(near(pixel(window, x, y)?, Rgb::new(0xff, 0, 0)))
+}
+
+fn wait_shows_page(window: &Window, areas: &Layout, want: bool, what: &str) -> Result<(), String> {
+    wait_until(what, || {
+        shows_page(window, areas).map(|shown| shown == want)
+    })
+}
+
+fn window_origin(window: &Window) -> Result<(i32, i32), String> {
+    let (_, x, y) = gtk::prelude::WidgetExt::window(window.gtk_window())
+        .ok_or("window not realized")?
+        .origin();
+    Ok((x, y))
+}
+
+/// `XTest` click on the centre of the chrome element `id`, placed at `area`.
+fn click_chrome(
+    chrome: &WryChrome,
+    window: &Window,
+    area: &PageArea,
+    id: &str,
+) -> Result<(), String> {
+    let (ox, oy) = window_origin(window)?;
+    let c = chrome_js(
+        chrome,
+        &format!(
+            "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); \
+             return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); }})()"
+        ),
+    )?;
+    let (cx, cy) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
+    let at = |v: &str, o: i32| -> Result<String, String> {
+        Ok(v.parse::<i32>()
+            .map_err(|e| e.to_string())?
+            .saturating_add(o)
+            .to_string())
     };
-    red(true)?;
+    xtest(&[
+        "click",
+        &at(cx, ox.saturating_add(to_i32(area.x())?))?,
+        &at(cy, oy.saturating_add(to_i32(area.y())?))?,
+    ])
+}
+
+/// `XTest` click in the page's input, at 3/4 of the width and 1/10 of the height of the page area.
+fn click_page_input(window: &Window, pages: &PageArea) -> Result<(), String> {
+    let (ox, oy) = window_origin(window)?;
+    let x = ox.saturating_add(
+        to_i32(pages.x())?.saturating_add(to_i32(pages.width())?.saturating_mul(3) / 4),
+    );
+    let y = oy.saturating_add(to_i32(pages.y())?.saturating_add(to_i32(pages.height())? / 10));
+    xtest(&["click", &x.to_string(), &y.to_string()])
+}
+
+/// Clicks the chrome's address input and waits until it has the keyboard focus.
+fn focus_chrome_input(chrome: &WryChrome, window: &Window, area: &PageArea) -> Result<(), String> {
+    click_chrome(chrome, window, area, "address")?;
+    wait_until("chrome input focus", || {
+        chrome_js(chrome, "document.activeElement.id").map(|v| v == "\"address\"")
+    })
+}
+
+fn address_text(chrome: &WryChrome) -> Result<String, String> {
+    chrome_js(chrome, "document.getElementById('address').value")
+}
+
+/// The window's chrome and page views, found by their size so another window's views are ignored.
+fn views_of(
+    window: &Window,
+    chrome: &PageArea,
+) -> Result<(webkit2gtk::WebView, webkit2gtk::WebView), String> {
+    let (pages, chromes): (Vec<_>, Vec<_>) = webviews()
+        .into_iter()
+        .filter(|w| in_tao_window(w, window))
+        .partition(|w| allocation(w).2 > to_i32(chrome.width()).unwrap_or(0));
+    Ok((
+        chromes.into_iter().next().ok_or("chrome view not found")?,
+        pages.into_iter().next().ok_or("page view not found")?,
+    ))
+}
+
+/// Reveal and conceal (story #1108): the chrome view, created before the page view, is raised above it
+/// and hidden again; a click goes to whichever is on top and the page view's allocation never changes.
+/// Also the guards: a chrome that is not loaded or not in the layout refuses `reveal`, and `conceal`
+/// works on a chrome that is reloading.
+fn run_chrome_reveal(env: &X11Environment) -> Result<(), String> {
+    let RevealFixture {
+        chrome,
+        window,
+        engine: _engine,
+        areas,
+        commands,
+        events,
+    } = reveal_fixture(env, Px::new(0), "/hostile-card")?;
+    let (chrome_view, page_view) = views_of(&window, &areas.chrome)?;
+    pump(Duration::from_millis(800), || false);
+    wait_shows_page(&window, &areas, true, "page under the chrome area")?;
     let page_before = allocation(&page_view);
     for round in 0..10 {
         let start = Instant::now();
         chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
-        wait_until("chrome above the page", || {
-            red(false).map(|()| true).or(Ok(false))
-        })?;
+        wait_shows_page(&window, &areas, false, "chrome above the page")?;
         if round == 0 {
             log("reveal to chrome pixel", start, &Events::default());
         }
@@ -2733,36 +2848,169 @@ fn run_chrome_reveal(env: &X11Environment) -> Result<(), String> {
             "reveal moved the page view",
         )?;
         chrome.conceal().map_err(|e| e.to_string())?;
-        wait_until("page back on top", || {
-            red(true).map(|()| true).or(Ok(false))
-        })?;
+        wait_shows_page(&window, &areas, true, "page back on top")?;
         check(
             allocation(&page_view) == page_before,
             "conceal moved the page view",
         )?;
     }
+    let refused = PageTitle::parse(HOSTILE_REFUSED).map_err(|e| e.to_string())?;
     chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
-    wait_until("chrome above the page", || {
-        red(false).map(|()| true).or(Ok(false))
-    })?;
-    let (_, ox, oy) = gtk::prelude::WidgetExt::window(window.gtk_window())
-        .ok_or("window not realized")?
-        .origin();
-    let c = chrome_js(
-        &chrome,
-        "(() => { const r = document.getElementById('new').getBoundingClientRect(); \
-         return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); })()",
-    )?;
-    let (cx, cy) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
-    let at = |v: &str, o: i32| -> Result<i32, String> {
-        Ok(v.parse::<i32>()
-            .map_err(|e| e.to_string())?
-            .saturating_add(o))
-    };
-    xtest(&["click", &at(cx, ox)?.to_string(), &at(cy, oy)?.to_string()])?;
+    wait_shows_page(&window, &areas, false, "chrome above the page")?;
+    click_chrome(&chrome, &window, &areas.chrome, "new")?;
     let reached = pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab));
+    check(reached, "a click on the revealed chrome did not reach it")?;
+    check(
+        !has(&events, &PageEventKind::TitleChanged(refused.clone())),
+        "a click on the revealed chrome reached the page",
+    )?;
+    // The page area beside the chrome is still the page: concealed, the click goes to the page.
+    chrome.conceal().map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, true, "page back on top")?;
+    let (cx, cy) = (
+        to_i32(areas.chrome.x())?.saturating_add(to_i32(areas.chrome.width())? / 2),
+        to_i32(areas.chrome.y())?.saturating_add(to_i32(areas.chrome.height())? / 2),
+    );
+    let (ox, oy) = window_origin(&window)?;
+    commands.borrow_mut().clear();
+    xtest(&[
+        "click",
+        &ox.saturating_add(cx).to_string(),
+        &oy.saturating_add(cy).to_string(),
+    ])?;
+    let page_got_it = pump(TIMEOUT, || {
+        has(&events, &PageEventKind::TitleChanged(refused.clone()))
+    });
     xtest(&["move", "0", "0"])?;
-    check(reached, "a click on the revealed chrome did not reach it")
+    check(
+        page_got_it,
+        "a click on the concealed chrome area did not reach the page",
+    )?;
+    check(
+        commands.borrow().is_empty(),
+        "a click on the concealed chrome area reached the chrome",
+    )?;
+    check(
+        allocation(&page_view) == page_before,
+        "the clicks moved the page view",
+    )?;
+    // Guards. A reloading chrome (not loaded) refuses `reveal` and can still be concealed.
+    chrome
+        .restart(Theme::Light, Accent::Blue)
+        .map_err(|e| e.to_string())?;
+    check(!chrome.is_loaded(), "restart did not unload the chrome")?;
+    check(
+        chrome.reveal(areas.chrome) == Err(ChromeError::NotLoaded),
+        "reveal on an unloaded chrome",
+    )?;
+    chrome.conceal().map_err(|e| e.to_string())?;
+    wait_until("chrome reloaded", || Ok(chrome.is_loaded()))?;
+    // A chrome that left the layout refuses `reveal`.
+    gtk::prelude::WidgetExt::parent(&chrome_view)
+        .and_then(|p| p.downcast::<gtk::Container>().ok())
+        .ok_or("chrome view has no container")?
+        .remove(&chrome_view);
+    check(
+        chrome.reveal(areas.chrome) == Err(ChromeError::Detached),
+        "reveal on a detached chrome",
+    )
+}
+
+/// Reveal over the hostile page with the card margin on (story #1108): the chrome pixel stays the
+/// chrome's, the click and the keys go to the chrome, and after a resize to 1500 x 900 a new `reveal`
+/// covers the new height while the page fills its new area.
+fn run_chrome_reveal_card(env: &X11Environment) -> Result<(), String> {
+    let fixture = reveal_fixture(env, TOKENS.card_margin, "/hostile-card")?;
+    let RevealFixture {
+        chrome,
+        window,
+        engine,
+        areas,
+        commands,
+        events: _events,
+    } = fixture;
+    let mut engine = engine;
+    pump(Duration::from_millis(800), || false);
+    wait_shows_page(&window, &areas, true, "page under the chrome area")?;
+    chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, false, "chrome above the page")?;
+    click_chrome(&chrome, &window, &areas.chrome, "new")?;
+    check(
+        pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab)),
+        "a click on the chrome did not reach it",
+    )?;
+    focus_chrome_input(&chrome, &window, &areas.chrome)?;
+    xtest(&["type", "abc"])?;
+    wait_until("keys in the chrome input", || {
+        address_text(&chrome).map(|v| v.trim_matches('"') == "abc")
+    })?;
+    wait_shows_page(&window, &areas, false, "chrome still above the page")?;
+    // Resize while revealed, then reveal at the new area.
+    let (width, height) = (1500, 900);
+    window.set_inner_size(tao::dpi::PhysicalSize::new(width, height));
+    wait_until("window resized", || {
+        let size = window.inner_size();
+        Ok(size.width == width && size.height == height)
+    })?;
+    let resized = overlay_areas(width, height, TOKENS.card_margin)?;
+    ok(engine.set_page_area(resized.pages))?;
+    chrome.reveal(resized.chrome).map_err(|e| e.to_string())?;
+    let (chrome_view, page_view) = views_of(&window, &resized.chrome)?;
+    wait_until("views placed at the new areas", || {
+        let (c, p) = (allocation(&chrome_view), allocation(&page_view));
+        Ok(c.3 == to_i32(resized.chrome.height())?
+            && p.2 == to_i32(resized.pages.width())?
+            && p.3 == to_i32(resized.pages.height())?)
+    })?;
+    wait_shows_page(&window, &resized, false, "chrome covers the new height")?;
+    wait_until("page red at the new area", || {
+        Ok(check_page_red(&window, &resized.pages).is_ok())
+    })
+}
+
+/// Page with one big input that reports its value in the title.
+const INPUT_CARD: &str = concat!(
+    "<title>i</title><style>html,body{margin:0;background:#f00}",
+    "input{position:fixed;left:60%;top:5%;width:30%;height:10%}</style><input id=i>",
+    "<script>i.oninput = () => { document.title = \"in:\" + i.value }</script>"
+);
+
+/// Under openbox (story #1108): click the chrome input and type `abc`, click the page input and type
+/// `xyz`, conceal, reveal, 4 rounds: all 24 keystrokes reach the clicked view.
+fn run_chrome_reveal_wm(env: &X11Environment) -> Result<(), String> {
+    let RevealFixture {
+        chrome,
+        window,
+        engine: _engine,
+        areas,
+        commands: _commands,
+        events,
+    } = reveal_fixture(env, Px::new(0), "/input-card")?;
+    for round in 1..=4 {
+        chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
+        wait_shows_page(&window, &areas, false, "chrome above the page")?;
+        focus_chrome_input(&chrome, &window, &areas.chrome)?;
+        xtest(&["type", "abc"])?;
+        let typed = "abc".repeat(round);
+        wait_until("chrome keys", || {
+            address_text(&chrome).map(|v| v.trim_matches('"') == typed)
+        })?;
+        chrome.conceal().map_err(|e| e.to_string())?;
+        wait_shows_page(&window, &areas, true, "page on top")?;
+        click_page_input(&window, &areas.pages)?;
+        // The page's focus cannot be read from here: give the click time to land.
+        pump(Duration::from_millis(500), || false);
+        xtest(&["type", "xyz"])?;
+        let title =
+            PageTitle::parse(&format!("in:{}", "xyz".repeat(round))).map_err(|e| e.to_string())?;
+        check(
+            pump(TIMEOUT, || {
+                has(&events, &PageEventKind::TitleChanged(title.clone()))
+            }),
+            "page keys",
+        )?;
+    }
+    Ok(())
 }
 
 fn run_chrome(env: &X11Environment) -> Result<(), String> {
@@ -5365,9 +5613,10 @@ fn main() -> ExitCode {
         (Ok(env), true) if std::env::var_os("VIGIE_CHROME_IDLE").is_some() => {
             finish("chrome idle scenario failed:", run_chrome_idle(env))
         }
-        (Ok(env), true) if std::env::var_os("VIGIE_X11_WM").is_some() => {
-            finish("openbox scenario failed:", run_chrome_wm(&env))
-        }
+        (Ok(env), true) if std::env::var_os("VIGIE_X11_WM").is_some() => finish(
+            "openbox scenario failed:",
+            run_chrome_wm(&env).and_then(|()| run_chrome_reveal_wm(&env)),
+        ),
         (Ok(env), true) => match run_chrome(&env)
             .and_then(|()| run_chrome_recovery(&env))
             .and_then(|()| run_chrome_history_query_recovery(&env))
@@ -5383,6 +5632,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_window_surface(&env))
             .and_then(|()| run_hostile_card(&env))
             .and_then(|()| run_chrome_reveal(&env))
+            .and_then(|()| run_chrome_reveal_card(&env))
             .and_then(|()| run_chrome_corrupt_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))

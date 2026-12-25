@@ -617,7 +617,8 @@ impl WryChrome {
     /// # Errors
     ///
     /// [`ChromeError::NotLoaded`] before the document has loaded, [`ChromeError::Detached`] if
-    /// the view is no longer in the host layout.
+    /// the view is no longer in the host layout. Nothing replays a refused reveal: the caller
+    /// retries once the document has loaded.
     pub fn reveal(&self, area: PageArea) -> Result<(), ChromeError> {
         if !self.is_loaded() {
             return Err(ChromeError::NotLoaded);
@@ -629,15 +630,13 @@ impl WryChrome {
         self.view.set_visible(true).map_err(|e| build_error(&e))
     }
 
-    /// Hides the interface view; the page views are not touched.
+    /// Hides the interface view; the page views are not touched. Needs no loaded document, so a
+    /// crashed or reloading interface can still be taken off the page.
     ///
     /// # Errors
     ///
-    /// [`ChromeError::NotLoaded`] before the document has loaded.
+    /// [`ChromeError::Build`] if wry refuses to hide the view.
     pub fn conceal(&self) -> Result<(), ChromeError> {
-        if !self.is_loaded() {
-            return Err(ChromeError::NotLoaded);
-        }
         self.view.set_visible(false).map_err(|e| build_error(&e))
     }
 

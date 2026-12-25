@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gtk::cairo::{Context, LinearGradient};
 use gtk::glib::Propagation;
-use gtk::prelude::{BoxExt, ContainerExt, LayoutExt, WidgetExt};
+use gtk::prelude::{BoxExt, Cast, ContainerExt, LayoutExt, WidgetExt};
 use vigie_app::appearance::WindowBackground;
 use vigie_app::design::Rgb;
 use vigie_app::ports::WindowSurface;
@@ -63,7 +63,7 @@ pub(crate) struct Detached;
 
 impl ViewHost {
     /// Moves `view` to the top of the stacking order, then places it at `rect`. A `Layout` stacks
-    /// children in insertion order: remove and re-put is the only way up (ADR-0017 §4).
+    /// children in insertion order: remove and re-put is the only way up. A view already on top is only placed.
     pub(crate) fn raise(&self, view: &WebView, rect: Rect) -> Result<(), Detached> {
         // `widget` holds a reference, so `remove` does not destroy the view.
         let widget = view.webview();
@@ -73,8 +73,15 @@ impl ViewHost {
         {
             return Err(Detached);
         }
-        self.layout.remove(&widget);
-        self.layout.put(&widget, 0, 0);
+        let on_top = self
+            .layout
+            .children()
+            .last()
+            .is_some_and(|top| top == widget.upcast_ref::<gtk::Widget>());
+        if !on_top {
+            self.layout.remove(&widget);
+            self.layout.put(&widget, 0, 0);
+        }
         self.place(view, rect);
         Ok(())
     }
