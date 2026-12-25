@@ -119,7 +119,7 @@ pub enum ChromeError {
     #[error("interface view not loaded")]
     NotLoaded,
     /// The interface view is not a child of the host layout.
-    #[error("interface view has no parent")]
+    #[error("interface view is not a child of the host layout")]
     Detached,
     /// Le rendu n'a pas pu être encodé.
     #[error(transparent)]
@@ -644,9 +644,7 @@ impl WryChrome {
         if !self.is_loaded() {
             return Err(ChromeError::NotLoaded);
         }
-        self.host
-            .raise(&self.view, bounds(Some(area)))
-            .map_err(|_| ChromeError::Detached)?;
+        self.host.raise(&self.view, bounds(Some(area)))?;
         self.area.set(Some(area));
         self.view.set_visible(true).map_err(|e| build_error(&e))
     }
@@ -658,7 +656,13 @@ impl WryChrome {
     ///
     /// [`ChromeError::Build`] if wry refuses to hide the view.
     pub fn conceal(&self) -> Result<(), ChromeError> {
-        self.view.set_visible(false).map_err(|e| build_error(&e))
+        // `is_focus`, not `has_focus`: also true while the toplevel is inactive.
+        let held = gtk::prelude::WidgetExt::is_focus(&self.view.webview());
+        self.view.set_visible(false).map_err(|e| build_error(&e))?;
+        if held {
+            self.host.hand_focus_to_page(&self.view);
+        }
+        Ok(())
     }
 
     /// Places the interface view.
@@ -701,7 +705,7 @@ mod tests {
         );
         assert_eq!(
             ChromeError::Detached.to_string(),
-            "interface view has no parent"
+            "interface view is not a child of the host layout"
         );
     }
 
