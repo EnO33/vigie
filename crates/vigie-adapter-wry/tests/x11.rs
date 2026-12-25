@@ -3129,11 +3129,18 @@ fn run_chrome_conceal_focus(env: &X11Environment) -> Result<(), String> {
     let RevealFixture {
         chrome,
         window,
-        engine: _engine,
+        mut engine,
         areas,
         commands: _commands,
         events,
     } = reveal_fixture(env, Px::new(0), "/input-card")?;
+    // A hidden view stacked above the page must not take the keyboard.
+    let port = serve()?;
+    let mut strip = TabStrip::new();
+    strip.open(url(port, "/")?).map_err(|e| e.to_string())?;
+    let hidden = strip.open(url(port, "/")?).map_err(|e| e.to_string())?;
+    ok(engine.create_view(hidden))?;
+    ok(engine.hide_view(hidden))?;
     click_page_input(&window, &areas.pages)?;
     pump(Duration::from_millis(500), || false);
     chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
