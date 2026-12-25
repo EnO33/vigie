@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gtk::cairo::{Context, LinearGradient};
 use gtk::glib::Propagation;
-use gtk::prelude::{BoxExt, LayoutExt, WidgetExt};
+use gtk::prelude::{BoxExt, Cast, ContainerExt, LayoutExt, WidgetExt};
 use vigie_app::appearance::WindowBackground;
 use vigie_app::design::Rgb;
 use vigie_app::ports::WindowSurface;
@@ -54,6 +54,36 @@ impl ViewHost {
         let (x, y): (i32, i32) = rect.position.to_logical::<i32>(scale).into();
         widget.set_size_request(width, height);
         self.layout.move_(&widget, x, y);
+    }
+}
+
+/// The widget is not a child of the host's `Layout`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Detached;
+
+impl ViewHost {
+    /// Moves `view` to the top of the stacking order, then places it at `rect`. A `Layout` stacks
+    /// children in insertion order: remove and re-put is the only way up. A view already on top is only placed.
+    pub(crate) fn raise(&self, view: &WebView, rect: Rect) -> Result<(), Detached> {
+        // `widget` holds a reference, so `remove` does not destroy the view.
+        let widget = view.webview();
+        if widget
+            .parent()
+            .is_none_or(|p| p != *AsRef::<gtk::Widget>::as_ref(&self.layout))
+        {
+            return Err(Detached);
+        }
+        let on_top = self
+            .layout
+            .children()
+            .last()
+            .is_some_and(|top| top == widget.upcast_ref::<gtk::Widget>());
+        if !on_top {
+            self.layout.remove(&widget);
+            self.layout.put(&widget, 0, 0);
+        }
+        self.place(view, rect);
+        Ok(())
     }
 }
 
