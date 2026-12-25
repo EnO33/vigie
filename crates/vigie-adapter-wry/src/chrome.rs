@@ -360,14 +360,13 @@ impl WryChrome {
         area: PageArea,
         sink: Sink,
         on_lost: OnLost,
-        theme: Theme,
-        accent: Accent,
+        (theme, accent, density): (Theme, Accent, Density),
     ) -> Result<Self, ChromeError> {
         let first_load = Rc::new(InitialLoadOnly::default());
         let loading = Rc::new(Loading::default());
         let gate = Rc::clone(&first_load);
         let view = WebViewBuilder::new()
-            .with_html(chrome_document(theme, accent, Density::Standard))
+            .with_html(chrome_document(theme, accent, density))
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)

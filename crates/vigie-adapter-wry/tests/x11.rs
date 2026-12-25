@@ -1625,8 +1625,7 @@ fn open_chrome_in<A>(
         area,
         sink,
         on_lost,
-        Theme::Light,
-        Accent::Blue,
+        (Theme::Light, Accent::Blue, Density::Standard),
     )
     .map_err(|e| e.to_string())?;
     Ok((chrome, window, host, derived))
@@ -1777,7 +1776,10 @@ fn run_chrome_recovery_appearance(env: &X11Environment) -> Result<(), String> {
             )
         };
         wait_until("first load", || Ok(chrome.is_loaded()))?;
-        check(bg()? != expected, "chrome started already Dark/Violet")?;
+        check(
+            !bg()?.contains("theme-dark accent-violet"),
+            "chrome started already Dark/Violet",
+        )?;
         if restart {
             chrome.restart(Theme::Dark, Accent::Violet, Density::Dense)
         } else {
