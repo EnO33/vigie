@@ -3076,6 +3076,81 @@ fn run_chrome_reveal_card(env: &X11Environment) -> Result<(), String> {
     })
 }
 
+/// Stacking after a page view changes (story #1126): with the chrome revealed, a tab switch or a new
+/// page view followed by `reveal` leaves the chrome drawn above the pages and clickable.
+fn run_chrome_reveal_stacking(env: &X11Environment) -> Result<(), String> {
+    let RevealFixture {
+        chrome,
+        window,
+        mut engine,
+        areas,
+        commands,
+        events: _events,
+    } = reveal_fixture(env, Px::new(0), "/hostile-card")?;
+    let port = serve()?;
+    // Same strip order as the fixture's: its tab is the first id, these are the next two.
+    let mut strip = TabStrip::new();
+    strip.open(url(port, "/")?).map_err(|e| e.to_string())?;
+    let switched = strip.open(url(port, "/")?).map_err(|e| e.to_string())?;
+    let added = strip.open(url(port, "/")?).map_err(|e| e.to_string())?;
+    let hostile = url(port, "/hostile-card")?;
+    ok(engine.create_view(switched))?;
+    ok(engine.load(switched, &hostile))?;
+    chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, false, "chrome above the page")?;
+    // A tab switch while revealed, then `reveal` again.
+    ok(engine.show_view(switched))?;
+    pump(Duration::from_millis(800), || false);
+    chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, false, "chrome above the shown tab")?;
+    click_chrome(&chrome, &window, &areas.chrome, "new")?;
+    check(
+        pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab)),
+        "a click on the chrome after a tab switch did not reach it",
+    )?;
+    // A page view created while revealed, then `reveal` again.
+    commands.borrow_mut().clear();
+    ok(engine.create_view(added))?;
+    ok(engine.load(added, &hostile))?;
+    ok(engine.show_view(added))?;
+    pump(Duration::from_millis(800), || false);
+    chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, false, "chrome above the new view")?;
+    click_chrome(&chrome, &window, &areas.chrome, "new")?;
+    check(
+        pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab)),
+        "a click on the chrome after a new view did not reach it",
+    )
+}
+
+/// Focus after `conceal` (story #1126): the chrome holds the keyboard, is concealed, and typed keys
+/// reach the page's focused input.
+fn run_chrome_conceal_focus(env: &X11Environment) -> Result<(), String> {
+    let RevealFixture {
+        chrome,
+        window,
+        engine: _engine,
+        areas,
+        commands: _commands,
+        events,
+    } = reveal_fixture(env, Px::new(0), "/input-card")?;
+    click_page_input(&window, &areas.pages)?;
+    pump(Duration::from_millis(500), || false);
+    chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, false, "chrome above the page")?;
+    focus_chrome_input(&chrome, &window, &areas.chrome)?;
+    chrome.conceal().map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, true, "page on top")?;
+    xtest(&["type", "xyz"])?;
+    let title = PageTitle::parse("in:xyz").map_err(|e| e.to_string())?;
+    check(
+        pump(TIMEOUT, || {
+            has(&events, &PageEventKind::TitleChanged(title.clone()))
+        }),
+        "keys typed after conceal did not reach the page",
+    )
+}
+
 /// Page with one big input that reports its value in the title.
 const INPUT_CARD: &str = concat!(
     "<title>i</title><style>html,body{margin:0;background:#f00}",
@@ -6002,6 +6077,8 @@ fn main() -> ExitCode {
             .and_then(|()| run_hostile_card(&env))
             .and_then(|()| run_chrome_reveal(&env))
             .and_then(|()| run_chrome_reveal_card(&env))
+            .and_then(|()| run_chrome_reveal_stacking(&env))
+            .and_then(|()| run_chrome_conceal_focus(&env))
             .and_then(|()| run_chrome_corrupt_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))
