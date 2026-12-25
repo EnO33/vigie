@@ -143,6 +143,11 @@ fn page(path: &str) -> &'static str {
             "<script>document.title = \"A\";",
             "setTimeout(() => { document.title = \"\\u0001\\u202e  \" }, 300)</script>"
         ),
+        "/hostile-mouse" => concat!(
+            "<title>hostile</title><div style=\"position:fixed;inset:0;z-index:2147483647\"></div>",
+            "<script>for (const t of [\"mousemove\", \"mouseover\", \"mouseout\", \"pointermove\"])",
+            "document.addEventListener(t, e => { e.preventDefault(); e.stopImmediatePropagation() }, true)</script>"
+        ),
         "/link" => concat!(
             "<title>l</title><a id=l href=\"/link\">x</a><script>",
             "if (!window.name) { window.name = \"1\";",
@@ -2698,7 +2703,8 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     focus_sink_sees_in_then_out(&ui, &chrome_view)?;
     panel_chord_reaches_the_handler(&ui)?;
     pointer_watch_reports_zone_changes(&ui)?;
-    let _engine = page_cannot_reach_bridge(env, &mut ui, port)?.0;
+    let (mut engine, tab, events) = page_cannot_reach_bridge(env, &mut ui, port)?;
+    hostile_page_cannot_hide_the_edge(&ui, port, &mut engine, tab, &events)?;
     abandoned_draft(&ui)?;
     // Last: its turn adds a `li`, which the row counts above would see.
     ai_rendering(&ui)?;
@@ -2713,58 +2719,119 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
     let gdk_window = gtk::prelude::WidgetExt::window(window).ok_or("window not realized")?;
     let (_, ox, oy) = gdk_window.origin();
     let (w, h) = (gdk_window.width(), gdk_window.height());
+    // XTest moves in device px; the watch reports logical px (GDK_SCALE=2 doubles the former).
+    let sf = gdk_window.scale_factor();
     let settings = gtk::Settings::default().ok_or("no gtk settings")?;
-    for animations in [true, false] {
-        gtk::prelude::GtkSettingsExt::set_gtk_enable_animations(&settings, animations);
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let sink = Rc::clone(&seen);
-        let watch = vigie_adapter_wry::watch_pointer(
-            window,
-            || (200, 800),
-            move |zone| sink.borrow_mut().push(zone),
-        )
-        .map_err(|e| e.to_string())?;
-        let at = |dx: i32, dy: i32| {
+    let original = gtk::prelude::GtkSettingsExt::is_gtk_enable_animations(&settings);
+    let result = (|| {
+        for animations in [true, false] {
+            gtk::prelude::GtkSettingsExt::set_gtk_enable_animations(&settings, animations);
+            // Start in the page zone: the watch seeds its state from the first read.
             xtest(&[
                 "move",
-                &ox.saturating_add(dx).to_string(),
-                &oy.saturating_add(dy).to_string(),
-            ])
-        };
-        for (dx, dy, zone) in [
-            (1, 10, Edge),
-            (150, 10, Chrome),
-            (700, 10, Page),
-            (w.saturating_add(20), 10, Outside),
-        ] {
-            at(dx, dy)?;
-            wait_until(&format!("zone {zone:?}"), || {
-                Ok(seen.borrow().last() == Some(&zone))
-            })?;
-            // Staying still reports nothing more.
+                &ox.saturating_add(700).to_string(),
+                &oy.saturating_add(10).to_string(),
+            ])?;
             pump(Duration::from_millis(100), || false);
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let sink = Rc::clone(&seen);
+            let watch = vigie_adapter_wry::watch_pointer(
+                window,
+                move || (200, u32::try_from(w).unwrap_or(0)),
+                move |zone| sink.borrow_mut().push(zone),
+            )
+            .map_err(|e| e.to_string())?;
+            let at = |dx: i32, dy: i32| {
+                xtest(&[
+                    "move",
+                    &ox.saturating_add(dx.saturating_mul(sf)).to_string(),
+                    &oy.saturating_add(dy.saturating_mul(sf)).to_string(),
+                ])
+            };
+            for (dx, dy, zone) in [
+                (1, 10, Edge),
+                (150, 10, Chrome),
+                (700, 10, Page),
+                (w.saturating_add(20), 10, Outside),
+            ] {
+                at(dx, dy)?;
+                wait_until(&format!("zone {zone:?}"), || {
+                    Ok(seen.borrow().last() == Some(&zone))
+                })?;
+                // Staying still reports nothing more.
+                pump(Duration::from_millis(100), || false);
+            }
+            let before = seen.borrow().len();
+            at(1, h.saturating_add(50))?;
+            pump(Duration::from_millis(100), || false);
+            check(
+                seen.borrow().len() == before,
+                "below the window must stay Outside",
+            )?;
+            check(
+                seen.borrow().ends_with(&[Edge, Chrome, Page, Outside]),
+                &format!("zones reported: {:?}", seen.borrow()),
+            )?;
+            drop(watch);
+            at(1, 10)?;
+            pump(Duration::from_millis(100), || false);
+            check(
+                seen.borrow().len() == before,
+                "reported after the watch was dropped",
+            )?;
+            at(0, 0)?;
         }
-        let before = seen.borrow().len();
-        at(1, h.saturating_add(50))?;
-        pump(Duration::from_millis(100), || false);
-        check(
-            seen.borrow().len() == before,
-            "below the window must stay Outside",
-        )?;
-        check(
-            seen.borrow().ends_with(&[Edge, Chrome, Page, Outside]),
-            &format!("zones reported: {:?}", seen.borrow()),
-        )?;
-        drop(watch);
-        at(1, 10)?;
-        pump(Duration::from_millis(100), || false);
-        check(
-            seen.borrow().len() == before,
-            "reported after the watch was dropped",
-        )?;
-        at(0, 0)?;
+        Ok(())
+    })();
+    // Restore even when a step failed, so later scenarios see the original setting.
+    gtk::prelude::GtkSettingsExt::set_gtk_enable_animations(&settings, original);
+    result
+}
+
+/// A page that swallows every mouse event and covers the window with the maximal `z-index` still
+/// cannot stop the host-side watch from seeing the pointer at the left edge.
+fn hostile_page_cannot_hide_the_edge(
+    ui: &Ui,
+    port: u16,
+    engine: &mut WryPageEngine,
+    tab: TabId,
+    events: &Events,
+) -> Result<(), String> {
+    use vigie_app::reveal::PointerZone::{Edge, Page};
+    ok(engine.load(tab, &url(port, "/hostile-mouse")?))?;
+    let title = PageTitle::parse("hostile").map_err(|e| e.to_string())?;
+    check(
+        pump(TIMEOUT, || {
+            has(events, &PageEventKind::TitleChanged(title.clone()))
+        }),
+        "hostile page loaded",
+    )?;
+    let window = ui.window.gtk_window();
+    let (_, ox, oy) = gtk::prelude::WidgetExt::window(window)
+        .ok_or("window not realized")?
+        .origin();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
+    // Page area starts at x = 300: the chrome is 300 px wide.
+    let watch = vigie_adapter_wry::watch_pointer(
+        window,
+        || (300, 1000),
+        move |z| {
+            sink.borrow_mut().push(z);
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    for (dx, zone) in [(600, Page), (1, Edge)] {
+        xtest(&[
+            "move",
+            &ox.saturating_add(dx).to_string(),
+            &oy.saturating_add(10).to_string(),
+        ])?;
+        wait_until(&format!("hostile page: zone {zone:?}"), || {
+            Ok(seen.borrow().last() == Some(&zone))
+        })?;
     }
-    gtk::prelude::GtkSettingsExt::set_gtk_enable_animations(&settings, true);
+    drop(watch);
     Ok(())
 }
 

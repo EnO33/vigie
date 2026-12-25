@@ -70,19 +70,21 @@ pub fn watch_pointer(
     watch_with(move || read_pointer(&window), widths, sink)
 }
 
-/// [`watch_pointer`] with the pointer lookup injected; it is read once up front to fail early.
+/// [`watch_pointer`] with the pointer lookup injected; the first read fails early and seeds the last zone.
 fn watch_with(
     lookup: impl Fn() -> Result<Option<u32>, HoverError> + 'static,
     widths: impl Fn() -> (u32, u32) + 'static,
     sink: impl Fn(PointerZone) + 'static,
 ) -> Result<PointerWatch, HoverError> {
-    lookup()?;
-    let last = Cell::new(None);
+    // The first read fails early and seeds `last`, so a quiet start emits nothing.
+    let (c0, w0) = widths();
+    let last = Cell::new(Some(pointer_zone(lookup()?, c0, w0)));
     let id = timeout_add_local(POLL_INTERVAL, move || {
-        // A pointer lost after start counts as outside.
-        let x = lookup().unwrap_or(None);
-        let (chrome, window) = widths();
-        report(&last, pointer_zone(x, chrome, window), &sink);
+        // A failed read (transient unrealize) keeps the last zone instead of hiding the chrome.
+        if let Ok(x) = lookup() {
+            let (chrome, window) = widths();
+            report(&last, pointer_zone(x, chrome, window), &sink);
+        }
         ControlFlow::Continue
     });
     Ok(PointerWatch(Some(id)))
