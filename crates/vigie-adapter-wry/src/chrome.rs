@@ -113,6 +113,12 @@ pub enum ChromeError {
         /// wry message.
         reason: String,
     },
+    /// The interface document is not loaded: the view cannot be shown.
+    #[error("interface view not loaded")]
+    NotLoaded,
+    /// The interface view is not a child of the host layout.
+    #[error("interface view has no parent")]
+    Detached,
     /// Le rendu n'a pas pu être encodé.
     #[error(transparent)]
     Encode(#[from] UiMessageError),
@@ -606,6 +612,35 @@ impl WryChrome {
         self.view.focus().map_err(|e| focus_error(&e))
     }
 
+    /// Raises the interface view above the page views at `area` and shows it.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::NotLoaded`] before the document has loaded, [`ChromeError::Detached`] if
+    /// the view is no longer in the host layout.
+    pub fn reveal(&self, area: PageArea) -> Result<(), ChromeError> {
+        if !self.is_loaded() {
+            return Err(ChromeError::NotLoaded);
+        }
+        self.host
+            .raise(&self.view, bounds(Some(area)))
+            .map_err(|_| ChromeError::Detached)?;
+        self.area.set(Some(area));
+        self.view.set_visible(true).map_err(|e| build_error(&e))
+    }
+
+    /// Hides the interface view; the page views are not touched.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::NotLoaded`] before the document has loaded.
+    pub fn conceal(&self) -> Result<(), ChromeError> {
+        if !self.is_loaded() {
+            return Err(ChromeError::NotLoaded);
+        }
+        self.view.set_visible(false).map_err(|e| build_error(&e))
+    }
+
     /// Places the interface view.
     pub fn set_area(&self, area: PageArea) {
         if !area_changed(self.area.get(), area) {
@@ -637,6 +672,18 @@ fn build_error(e: &wry::Error) -> ChromeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_errors_carry_no_gtk_text() {
+        assert_eq!(
+            ChromeError::NotLoaded.to_string(),
+            "interface view not loaded"
+        );
+        assert_eq!(
+            ChromeError::Detached.to_string(),
+            "interface view has no parent"
+        );
+    }
 
     #[test]
     fn a_refused_focus_is_a_focus_error_not_a_script_error() {
