@@ -275,9 +275,9 @@ def hold_keysym(display, keysym, name):
     """Presses keysym once, holds it so the X server auto-repeats it, then releases it (also on SIGTERM)."""
     code = keycode(display, keysym, name)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # sys.exit unwinds the finally, a bare SIGTERM does not
-    xtst.XTestFakeKeyEvent(display, code, 1, 0)
-    x11.XFlush(display)
     try:
+        xtst.XTestFakeKeyEvent(display, code, 1, 0)
+        x11.XFlush(display)
         time.sleep(HOLD_S)
     finally:
         xtst.XTestFakeKeyEvent(display, code, 0, 0)

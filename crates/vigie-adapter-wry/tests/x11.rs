@@ -3408,6 +3408,39 @@ fn escape_on(
     expect_sent(ui, expected, what)
 }
 
+/// Holds a real Escape: the X server auto-repeats it, so the page sees one press and repeats.
+fn hold_escape(ui: &Ui) -> Result<(), String> {
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    ui.received.borrow_mut().clear();
+    xtest(&["hold-escape"])
+}
+
+/// Dispatches a plain cancelable `Escape` keydown on `selector`; closing a panel posts its own message.
+fn dispatch_escape(ui: &Ui, selector: &str) -> Result<(), String> {
+    ui.received.borrow_mut().clear();
+    eval_ok(
+        ui,
+        &format!(
+            "document.querySelector({selector:?}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape', bubbles: true, cancelable: true}})); 1"
+        ),
+    )
+}
+
+/// Escape closed `panel` (hidden) and did not conceal.
+fn escape_closed_panel(ui: &Ui, panel: &str, what: &str) -> Result<(), String> {
+    wait_js(
+        ui,
+        &format!("String(document.getElementById('{panel}').hidden)"),
+        "\"true\"",
+        what,
+    )?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        !ui.received.borrow().contains(&Ok(UiCommand::Conceal)),
+        &format!("{what}: concealed"),
+    )
+}
+
 /// A late keys render must not take focus from the address bar.
 fn late_keys_render_keeps_focus(ui: &Ui) -> Result<(), String> {
     eval_ok(
@@ -3436,22 +3469,12 @@ fn escape_after_save(ui: &Ui) -> Result<(), String> {
     ui.chrome.focus().map_err(|e| e.to_string())?;
     ui.received.borrow_mut().clear();
     xtest(&["escape"])?;
-    wait_js(
-        ui,
-        "String(document.getElementById('keys').hidden)",
-        "\"true\"",
-        "Escape after Save did not close the keys panel",
-    )?;
+    escape_closed_panel(ui, "keys", "Escape after Save did not close the keys panel")?;
     wait_js(
         ui,
         "document.activeElement.id",
         "\"keys-open\"",
         "focus did not return to the keys opener",
-    )?;
-    pump(Duration::from_millis(300), || false);
-    check(
-        !ui.received.borrow().contains(&Ok(UiCommand::Conceal)),
-        "Escape after Save concealed",
     )?;
     ui.received.borrow_mut().clear();
     Ok(())
@@ -3475,22 +3498,12 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
             ui,
             "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); 1",
         )?;
-        wait_js(
-            ui,
-            &format!("String(document.getElementById('{panel}').hidden)"),
-            "\"true\"",
-            "Escape did not close the panel",
-        )?;
+        escape_closed_panel(ui, panel, "Escape did not close the panel")?;
         wait_js(
             ui,
             "document.activeElement.id",
             &format!("\"{opener}\""),
             "focus did not return to the opener",
-        )?;
-        pump(Duration::from_millis(300), || false);
-        check(
-            !ui.received.borrow().contains(&Ok(UiCommand::Conceal)),
-            "Escape in a panel concealed",
         )?;
         ui.received.borrow_mut().clear();
     }
@@ -3499,7 +3512,7 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
     // A draft in the AI prompt does not consume Escape and survives it.
     eval_ok(
         ui,
-        "{ const p = document.getElementById('ai-prompt'); p.value = 'draft'; p.focus(); } 1",
+        "document.getElementById('ai-open').onclick(); { const p = document.getElementById('ai-prompt'); p.value = 'draft'; p.focus(); } 1",
     )?;
     escape_on(
         ui,
@@ -3514,34 +3527,28 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
         "\"draft\"",
         "the draft changed",
     )?;
+    eval_ok(ui, "document.getElementById('ai-prompt').value = ''; 1")?;
     // The server auto-repeats a really held Escape: the probe proves repeated keydowns reached the document.
     eval_ok(
         ui,
-        "window.repeats = 0; document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.repeat) window.repeats += 1; }, true); 1",
+        "window.repeats = 0; window.probe = (e) => { if (e.key === 'Escape' && e.repeat) window.repeats += 1; }; document.addEventListener('keydown', window.probe, true); 1",
     )?;
     // A held Escape in the open history panel closes it and does not conceal.
     eval_ok(
         ui,
         "document.getElementById('history-open').onclick(); document.getElementById('history-query').focus(); 1",
     )?;
-    ui.chrome.focus().map_err(|e| e.to_string())?;
-    ui.received.borrow_mut().clear();
-    xtest(&["hold-escape"])?;
+    hold_escape(ui)?;
     wait_js(
         ui,
         "String(window.repeats > 0)",
         "\"true\"",
         "no repeated Escape keydown reached the document",
     )?;
-    wait_js(
+    escape_closed_panel(
         ui,
-        "String(document.getElementById('history').hidden)",
-        "\"true\"",
+        "history",
         "a held Escape did not close the history panel",
-    )?;
-    check(
-        !ui.received.borrow().contains(&Ok(UiCommand::Conceal)),
-        "a held Escape in the history panel concealed",
     )?;
     // A held Escape in the unedited address bar conceals exactly once.
     eval_ok(
@@ -3550,8 +3557,7 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
     )?;
     ui.chrome.focus().map_err(|e| e.to_string())?;
     focus_field(ui)?;
-    ui.received.borrow_mut().clear();
-    xtest(&["hold-escape"])?;
+    hold_escape(ui)?;
     wait_js(
         ui,
         "String(window.repeats > 0)",
@@ -3559,8 +3565,114 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
         "no repeated Escape keydown reached the document",
     )?;
     expect_sent(ui, &[Ok(UiCommand::Conceal)], "a held escape conceals once")?;
+    eval_ok(
+        ui,
+        "document.removeEventListener('keydown', window.probe, true); 1",
+    )?;
+    escape_panel_cases(ui)?;
     // Later scenarios start from a quiet queue: the closed panels may still post state messages.
     pump(Duration::from_millis(300), || false);
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
+/// Story #1136: Escape closes the innermost open panel wherever the focus is, once per press.
+fn escape_panel_cases(ui: &Ui) -> Result<(), String> {
+    // Focus in the unedited address bar, or on the body: the panel closes, the chrome stays.
+    for (open, panel, target) in [
+        ("history-open", "history", "#address"),
+        ("keys-open", "keys", "body"),
+        ("appearance-open", "appearance", "#address"),
+    ] {
+        eval_ok(
+            ui,
+            &format!(
+                "document.getElementById('address').value = lastAddress; document.getElementById('{open}').onclick(); 1"
+            ),
+        )?;
+        dispatch_escape(ui, target)?;
+        escape_closed_panel(ui, panel, "Escape outside the panel did not close it")?;
+    }
+    // A modified Escape leaves the panel open and does not conceal.
+    eval_ok(ui, "document.getElementById('history-open').onclick(); 1")?;
+    for init in [
+        "shiftKey: true,",
+        "ctrlKey: true,",
+        "altKey: true,",
+        "metaKey: true,",
+        "repeat: true,",
+    ] {
+        escape_on(ui, "#address", init, &[], init)?;
+        wait_js(
+            ui,
+            "String(document.getElementById('history').hidden)",
+            "\"false\"",
+            init,
+        )?;
+    }
+    // A held Escape on two stacked panels closes only the innermost one.
+    eval_ok(
+        ui,
+        "document.getElementById('appearance-open').onclick(); 1",
+    )?;
+    hold_escape(ui)?;
+    escape_closed_panel(
+        ui,
+        "appearance",
+        "a held Escape did not close the appearance panel",
+    )?;
+    wait_js(
+        ui,
+        "String(document.getElementById('history').hidden)",
+        "\"false\"",
+        "a held Escape closed two panels",
+    )?;
+    eval_ok(ui, "document.getElementById('history-close').onclick(); 1")?;
+    // Escape in the keys panel drops a half-pasted key, as Close does.
+    eval_ok(
+        ui,
+        "document.getElementById('keys-open').onclick(); window.vigie.renderKeys({opening: keysOpening, keychain: 'available', rows: [{provider: 'openai', state: 'not_configured'}]}); document.querySelector('#keys-rows input').value = 'sk-half'; 1",
+    )?;
+    dispatch_escape(ui, "#keys-close")?;
+    escape_closed_panel(ui, "keys", "Escape did not close the keys panel")?;
+    wait_js(
+        ui,
+        "String(document.getElementById('keys-rows').children.length)",
+        "\"0\"",
+        "Escape left the half-pasted key in the DOM",
+    )?;
+    // A re-render keeps the focus on the same row control.
+    eval_ok(
+        ui,
+        "document.getElementById('keys-open').onclick(); window.vigie.renderKeys({opening: keysOpening, keychain: 'available', rows: [{provider: 'openai', state: 'configured'}]}); document.querySelector('#keys-rows .remove').focus(); window.vigie.renderKeys({opening: keysOpening, keychain: 'available', rows: [{provider: 'openai', state: 'configured'}]}); 1",
+    )?;
+    wait_js(
+        ui,
+        "document.activeElement.className",
+        "\"remove\"",
+        "focus left the key row control after a re-render",
+    )?;
+    eval_ok(ui, "document.getElementById('keys-close').onclick(); 1")?;
+    // One stop per press while an answer streams.
+    let view = AiPanelView {
+        open: true,
+        selected: None,
+        providers: ProviderKind::ALL.map(|p| (p, KeyState::NotConfigured)),
+        turns: vec![],
+        sending: true,
+        notice: None,
+    };
+    ui.chrome.render_ai(&view).map_err(|e| e.to_string())?;
+    eval_ok(ui, "document.getElementById('ai-prompt').focus(); 1")?;
+    hold_escape(ui)?;
+    pump(Duration::from_millis(300), || false);
+    let stops = ui
+        .received
+        .borrow()
+        .iter()
+        .filter(|m| *m == &Ok(UiCommand::Ai(AiCommand::Stop)))
+        .count();
+    check(stops == 1, &format!("a held Escape posted {stops} stops"))?;
     ui.received.borrow_mut().clear();
     Ok(())
 }

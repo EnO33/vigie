@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-KgB30YEkJX4Kcf+gGkkUgu3mSA2y7cFVKB0sdPjRpWk='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-KAUhGAZre1cqcMZDCMDTIpRUuGDTQLJ6MNrIAn86vaU='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -435,12 +435,6 @@ const closeHistory = () => {
 document.getElementById("history-close").onclick = closeHistory;
 // WebKit may deliver the committing key with `isComposing` false and `keyCode` 229.
 const composing = (event) => event.isComposing || event.keyCode === 229;
-panel.addEventListener("keydown", (event) => {
-  // Escape ends an IME composition; it must not also close the panel.
-  if (event.key !== "Escape" || composing(event)) return;
-  event.preventDefault();
-  closeHistory();
-});
 // One entry command per gesture: later clicks are ignored until `renderHistory` rebuilds the rows,
 // or until `SENT_MS` when the shell renders nothing back (failed open). A double click (`detail` > 1)
 // and a held key (`repeat`) are part of the gesture that already sent.
@@ -582,8 +576,22 @@ const keysClose = document.getElementById("keys-close");
 // on purpose (a late render must not steal the address bar).
 // A just-disabled button is still `activeElement` until WebKit's next focus fixup, so test `disabled` too.
 const keysKeepFocus = () => { const a = document.activeElement; if (a === null || a === document.body || (keysPanel.contains(a) && a.disabled)) keysClose.focus(); };
+// Focus on a key row control survives the rebuild: same row, same control.
+const focusedKeyControl = () => {
+  const active = document.activeElement;
+  const item = keysRows.contains(active) ? active.closest("li") : null;
+  if (item === null) return null;
+  return { index: [...keysRows.children].indexOf(item), slot: active.tagName === "INPUT" ? "input" : active.className };
+};
+const restoreKeyFocus = (was) => {
+  if (was === null) return;
+  const item = keysRows.children[was.index];
+  item?.querySelector(was.slot === "input" ? "input" : "button." + was.slot)?.focus();
+};
 // Between sending and the next `renderKeys` (the worker may wait on an unlock prompt).
+let keysWas = null;
 const keysWorking = () => {
+  keysWas = focusedKeyControl() ?? keysWas;
   resetRemoval();
   for (const control of keysRows.querySelectorAll("button, input")) control.disabled = true;
   keysNotice.textContent = KEY_WORKING;
@@ -617,6 +625,7 @@ keysOpenButton.onclick = () => {
   keysClose.focus();
 };
 keysClose.onclick = () => {
+  keysWas = null;
   resetRemoval();
   keysRows.replaceChildren();
   keysBanner.textContent = "";
@@ -628,6 +637,9 @@ keysClose.onclick = () => {
 };
 window.vigie.renderKeys = (state) => {
   if (!keysShown || state.opening !== keysOpening) return;
+  // While a save or removal is in flight the focus sits on Close (`keysKeepFocus`): give it back to the row.
+  const was = focusedKeyControl() ?? (document.activeElement === keysClose ? keysWas : null);
+  keysWas = null;
   resetRemoval();
   keysRows.replaceChildren();
   const locked = state.keychain !== "available" && state.keychain !== "access_denied";
@@ -663,6 +675,7 @@ window.vigie.renderKeys = (state) => {
     }
     keysRows.appendChild(item);
   }
+  restoreKeyFocus(was);
   keysKeepFocus();
 };
 
@@ -753,7 +766,8 @@ aiPrompt.addEventListener("keydown", (event) => {
 });
 aiPanel.addEventListener("keydown", (event) => {
   // Escape in the open provider picker only closes it: a menu key must not stop the answer.
-  if (event.key === "Escape" && !composing(event) && aiSending && !aiSelect.matches(":open")) { event.preventDefault(); post({ cmd: "ai_stop" }); }
+  // A held key is one gesture: one stop per press.
+  if (event.key === "Escape" && !composing(event) && aiSending && !aiSelect.matches(":open")) { event.preventDefault(); if (!event.repeat) post({ cmd: "ai_stop" }); }
 });
 aiSendButton.onclick = () => {
   const text = aiPrompt.value;
@@ -939,22 +953,18 @@ window.vigie.aiAppend = (text) => {
     aiFollow();
   });
 };
-// Escape closes the innermost open panel first, like the history panel.
-appearancePanel.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || composing(event)) return;
-  event.preventDefault();
-  appearanceClose.onclick();
-});
-keysPanel.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || composing(event)) return;
-  event.preventDefault();
-  keysClose.onclick();
-});
-// Registered last: a plain, first Escape no control above consumed asks the host to hide the chrome.
+// Registered last: a plain, first Escape no control above consumed closes the innermost open panel
+// (appearance, keys, history: the `visibleClose` order), or asks the host to hide the chrome when none is open.
+// Wherever the focus is, so a click on panel text or the address bar cannot hide the chrome behind an open panel.
 document.addEventListener("keydown", (event) => {
   // A held key is one gesture; a modified Escape is not ours. The open provider picker closes itself.
   if (event.key !== "Escape" || event.defaultPrevented || event.repeat || composing(event)) return;
   if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || aiSelect.matches(":open")) return;
+  if (appearanceShown || keysShown || !panel.hidden) {
+    event.preventDefault();
+    visibleClose().click();
+    return;
+  }
   post({ cmd: "conceal" });
 });
 </script>
