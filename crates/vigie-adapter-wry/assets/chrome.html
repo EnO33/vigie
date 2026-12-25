@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-B+9qRGDXsmFvffvAwU+2tofgdUZQogaDT8ONKHAHI9k='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-zFfkdDiMeRy6w5sbKvlx2kiLfIlXrscZKMF1WOB3Kg0='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -183,6 +183,11 @@ document.getElementById("bar").addEventListener("submit", (event) => {
 });
 // Leaving the field abandons the submit: a go that triggers no render must not leave `sent` set.
 input.addEventListener("blur", () => { sent = false; });
+// An edited, unsubmitted address keeps its Escape: the key is consumed here, so it does not hide the chrome.
+input.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || composing(event)) return;
+  if (input.value !== lastAddress) event.preventDefault();
+});
 window.vigie = {
   render(state) {
     const address = state.address ?? "";
@@ -424,6 +429,7 @@ const composing = (event) => event.isComposing || event.keyCode === 229;
 panel.addEventListener("keydown", (event) => {
   // Escape ends an IME composition; it must not also close the panel.
   if (event.key !== "Escape" || composing(event)) return;
+  event.preventDefault();
   closeHistory();
 });
 // One entry command per gesture: later clicks are ignored until `renderHistory` rebuilds the rows,
@@ -729,7 +735,7 @@ aiPrompt.addEventListener("keydown", (event) => {
 });
 aiPanel.addEventListener("keydown", (event) => {
   // Escape in the open provider picker only closes it: a menu key must not stop the answer.
-  if (event.key === "Escape" && !composing(event) && aiSending && !aiSelect.matches(":open")) post({ cmd: "ai_stop" });
+  if (event.key === "Escape" && !composing(event) && aiSending && !aiSelect.matches(":open")) { event.preventDefault(); post({ cmd: "ai_stop" }); }
 });
 aiSendButton.onclick = () => {
   const text = aiPrompt.value;
@@ -912,6 +918,12 @@ window.vigie.aiAppend = (text) => {
     aiFollow();
   });
 };
+// Registered last: an Escape no control above consumed asks the host to hide the chrome.
+document.addEventListener("keydown", (event) => {
+  // Escape in the open provider picker closes the picker (its default action): it is not ours to take.
+  if (event.key !== "Escape" || event.defaultPrevented || composing(event) || aiSelect.matches(":open")) return;
+  post({ cmd: "conceal" });
+});
 </script>
 </body>
 </html>

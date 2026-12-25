@@ -2047,7 +2047,10 @@ fn wait_until(what: &str, mut done: impl FnMut() -> Result<bool, String>) -> Res
 
 fn no_message(ui: &Ui, what: &str) -> Result<(), String> {
     pump(Duration::from_millis(500), || false);
-    check(ui.received.borrow().is_empty(), what)
+    check(
+        ui.received.borrow().is_empty(),
+        &format!("{what}: {:?}", ui.received.borrow()),
+    )
 }
 
 /// Serves the test pages and opens the interface window.
@@ -2691,6 +2694,8 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     set_area_resizes(&ui)?;
     set_area_skips_unchanged(&ui)?;
     chrome_focus_takes_the_keyboard(&ui, &chrome_view)?;
+    escape_conceals_only_when_unconsumed(&ui)?;
+    focus_sink_sees_in_then_out(&ui, &chrome_view)?;
     panel_chord_reaches_the_handler(&ui)?;
     let _engine = page_cannot_reach_bridge(env, &mut ui, port)?.0;
     abandoned_draft(&ui)?;
@@ -2784,6 +2789,87 @@ fn chrome_focus_takes_the_keyboard(ui: &Ui, view: &webkit2gtk::WebView) -> Resul
     wait_until("interface view not focused", || {
         Ok(gtk::prelude::WidgetExt::is_focus(view))
     })
+}
+
+/// Dispatches a cancelable `Escape` keydown on `selector` and waits for exactly `expected`.
+fn escape_on(
+    ui: &Ui,
+    selector: &str,
+    init: &str,
+    expected: &[Result<UiCommand, UiMessageError>],
+    what: &str,
+) -> Result<(), String> {
+    ui.received.borrow_mut().clear();
+    eval_ok(
+        ui,
+        &format!(
+            "document.querySelector({selector:?}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape', {init} bubbles: true, cancelable: true}})); 1"
+        ),
+    )?;
+    expect_sent(ui, expected, what)
+}
+
+/// Only an `Escape` that no control consumed, and that is not part of an IME composition, posts `conceal`.
+fn escape_conceals_only_when_unconsumed(ui: &Ui) -> Result<(), String> {
+    escape_on(
+        ui,
+        "#new",
+        "",
+        &[Ok(UiCommand::Conceal)],
+        "escape on a control conceals once",
+    )?;
+    // A typed, unsubmitted address keeps its Escape.
+    eval_ok(
+        ui,
+        "{ const i = document.getElementById('address'); i.focus(); i.value = 'typed-draft'; } 1",
+    )?;
+    escape_on(
+        ui,
+        "#address",
+        "",
+        &[],
+        "escape in an edited address does not conceal",
+    )?;
+    // An IME composition ends with Escape: not a command.
+    for (init, what) in [
+        (
+            "isComposing: true,",
+            "escape with isComposing does not conceal",
+        ),
+        ("keyCode: 229,", "escape with keyCode 229 does not conceal"),
+    ] {
+        escape_on(ui, "#address", init, &[], what)?;
+    }
+    // `ai_stop` without `conceal` is covered by `ai_picker_keys` (real Escape, `no_message`).
+    eval_ok(
+        ui,
+        "document.getElementById('address').value = lastAddress; 1",
+    )?;
+    Ok(())
+}
+
+/// `on_focus` reports `true` when the interface view gains the GTK focus and `false` when it loses it.
+fn focus_sink_sees_in_then_out(ui: &Ui, view: &webkit2gtk::WebView) -> Result<(), String> {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
+    let _handlers = ui
+        .chrome
+        .on_focus(move |focused| sink.borrow_mut().push(focused));
+    gtk::prelude::GtkWindowExt::set_focus(ui.window.gtk_window(), None::<&gtk::Widget>);
+    pump(Duration::from_millis(300), || false);
+    seen.borrow_mut().clear();
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    wait_until("focus-in not reported", || {
+        Ok(seen.borrow().as_slice() == [true])
+    })?;
+    gtk::prelude::GtkWindowExt::set_focus(ui.window.gtk_window(), None::<&gtk::Widget>);
+    wait_until("focus-out not reported", || {
+        Ok(seen.borrow().as_slice() == [true, false])
+    })?;
+    check(
+        !gtk::prelude::WidgetExt::is_focus(view),
+        "focus not dropped",
+    )
 }
 
 /// Run under openbox (`VIGIE_X11_WM=1`): the interface keeps focus when the window is deactivated.
@@ -3409,7 +3495,10 @@ fn expect_sent(
     };
     check(pump(TIMEOUT, || sent().len() >= expected.len()), what)?;
     pump(Duration::from_millis(300), || false);
-    check(sent().as_slice() == expected, what)?;
+    check(
+        sent().as_slice() == expected,
+        &format!("{what}: {:?}", sent()),
+    )?;
     ui.received.borrow_mut().clear();
     Ok(())
 }
@@ -4105,7 +4194,7 @@ fn history_entry_guards(ui: &Ui) -> Result<(), String> {
     )?;
     eval_ok(
         ui,
-        "document.getElementById('history-query').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); 1",
+        "document.getElementById('history-query').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); 1",
     )?;
     expect_sent(
         ui,
