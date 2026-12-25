@@ -59,6 +59,9 @@ fn read_pointer(window: &gtk::Window) -> Result<Option<u32>, HoverError> {
 /// Calls `sink` with the zone of the pointer, only when it differs from the last one reported.
 /// `widths` gives the current `(chrome, window)` widths in logical px.
 ///
+/// The first read only seeds the state and is not sent to `sink`: the caller must start from the
+/// current zone itself (a pointer already resting on the edge reports nothing until it moves).
+///
 /// # Errors
 /// [`HoverError::Unavailable`] when there is no display, seat, pointer or realised window.
 pub fn watch_pointer(

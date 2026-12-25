@@ -2807,32 +2807,47 @@ fn hostile_page_cannot_hide_the_edge(
         "hostile page loaded",
     )?;
     let window = ui.window.gtk_window();
-    let (_, ox, oy) = gtk::prelude::WidgetExt::window(window)
-        .ok_or("window not realized")?
-        .origin();
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let sink = Rc::clone(&seen);
-    // Page area starts at x = 300: the chrome is 300 px wide.
-    let watch = vigie_adapter_wry::watch_pointer(
-        window,
-        || (300, 1000),
-        move |z| {
-            sink.borrow_mut().push(z);
-        },
+    let gdk_window = gtk::prelude::WidgetExt::window(window).ok_or("window not realized")?;
+    let (w, h) = (gdk_window.width(), gdk_window.height());
+    let (ox, oy) = origin(ui)?;
+    let sf = gdk_window.scale_factor();
+    // Compact layout: the hostile page spans the whole window, so it lies under x = 1.
+    let full = PageArea::new(
+        0,
+        0,
+        u32::try_from(w).map_err(|e| e.to_string())?,
+        u32::try_from(h).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    for (dx, zone) in [(600, Page), (1, Edge)] {
-        xtest(&[
-            "move",
-            &ox.saturating_add(dx).to_string(),
-            &oy.saturating_add(10).to_string(),
-        ])?;
-        wait_until(&format!("hostile page: zone {zone:?}"), || {
-            Ok(seen.borrow().last() == Some(&zone))
-        })?;
-    }
-    drop(watch);
-    Ok(())
+    let normal = PageArea::new(300, 0, 700, 600).map_err(|e| e.to_string())?;
+    ok(engine.set_page_area(full))?;
+    let result = (|| {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&seen);
+        let watch = vigie_adapter_wry::watch_pointer(
+            window,
+            move || (300, u32::try_from(w).unwrap_or(0)),
+            move |z| {
+                sink.borrow_mut().push(z);
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        for (dx, zone) in [(600_i32, Page), (1, Edge)] {
+            xtest(&[
+                "move",
+                &ox.saturating_add(dx.saturating_mul(sf)).to_string(),
+                &oy.saturating_add(10_i32.saturating_mul(sf)).to_string(),
+            ])?;
+            wait_until(&format!("hostile page: zone {zone:?}"), || {
+                Ok(seen.borrow().last() == Some(&zone))
+            })?;
+        }
+        drop(watch);
+        Ok(())
+    })();
+    // Restore the area even when a step failed, so later scenarios are unaffected.
+    ok(engine.set_page_area(normal))?;
+    result
 }
 
 /// `on_panel_toggle` calls back on `Ctrl+Shift+A` only, with real `XTest` keys on the toplevel.
