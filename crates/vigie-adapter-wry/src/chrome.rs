@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai_panel::AiPanelView;
-use vigie_app::appearance::{Accent, AppearanceView, Theme};
+use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::design::{FontWeight, TOKENS};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
@@ -65,25 +65,27 @@ fn font_face(weight: FontWeight, bytes: &[u8]) -> String {
 /// [`CHROME_HTML`] with the token marker replaced by the font faces and the `:root` block.
 fn compose(regular: &[u8], bold: &[u8]) -> String {
     let css = format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
         font_face(TOKENS.font_weight_regular, regular),
         font_face(TOKENS.font_weight_bold, bold),
         tokens_css::root_block(&TOKENS),
-        tokens_css::class_blocks()
+        tokens_css::class_blocks(),
+        tokens_css::density_blocks()
     );
     CHROME_HTML.replacen(tokens_css::MARKER, &css, 1)
 }
 
 /// The composed interface document with `<html>` carrying the classes of `theme` and `accent`,
 /// so the first paint already has them. The composition is built once.
-fn chrome_document(theme: Theme, accent: Accent) -> String {
+fn chrome_document(theme: Theme, accent: Accent, density: Density) -> String {
     static DOCUMENT: LazyLock<String> = LazyLock::new(|| compose(FONT_REGULAR, FONT_BOLD));
     DOCUMENT.replacen(
         HTML_OPEN,
         &format!(
-            "<html lang=\"fr\" class=\"theme-{} accent-{}\">",
+            "<html lang=\"fr\" class=\"theme-{} accent-{} density-{}\">",
             theme.name(),
-            accent.name()
+            accent.name(),
+            density.name()
         ),
         1,
     )
@@ -365,7 +367,7 @@ impl WryChrome {
         let loading = Rc::new(Loading::default());
         let gate = Rc::clone(&first_load);
         let view = WebViewBuilder::new()
-            .with_html(chrome_document(theme, accent))
+            .with_html(chrome_document(theme, accent, Density::Standard))
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
@@ -421,7 +423,7 @@ impl WryChrome {
         })
     }
 
-    /// Loads the interface document again, after the web process died, in `theme` and `accent`
+    /// Loads the interface document again, after the web process died, in `theme`, `accent` and `density`
     /// (the session's choice: the adapter keeps none). Renders requested
     /// since the death are sent once the page has loaded. The page still cannot navigate by
     /// itself: one admission per successful call is added, and every navigation attempt consumes one.
@@ -429,11 +431,19 @@ impl WryChrome {
     /// # Errors
     ///
     /// [`ChromeError::Build`] if wry fails.
-    pub fn reload(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
+    pub fn reload(
+        &self,
+        theme: Theme,
+        accent: Accent,
+        density: Density,
+    ) -> Result<(), ChromeError> {
         // The previous page stays `Loaded` while the new load may hang or never emit `Finished`.
         self.loading.restart();
         self.first_load
-            .rearm_for(|| self.view.load_html(&chrome_document(theme, accent)))
+            .rearm_for(|| {
+                self.view
+                    .load_html(&chrome_document(theme, accent, density))
+            })
             .map_err(|e| build_error(&e))
     }
 
@@ -444,10 +454,15 @@ impl WryChrome {
     /// # Errors
     ///
     /// [`ChromeError::Build`] if wry fails.
-    pub fn restart(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
+    pub fn restart(
+        &self,
+        theme: Theme,
+        accent: Accent,
+        density: Density,
+    ) -> Result<(), ChromeError> {
         self.termination_requested.set(true);
         self.view.webview().terminate_web_process();
-        self.reload(theme, accent)
+        self.reload(theme, accent, density)
     }
 
     /// Whether the interface page has finished loading: `false` from construction, from a
@@ -459,14 +474,19 @@ impl WryChrome {
         self.loading.is_loaded()
     }
 
-    /// Switches the open interface to `theme` and `accent`, without a reload. Before the page
+    /// Switches the open interface to `theme`, `accent` and `density`, without a reload. Before the page
     /// has loaded, the last request is kept and sent first.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
-    pub fn set_appearance(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
-        self.send(Slot::Appearance, encode_appearance(theme, accent)?)
+    pub fn set_appearance(
+        &self,
+        theme: Theme,
+        accent: Accent,
+        density: Density,
+    ) -> Result<(), ChromeError> {
+        self.send(Slot::Appearance, encode_appearance(theme, accent, density)?)
     }
 
     /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement,
@@ -741,7 +761,7 @@ mod tests {
 
     #[test]
     fn composed_document_keeps_csp_and_script_bytes() {
-        let doc = &chrome_document(Theme::Light, Accent::Blue);
+        let doc = &chrome_document(Theme::Light, Accent::Blue, Density::Standard);
         assert!(!doc.contains(tokens_css::MARKER));
         assert!(doc.contains(&tokens_css::root_block(&TOKENS)));
         let csp = |h: &str| {
@@ -981,7 +1001,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-uT8tNJXYXiq7bT39vICIVz+okw1nT7tUGd2hbtaIPKQ='"
+             script-src 'sha256-AGqaiX6R6CBh4M6VZjH9ZhlqA5bGUeV+tYtmwqU9idI='"
         );
     }
 
@@ -1013,7 +1033,7 @@ mod tests {
 
     #[test]
     fn composed_document_has_two_font_faces_and_only_those_urls() {
-        let doc = &chrome_document(Theme::Light, Accent::Blue);
+        let doc = &chrome_document(Theme::Light, Accent::Blue, Density::Standard);
         assert_eq!(doc.matches("@font-face").count(), 2);
         assert_eq!(
             doc.matches("font-family:\"Vigie Inter\";font-weight:400;")
@@ -1034,7 +1054,7 @@ mod tests {
     #[test]
     fn composed_faces_decode_to_the_provenance_digests() {
         let table = between(PROVENANCE, "<!-- sha256:start -->", "<!-- sha256:end -->");
-        let doc = &chrome_document(Theme::Light, Accent::Blue);
+        let doc = &chrome_document(Theme::Light, Accent::Blue, Density::Standard);
         let payloads: Vec<&str> = doc
             .split("url(data:font/woff2;base64,")
             .skip(1)
@@ -1358,14 +1378,19 @@ mod tests {
         let accents: Vec<_> = Accent::ALL.iter().map(|a| a.name()).collect();
         assert_eq!(script_list("THEMES"), themes);
         assert_eq!(script_list("ACCENTS"), accents);
+        let densities: Vec<_> = Density::ALL.iter().map(|d| d.name()).collect();
+        assert_eq!(script_list("DENSITIES"), densities);
     }
 
     #[test]
     fn document_carries_every_block_and_the_requested_classes() {
-        let doc = chrome_document(Theme::Dark, Accent::Teal);
+        let doc = chrome_document(Theme::Dark, Accent::Teal, Density::Standard);
         assert!(doc.contains(&tokens_css::class_blocks()));
+        assert!(doc.contains(&tokens_css::density_blocks()));
         assert_eq!(doc.matches("<html ").count(), 1);
-        assert!(doc.contains("<html lang=\"fr\" class=\"theme-dark accent-teal\">"));
+        assert!(
+            doc.contains("<html lang=\"fr\" class=\"theme-dark accent-teal density-standard\">")
+        );
         assert_eq!(
             doc.matches(":root.theme-").count(),
             Theme::ALL.len() + Theme::ALL.len() * Accent::ALL.len()

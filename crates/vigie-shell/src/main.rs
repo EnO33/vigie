@@ -670,7 +670,7 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
     )?;
     // The first batch: the document already loads in this theme, `setAppearance` is idempotent.
     paint(&host, first);
-    chrome.set_appearance(first.theme, first.accent)?;
+    chrome.set_appearance(first.theme, first.accent, first.density)?;
     chrome.render_appearance(&session.view())?;
     chrome.render(&browser.tab_bar(), &browser.address_bar())?;
     let mut marker = ReadyMarker::new(args.ready_marker);
@@ -744,7 +744,7 @@ fn failed(error: &ShellError) -> ExitCode {
 macro_rules! look_io {
     ($chrome:expr) => {
         (
-            |t, a| $chrome.set_appearance(t, a),
+            |t, a, d| $chrome.set_appearance(t, a, d),
             |v| $chrome.render_appearance(&v),
         )
     };
@@ -796,8 +796,8 @@ fn run_window(args: &Args) -> ExitCode {
             reload_wanted(&event, &mut watch, || chrome.is_loaded()),
             &mut budget,
             &mut watch,
-            || look.recover(|t, a| chrome.reload(t, a)),
-            || look.recover(|t, a| chrome.restart(t, a)),
+            || look.recover(|t, a, d| chrome.reload(t, a, d)),
+            || look.recover(|t, a, d| chrome.restart(t, a, d)),
             &start_timer,
             || {
                 look.resend(set_look, render_look);

@@ -1717,14 +1717,14 @@ fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
     };
     let sidebar = tokens(Theme::Dark, Accent::Teal).sidebar_bg;
     let dark = format!(
-        "\"rgb({}, {}, {})|theme-dark accent-teal\"",
+        "\"rgb({}, {}, {})|theme-dark accent-teal density-standard\"",
         sidebar.r(),
         sidebar.g(),
         sidebar.b()
     );
     // Called right after the build, without waiting for the first load to end.
     chrome
-        .set_appearance(Theme::Dark, Accent::Teal)
+        .set_appearance(Theme::Dark, Accent::Teal, Density::Standard)
         .map_err(|e| e.to_string())?;
     wait_until("dark background after set_appearance", || Ok(bg()? == dark))?;
     // Computed `--accent` and `color-scheme` follow the tokens, for a light and a dark theme.
@@ -1733,7 +1733,7 @@ fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
     for (theme, accent) in [(Theme::Dark, Accent::Teal), (Theme::Light, Accent::Orange)] {
         let t = tokens(theme, accent);
         chrome
-            .set_appearance(theme, accent)
+            .set_appearance(theme, accent, Density::Standard)
             .map_err(|e| e.to_string())?;
         let expected = format!("\"{}|{}\"", t.accent, t.scheme.name());
         wait_until("computed accent and color-scheme", || {
@@ -1741,7 +1741,7 @@ fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
         })?;
     }
     chrome
-        .set_appearance(Theme::Dark, Accent::Teal)
+        .set_appearance(Theme::Dark, Accent::Teal, Density::Standard)
         .map_err(|e| e.to_string())?;
     wait_until("dark background again", || Ok(bg()? == dark))?;
     chrome_js(
@@ -1750,7 +1750,7 @@ fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
     )?;
     check(bg()? == dark, "unknown theme changed the page")?;
     chrome
-        .reload(Theme::Dark, Accent::Teal)
+        .reload(Theme::Dark, Accent::Teal, Density::Standard)
         .map_err(|e| e.to_string())?;
     wait_until("last appearance after reload", || {
         Ok(chrome.is_loaded() && bg()? == dark)
@@ -1763,7 +1763,7 @@ fn run_chrome_appearance(env: &X11Environment) -> Result<(), String> {
 fn run_chrome_recovery_appearance(env: &X11Environment) -> Result<(), String> {
     let sidebar = tokens(Theme::Dark, Accent::Violet).sidebar_bg;
     let expected = format!(
-        "\"rgb({}, {}, {})|theme-dark accent-violet\"",
+        "\"rgb({}, {}, {})|theme-dark accent-violet density-dense\"",
         sidebar.r(),
         sidebar.g(),
         sidebar.b()
@@ -1779,14 +1779,118 @@ fn run_chrome_recovery_appearance(env: &X11Environment) -> Result<(), String> {
         wait_until("first load", || Ok(chrome.is_loaded()))?;
         check(bg()? != expected, "chrome started already Dark/Violet")?;
         if restart {
-            chrome.restart(Theme::Dark, Accent::Violet)
+            chrome.restart(Theme::Dark, Accent::Violet, Density::Dense)
         } else {
-            chrome.reload(Theme::Dark, Accent::Violet)
+            chrome.reload(Theme::Dark, Accent::Violet, Density::Dense)
         }
         .map_err(|e| e.to_string())?;
         wait_until("session appearance after recovery", || {
             Ok(chrome.is_loaded() && bg()? == expected)
         })?;
+    }
+    Ok(())
+}
+
+/// Density (story #1113), in one document, with the sidebar beside the AI panel (1024 × 768): the class switch needs no reload, an unknown name
+/// changes nothing, Dense fits more tab rows at the same font size, and every visible control is
+/// at least `TARGET_MIN` square in each density under each theme.
+fn run_chrome_density(env: &X11Environment) -> Result<(), String> {
+    let (chrome, _window, _host, ()) = open_chrome_in(
+        env.clone(),
+        Rc::new(|_| {}),
+        Rc::new(|| {}),
+        Some((1024, 768)),
+        |_, _| {
+            Ok((
+                PageArea::new(0, 0, 1024, 768).map_err(|e| e.to_string())?,
+                (),
+            ))
+        },
+    )?;
+    let mut strip = TabStrip::new();
+    let mut rows = Vec::new();
+    for n in 0..30 {
+        rows.push(row(&mut strip, &format!("tab {n}"))?);
+    }
+    chrome
+        .render(&rows, &no_address())
+        .map_err(|e| e.to_string())?;
+    let class = || chrome_js(&chrome, "document.documentElement.className");
+    let apply = |theme: Theme, density: Density| -> Result<(), String> {
+        chrome
+            .set_appearance(theme, Accent::Blue, density)
+            .map_err(|e| e.to_string())?;
+        let want = format!(
+            "\"theme-{} accent-blue density-{}\"",
+            theme.name(),
+            density.name()
+        );
+        wait_until("density class applied", || Ok(class()? == want))
+    };
+    // Fully visible rows and the font size of a tab label.
+    let rows_probe = "(() => { const li = [...document.querySelectorAll('#tabs li')]; \
+                      const n = li.filter(l => { const r = l.getBoundingClientRect(); \
+                      return r.top >= 0 && r.bottom <= window.innerHeight; }).length; \
+                      return n + '|' + getComputedStyle(document.querySelector('#tabs button.tab')).fontSize; })()";
+    let mut seen = Vec::new();
+    for density in Density::ALL {
+        apply(Theme::Light, *density)?;
+        let got = chrome_js(&chrome, rows_probe)?;
+        let (n, font) = got
+            .trim_matches('"')
+            .split_once('|')
+            .ok_or("no probe result")?;
+        seen.push((
+            n.parse::<u32>().map_err(|e| e.to_string())?,
+            font.to_owned(),
+        ));
+    }
+    let (standard, dense) = (
+        seen.first().ok_or("no standard")?,
+        seen.get(1).ok_or("no dense")?,
+    );
+    check(
+        dense.0 > standard.0,
+        &format!("dense fits {} rows, standard {}", dense.0, standard.0),
+    )?;
+    check(dense.1 == standard.1, "tab font size changed with density")?;
+    // An unknown density name changes nothing, and does not throw.
+    apply(Theme::Light, Density::Dense)?;
+    chrome_js(
+        &chrome,
+        "window.vigie.setAppearance({theme: 'dark', accent: 'teal', density: 'huge'}); 1",
+    )?;
+    check(
+        class()? == "\"theme-light accent-blue density-dense\"",
+        "unknown density changed the page",
+    )?;
+    // Every visible control, with every panel open: the first offender is named by selector.
+    chrome_js(
+        &chrome,
+        "document.querySelectorAll('section').forEach(s => { s.hidden = false; }); 1",
+    )?;
+    let target_min = vigie_app::design::TARGET_MIN.get();
+    let probe = format!(
+        "(() => {{ for (const e of document.querySelectorAll(\
+         'button, input, select, textarea, [role=button]')) {{ \
+         const r = e.getBoundingClientRect(); if (r.width === 0 && r.height === 0) continue; \
+         if (r.width < {target_min} || r.height < {target_min}) \
+         return e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (e.className ? '.' + e.className : '') \
+         + '[' + (e.type ?? '') + '] ' + r.width + 'x' + r.height; }} return 'ok'; }})()"
+    );
+    for theme in Theme::ALL {
+        for density in Density::ALL {
+            apply(*theme, *density)?;
+            let got = chrome_js(&chrome, &probe)?;
+            check(
+                got == "\"ok\"",
+                &format!(
+                    "{} {}: control under {target_min}px: {got}",
+                    theme.name(),
+                    density.name()
+                ),
+            )?;
+        }
     }
     Ok(())
 }
@@ -1832,18 +1936,22 @@ fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
             t.indicator_width.get()
         );
         let expected = format!(
-            "\"theme-{} accent-{}|{face}|{face}|{face}|{face}|base-select|{face}|{face}|draft|{face}|{bar}|{}|{}|ai-provider\"",
+            "\"theme-{} accent-{} density-standard|{face}|{face}|{face}|{face}|base-select|{face}|{face}|draft|{face}|{bar}|{}|{}|ai-provider\"",
             theme.name(),
             accent.name(),
             rgb(t.text),
             rgb(t.user_turn)
         );
         chrome
-            .set_appearance(theme, accent)
+            .set_appearance(theme, accent, Density::Standard)
             .map_err(|e| e.to_string())?;
         wait_until("appearance applied", || {
             Ok(chrome_js(&chrome, "document.documentElement.className")?
-                == format!("\"theme-{} accent-{}\"", theme.name(), accent.name()))
+                == format!(
+                    "\"theme-{} accent-{} density-standard\"",
+                    theme.name(),
+                    accent.name()
+                ))
         })?;
         // Added after the switch, once per theme: the probe must not grow the select per poll.
         chrome_js(
@@ -1866,7 +1974,7 @@ fn run_chrome_control_faces(env: &X11Environment) -> Result<(), String> {
 fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
     let (chrome, window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
     chrome
-        .set_appearance(Theme::Dark, Accent::Blue)
+        .set_appearance(Theme::Dark, Accent::Blue, Density::Standard)
         .map_err(|e| e.to_string())?;
     let t = tokens(Theme::Dark, Accent::Blue);
     let (accent, border, pressed) = (rgb(t.accent), rgb(t.border), rgb(t.user_turn));
@@ -2186,14 +2294,14 @@ fn run_chrome_crash_loops(env: &X11Environment) -> Result<(), String> {
     check(pump(TIMEOUT, || lost.get() == 1), "first ChromeLost")?;
     replay(&mut ui, "a")?;
     ui.chrome
-        .reload(Theme::Light, Accent::Blue)
+        .reload(Theme::Light, Accent::Blue, Density::Standard)
         .map_err(|e| e.to_string())?;
     // The reloaded process dies at once, possibly before `Finished`.
     kill_new_web_process(&mut known)?;
     check(pump(TIMEOUT, || lost.get() == 2), "second ChromeLost")?;
     replay(&mut ui, "a")?;
     ui.chrome
-        .reload(Theme::Light, Accent::Blue)
+        .reload(Theme::Light, Accent::Blue, Density::Standard)
         .map_err(|e| e.to_string())?;
     wait_until("state replayed after two crashes", || replayed(&ui))
 }
@@ -2205,7 +2313,7 @@ fn run_chrome_restart(env: &X11Environment) -> Result<(), String> {
     wait_until("state replayed", || replayed(&ui))?;
     let before = web_pids()?;
     ui.chrome
-        .restart(Theme::Light, Accent::Blue)
+        .restart(Theme::Light, Accent::Blue, Density::Standard)
         .map_err(|e| e.to_string())?;
     replay(&mut ui, "a")?;
     wait_until("state replayed after restart", || replayed(&ui))?;
@@ -2251,16 +2359,16 @@ fn double_load(
 fn run_chrome_double_restart_reload(env: &X11Environment) -> Result<(), String> {
     double_load(
         env,
-        |c| c.restart(Theme::Light, Accent::Blue),
-        |c| c.reload(Theme::Light, Accent::Blue),
+        |c| c.restart(Theme::Light, Accent::Blue, Density::Standard),
+        |c| c.reload(Theme::Light, Accent::Blue, Density::Standard),
     )
 }
 
 fn run_chrome_double_reload(env: &X11Environment) -> Result<(), String> {
     double_load(
         env,
-        |c| c.reload(Theme::Light, Accent::Blue),
-        |c| c.reload(Theme::Light, Accent::Blue),
+        |c| c.reload(Theme::Light, Accent::Blue, Density::Standard),
+        |c| c.reload(Theme::Light, Accent::Blue, Density::Standard),
     )
 }
 
@@ -2324,7 +2432,7 @@ fn run_chrome_history_query_recovery(env: &X11Environment) -> Result<(), String>
         .render_history(Some(&panel))
         .map_err(|e| e.to_string())?;
     ui.chrome
-        .reload(Theme::Light, Accent::Blue)
+        .reload(Theme::Light, Accent::Blue, Density::Standard)
         .map_err(|e| e.to_string())?;
     wait_until("query restored after the rebuild", || shown(&ui))
 }
@@ -2402,7 +2510,7 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
     )?;
     ui.received.borrow_mut().clear();
     ui.chrome
-        .reload(Theme::Light, Accent::Blue)
+        .reload(Theme::Light, Accent::Blue, Density::Standard)
         .map_err(|e| e.to_string())?;
     wait_until("state replayed after the reload", || replayed(&ui))?;
     // The new document announces itself again (ADR-0012 recovery reload).
@@ -2896,7 +3004,7 @@ fn run_chrome_reveal(env: &X11Environment) -> Result<(), String> {
     )?;
     // Guards. A reloading chrome (not loaded) refuses `reveal` and can still be concealed.
     chrome
-        .restart(Theme::Light, Accent::Blue)
+        .restart(Theme::Light, Accent::Blue, Density::Standard)
         .map_err(|e| e.to_string())?;
     check(!chrome.is_loaded(), "restart did not unload the chrome")?;
     check(
@@ -5718,6 +5826,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_font(&env))
             .and_then(|()| run_chrome_appearance(&env))
             .and_then(|()| run_chrome_recovery_appearance(&env))
+            .and_then(|()| run_chrome_density(&env))
             .and_then(|()| run_chrome_control_faces(&env))
             .and_then(|()| run_chrome_button_cues(&env))
             .and_then(|()| run_chrome_active_indicator(&env))
