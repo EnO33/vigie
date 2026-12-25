@@ -2703,10 +2703,17 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
 fn panel_chord_reaches_the_handler(ui: &Ui) -> Result<(), String> {
     let count = Rc::new(std::cell::Cell::new(0_u32));
     let seen = Rc::clone(&count);
-    let handlers = vigie_adapter_wry::on_panel_toggle(ui.window.gtk_window(), move || {
+    let mut handlers = vigie_adapter_wry::on_panel_toggle(ui.window.gtk_window(), move || {
         seen.set(seen.get().saturating_add(1));
     });
-    let result = send_chords(ui, &count);
+    let reveals = Rc::new(std::cell::Cell::new(0_u32));
+    let seen_reveals = Rc::clone(&reveals);
+    handlers.extend(vigie_adapter_wry::on_chord(
+        ui.window.gtk_window(),
+        vigie_adapter_wry::Chord::RevealToggle,
+        move || seen_reveals.set(seen_reveals.get().saturating_add(1)),
+    ));
+    let result = send_chords(ui, &count, &reveals);
     // Later scenarios send keys to the chrome view: leave no handler behind.
     for id in handlers {
         ObjectExt::disconnect(ui.window.gtk_window(), id);
@@ -2714,7 +2721,11 @@ fn panel_chord_reaches_the_handler(ui: &Ui) -> Result<(), String> {
     result
 }
 
-fn send_chords(ui: &Ui, count: &std::cell::Cell<u32>) -> Result<(), String> {
+fn send_chords(
+    ui: &Ui,
+    count: &std::cell::Cell<u32>,
+    reveals: &std::cell::Cell<u32>,
+) -> Result<(), String> {
     // No window manager under Xvfb: take the X input focus by hand, or the keys go nowhere.
     gtk::prelude::WidgetExt::window(ui.window.gtk_window())
         .ok_or("window not realized")?
@@ -2749,8 +2760,17 @@ fn send_chords(ui: &Ui, count: &std::cell::Cell<u32>) -> Result<(), String> {
             count.get() == expected,
             &format!("chord {mods}+{key}: count {}", count.get()),
         )?;
+        check(reveals.get() == 0, "panel chord reached the reveal handler")?;
     }
-    Ok(())
+    let status = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&script)
+        .args(["chord", "ctrl,shift", "s"])
+        .status()
+        .map_err(|e| e.to_string())?;
+    check(status.success(), "xtest_input.py")?;
+    wait_until("reveal chord", || Ok(reveals.get() == 1))?;
+    check(count.get() == 2, "reveal chord reached the panel handler")
 }
 
 /// `WryChrome::focus` makes the interface view the window's focus widget.
