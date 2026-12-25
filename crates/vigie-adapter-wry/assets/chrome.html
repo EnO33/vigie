@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-TVQn8AyTlCwpMrDJiDhPLCW7ZndMcyIRwgqIN38xqkc='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-KgB30YEkJX4Kcf+gGkkUgu3mSA2y7cFVKB0sdPjRpWk='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -578,9 +578,10 @@ const removal = twoStep("Retirer");
 const resetRemoval = removal.reset;
 const keysClose = document.getElementById("keys-close");
 // Disabling or replacing the focused control drops focus to the body, where Escape would conceal
-// the chrome with the panel still open: keep focus inside the panel.
+// the chrome with the panel still open: refocus only when focus was lost, never when it sits elsewhere
+// on purpose (a late render must not steal the address bar).
 // A just-disabled button is still `activeElement` until WebKit's next focus fixup, so test `disabled` too.
-const keysKeepFocus = () => { const a = document.activeElement; if (!keysPanel.contains(a) || a.disabled) keysClose.focus(); };
+const keysKeepFocus = () => { const a = document.activeElement; if (a === null || a === document.body || (keysPanel.contains(a) && a.disabled)) keysClose.focus(); };
 // Between sending and the next `renderKeys` (the worker may wait on an unlock prompt).
 const keysWorking = () => {
   resetRemoval();

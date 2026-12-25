@@ -3267,6 +3267,21 @@ fn escape_on(
     expect_sent(ui, expected, what)
 }
 
+/// A late keys render must not take focus from the address bar.
+fn late_keys_render_keeps_focus(ui: &Ui) -> Result<(), String> {
+    eval_ok(
+        ui,
+        "document.getElementById('keys-open').onclick(); document.getElementById('address').focus(); window.vigie.renderKeys({opening: keysOpening, keychain: 'available', rows: [{provider: 'openai', state: 'not_configured'}]}); 1",
+    )?;
+    wait_js(
+        ui,
+        "document.activeElement.id",
+        "\"address\"",
+        "a late keys render stole focus from the address bar",
+    )?;
+    eval_ok(ui, "document.getElementById('keys-close').onclick(); 1")
+}
+
 /// After Save the panel disables the focused button: focus must stay in the panel, so a real Escape closes it.
 fn escape_after_save(ui: &Ui) -> Result<(), String> {
     eval_ok(
@@ -3338,6 +3353,7 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
         )?;
         ui.received.borrow_mut().clear();
     }
+    late_keys_render_keeps_focus(ui)?;
     escape_after_save(ui)?;
     // A draft in the AI prompt does not consume Escape and survives it.
     eval_ok(
