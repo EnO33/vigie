@@ -2795,6 +2795,7 @@ fn chrome_focus_takes_the_keyboard(ui: &Ui, view: &webkit2gtk::WebView) -> Resul
 fn escape_on(
     ui: &Ui,
     selector: &str,
+    init: &str,
     expected: &[Result<UiCommand, UiMessageError>],
     what: &str,
 ) -> Result<(), String> {
@@ -2802,7 +2803,7 @@ fn escape_on(
     eval_ok(
         ui,
         &format!(
-            "document.querySelector({selector:?}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape', bubbles: true, cancelable: true}})); 1"
+            "document.querySelector({selector:?}).dispatchEvent(new KeyboardEvent('keydown', {{key: 'Escape', {init} bubbles: true, cancelable: true}})); 1"
         ),
     )?;
     expect_sent(ui, expected, what)
@@ -2812,7 +2813,8 @@ fn escape_on(
 fn escape_conceals_only_when_unconsumed(ui: &Ui) -> Result<(), String> {
     escape_on(
         ui,
-        "#tabs button, #address",
+        "#new",
+        "",
         &[Ok(UiCommand::Conceal)],
         "escape on a control conceals once",
     )?;
@@ -2824,19 +2826,25 @@ fn escape_conceals_only_when_unconsumed(ui: &Ui) -> Result<(), String> {
     escape_on(
         ui,
         "#address",
+        "",
         &[],
         "escape in an edited address does not conceal",
     )?;
     // An IME composition ends with Escape: not a command.
-    ui.received.borrow_mut().clear();
+    for (init, what) in [
+        (
+            "isComposing: true,",
+            "escape with isComposing does not conceal",
+        ),
+        ("keyCode: 229,", "escape with keyCode 229 does not conceal"),
+    ] {
+        escape_on(ui, "#address", init, &[], what)?;
+    }
+    // `ai_stop` without `conceal` is covered by `ai_picker_keys` (real Escape, `no_message`).
     eval_ok(
         ui,
-        "document.getElementById('address').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', isComposing: true, bubbles: true, cancelable: true})); \
-         document.getElementById('address').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', keyCode: 229, bubbles: true, cancelable: true})); 1",
+        "document.getElementById('address').value = lastAddress; 1",
     )?;
-    expect_sent(ui, &[], "escape during a composition does not conceal")?;
-    // `ai_stop` without `conceal` is covered by `ai_picker_keys` (real Escape, `no_message`).
-    eval_ok(ui, "document.getElementById('address').value = ''; 1")?;
     Ok(())
 }
 
@@ -2844,7 +2852,8 @@ fn escape_conceals_only_when_unconsumed(ui: &Ui) -> Result<(), String> {
 fn focus_sink_sees_in_then_out(ui: &Ui, view: &webkit2gtk::WebView) -> Result<(), String> {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seen);
-    ui.chrome
+    let _handlers = ui
+        .chrome
         .on_focus(move |focused| sink.borrow_mut().push(focused));
     gtk::prelude::GtkWindowExt::set_focus(ui.window.gtk_window(), None::<&gtk::Widget>);
     pump(Duration::from_millis(300), || false);

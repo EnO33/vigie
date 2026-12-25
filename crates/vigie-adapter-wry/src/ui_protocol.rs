@@ -2423,7 +2423,7 @@ mod keys_tests {
             decode(r#"{"cmd":"conceal","x":1}"#),
             Err(UiMessageError::Malformed)
         );
-        assert!(decode(r#"{"cmd":"Conceal"}"#).is_err());
+        assert_eq!(decode(r#"{"cmd":"Conceal"}"#), Err(UiMessageError::Unknown));
     }
 
     #[test]
