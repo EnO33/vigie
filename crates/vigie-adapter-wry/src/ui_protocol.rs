@@ -166,7 +166,8 @@ enum WireCommand {
     InterfaceShown {},
     Conceal {},
     // Appearance wire shape: `{"cmd":"appearance_theme","value":"dark"}`; `value` is the
-    // vocabulary name (`system` included for the theme) or a boolean for the card.
+    // vocabulary name (`system` included for the theme, `standard`/`dense` for the density) or a
+    // boolean for the card and compact switches.
     AppearanceOpen {},
     AppearanceClose {},
     AppearanceTheme {
@@ -1756,6 +1757,24 @@ mod tests {
                 "backdrop",
                 v.name(),
                 AppearanceCommand::SetBackdrop(*v),
+            );
+        }
+        for on in [false, true] {
+            let choice = Appearance {
+                compact: on,
+                ..Appearance::default()
+            };
+            let view = AppearanceView {
+                choice,
+                open: false,
+                notice: None,
+            };
+            let js = encode_appearance_view(&view).unwrap();
+            assert!(js.contains(&format!(r#""compact":{on}"#)));
+            let raw = format!(r#"{{"cmd":"appearance_compact","value":{on}}}"#);
+            assert_eq!(
+                decode(&raw),
+                Ok(UiCommand::Appearance(AppearanceCommand::SetCompact(on)))
             );
         }
         for v in Density::ALL {
