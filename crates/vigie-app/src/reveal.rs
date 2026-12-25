@@ -3,6 +3,8 @@
 //! A pure state machine: the shell feeds [`RevealEvent`]s in and applies the
 //! [`RevealEffects`] that come out. No toolkit type appears here.
 
+use crate::layout::{ChromeMode, PanelState};
+
 /// Width, in logical px, of the window's left strip that reveals the chrome.
 pub const EDGE_ZONE: u32 = 4;
 
@@ -36,7 +38,7 @@ pub fn pointer_zone(x: Option<u32>, chrome_width: u32, window_width: u32) -> Poi
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RevealEvent {
     /// Compact mode switched on or off.
-    Compact(bool),
+    Compact(ChromeMode),
     /// The pointer entered a zone.
     Pointer(PointerZone),
     /// The reveal shortcut was pressed.
@@ -45,8 +47,8 @@ pub enum RevealEvent {
     Escape,
     /// `true`: keyboard focus is inside the chrome.
     Focus(bool),
-    /// A panel (menu, popover) anchored to the chrome opened or closed.
-    Panel(bool),
+    /// The AI panel opened or closed.
+    Panel(PanelState),
 }
 
 /// Where keyboard focus should go.
@@ -69,6 +71,7 @@ pub struct RevealEffects {
 }
 
 /// Visibility state; `Hover` and `Shortcut` record what revealed the chrome.
+/// `Shortcut` becomes `ShortcutEntered` once focus has entered the chrome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     /// Compact off: always shown.
@@ -76,6 +79,7 @@ enum Mode {
     Hidden,
     Hover,
     Shortcut,
+    ShortcutEntered,
 }
 
 /// Visibility state of the chrome.
@@ -88,11 +92,14 @@ pub struct ChromeReveal {
 }
 
 impl ChromeReveal {
-    /// Starts docked (`compact` off) or hidden (`compact` on).
+    /// Starts docked or, in overlay mode, hidden.
     #[must_use]
-    pub fn new(compact: bool) -> Self {
+    pub fn new(mode: ChromeMode) -> Self {
         Self {
-            mode: if compact { Mode::Hidden } else { Mode::Docked },
+            mode: match mode {
+                ChromeMode::Overlay => Mode::Hidden,
+                ChromeMode::Docked => Mode::Docked,
+            },
             focus_inside: false,
             panel: false,
             zone: PointerZone::Outside,
@@ -109,15 +116,24 @@ impl ChromeReveal {
     pub fn apply(&mut self, event: RevealEvent) -> RevealEffects {
         let compact = self.mode != Mode::Docked;
         match event {
-            RevealEvent::Compact(on) => return self.set_compact(on),
+            RevealEvent::Compact(mode) => return self.set_compact(mode),
             RevealEvent::Pointer(zone) => {
                 self.zone = zone;
                 if self.mode == Mode::Hidden && zone == PointerZone::Edge {
                     return self.set(Mode::Hover, None);
                 }
             }
-            RevealEvent::Focus(inside) => self.focus_inside = inside,
-            RevealEvent::Panel(open) => {
+            RevealEvent::Focus(inside) => {
+                self.focus_inside = inside;
+                match (self.mode, inside) {
+                    (Mode::Shortcut, true) => self.mode = Mode::ShortcutEntered,
+                    // Focus left a shortcut chrome: it now follows the hover rules.
+                    (Mode::ShortcutEntered, false) => self.mode = Mode::Hover,
+                    _ => {}
+                }
+            }
+            RevealEvent::Panel(state) => {
+                let open = state == PanelState::Open;
                 self.panel = open;
                 if open && self.mode == Mode::Hidden {
                     return self.set(Mode::Hover, None);
@@ -138,14 +154,17 @@ impl ChromeReveal {
         self.hover_hide()
     }
 
-    fn set_compact(&mut self, on: bool) -> RevealEffects {
-        match (on, self.mode) {
-            (false, Mode::Docked) | (true, Mode::Hidden | Mode::Hover | Mode::Shortcut) => {
-                RevealEffects::default()
-            }
-            (false, _) => self.set(Mode::Docked, None),
-            (true, _) if self.panel => self.set(Mode::Hover, None),
-            (true, _) => {
+    fn set_compact(&mut self, mode: ChromeMode) -> RevealEffects {
+        let overlay = mode == ChromeMode::Overlay;
+        if overlay == (self.mode != Mode::Docked) {
+            return RevealEffects::default();
+        }
+        // The pointer watch only runs in overlay mode: a zone from before is stale.
+        self.zone = PointerZone::Outside;
+        match overlay {
+            false => self.set(Mode::Docked, None),
+            true if self.panel => self.set(Mode::Hover, None),
+            true => {
                 let focus = self.focus_inside.then_some(FocusTarget::Page);
                 self.set(Mode::Hidden, focus)
             }
@@ -164,6 +183,10 @@ impl ChromeReveal {
     fn set(&mut self, mode: Mode, focus: Option<FocusTarget>) -> RevealEffects {
         let before = self.is_shown();
         self.mode = mode;
+        // A requested move to the page is taken as done: no blur report is awaited.
+        if focus == Some(FocusTarget::Page) {
+            self.focus_inside = false;
+        }
         let after = self.is_shown();
         RevealEffects {
             show: (before != after).then_some(after),
@@ -175,6 +198,8 @@ impl ChromeReveal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ChromeMode::{Docked, Overlay};
+    use PanelState::{Closed, Open};
     use PointerZone::{Chrome, Edge, Outside, Page};
     use RevealEvent as E;
     use proptest::prelude::*;
@@ -205,26 +230,35 @@ mod tests {
 
     #[test]
     fn compact_off_ignores_everything_but_compact_on() {
-        let mut r = ChromeReveal::new(false);
+        let mut r = ChromeReveal::new(Docked);
         assert!(r.is_shown());
         for e in [
             E::Pointer(Edge),
             E::Pointer(Page),
             E::Chord,
             E::Escape,
-            E::Panel(true),
-            E::Panel(false),
+            E::Panel(Open),
+            E::Panel(Closed),
             E::Focus(false),
+            E::Focus(true),
+            E::Pointer(Chrome),
+            E::Pointer(Outside),
+            E::Compact(Docked),
         ] {
             assert!(quiet(r.apply(e)));
             assert!(r.is_shown());
         }
-        assert_eq!(go(&mut r, E::Compact(true)), HIDE);
+        let e5 = r.apply(E::Compact(Overlay));
+        assert_eq!(e5.show, HIDE);
+        // Focus was reported inside above, so the hide asks for the page.
+        assert_eq!(e5.focus, Some(FocusTarget::Page));
+        let e6 = ChromeReveal::new(Docked).apply(E::Compact(Overlay));
+        assert_eq!((e6.show, e6.focus), (HIDE, None));
     }
 
     #[test]
     fn hover_reveals_and_hides() {
-        let mut r = ChromeReveal::new(true);
+        let mut r = ChromeReveal::new(Overlay);
         assert!(!r.is_shown());
         let e1 = r.apply(E::Pointer(Edge));
         assert_eq!((e1.show, e1.focus), (SHOW, None));
@@ -237,7 +271,7 @@ mod tests {
 
     #[test]
     fn focus_keeps_hover_chrome_open() {
-        let mut r = ChromeReveal::new(true);
+        let mut r = ChromeReveal::new(Overlay);
         go(&mut r, E::Pointer(Edge));
         go(&mut r, E::Focus(true));
         assert!(quiet(r.apply(E::Pointer(Page))));
@@ -246,7 +280,7 @@ mod tests {
 
     #[test]
     fn focus_lost_with_pointer_in_chrome_stays() {
-        let mut r = ChromeReveal::new(true);
+        let mut r = ChromeReveal::new(Overlay);
         go(&mut r, E::Pointer(Edge));
         go(&mut r, E::Focus(true));
         go(&mut r, E::Pointer(Chrome));
@@ -256,7 +290,7 @@ mod tests {
 
     #[test]
     fn chord_shows_then_ignores_pointer_then_hides() {
-        let mut r = ChromeReveal::new(true);
+        let mut r = ChromeReveal::new(Overlay);
         let e2 = r.apply(E::Chord);
         assert_eq!((e2.show, e2.focus), (SHOW, Some(FocusTarget::Chrome)));
         assert!(quiet(r.apply(E::Pointer(Page))));
@@ -270,67 +304,168 @@ mod tests {
 
     #[test]
     fn escape_when_hidden_is_noop() {
-        let mut r = ChromeReveal::new(true);
+        let mut r = ChromeReveal::new(Overlay);
         assert!(quiet(r.apply(E::Escape)));
     }
 
     #[test]
     fn panel_pins_chrome() {
-        let mut r = ChromeReveal::new(true);
-        assert_eq!(go(&mut r, E::Panel(true)), SHOW);
+        let mut r = ChromeReveal::new(Overlay);
+        assert_eq!(go(&mut r, E::Panel(Open)), SHOW);
         assert!(quiet(r.apply(E::Chord)));
         assert!(quiet(r.apply(E::Escape)));
         assert!(quiet(r.apply(E::Pointer(Page))));
-        assert_eq!(go(&mut r, E::Panel(false)), HIDE);
+        assert_eq!(go(&mut r, E::Panel(Closed)), HIDE);
     }
 
     #[test]
     fn panel_close_stays_when_pointer_in_chrome_or_focus_inside() {
-        let mut r = ChromeReveal::new(true);
-        go(&mut r, E::Panel(true));
+        let mut r = ChromeReveal::new(Overlay);
+        go(&mut r, E::Panel(Open));
         go(&mut r, E::Pointer(Chrome));
-        assert!(quiet(r.apply(E::Panel(false))));
+        assert!(quiet(r.apply(E::Panel(Closed))));
 
-        let mut r2 = ChromeReveal::new(true);
-        go(&mut r2, E::Panel(true));
+        let mut r2 = ChromeReveal::new(Overlay);
+        go(&mut r2, E::Panel(Open));
         go(&mut r2, E::Pointer(Page));
         go(&mut r2, E::Focus(true));
-        assert!(quiet(r2.apply(E::Panel(false))));
+        assert!(quiet(r2.apply(E::Panel(Closed))));
         assert!(r2.is_shown());
     }
 
     #[test]
     fn compact_off_docks_and_compact_on_hides_with_focus() {
-        let mut r = ChromeReveal::new(true);
+        let mut r = ChromeReveal::new(Overlay);
         go(&mut r, E::Pointer(Edge));
         go(&mut r, E::Focus(true));
-        let e5 = r.apply(E::Compact(false));
-        assert!(e5.show.is_none() && e5.focus.is_none());
+        let e5 = r.apply(E::Compact(Docked));
+        assert!(quiet(e5));
         assert!(r.is_shown());
-        let e6 = r.apply(E::Compact(true));
+        let e6 = r.apply(E::Compact(Overlay));
         assert_eq!((e6.show, e6.focus), (HIDE, Some(FocusTarget::Page)));
     }
 
     #[test]
-    fn adversarial_inputs_are_harmless() {
-        let mut r = ChromeReveal::new(true);
+    fn chords_toggle() {
+        let mut r = ChromeReveal::new(Overlay);
+        for n in 0..50 {
+            go(&mut r, E::Chord);
+            assert_eq!(r.is_shown(), n % 2 == 0);
+        }
+    }
+
+    fn after_compact_switch(pointer: Option<PointerZone>) -> ChromeReveal {
+        let mut r = ChromeReveal::new(Overlay);
+        go(&mut r, E::Pointer(Page));
+        go(&mut r, E::Compact(Docked));
+        go(&mut r, E::Panel(Open));
+        go(&mut r, E::Compact(Overlay));
+        if let Some(z) = pointer {
+            go(&mut r, E::Pointer(z));
+        }
+        r
+    }
+
+    #[test]
+    fn compact_switch_resets_zone() {
+        let mut over_chrome = after_compact_switch(Some(Chrome));
+        assert!(quiet(over_chrome.apply(E::Panel(Closed))));
+        let mut unknown = after_compact_switch(None);
+        assert_eq!(go(&mut unknown, E::Panel(Closed)), HIDE);
+    }
+
+    #[test]
+    fn explicit_hide_is_not_undone_by_a_still_pointer() {
+        for hide in [E::Chord, E::Escape] {
+            let mut r = ChromeReveal::new(Overlay);
+            go(&mut r, E::Pointer(Edge));
+            assert_eq!(go(&mut r, hide), HIDE);
+            assert!(!r.is_shown());
+            go(&mut r, E::Pointer(Chrome));
+            assert_eq!(go(&mut r, E::Pointer(Edge)), SHOW);
+        }
+    }
+
+    #[test]
+    fn requested_page_focus_clears_focus_inside() {
+        let mut shown = ChromeReveal::new(Overlay);
+        go(&mut shown, E::Chord);
+        go(&mut shown, E::Focus(true));
+        let mut docked = ChromeReveal::new(Docked);
+        go(&mut docked, E::Focus(true));
+        let mut escaped = shown.clone();
+        for (r, ev) in [
+            (&mut shown, E::Chord),
+            (&mut escaped, E::Escape),
+            (&mut docked, E::Compact(Overlay)),
+        ] {
+            assert_eq!(r.apply(ev).focus, Some(FocusTarget::Page));
+            go(r, E::Pointer(Edge));
+            assert_eq!(go(r, E::Pointer(Page)), HIDE);
+        }
+    }
+
+    fn entered() -> ChromeReveal {
+        let mut r = ChromeReveal::new(Overlay);
+        go(&mut r, E::Chord);
+        go(&mut r, E::Focus(true));
+        r
+    }
+
+    #[test]
+    fn shortcut_chrome_hides_when_focus_moves_to_page() {
+        let mut r = entered();
+        go(&mut r, E::Pointer(Page));
+        assert_eq!(go(&mut r, E::Focus(false)), HIDE);
+    }
+
+    #[test]
+    fn shortcut_chrome_waits_for_focus_to_enter() {
+        let mut r = ChromeReveal::new(Overlay);
+        go(&mut r, E::Chord);
+        go(&mut r, E::Pointer(Page));
         assert!(quiet(r.apply(E::Focus(false))));
-        assert!(quiet(r.apply(E::Panel(false))));
-        assert!(quiet(r.apply(E::Panel(false))));
+        assert!(quiet(r.apply(E::Pointer(Page))));
+        assert!(r.is_shown());
+    }
+
+    #[test]
+    fn shortcut_chrome_with_pointer_over_it_hides_on_leave() {
+        let mut r = entered();
+        go(&mut r, E::Pointer(Chrome));
+        assert!(quiet(r.apply(E::Focus(false))));
+        assert_eq!(go(&mut r, E::Pointer(Page)), HIDE);
+    }
+
+    #[test]
+    fn shortcut_chrome_with_panel_open_stays_until_panel_closes() {
+        let mut r = entered();
+        go(&mut r, E::Panel(Open));
+        go(&mut r, E::Pointer(Page));
+        assert!(quiet(r.apply(E::Focus(false))));
+        assert_eq!(go(&mut r, E::Panel(Closed)), HIDE);
+    }
+
+    #[test]
+    fn adversarial_inputs_are_harmless() {
+        let mut r = ChromeReveal::new(Overlay);
+        assert!(quiet(r.apply(E::Focus(false))));
+        assert!(quiet(r.apply(E::Panel(Closed))));
+        assert!(quiet(r.apply(E::Panel(Closed))));
         go(&mut r, E::Pointer(Edge));
         assert!(quiet(r.apply(E::Pointer(Edge))));
-        assert!(quiet(r.apply(E::Compact(true))));
+        assert!(quiet(r.apply(E::Compact(Overlay))));
     }
 
     fn event() -> impl Strategy<Value = RevealEvent> {
         let zone = prop_oneof![Just(Edge), Just(Chrome), Just(Page), Just(Outside)];
         prop_oneof![
-            any::<bool>().prop_map(E::Compact),
+            prop_oneof![Just(Docked), Just(Overlay)].prop_map(E::Compact),
             zone.prop_map(E::Pointer),
             Just(E::Chord),
             Just(E::Escape),
             any::<bool>().prop_map(E::Focus),
-            any::<bool>().prop_map(E::Panel),
+            prop_oneof![Just(Closed), Just(Open)].prop_map(E::Panel),
         ]
     }
 
@@ -340,7 +475,7 @@ mod tests {
             compact in any::<bool>(),
             events in prop::collection::vec(event(), 0..64),
         ) {
-            let mut r = ChromeReveal::new(compact);
+            let mut r = ChromeReveal::new(if compact { Overlay } else { Docked });
             let mut replay = !compact;
             for ev in events {
                 if let Some(v) = r.apply(ev).show {
@@ -352,23 +487,29 @@ mod tests {
         }
 
         #[test]
-        fn chords_toggle(n in 0usize..50) {
-            let mut r = ChromeReveal::new(true);
-            for _ in 0..n {
-                go(&mut r, E::Chord);
+        fn focus_effects_match_visibility(events in prop::collection::vec(event(), 0..64)) {
+            let mut r = ChromeReveal::new(Overlay);
+            for ev in events {
+                let e = r.apply(ev);
+                match e.focus {
+                    Some(FocusTarget::Chrome) => {
+                        prop_assert_eq!((ev, e.show), (E::Chord, SHOW));
+                    }
+                    Some(FocusTarget::Page) => prop_assert_eq!(e.show, HIDE),
+                    None => {}
+                }
             }
-            prop_assert_eq!(r.is_shown(), n % 2 == 1);
         }
 
         #[test]
         fn panel_and_dock_invariants(events in prop::collection::vec(event(), 0..64)) {
-            let mut r = ChromeReveal::new(true);
+            let mut r = ChromeReveal::new(Overlay);
             let (mut panel, mut compact) = (false, true);
             for ev in events {
                 go(&mut r, ev);
                 match ev {
-                    E::Panel(p) => panel = p,
-                    E::Compact(c) => compact = c,
+                    E::Panel(p) => panel = p == Open,
+                    E::Compact(c) => compact = c == Overlay,
                     E::Pointer(_) | E::Chord | E::Escape | E::Focus(_) => {}
                 }
                 if panel {
