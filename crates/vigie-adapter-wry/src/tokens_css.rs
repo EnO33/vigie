@@ -221,8 +221,8 @@ mod tests {
         }
     }
 
-    /// `button.tab` and `button.entry` set `min-width: 0` (they shrink inside the sidebar), which
-    /// overrides the `--target-min` floor: the fixed sidebar must never be narrower than it.
+    /// Compares two constants only: the fixed sidebar is not narrower than `--target-min`. The
+    /// rendered width of each control is measured by the X11 probe in `run_chrome_density`.
     #[test]
     fn sidebar_is_not_narrower_than_the_target_floor() {
         assert!(TOKENS.sidebar_width >= TARGET_MIN);

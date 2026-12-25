@@ -75,7 +75,7 @@ fn compose(regular: &[u8], bold: &[u8]) -> String {
     CHROME_HTML.replacen(tokens_css::MARKER, &css, 1)
 }
 
-/// The composed interface document with `<html>` carrying the classes of `theme` and `accent`,
+/// The composed interface document with `<html>` carrying the classes of `theme`, `accent` and `density`,
 /// so the first paint already has them. The composition is built once.
 fn chrome_document(theme: Theme, accent: Accent, density: Density) -> String {
     static DOCUMENT: LazyLock<String> = LazyLock::new(|| compose(FONT_REGULAR, FONT_BOLD));
@@ -354,6 +354,8 @@ impl WryChrome {
     /// # Errors
     ///
     /// [`ChromeError::Build`] si wry échoue.
+    ///
+    /// `look` is the `(theme, accent, density)` the first document loads in.
     pub fn new(
         _env: X11Environment,
         host: ViewHost,
