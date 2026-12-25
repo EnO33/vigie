@@ -58,13 +58,13 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         card_margin(self.session.shown().card)
     }
 
-    /// Reloads or restarts the interface in the session's theme and accent (ADR-0016).
+    /// Reloads or restarts the interface in the session's theme, accent and density (ADR-0016).
     pub(crate) fn recover(&self, load: impl FnOnce(Theme, Accent, Density) -> Sent) -> Sent {
         let (theme, accent, density) = recovery_look(&self.session);
         load(theme, accent, density)
     }
 
-    /// First batch after a recovery: idempotent with the document's own theme.
+    /// First batch after a recovery: idempotent with the document's own look.
     pub(crate) fn resend(
         &self,
         set: impl FnOnce(Theme, Accent, Density) -> Sent,
@@ -628,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn set_appearance_is_sent_only_when_theme_or_accent_changes() {
+    fn set_appearance_is_sent_only_when_theme_accent_or_density_changes() {
         let (mut look, chrome) = (look(), Chrome::default());
         cmd(&mut look, &chrome, AppearanceCommand::SetCard(false));
         assert!(chrome.calls.borrow().iter().all(|c| c.0 != "set"));
@@ -644,5 +644,17 @@ mod tests {
             .filter(|c| c.0 == "set")
             .count();
         assert_eq!(sets, 1);
+        cmd(
+            &mut look,
+            &chrome,
+            AppearanceCommand::SetDensity(Density::Dense),
+        );
+        let sets_after_density = chrome
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.0 == "set")
+            .count();
+        assert_eq!(sets_after_density, 2);
     }
 }

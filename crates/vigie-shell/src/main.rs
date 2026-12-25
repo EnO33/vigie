@@ -665,10 +665,9 @@ fn start(args: &Args) -> Result<Shell, ShellError> {
         Rc::new(move || {
             forward(|e| lost_proxy.send_event(e), ShellEvent::ChromeLost, report);
         }),
-        first.theme,
-        first.accent,
+        (first.theme, first.accent, first.density),
     )?;
-    // The first batch: the document already loads in this theme, `setAppearance` is idempotent.
+    // The first batch: the document already loads in this look, `setAppearance` is idempotent.
     paint(&host, first);
     chrome.set_appearance(first.theme, first.accent, first.density)?;
     chrome.render_appearance(&session.view())?;

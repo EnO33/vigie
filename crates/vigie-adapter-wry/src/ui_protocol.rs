@@ -1812,25 +1812,23 @@ mod tests {
                 .iter()
                 .flat_map(move |a| Density::ALL.iter().map(move |d| (t, a, d)))
         }) {
-            {
-                let script = encode_appearance(*theme, *accent, *density).unwrap();
-                let names = format!("{} {} {}", theme.name(), accent.name(), density.name());
-                assert!(
-                    names
-                        .chars()
-                        .all(|c| c.is_ascii_lowercase() || c == '-' || c == ' ')
-                );
-                assert_eq!(script.matches('"').count(), 12, "{script}");
-                assert_eq!(
-                    script,
-                    format!(
-                        r#"vigie.setAppearance({{"theme":"{}","accent":"{}","density":"{}"}});"#,
-                        theme.name(),
-                        accent.name(),
-                        density.name()
-                    )
-                );
-            }
+            let script = encode_appearance(*theme, *accent, *density).unwrap();
+            let names = format!("{} {} {}", theme.name(), accent.name(), density.name());
+            assert!(
+                names
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '-' || c == ' ')
+            );
+            assert_eq!(script.matches('"').count(), 12, "{script}");
+            assert_eq!(
+                script,
+                format!(
+                    r#"vigie.setAppearance({{"theme":"{}","accent":"{}","density":"{}"}});"#,
+                    theme.name(),
+                    accent.name(),
+                    density.name()
+                )
+            );
         }
     }
 

@@ -1610,6 +1610,19 @@ fn open_chrome_in<A>(
     inner: Option<(u32, u32)>,
     area_of: impl FnOnce(u32, u32) -> Result<(PageArea, A), String>,
 ) -> Result<(WryChrome, Rc<Window>, ViewHost, A), String> {
+    let look = (Theme::Light, Accent::Blue, Density::Standard);
+    open_chrome_looking(env, sink, on_lost, inner, look, area_of)
+}
+
+/// `open_chrome_in` with the `(theme, accent, density)` the first document is built in.
+fn open_chrome_looking<A>(
+    env: X11Environment,
+    sink: Rc<dyn Fn(Result<UiCommand, UiMessageError>)>,
+    on_lost: OnLost,
+    inner: Option<(u32, u32)>,
+    look: (Theme, Accent, Density),
+    area_of: impl FnOnce(u32, u32) -> Result<(PageArea, A), String>,
+) -> Result<(WryChrome, Rc<Window>, ViewHost, A), String> {
     let event_loop = EventLoop::new();
     let mut builder = WindowBuilder::new();
     if let Some((width, height)) = inner {
@@ -1619,16 +1632,8 @@ fn open_chrome_in<A>(
     let size = window.inner_size();
     let (area, derived) = area_of(size.width, size.height)?;
     let host = host_of(&env, &window)?;
-    let chrome = WryChrome::new(
-        env,
-        host.clone(),
-        area,
-        sink,
-        on_lost,
-        Theme::Light,
-        Accent::Blue,
-    )
-    .map_err(|e| e.to_string())?;
+    let chrome =
+        WryChrome::new(env, host.clone(), area, sink, on_lost, look).map_err(|e| e.to_string())?;
     Ok((chrome, window, host, derived))
 }
 
@@ -1769,7 +1774,21 @@ fn run_chrome_recovery_appearance(env: &X11Environment) -> Result<(), String> {
         sidebar.b()
     );
     for restart in [false, true] {
-        let (chrome, _window, _host) = open_chrome(env.clone(), Rc::new(|_| {}), Rc::new(|| {}))?;
+        // Built Light/Blue/Dense: the first document must carry exactly this look (density
+        // included) before any `set_appearance`.
+        let (chrome, _window, _host, ()) = open_chrome_looking(
+            env.clone(),
+            Rc::new(|_| {}),
+            Rc::new(|| {}),
+            None,
+            (Theme::Light, Accent::Blue, Density::Dense),
+            |_, _| {
+                Ok((
+                    PageArea::new(0, 0, 300, 600).map_err(|e| e.to_string())?,
+                    (),
+                ))
+            },
+        )?;
         let bg = || {
             chrome_js(
                 &chrome,
@@ -1777,7 +1796,17 @@ fn run_chrome_recovery_appearance(env: &X11Environment) -> Result<(), String> {
             )
         };
         wait_until("first load", || Ok(chrome.is_loaded()))?;
-        check(bg()? != expected, "chrome started already Dark/Violet")?;
+        let light = tokens(Theme::Light, Accent::Blue).sidebar_bg;
+        check(
+            bg()?
+                == format!(
+                    "\"rgb({}, {}, {})|theme-light accent-blue density-dense\"",
+                    light.r(),
+                    light.g(),
+                    light.b()
+                ),
+            "first document is not exactly the built Light/Blue/Dense look",
+        )?;
         if restart {
             chrome.restart(Theme::Dark, Accent::Violet, Density::Dense)
         } else {

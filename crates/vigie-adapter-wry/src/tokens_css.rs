@@ -54,20 +54,24 @@ pub(crate) fn class_blocks() -> String {
     themes.chain(accents).collect()
 }
 
-/// `:root{--target-min:24px;}` then `:root.density-dense{--space-1..4}` from `spacing(Dense)`.
-/// The plain `:root` keeps the Standard spacing; the block carries spacing only (ADR-0017 §5).
+/// `:root{--target-min:24px;}` then one `:root.density-<name>{--space-1..4}` per density of
+/// `Density::ALL` but the default, from `spacing(<density>)`. The plain `:root` keeps the
+/// Standard spacing; each block carries spacing only (ADR-0017 §5).
 pub(crate) fn density_blocks() -> String {
-    let s = spacing(Density::Dense);
-    format!(
-        ":root{{--target-min:{TARGET_MIN};}}:root.density-{}{{{}}}",
-        Density::Dense.name(),
-        declarations([
-            ("space-1", s.space_1),
-            ("space-2", s.space_2),
-            ("space-3", s.space_3),
-            ("space-4", s.space_4),
-        ])
-    )
+    let blocks = Density::ALL
+        .iter()
+        .filter(|d| **d != Density::Standard)
+        .fold(String::new(), |css, d| {
+            let s = spacing(*d);
+            let spaces = declarations([
+                ("space-1", s.space_1),
+                ("space-2", s.space_2),
+                ("space-3", s.space_3),
+                ("space-4", s.space_4),
+            ]);
+            css + &format!(":root.density-{}{{{spaces}}}", d.name())
+        });
+    format!(":root{{--target-min:{TARGET_MIN};}}{blocks}")
 }
 
 #[cfg(test)]
@@ -203,6 +207,25 @@ mod tests {
             .collect();
         assert_eq!(names, ["--space-1", "--space-2", "--space-3", "--space-4"]);
         assert_no_break_out(&css);
+    }
+
+    #[test]
+    fn every_non_default_density_has_a_block() {
+        let css = density_blocks();
+        for d in Density::ALL.iter().filter(|d| **d != Density::Standard) {
+            assert!(
+                css.contains(&format!(":root.density-{}{{", d.name())),
+                "no block for {}: {css}",
+                d.name()
+            );
+        }
+    }
+
+    /// Compares two constants only: the fixed sidebar is not narrower than `--target-min`. The
+    /// rendered width of each control is measured by the X11 probe in `run_chrome_density`.
+    #[test]
+    fn sidebar_is_not_narrower_than_the_target_floor() {
+        assert!(TOKENS.sidebar_width >= TARGET_MIN);
     }
 
     #[test]
