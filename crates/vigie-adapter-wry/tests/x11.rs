@@ -2069,6 +2069,7 @@ fn run_chrome_corrupt_font(env: &X11Environment) -> Result<(), String> {
         .render(&[tab], &no_address())
         .map_err(|e| e.to_string())?;
     wait_rows(&ui, 1)?;
+    consume_interface_shown(&ui, Duration::from_millis(300), "interface shown")?;
     eval_ok(
         &ui,
         "for (const s of document.styleSheets) { \
@@ -2543,9 +2544,9 @@ fn run_chrome_recovery(env: &X11Environment) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     wait_until("state replayed after the reload", || replayed(&ui))?;
     // The new document announces itself again (ADR-0012 recovery reload).
-    expect_sent(
+    consume_interface_shown(
         &ui,
-        &[Ok(UiCommand::InterfaceShown)],
+        Duration::from_millis(300),
         "interface shown after the reload",
     )?;
     check(
@@ -4403,21 +4404,35 @@ fn expect_sent(
     expected: &[Result<UiCommand, UiMessageError>],
     what: &str,
 ) -> Result<(), String> {
-    // The one-per-document `InterfaceShown` arrives whenever the frames run: it only counts when expected.
-    let announced = expected.contains(&Ok(UiCommand::InterfaceShown));
-    let sent = || -> Vec<Result<UiCommand, UiMessageError>> {
+    check(
+        pump(TIMEOUT, || ui.received.borrow().len() >= expected.len()),
+        what,
+    )?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        ui.received.borrow().as_slice() == expected,
+        &format!("{what}: {:?}", ui.received.borrow()),
+    )?;
+    ui.received.borrow_mut().clear();
+    Ok(())
+}
+
+/// Consumes the document's single `InterfaceShown` (sent once its first tab list is laid out) and
+/// proves nothing else follows within `quiet`. Call it right after the first render with tabs and
+/// after each recovery reload: the other helpers stay generic.
+fn consume_interface_shown(ui: &Ui, quiet: Duration, what: &str) -> Result<(), String> {
+    let count = || {
         ui.received
             .borrow()
             .iter()
-            .filter(|m| announced || *m != &Ok(UiCommand::InterfaceShown))
-            .cloned()
-            .collect()
+            .filter(|m| **m == Ok(UiCommand::InterfaceShown))
+            .count()
     };
-    check(pump(TIMEOUT, || sent().len() >= expected.len()), what)?;
-    pump(Duration::from_millis(300), || false);
+    check(pump(TIMEOUT, || count() >= 1), what)?;
+    pump(quiet, || false);
     check(
-        sent().as_slice() == expected,
-        &format!("{what}: {:?}", sent()),
+        ui.received.borrow().as_slice() == [Ok(UiCommand::InterfaceShown)],
+        &format!("{what}: {:?}", ui.received.borrow()),
     )?;
     ui.received.borrow_mut().clear();
     Ok(())
@@ -5830,9 +5845,10 @@ fn hostile_labels(ui: &mut Ui) -> Result<(), String> {
         check(shown == format!("{:?}", r.label.as_str()), "texte affiché")?;
     }
     // The first render with tabs announces the interface once; nothing else may follow.
-    expect_sent(
+    // A delayed script injection would show up as a second message: wait longer than the default.
+    consume_interface_shown(
         ui,
-        &[Ok(UiCommand::InterfaceShown)],
+        Duration::from_millis(500),
         "message reçu après rendu hostile",
     )
 }
