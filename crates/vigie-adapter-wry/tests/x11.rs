@@ -3267,6 +3267,75 @@ fn escape_on(
     expect_sent(ui, expected, what)
 }
 
+/// Panels consume Escape, a draft does not, and a real held Escape conceals once.
+fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
+    // Escape closes an open appearance or keys panel, focuses its opener, and does not conceal.
+    for (open, panel, opener) in [
+        ("appearance-open", "appearance", "appearance-open"),
+        ("keys-open", "keys", "keys-open"),
+    ] {
+        eval_ok(
+            ui,
+            &format!("document.getElementById('{open}').onclick(); 1"),
+        )?;
+        ui.received.borrow_mut().clear();
+        eval_ok(ui, "document.getElementById('new').focus(); 1")?;
+        let focus = format!("document.querySelector('#{panel} button').focus(); 1");
+        eval_ok(ui, &focus)?;
+        eval_ok(
+            ui,
+            "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); 1",
+        )?;
+        wait_js(
+            ui,
+            &format!("String(document.getElementById('{panel}').hidden)"),
+            "\"true\"",
+            "Escape did not close the panel",
+        )?;
+        wait_js(
+            ui,
+            "document.activeElement.id",
+            &format!("\"{opener}\""),
+            "focus did not return to the opener",
+        )?;
+        pump(Duration::from_millis(300), || false);
+        check(
+            !ui.received.borrow().contains(&Ok(UiCommand::Conceal)),
+            "Escape in a panel concealed",
+        )?;
+        ui.received.borrow_mut().clear();
+    }
+    // A draft in the AI prompt does not consume Escape and survives it.
+    eval_ok(
+        ui,
+        "{ const p = document.getElementById('ai-prompt'); p.value = 'draft'; p.focus(); } 1",
+    )?;
+    escape_on(
+        ui,
+        "#ai-prompt",
+        "",
+        &[Ok(UiCommand::Conceal)],
+        "escape with an AI draft conceals",
+    )?;
+    wait_js(
+        ui,
+        "document.getElementById('ai-prompt').value",
+        "\"draft\"",
+        "the draft changed",
+    )?;
+    // A real held Escape in the unedited address bar conceals exactly once.
+    eval_ok(
+        ui,
+        "document.getElementById('address').value = lastAddress; 1",
+    )?;
+    ui.chrome.focus().map_err(|e| e.to_string())?;
+    focus_field(ui)?;
+    ui.received.borrow_mut().clear();
+    xtest(&["hold-escape"])?;
+    expect_sent(ui, &[Ok(UiCommand::Conceal)], "a held escape conceals once")?;
+    Ok(())
+}
+
 /// Only an `Escape` that no control consumed, and that is not part of an IME composition, posts `conceal`.
 fn escape_conceals_only_when_unconsumed(ui: &Ui) -> Result<(), String> {
     escape_on(
@@ -3298,6 +3367,17 @@ fn escape_conceals_only_when_unconsumed(ui: &Ui) -> Result<(), String> {
     ] {
         escape_on(ui, "#address", init, &[], what)?;
     }
+    // A modified Escape, an auto-repeated one: no `conceal`.
+    for (init, what) in [
+        ("shiftKey: true,", "shift+escape does not conceal"),
+        ("ctrlKey: true,", "ctrl+escape does not conceal"),
+        ("altKey: true,", "alt+escape does not conceal"),
+        ("metaKey: true,", "meta+escape does not conceal"),
+        ("repeat: true,", "a repeated escape does not conceal"),
+    ] {
+        escape_on(ui, "#new", init, &[], what)?;
+    }
+    escape_in_panels_and_held(ui)?;
     // `ai_stop` without `conceal` is covered by `ai_picker_keys` (real Escape, `no_message`).
     eval_ok(
         ui,

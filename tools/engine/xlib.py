@@ -262,6 +262,19 @@ def press_keysym(display, keysym, name):
     x11.XFlush(display)
 
 
+def hold_keysym(display, keysym, name, repeats=5):
+    """Presses keysym, repeats the press as the X server's auto-repeat does, then releases it once."""
+    code = x11.XKeysymToKeycode(display, keysym)
+    if code == 0:
+        sys.exit(f"no key for {name!r}")
+    for _ in range(repeats):
+        xtst.XTestFakeKeyEvent(display, code, 1, 0)
+        x11.XFlush(display)
+        time.sleep(0.03)
+    xtst.XTestFakeKeyEvent(display, code, 0, 0)
+    x11.XFlush(display)
+
+
 def remap_spare(display, keysym):
     """Maps SPARE_KEYCODE to keysym and gives the client time to see it."""
     save_keycode(display)

@@ -1001,7 +1001,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-AGqaiX6R6CBh4M6VZjH9ZhlqA5bGUeV+tYtmwqU9idI='"
+             script-src 'sha256-QQQMWINlPe4gs8vkMLZkIJKWfYh3J3oz5DEH6QUtz1c='"
         );
     }
 
@@ -1207,16 +1207,26 @@ mod tests {
 
     #[test]
     fn unconsumed_escape_conceals_after_every_consumer() {
-        let listener = block_after(
-            CHROME_HTML,
-            "document.addEventListener(\"keydown\", (event) => {\n  // Escape in the open",
-            "});",
-        )
-        .map(|(body, _)| body);
+        // Anchored on the command it posts, not on a comment.
+        let listener = CHROME_HTML
+            .find(r#"cmd: "conceal""#)
+            .and_then(|at| {
+                CHROME_HTML
+                    .get(..at)?
+                    .rfind("document.addEventListener(\"keydown\"")
+            })
+            .and_then(|start| CHROME_HTML.get(start..)?.split_once("});"))
+            .map(|(body, _)| body);
         let Some(listener) = listener else {
             panic!("conceal listener");
         };
-        for part in ["defaultPrevented", "composing(event)", r#"cmd: "conceal""#] {
+        for part in [
+            "defaultPrevented",
+            "composing(event)",
+            "event.repeat",
+            "event.shiftKey || event.ctrlKey || event.altKey || event.metaKey",
+            r#"cmd: "conceal""#,
+        ] {
             assert!(listener.contains(part), "{part}");
         }
         assert_eq!(CHROME_HTML.matches(r#"cmd: "conceal""#).count(), 1);
@@ -1237,6 +1247,18 @@ mod tests {
             "if (input.value !== lastAddress) event.preventDefault();",
         ] {
             assert!(CHROME_HTML.contains(consumed), "{consumed}");
+        }
+    }
+
+    #[test]
+    fn escape_closes_the_open_appearance_and_keys_panels() {
+        for needle in [
+            "appearancePanel.addEventListener(\"keydown\"",
+            "if (event.key !== \"Escape\" || composing(event)) return;\n  event.preventDefault();\n  appearanceClose.onclick();",
+            "keysPanel.addEventListener(\"keydown\"",
+            "event.preventDefault();\n  document.getElementById(\"keys-close\").onclick();",
+        ] {
+            assert!(CHROME_HTML.contains(needle), "{needle}");
         }
     }
 

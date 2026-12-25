@@ -7,6 +7,7 @@
   xtest_input.py chord MODS KEY       presses KEY (a letter a-z) with MODS held (ctrl, shift, super, comma-separated; "-" for none)
   xtest_input.py enter                appuie sur Entrée
   xtest_input.py escape               presses Escape
+  xtest_input.py hold-escape          holds Escape: one press, auto-repeated presses, one release
   xtest_input.py key NAME             presses one of tab, space, down, up
   xtest_input.py type-for SECONDES    tape « a » toutes les 100 ms pendant SECONDES, sans jamais appuyer sur Entrée
 """
@@ -100,6 +101,8 @@ def main():
         press_keysym(0xFF0D, "Return")
     elif cmd == "escape" and len(sys.argv) == 2:
         press_keysym(0xFF1B, "Escape")
+    elif cmd == "hold-escape" and len(sys.argv) == 2:
+        xlib.hold_keysym(display, 0xFF1B, "Escape")
     elif cmd == "key" and len(sys.argv) == 3 and sys.argv[2] in NAMED_KEYS:
         press_keysym(NAMED_KEYS[sys.argv[2]], sys.argv[2])
     elif cmd == "type-for" and len(sys.argv) == 3:

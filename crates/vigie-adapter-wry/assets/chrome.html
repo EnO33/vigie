@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-AGqaiX6R6CBh4M6VZjH9ZhlqA5bGUeV+tYtmwqU9idI='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-QQQMWINlPe4gs8vkMLZkIJKWfYh3J3oz5DEH6QUtz1c='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -931,10 +931,22 @@ window.vigie.aiAppend = (text) => {
     aiFollow();
   });
 };
-// Registered last: an Escape no control above consumed asks the host to hide the chrome.
+// Escape closes the innermost open panel first, like the history panel.
+appearancePanel.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || composing(event)) return;
+  event.preventDefault();
+  appearanceClose.onclick();
+});
+keysPanel.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || composing(event)) return;
+  event.preventDefault();
+  document.getElementById("keys-close").onclick();
+});
+// Registered last: a plain, first Escape no control above consumed asks the host to hide the chrome.
 document.addEventListener("keydown", (event) => {
-  // Escape in the open provider picker closes the picker (its default action): it is not ours to take.
-  if (event.key !== "Escape" || event.defaultPrevented || composing(event) || aiSelect.matches(":open")) return;
+  // A held key is one gesture; a modified Escape is not ours. The open provider picker closes itself.
+  if (event.key !== "Escape" || event.defaultPrevented || event.repeat || composing(event)) return;
+  if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || aiSelect.matches(":open")) return;
   post({ cmd: "conceal" });
 });
 </script>
