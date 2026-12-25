@@ -3151,6 +3151,36 @@ fn run_chrome_conceal_focus(env: &X11Environment) -> Result<(), String> {
     )
 }
 
+/// Focus when `raise` re-parents the chrome (story #1126, AC3): the chrome input holds the keyboard,
+/// a page view is created and shown after it, `reveal` moves the chrome to the top, and typed keys
+/// still reach the chrome input.
+fn run_chrome_reveal_reparent_focus(env: &X11Environment) -> Result<(), String> {
+    let RevealFixture {
+        chrome,
+        window,
+        mut engine,
+        areas,
+        commands: _commands,
+        events: _events,
+    } = reveal_fixture(env, Px::new(0), "/hostile-card")?;
+    let port = serve()?;
+    let mut strip = TabStrip::new();
+    strip.open(url(port, "/")?).map_err(|e| e.to_string())?;
+    let added = strip.open(url(port, "/")?).map_err(|e| e.to_string())?;
+    chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, false, "chrome above the page")?;
+    focus_chrome_input(&chrome, &window, &areas.chrome)?;
+    ok(engine.create_view(added))?;
+    ok(engine.show_view(added))?;
+    pump(Duration::from_millis(800), || false);
+    chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, false, "chrome above the new view")?;
+    xtest(&["type", "abc"])?;
+    wait_until("keys in the chrome input after re-parenting", || {
+        address_text(&chrome).map(|v| v.trim_matches('"') == "abc")
+    })
+}
+
 /// Page with one big input that reports its value in the title.
 const INPUT_CARD: &str = concat!(
     "<title>i</title><style>html,body{margin:0;background:#f00}",
@@ -6079,6 +6109,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_reveal_card(&env))
             .and_then(|()| run_chrome_reveal_stacking(&env))
             .and_then(|()| run_chrome_conceal_focus(&env))
+            .and_then(|()| run_chrome_reveal_reparent_focus(&env))
             .and_then(|()| run_chrome_corrupt_font(&env))
             .and_then(|()| run_chrome_crash_loops(&env))
             .and_then(|()| run_chrome_restart(&env))

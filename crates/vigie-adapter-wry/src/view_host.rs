@@ -56,11 +56,11 @@ impl ViewHost {
         widget.set_size_request(width, height);
         self.layout.move_(&widget, x, y);
     }
-}
 
-impl ViewHost {
     /// Moves `view` to the top of the stacking order, then places it at `rect`. A `Layout` stacks
-    /// children in insertion order: remove and re-put is the only way up. A view already on top is only placed.
+    /// children in insertion order: remove and re-put is the only way up. The `GdkWindow` is raised on
+    /// every call, since mapping another view can change what is drawn on top. A view that held
+    /// the keyboard keeps it: unparenting drops the widget focus.
     pub(crate) fn raise(&self, view: &WebView, rect: Rect) -> Result<(), ChromeError> {
         // `widget` holds a reference, so `remove` does not destroy the view.
         let widget = view.webview();
@@ -76,26 +76,24 @@ impl ViewHost {
             .last()
             .is_some_and(|top| top == widget.upcast_ref::<gtk::Widget>());
         if !on_top {
+            let focused = widget.is_focus();
             self.layout.remove(&widget);
             self.layout.put(&widget, 0, 0);
+            if focused {
+                widget.grab_focus();
+            }
         }
-        // What is drawn follows the GdkWindow order, which mapping another view can change.
         if let Some(window) = widget.window() {
             window.raise();
         }
         self.place(view, rect);
         Ok(())
     }
-}
 
-impl ViewHost {
-    /// Gives the keyboard to the topmost visible view other than `chrome`, if `chrome` holds it.
-    /// A hidden widget keeps the focus and keys would go nowhere.
+    /// Gives the keyboard to the topmost visible view other than `chrome`. With no visible page the
+    /// focus goes nowhere. A hidden widget keeps the focus and keys would go nowhere.
     pub(crate) fn hand_focus_to_page(&self, chrome: &WebView) {
         let widget = chrome.webview();
-        if !widget.has_focus() {
-            return;
-        }
         let chrome_widget: &gtk::Widget = widget.upcast_ref();
         if let Some(page) = self
             .layout

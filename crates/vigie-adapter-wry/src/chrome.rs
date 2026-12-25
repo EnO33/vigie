@@ -655,8 +655,13 @@ impl WryChrome {
     ///
     /// [`ChromeError::Build`] if wry refuses to hide the view.
     pub fn conceal(&self) -> Result<(), ChromeError> {
-        self.host.hand_focus_to_page(&self.view);
-        self.view.set_visible(false).map_err(|e| build_error(&e))
+        // `is_focus`, not `has_focus`: also true while the toplevel is inactive.
+        let held = gtk::prelude::WidgetExt::is_focus(&self.view.webview());
+        self.view.set_visible(false).map_err(|e| build_error(&e))?;
+        if held {
+            self.host.hand_focus_to_page(&self.view);
+        }
+        Ok(())
     }
 
     /// Places the interface view.
