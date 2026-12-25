@@ -1006,7 +1006,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-KgB30YEkJX4Kcf+gGkkUgu3mSA2y7cFVKB0sdPjRpWk='"
+             script-src 'sha256-chymCaCfRhR03XC/hzkFC6Ojr0ztN8eb+Cr/HdYajng='"
         );
     }
 
@@ -1236,19 +1236,16 @@ mod tests {
         }
         assert_eq!(CHROME_HTML.matches(r#"cmd: "conceal""#).count(), 1);
         // Registered last: after the history panel (closeHistory) and AI stop consumers.
-        let (Some(at), Some(last_consumer), Some(history)) = (
+        let (Some(at), Some(last_consumer)) = (
             CHROME_HTML.find(listener),
             CHROME_HTML.rfind(r#"post({ cmd: "ai_stop" })"#),
-            CHROME_HTML.find("closeHistory();\n});"),
         ) else {
             panic!("consumers and listener present");
         };
         assert!(at > last_consumer);
-        assert!(at > history);
         // Each consumer marks the key as handled.
         for consumed in [
-            "event.preventDefault();\n  closeHistory();",
-            "{ event.preventDefault(); post({ cmd: \"ai_stop\" }); }",
+            "{ event.preventDefault(); if (!event.repeat) post({ cmd: \"ai_stop\" }); }",
             "if (input.value !== lastAddress) event.preventDefault();",
         ] {
             assert!(CHROME_HTML.contains(consumed), "{consumed}");
@@ -1256,14 +1253,40 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_the_open_appearance_and_keys_panels() {
-        for needle in [
-            "appearancePanel.addEventListener(\"keydown\"",
-            "if (event.key !== \"Escape\" || composing(event)) return;\n  event.preventDefault();\n  appearanceClose.onclick();",
-            "keysPanel.addEventListener(\"keydown\"",
-            "event.preventDefault();\n  keysClose.onclick();",
+    fn escape_closes_the_innermost_open_panel_from_one_listener() {
+        // No per-panel Escape handler is left: one listener, guarded, closes `visibleClose()`.
+        for panel in ["panel", "appearancePanel", "keysPanel"] {
+            let handler = format!("{panel}.addEventListener(\"keydown\"");
+            assert!(!CHROME_HTML.contains(&handler), "{handler}");
+        }
+        let Some((_, rest)) =
+            CHROME_HTML.split_once("if (appearanceShown || keysShown || !panel.hidden)")
+        else {
+            panic!("panel branch");
+        };
+        let Some((branch, _)) = rest.split_once("conceal") else {
+            panic!("conceal after the panel branch");
+        };
+        assert!(branch.contains("event.preventDefault()"));
+        assert!(branch.contains("visibleClose().click()"));
+        // The guards sit before the branch: the same listener, so they cover both outcomes.
+        let Some((guards, _)) =
+            CHROME_HTML.split_once("if (appearanceShown || keysShown || !panel.hidden)")
+        else {
+            panic!("guards");
+        };
+        let Some((_, guards)) = guards.rsplit_once("document.addEventListener(\"keydown\"") else {
+            panic!("listener");
+        };
+        for part in [
+            "composing(event)",
+            "event.repeat",
+            "event.shiftKey",
+            "event.ctrlKey",
+            "event.altKey",
+            "event.metaKey",
         ] {
-            assert!(CHROME_HTML.contains(needle), "{needle}");
+            assert!(guards.contains(part), "{part}");
         }
     }
 
