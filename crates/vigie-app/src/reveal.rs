@@ -79,7 +79,7 @@ enum Mode {
 }
 
 /// Visibility state of the chrome.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ChromeReveal {
     mode: Mode,
     focus_inside: bool,
@@ -112,18 +112,15 @@ impl ChromeReveal {
             RevealEvent::Compact(on) => return self.set_compact(on),
             RevealEvent::Pointer(zone) => {
                 self.zone = zone;
-                if self.mode == Mode::Hidden && !self.panel && zone == PointerZone::Edge {
+                if self.mode == Mode::Hidden && zone == PointerZone::Edge {
                     return self.set(Mode::Hover, None);
                 }
             }
             RevealEvent::Focus(inside) => self.focus_inside = inside,
             RevealEvent::Panel(open) => {
-                let was_open = std::mem::replace(&mut self.panel, open);
+                self.panel = open;
                 if open && self.mode == Mode::Hidden {
                     return self.set(Mode::Hover, None);
-                }
-                if !was_open || open {
-                    return RevealEffects::default();
                 }
             }
             RevealEvent::Chord if compact && !self.panel => {
