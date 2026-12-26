@@ -38,7 +38,7 @@ pub enum UiCommand {
     Appearance(AppearanceCommand),
     /// Notification: the interface view has laid out the open AI panel (once its box fits the viewport, plus one animation frame; the pixels reach X asynchronously). Not a user command.
     AiPanelShown,
-    /// Notification: the interface view has laid out its first tab list (two animation frames later; the pixels reach X asynchronously). Not a user command.
+    /// Notification: the interface view has laid out the first tab list of each document (once per document, so again after a recovery reload; two animation frames later; the pixels reach X asynchronously). Not a user command.
     InterfaceShown,
     /// Notification: an `Escape` no control of the interface consumed; the chrome asks to be hidden.
     Conceal,
