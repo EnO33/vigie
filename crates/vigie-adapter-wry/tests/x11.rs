@@ -2007,9 +2007,6 @@ fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let t = tokens(Theme::Dark, Accent::Blue);
     let (accent, border, pressed) = (rgb(t.accent), rgb(t.border), rgb(t.user_turn));
-    let (_, ox, oy) = gtk::prelude::WidgetExt::window(window.gtk_window())
-        .ok_or("window not realized")?
-        .origin();
     let state = |id: &str| {
         chrome_js(
             &chrome,
@@ -2020,22 +2017,7 @@ fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
         )
         .map(|v| v.trim_matches('"').to_owned())
     };
-    let centre = |id: &str| -> Result<(i32, i32), String> {
-        let c = chrome_js(
-            &chrome,
-            &format!(
-                "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); \
-                 return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); }})()"
-            ),
-        )?;
-        let (x, y) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
-        let at = |v: &str, o: i32| -> Result<i32, String> {
-            Ok(v.parse::<i32>()
-                .map_err(|e| e.to_string())?
-                .saturating_add(o))
-        };
-        Ok((at(x, ox)?, at(y, oy)?))
-    };
+    let centre = |id: &str| screen_centre(&chrome, &window, id);
     let rest = state("new")?;
     check(rest.starts_with(&border), "button at rest keeps the border")?;
     let (x, y) = centre("new")?;
@@ -2761,9 +2743,7 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
         "the margin shows the gradient start before the click",
     )?;
     check_page_red(&window, &areas.pages)?;
-    let (_, ox, oy) = gtk::prelude::WidgetExt::window(window.gtk_window())
-        .ok_or("window not realized")?
-        .origin();
+    let (ox, oy) = window_origin(&window)?;
     // User gesture on the page: `requestFullscreen()` fires again.
     let click_x = ox.saturating_add(page_x.saturating_add(page_w / 2));
     let click_y = oy.saturating_add(page_y.saturating_add(to_i32(areas.pages.height())? / 2));
@@ -2784,18 +2764,8 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
         pixel(&window, chrome_px.0, chrome_px.1)? == chrome_before,
         "chrome pixel changed under the hostile page",
     )?;
-    let c = chrome_js(
-        &chrome,
-        "(() => { const r = document.getElementById('new').getBoundingClientRect(); \
-         return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); })()",
-    )?;
-    let (cx, cy) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
-    let at = |v: &str, o: i32| -> Result<i32, String> {
-        Ok(v.parse::<i32>()
-            .map_err(|e| e.to_string())?
-            .saturating_add(o))
-    };
-    xtest(&["click", &at(cx, ox)?.to_string(), &at(cy, oy)?.to_string()])?;
+    let (cx, cy) = screen_centre(&chrome, &window, "new")?;
+    xtest(&["click", &cx.to_string(), &cy.to_string()])?;
     let reached = pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab));
     xtest(&["move", "0", "0"])?;
     check(reached, "a click on the chrome did not reach the chrome")
@@ -2883,11 +2853,31 @@ fn wait_shows_page(window: &Window, areas: &Layout, want: bool, what: &str) -> R
     })
 }
 
+/// Root coordinates of the window origin: (0, 0) without a window manager, decorated under one.
 fn window_origin(window: &Window) -> Result<(i32, i32), String> {
     let (_, x, y) = gtk::prelude::WidgetExt::window(window.gtk_window())
         .ok_or("window not realized")?
         .origin();
     Ok((x, y))
+}
+
+/// Screen coordinates of the centre of the chrome element `id`.
+fn screen_centre(chrome: &WryChrome, window: &Window, id: &str) -> Result<(i32, i32), String> {
+    let (ox, oy) = window_origin(window)?;
+    let c = chrome_js(
+        chrome,
+        &format!(
+            "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); \
+             return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); }})()"
+        ),
+    )?;
+    let (x, y) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
+    let at = |v: &str, o: i32| -> Result<i32, String> {
+        Ok(v.parse::<i32>()
+            .map_err(|e| e.to_string())?
+            .saturating_add(o))
+    };
+    Ok((at(x, ox)?, at(y, oy)?))
 }
 
 /// `XTest` click on the centre of the chrome element `id`, placed at `area`.
@@ -2897,25 +2887,11 @@ fn click_chrome(
     area: &PageArea,
     id: &str,
 ) -> Result<(), String> {
-    let (ox, oy) = window_origin(window)?;
-    let c = chrome_js(
-        chrome,
-        &format!(
-            "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); \
-             return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); }})()"
-        ),
-    )?;
-    let (cx, cy) = c.trim_matches('"').split_once(',').ok_or("no centre")?;
-    let at = |v: &str, o: i32| -> Result<String, String> {
-        Ok(v.parse::<i32>()
-            .map_err(|e| e.to_string())?
-            .saturating_add(o)
-            .to_string())
-    };
+    let (x, y) = screen_centre(chrome, window, id)?;
     xtest(&[
         "click",
-        &at(cx, ox.saturating_add(to_i32(area.x())?))?,
-        &at(cy, oy.saturating_add(to_i32(area.y())?))?,
+        &x.saturating_add(to_i32(area.x())?).to_string(),
+        &y.saturating_add(to_i32(area.y())?).to_string(),
     ])
 }
 
@@ -2946,10 +2922,11 @@ fn views_of(
     window: &Window,
     chrome: &PageArea,
 ) -> Result<(webkit2gtk::WebView, webkit2gtk::WebView), String> {
+    let chrome_width = to_i32(chrome.width())?;
     let (pages, chromes): (Vec<_>, Vec<_>) = webviews()
         .into_iter()
         .filter(|w| in_tao_window(w, window))
-        .partition(|w| allocation(w).2 > to_i32(chrome.width()).unwrap_or(0));
+        .partition(|w| allocation(w).2 > chrome_width);
     Ok((
         chromes.into_iter().next().ok_or("chrome view not found")?,
         pages.into_iter().next().ok_or("page view not found")?,
@@ -3061,12 +3038,11 @@ fn run_chrome_reveal_card(env: &X11Environment) -> Result<(), String> {
     let RevealFixture {
         chrome,
         window,
-        engine,
+        mut engine,
         areas,
         commands,
         events: _events,
     } = fixture;
-    let mut engine = engine;
     pump(Duration::from_millis(800), || false);
     wait_shows_page(&window, &areas, true, "page under the chrome area")?;
     chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
@@ -3221,7 +3197,8 @@ fn run_chrome_reveal_reparent_focus(env: &X11Environment) -> Result<(), String> 
 const INPUT_CARD: &str = concat!(
     "<title>i</title><style>html,body{margin:0;background:#f00}",
     "input{position:fixed;left:60%;top:5%;width:30%;height:10%}</style><input id=i>",
-    "<script>i.oninput = () => { document.title = \"in:\" + i.value }</script>"
+    "<script>let n = 0; i.onfocus = () => { document.title = \"focus:\" + ++n };",
+    "i.oninput = () => { document.title = \"in:\" + i.value }</script>"
 );
 
 /// Under openbox (story #1108): click the chrome input and type `abc`, click the page input and type
@@ -3247,8 +3224,14 @@ fn run_chrome_reveal_wm(env: &X11Environment) -> Result<(), String> {
         chrome.conceal().map_err(|e| e.to_string())?;
         wait_shows_page(&window, &areas, true, "page on top")?;
         click_page_input(&window, &areas.pages)?;
-        // The page's focus cannot be read from here: give the click time to land.
-        pump(Duration::from_millis(500), || false);
+        // The page reports each focus of its input with a counter: wait for this round's.
+        let focused = PageTitle::parse(&format!("focus:{round}")).map_err(|e| e.to_string())?;
+        check(
+            pump(TIMEOUT, || {
+                has(&events, &PageEventKind::TitleChanged(focused.clone()))
+            }),
+            "page input focus",
+        )?;
         xtest(&["type", "xyz"])?;
         let title =
             PageTitle::parse(&format!("in:{}", "xyz".repeat(round))).map_err(|e| e.to_string())?;
@@ -5951,17 +5934,9 @@ fn wait_focus(ui: &Ui, focused: bool) -> Result<(), String> {
     )
 }
 
-/// Root coordinates of the window origin: (0, 0) without a window manager, decorated under one.
-fn origin(ui: &Ui) -> Result<(i32, i32), String> {
-    let (_, x, y) = gtk::prelude::WidgetExt::window(ui.window.gtk_window())
-        .ok_or("window not realized")?
-        .origin();
-    Ok((x, y))
-}
-
 /// `XTest` click at (`dx`, `dy`) from the window origin.
 fn click_in_window(ui: &Ui, dx: i32, dy: i32) -> Result<(), String> {
-    let (ox, oy) = origin(ui)?;
+    let (ox, oy) = window_origin(&ui.window)?;
     xtest(&[
         "click",
         &ox.saturating_add(dx).to_string(),
