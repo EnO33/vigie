@@ -253,6 +253,12 @@ fn has(events: &Events, kind: &PageEventKind) -> bool {
     events.borrow().iter().any(|e| &e.kind == kind)
 }
 
+/// Waits until the page reports `title` through a `TitleChanged` event.
+fn wait_title(events: &Events, title: &str, what: &str) -> Result<(), String> {
+    let kind = PageEventKind::TitleChanged(PageTitle::parse(title).map_err(|e| e.to_string())?);
+    check(pump(TIMEOUT, || has(events, &kind)), what)
+}
+
 fn count(events: &Events, kind: &PageEventKind) -> usize {
     events.borrow().iter().filter(|e| &e.kind == kind).count()
 }
@@ -2017,10 +2023,9 @@ fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
         )
         .map(|v| v.trim_matches('"').to_owned())
     };
-    let centre = |id: &str| screen_centre(&chrome, &window, id);
     let rest = state("new")?;
     check(rest.starts_with(&border), "button at rest keeps the border")?;
-    let (x, y) = centre("new")?;
+    let (x, y) = screen_centre(&chrome, &window, "new")?;
     xtest(&["move", &x.to_string(), &y.to_string()])?;
     wait_until("hovered button border is the accent", || {
         Ok(state("new")?.starts_with(&accent))
@@ -2032,7 +2037,7 @@ fn run_chrome_button_cues(env: &X11Environment) -> Result<(), String> {
     xtest(&["up"])?;
     held?;
     chrome_js(&chrome, "document.getElementById('new').disabled = true; 1")?;
-    let (dx, dy) = centre("new")?;
+    let (dx, dy) = screen_centre(&chrome, &window, "new")?;
     xtest(&["move", &dx.saturating_add(1).to_string(), &dy.to_string()])?;
     pump(Duration::from_millis(300), || false);
     let kept = state("new")?.starts_with(&border);
@@ -2861,7 +2866,8 @@ fn window_origin(window: &Window) -> Result<(i32, i32), String> {
     Ok((x, y))
 }
 
-/// Screen coordinates of the centre of the chrome element `id`.
+/// Centre of the chrome element `id` in root coordinates, assuming the chrome view sits at the
+/// window origin (callers add the view offset, as `click_chrome` does).
 fn screen_centre(chrome: &WryChrome, window: &Window, id: &str) -> Result<(i32, i32), String> {
     let (ox, oy) = window_origin(window)?;
     let c = chrome_js(
@@ -3147,7 +3153,7 @@ fn run_chrome_conceal_focus(env: &X11Environment) -> Result<(), String> {
     ok(engine.create_view(hidden))?;
     ok(engine.hide_view(hidden))?;
     click_page_input(&window, &areas.pages)?;
-    pump(Duration::from_millis(500), || false);
+    wait_title(&events, "down:1", "page input click before the reveal")?;
     chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
     wait_shows_page(&window, &areas, false, "chrome above the page")?;
     focus_chrome_input(&chrome, &window, &areas.chrome)?;
@@ -3193,11 +3199,12 @@ fn run_chrome_reveal_reparent_focus(env: &X11Environment) -> Result<(), String> 
     })
 }
 
-/// Page with one big input that reports its value in the title.
+/// Page with one big input that reports its clicks (not its focus: `conceal` also focuses it) and
+/// its value in the title.
 const INPUT_CARD: &str = concat!(
     "<title>i</title><style>html,body{margin:0;background:#f00}",
     "input{position:fixed;left:60%;top:5%;width:30%;height:10%}</style><input id=i>",
-    "<script>let n = 0; i.onfocus = () => { document.title = \"focus:\" + ++n };",
+    "<script>let n = 0; i.onmousedown = () => { document.title = \"down:\" + ++n };",
     "i.oninput = () => { document.title = \"in:\" + i.value }</script>"
 );
 
@@ -3224,23 +3231,10 @@ fn run_chrome_reveal_wm(env: &X11Environment) -> Result<(), String> {
         chrome.conceal().map_err(|e| e.to_string())?;
         wait_shows_page(&window, &areas, true, "page on top")?;
         click_page_input(&window, &areas.pages)?;
-        // The page reports each focus of its input with a counter: wait for this round's.
-        let focused = PageTitle::parse(&format!("focus:{round}")).map_err(|e| e.to_string())?;
-        check(
-            pump(TIMEOUT, || {
-                has(&events, &PageEventKind::TitleChanged(focused.clone()))
-            }),
-            "page input focus",
-        )?;
+        // `conceal` hands focus back to the input from round 2 on, so count the clicks instead.
+        wait_title(&events, &format!("down:{round}"), "page input click")?;
         xtest(&["type", "xyz"])?;
-        let title =
-            PageTitle::parse(&format!("in:{}", "xyz".repeat(round))).map_err(|e| e.to_string())?;
-        check(
-            pump(TIMEOUT, || {
-                has(&events, &PageEventKind::TitleChanged(title.clone()))
-            }),
-            "page keys",
-        )?;
+        wait_title(&events, &format!("in:{}", "xyz".repeat(round)), "page keys")?;
     }
     Ok(())
 }
