@@ -82,7 +82,7 @@ struct Document {
 }
 
 fn default_density() -> String {
-    Density::Standard.name().to_owned()
+    Appearance::default().density.name().to_owned()
 }
 
 impl Document {
@@ -262,6 +262,21 @@ mod tests {
     const VALID: &str =
         "theme = \"dark\"\naccent = \"teal\"\nbackdrop = \"gradient\"\ncard = false\n";
 
+    fn expected_valid() -> Appearance {
+        Appearance {
+            theme: ThemeChoice::Fixed(Theme::Dark),
+            accent: Accent::Teal,
+            backdrop: BackdropStyle::Gradient,
+            card: false,
+            ..Appearance::default()
+        }
+    }
+
+    #[test]
+    fn default_density_follows_the_appearance_default() {
+        assert_eq!(default_density(), Appearance::default().density.name());
+    }
+
     fn store_with(d: &Dir, bytes: &[u8]) -> TomlAppearanceStore {
         fs::write(d.file(), bytes).expect("write");
         TomlAppearanceStore::at(d.file())
@@ -292,16 +307,7 @@ mod tests {
     fn valid_file_loads() {
         let d = Dir::new("valid");
         let got = store_with(&d, VALID.as_bytes()).load();
-        assert_eq!(
-            got,
-            Ok(Some(Appearance {
-                theme: ThemeChoice::Fixed(Theme::Dark),
-                accent: Accent::Teal,
-                backdrop: BackdropStyle::Gradient,
-                card: false,
-                ..Appearance::default()
-            }))
-        );
+        assert_eq!(got, Ok(Some(expected_valid())));
     }
 
     #[test]
@@ -408,7 +414,7 @@ mod tests {
         ] {
             let d = Dir::new("crlf");
             let store = store_with(&d, &bytes);
-            store.load().ok();
+            assert_eq!(store.load(), Ok(Some(expected_valid())));
             assert_eq!(fs::read(d.file()).expect("read"), bytes);
         }
     }
@@ -572,26 +578,33 @@ mod tests {
     fn save_then_load_round_trips_every_value() {
         let d = Dir::new("rt");
         let store = TomlAppearanceStore::at(d.file());
+        let check = |a: Appearance| {
+            assert_eq!(store.save(&a), Ok(()));
+            assert_eq!(store.load(), Ok(Some(a)));
+        };
         for &theme in ThemeChoice::ALL {
             for &accent in Accent::ALL {
                 for &backdrop in BackdropStyle::ALL {
                     for card in [true, false] {
-                        for compact in [true, false] {
-                            for &density in Density::ALL {
-                                let a = Appearance {
-                                    theme,
-                                    accent,
-                                    backdrop,
-                                    card,
-                                    compact,
-                                    density,
-                                };
-                                assert_eq!(store.save(&a), Ok(()));
-                                assert_eq!(store.load(), Ok(Some(a)));
-                            }
-                        }
+                        check(Appearance {
+                            theme,
+                            accent,
+                            backdrop,
+                            card,
+                            ..Appearance::default()
+                        });
                     }
                 }
+            }
+        }
+        // Compact and density are independent of the other fields.
+        for compact in [true, false] {
+            for &density in Density::ALL {
+                check(Appearance {
+                    compact,
+                    density,
+                    ..Appearance::default()
+                });
             }
         }
     }
