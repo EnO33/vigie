@@ -27,13 +27,13 @@ Order from `VISION.md`: privacy > hostile web > secrets > robustness > performan
 | F3 | Spacing is four tokens `--space-1..4` = 2, 4, 6, 8 px; font sizes are separate tokens. No rule or test enforces a 24 × 24 px target today. | `crates/vigie-app/src/design.rs` l. 233-241; `crates/vigie-adapter-wry/src/tokens_css.rs` l. 177; `grep -n "min-height\|24px" crates/vigie-adapter-wry/assets/chrome.html` |
 | F4 | The toplevel chord mechanism (`connect_key_press_event` on the tao window, autorepeat guard, group-0 fallback) is generic; only `is_panel_toggle` names the key. | `crates/vigie-adapter-wry/src/shortcut.rs` l. 24-116 |
 | F5 | `Ctrl+Shift+S` is bound by neither the GNOME WM defaults nor openbox's default `rc.xml`; GTK 3's default key theme is empty (bindings are inline in widget code, not read). | `/usr/share/glib-2.0/schemas/org.gnome.desktop.wm.keybindings.gschema.xml` (all defaults use `Alt`, `Super` or `Control+Alt`); `/etc/xdg/openbox/rc.xml` l. 196-316 (`C-A-*`, `S-A-*`, `W-*`, `A-*`, `Print`); `/usr/share/themes/Default/gtk-3.0/gtk-keys.css` |
-| F6 | GDK 0.19 has `Display::default_seat`, `Seat::pointer` (both `Option`), `Window::device_position(&Device) -> (Option<Window>, i32, i32, ModifierType)`; glib 0.18.5 (gtk 0.19's) has `timeout_add_local(Duration, F) -> SourceId`; `gtk::Layout` has `put`, `move_`, and `ContainerExt::remove`. | `gdk-0.19.0/src/auto/display.rs` l. 85, `src/auto/seat.rs` l. 54, `src/auto/window.rs` l. 327; `glib-0.18.5/src/source.rs` l. 507; `gtk-0.19.0/src/auto/layout.rs` l. 362, 374, `src/auto/container.rs` l. 228 |
+| F6 | GDK 0.19 has `Display::default_seat`, `Seat::pointer` (both `Option`), `Window::device_position(&Device) -> (Option<Window>, i32, i32, ModifierType)`; glib 0.22.11 (the only glib in `Cargo.lock`; `gtk-0.19.0/Cargo.toml` requires `glib = "0.22"`) has `timeout_add_local(Duration, F) -> SourceId`; `gtk::Layout` has `put`, `move_`, and `ContainerExt::remove`. | `gdk-0.19.0/src/auto/display.rs` l. 85, `src/auto/seat.rs` l. 54, `src/auto/window.rs` l. 327; `glib-0.22.11/src/source.rs` l. 455; `gtk-0.19.0/src/auto/layout.rs` l. 362, 374, `src/auto/container.rs` l. 228 |
 | F7 | The card ships square, no Shape (ADR-0016 §7): the card is only the page view's bounds. | `docs/adr/0016-themes.md` §7 |
 | F8 | The chrome is driven through concrete `WryChrome` methods (`render`, `focus`, `set_area`…), not a port trait; `WryPageEngine::focus_view(TabId)` exists outside the `PageEngine` port. | `crates/vigie-adapter-wry/src/chrome.rs` l. 472-600; `crates/vigie-adapter-wry/src/engine.rs` l. 336 |
-| F9 | `Escape` is already handled in the chrome: address bar (l. 426) and AI stop while sending (l. 732). | `crates/vigie-adapter-wry/assets/chrome.html` |
+| F9 | `Escape` in the chrome (as merged in #1135, #1140): an edited, unsubmitted address consumes it (l. 195-197); AI stop while sending (l. 771). One listener, registered last (l. 957-962), ignores `defaultPrevented`, `repeat`, modified Escape and IME composition, closes the innermost open panel (appearance, keys, history), and only when none is open posts `conceal`. | `crates/vigie-adapter-wry/assets/chrome.html` |
 
 No new crate, image or tool is needed: every API above is in a dependency already locked
-(`gtk 0.19.0`, `gdk 0.19.0`, `glib 0.18.5`, `serde 1.0.230`, `toml 1.2.3`).
+(`gtk 0.19.0`, `gdk 0.19.0`, `glib 0.22.11`, `serde 1.0.230`, `toml 1.2.3`).
 
 ## Decision
 
@@ -72,7 +72,9 @@ New module `vigie_app::reveal`, no I/O, no GTK type:
   chrome_width: u32, window_width: u32) -> PointerZone`: `None` or `x ≥ window_width` → `Outside`;
   `x < EDGE_ZONE` (`EDGE_ZONE = 4` logical px, the spike's value, `c3-compact.md` "Pointer hover")
   → `Edge`; `x < chrome_width` → `Chrome`; else `Page`.
-- `RevealEvent = Compact(bool) | Pointer(PointerZone) | Chord | Escape | Focus(bool) | Panel(bool)`.
+- `RevealEvent = Compact(ChromeMode) | Pointer(PointerZone) | Chord | Escape | Focus(bool) | Panel(PanelState)`
+  (`ChromeMode` and `PanelState` are the `layout` enums; `Panel` is the AI panel), and
+  `ChromeReveal::new(ChromeMode)`.
 - `ChromeReveal::apply(RevealEvent) -> RevealEffects { show: Option<bool>, focus: Option<FocusTarget> }`,
   `FocusTarget = Chrome | Page`; `show` is set only when visibility changes.
 - Rules (compact on; compact off means always shown and every other event is a no-op):
@@ -81,10 +83,17 @@ New module `vigie_app::reveal`, no I/O, no GTK type:
      panel is closed (PO decisions 3 and 4).
   3. `Chord` while hidden → shown by shortcut, focus `Chrome`. `Chord` or `Escape` while shown →
      hidden, focus `Page`, except while the panel is open: then it is a no-op (PO decision 3: the
-     panel keeps the chrome shown until it is closed).
-  4. `Focus(false)` or `Panel(false)` re-evaluates rule 2 with the last pointer zone.
+     panel keeps the chrome shown until it is closed). A chrome revealed by the shortcut stays shown
+     until focus has entered it; once focus has entered and then left it, it follows rule 2 (pointer
+     not over the chrome or the edge, panel closed).
+  4. `Focus(false)` or `Panel(false)` re-evaluates rule 2 with the last pointer zone. A machine
+     focus request `Page` clears the focus-inside flag at once; the machine does not wait for a
+     toolkit focus-out.
   5. `Panel(true)` → shown, held. `Compact(true)` → hidden, focus `Page` if focus was in the chrome.
-     `Compact(false)` → shown (docked).
+     `Compact(false)` → shown (docked). Every compact switch resets the pointer zone to `Outside`;
+     the shell feeds the first read of the pointer watch.
+  6. After an explicit hide (`Chord` or `Escape`), a pointer still in the edge strip does not reveal
+     the chrome; it must leave the strip and come back.
 - Rapid chords alternate exactly (one transition per chord): the epic's "rapid presses" check is a
   property test of the machine, not only an X11 run.
 
@@ -110,8 +119,9 @@ three adapter functions below.
   no pointer or no `gdk::Window` → `HoverError::Unavailable`, reported once; the chord still works.
 - **Focus**: focus-in and focus-out of the chrome widget become `Focus(bool)`; `FocusTarget::Page`
   calls `WryPageEngine::focus_view(active)`; `FocusTarget::Chrome` calls `WryChrome::focus()`.
-- **Escape**: the chrome script posts `{ cmd: "conceal" }` (new `UiCommand::Conceal`) for an
-  `Escape` that no existing handler consumed (F9: the address bar and the AI stop keep priority).
+- **Escape**: the chrome script posts `{ cmd: "conceal" }` (new `UiCommand::Conceal`) for a plain,
+  first `Escape` that no control consumed and no panel is open to close (F9: an edited address and
+  the AI stop keep priority, an open panel closes first).
   The chrome is our own document (ADR-0006), so this message is trusted like every chrome message.
 
 ### 5. Density: spacing tokens only (epic fact 1)
