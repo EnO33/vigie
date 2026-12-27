@@ -3,6 +3,7 @@
 mod chrome;
 mod engine;
 mod environment;
+mod hover;
 mod policy;
 mod shortcut;
 mod tokens_css;
@@ -12,6 +13,7 @@ mod view_host;
 pub use chrome::{ChromeError, OnLost, WryChrome};
 pub use engine::WryPageEngine;
 pub use environment::{EnvironmentError, X11Environment};
+pub use hover::{HoverError, POLL_INTERVAL, PointerWatch, watch_pointer};
 pub use shortcut::{Chord, on_chord, on_panel_toggle};
 pub use ui_protocol::{
     InterfaceFocus, MAX_MESSAGE_LEN, PROMPT_MAX_BYTES, UiMessageError, decode, encode_ai,
