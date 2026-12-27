@@ -3288,8 +3288,9 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     panel_chord_reaches_the_handler(&ui)?;
     pointer_watch_reports_zone_changes(&ui)?;
     let (mut engine, tab, events) = page_cannot_reach_bridge(env, &mut ui, port)?;
-    hostile_page_cannot_hide_the_edge(&ui, port, &mut engine, tab, &events)?;
     abandoned_draft(&ui)?;
+    // After `abandoned_draft`: it clicks the page view, which must not hold the hostile page.
+    hostile_page_cannot_hide_the_edge(&ui, port, &mut engine, tab, &events)?;
     // Last: its turn adds a `li`, which the row counts above would see.
     ai_rendering(&ui)?;
     ai_picker_keys(&ui)
@@ -3429,8 +3430,10 @@ fn hostile_page_cannot_hide_the_edge(
         drop(watch);
         Ok(())
     })();
-    // Restore the area even when a step failed, so later scenarios are unaffected.
+    // Restore the area and park the pointer even when a step failed, so later scenarios are
+    // unaffected.
     ok(engine.set_page_area(normal))?;
+    xtest(&["move", "0", "0"])?;
     result
 }
 
