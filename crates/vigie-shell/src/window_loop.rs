@@ -31,9 +31,8 @@ use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
 use crate::{
     Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, guard_first_load,
-    logical_size, mark_ready, on_dock, on_window_resized, read_panel_keys, recover_chrome,
-    reload_wanted, replay_interface, report, run_keys_step, timer_starter, toggle_poster,
-    unavailable_line,
+    logical_size, mark_ready, on_window_resized, read_panel_keys, recover_chrome, reload_wanted,
+    replay_interface, report, run_keys_step, timer_starter, toggle_poster, unavailable_line,
 };
 
 /// [`Surface`] over the real window; boxed so the type can be named.
@@ -272,61 +271,152 @@ impl WindowLoop {
 
     fn on_user_event(&mut self, event: ShellEvent) {
         log_ai_event(self.ai.log_events, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
-        let event = match appearance_step(event) {
-            Ok(step) => {
-                let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
-                if self.look.step(set_look, render_look, step, report) {
-                    self.on_resized();
-                }
-                return;
-            }
-            Err(event) => event,
-        };
-        let event = match keys_step(&mut self.ai.keys_gate, event) {
-            Ok(step) => {
-                let chrome = &self.screen.chrome;
-                let render_keys =
-                    |view: &_, n| chrome.render_keys(view, n).unwrap_or_else(|e| report(&e));
-                run_keys_step(
-                    step,
-                    &self.ai.keys_gate,
-                    &mut self.ai.keys,
-                    &mut self.ai.panel,
-                    render_keys,
-                    |v| chrome.render_ai(v),
-                );
-                return;
-            }
-            Err(event) => event,
-        };
+        self.on_look(event)
+            .or_else(|e| self.on_keys(e))
+            .or_else(|e| self.on_dock(e))
+            .or_else(|e| self.on_ai(e))
+            .unwrap_or_else(|e| self.on_browse(e));
+    }
+
+    /// `Err` hands back an event this handler does not claim.
+    fn on_look(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+        let step = appearance_step(event)?;
+        let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
+        if self.look.step(set_look, render_look, step, report) {
+            self.on_resized();
+        }
+        Ok(())
+    }
+
+    fn on_keys(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+        let step = keys_step(&mut self.ai.keys_gate, event)?;
+        let chrome = &self.screen.chrome;
+        let render_keys = |view: &_, n| chrome.render_keys(view, n).unwrap_or_else(|e| report(&e));
+        run_keys_step(
+            step,
+            &self.ai.keys_gate,
+            &mut self.ai.keys,
+            &mut self.ai.panel,
+            render_keys,
+            |v| chrome.render_ai(v),
+        );
+        Ok(())
+    }
+
+    fn on_dock(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let ai = &mut self.ai;
-        let event = match dock_step(&mut ai.panel, &mut ai.default_read, &ai.settings, event) {
-            Ok(dock) => {
-                let surface = self
-                    .screen
-                    .surface(self.look.margin(), self.browse.browser.active_id());
-                on_dock(&dock, surface, &mut ai.panel);
-                // After the layout: a refused open leaves no panel, so no keychain read.
-                let chrome = &self.screen.chrome;
-                read_panel_keys(&mut ai.panel, &mut ai.keys, |v| chrome.render_ai(v));
-                return;
-            }
-            Err(event) => event,
-        };
-        let event = match ai_step(&mut ai.panel, &mut ai.worker, &ai.new_worker, event) {
-            Ok(step) => {
-                let chrome = &self.screen.chrome;
-                draw_ai(
-                    step,
-                    &ai.panel,
-                    |v| chrome.render_ai(v),
-                    |t| chrome.append_ai(t),
-                );
-                return;
-            }
-            Err(event) => event,
-        };
+        let dock = dock_step(&mut ai.panel, &mut ai.default_read, &ai.settings, event)?;
+        let surface = self
+            .screen
+            .surface(self.look.margin(), self.browse.browser.active_id());
+        crate::on_dock(&dock, surface, &mut ai.panel);
+        // After the layout: a refused open leaves no panel, so no keychain read.
+        let chrome = &self.screen.chrome;
+        read_panel_keys(&mut ai.panel, &mut ai.keys, |v| chrome.render_ai(v));
+        Ok(())
+    }
+
+    fn on_ai(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+        let ai = &mut self.ai;
+        let step = ai_step(&mut ai.panel, &mut ai.worker, &ai.new_worker, event)?;
+        let chrome = &self.screen.chrome;
+        draw_ai(
+            step,
+            &ai.panel,
+            |v| chrome.render_ai(v),
+            |t| chrome.append_ai(t),
+        );
+        Ok(())
+    }
+
+    /// The last link: the browser takes whatever no other handler claimed.
+    fn on_browse(&mut self, event: ShellEvent) {
         self.browse.on_event(&mut self.screen.engine, event);
         self.browse.refresh_all(&self.screen);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use vigie_app::ai::ProviderKind;
+    use vigie_app::appearance::AppearanceCommand;
+    use vigie_app::ports::{Settings, SettingsError, StreamEnd};
+    use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
+
+    use super::*;
+
+    struct NoSettings;
+
+    impl Settings for NoSettings {
+        fn ai_default_provider(&self) -> Result<Option<ProviderKind>, SettingsError> {
+            Ok(None)
+        }
+        fn search_engine(&self) -> Result<Option<vigie_domain::SearchEngine>, SettingsError> {
+            Ok(None)
+        }
+        fn history_enabled(&self) -> Result<bool, SettingsError> {
+            Ok(true)
+        }
+        fn ai_model(
+            &self,
+            _: ProviderKind,
+        ) -> Result<Option<vigie_app::ai::ModelName>, SettingsError> {
+            Ok(None)
+        }
+        fn ollama_endpoint(&self) -> Result<Option<vigie_domain::OllamaEndpoint>, SettingsError> {
+            Ok(None)
+        }
+    }
+
+    /// The first stage of the dispatch chain that claims `event`, in the loop's order.
+    fn claimed_by(event: ShellEvent) -> &'static str {
+        let Err(event) = appearance_step(event) else {
+            return "look";
+        };
+        let Err(event) = keys_step(&mut KeysGate::default(), event) else {
+            return "keys";
+        };
+        let (mut panel, mut read) = (AiPanel::new(None), false);
+        let Err(event) = dock_step(&mut panel, &mut read, &NoSettings, event) else {
+            return "dock";
+        };
+        let built = Cell::new(0_u8);
+        let make = || {
+            built.set(1);
+            AiWorker::with_parts(|_| {}, |_| {}, |_, _, _, _| Ok(StreamEnd::Done))
+        };
+        let stage = match ai_step(&mut panel, &mut None, make, event) {
+            Ok(_) => "ai",
+            Err(_) => "browse",
+        };
+        // Claiming by variant only: no claim test event starts the worker.
+        assert_eq!(built.get(), 0);
+        stage
+    }
+
+    fn ui(command: UiCommand) -> ShellEvent {
+        ShellEvent::Ui(Ok(command))
+    }
+
+    #[test]
+    fn each_event_is_claimed_by_the_first_stage_in_dispatch_order() {
+        let table = [
+            (ui(UiCommand::Appearance(AppearanceCommand::Open)), "look"),
+            (ui(UiCommand::Keys(KeyCommand::Open)), "keys"),
+            (ui(UiCommand::Ai(AiCommand::Open)), "dock"),
+            (ui(UiCommand::Ai(AiCommand::Toggle)), "dock"),
+            (ui(UiCommand::Ai(AiCommand::Stop)), "ai"),
+            (ui(UiCommand::NewTab), "browse"),
+            (ui(UiCommand::AiPanelShown), "ai"),
+            (ShellEvent::KeysStopped, "keys"),
+            (ShellEvent::ChromeLost, "browse"),
+            (ShellEvent::Shutdown, "browse"),
+        ];
+        for (event, stage) in table {
+            let name = format!("{event:?}");
+            assert_eq!(claimed_by(event), stage, "{name}");
+        }
     }
 }
