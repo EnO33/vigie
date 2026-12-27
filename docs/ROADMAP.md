@@ -36,7 +36,7 @@ or branding taken from Zen (MPL-2.0).
     one, accent colour, optional gradient (grain deferred until measured, ADR-0014); choice stored locally, applied without a
     restart. Includes the page as a floating card (rounded corners and a margin that shows the
     background, ADR-0014 C1; PO decision in [#880](https://github.com/EnO33/vigie/issues/880)).
-12. **Compact mode**: sidebar hidden, revealed on hover or shortcut; density setting.
+12. **Compact mode** ([#1100](https://github.com/EnO33/vigie/issues/1100)): sidebar hidden, revealed on hover or shortcut; density setting.
 13. **Pinned essentials**: a grid of pinned site icons at the top of the sidebar.
 14. **Motion**: tab open/close/switch, sidebar, panels; transform and opacity only, 60 fps
     measured, `prefers-reduced-motion` honoured.
