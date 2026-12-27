@@ -58,7 +58,6 @@ if [ "${1:-}" != --inner ]; then
 fi
 
 source tools/engine/measure-shell.sh
-UI="$ROOT/tools/engine/ui_drive.py"
 T=$(mktemp -d)
 VERDICTS=()
 BUS_PID="" PORTAL_PID="" BUS_CONF=""
@@ -90,7 +89,6 @@ portal_start() {
 portal_stop() { [ -z "$PORTAL_PID" ] || { kill "$PORTAL_PID" 2>/dev/null || true; wait "$PORTAL_PID" 2>/dev/null || true; PORTAL_PID=""; }; }
 portal_set() { echo "$1" >"$T/value"; kill -USR1 "$PORTAL_PID"; }
 
-colour() { python3 -I "$UI" sidebar-colour "$1"; }
 sidebar() { drive sidebar-pixel 2>/dev/null || echo none; }
 sidebar_is() { [ "$(sidebar)" = "$1" ]; }
 # await <#rrggbb>: the sidebar shows that colour within 5 s; prints what was last read.

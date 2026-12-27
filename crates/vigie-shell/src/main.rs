@@ -39,7 +39,7 @@ use vigie_app::appearance::{AppearanceSession, ColorScheme};
 use vigie_app::browse::{BrowseError, Browser};
 use vigie_app::design::Px;
 use vigie_app::keys_view::KeysView;
-use vigie_app::layout::{LayoutError, PanelState, layout};
+use vigie_app::layout::{ChromeMode, LayoutError, PanelState, layout};
 use vigie_app::ports::{
     ColorSchemeError, ColorSchemeSource, PageArea, PageEngine, PageEngineError, Settings,
 };
@@ -578,6 +578,7 @@ fn start(args: &Args) -> Result<(EventLoop<ShellEvent>, Shell), ShellError> {
         size.height,
         PanelState::Closed,
         card_margin(first.card),
+        ChromeMode::Docked,
     )?;
     let (page_proxy, ui_proxy, lost_proxy) = (
         event_loop.create_proxy(),
@@ -616,12 +617,11 @@ fn start(args: &Args) -> Result<(EventLoop<ShellEvent>, Shell), ShellError> {
         Rc::new(move || {
             forward(|e| lost_proxy.send_event(e), ShellEvent::ChromeLost, report);
         }),
-        first.theme,
-        first.accent,
+        (first.theme, first.accent, first.density),
     )?;
-    // The first batch: the document already loads in this theme, `setAppearance` is idempotent.
+    // The first batch: the document already loads in this look, `setAppearance` is idempotent.
     paint(&host, first);
-    chrome.set_appearance(first.theme, first.accent)?;
+    chrome.set_appearance(first.theme, first.accent, first.density)?;
     chrome.render_appearance(&session.view())?;
     chrome.render(&browser.tab_bar(), &browser.address_bar())?;
     let mut marker = ReadyMarker::new(args.ready_marker);
@@ -732,7 +732,7 @@ mod tests {
             w in 1_u32..=8192, h in 1_u32..=8192, scale in 1.0_f64..=3.0,
         ) {
             let size = to_logical(PhysicalSize::new(w, h), scale);
-            if let Ok(l) = layout(size.width, size.height, PanelState::Closed, Px::new(0)) {
+            if let Ok(l) = layout(size.width, size.height, PanelState::Closed, Px::new(0), ChromeMode::Docked) {
                 let p = l.pages;
                 proptest::prop_assert!(p.x().saturating_add(p.width()) <= size.width);
                 proptest::prop_assert!(p.y().saturating_add(p.height()) <= size.height);
@@ -1190,7 +1190,7 @@ mod tests {
             Px::new(0),
             &mut LayoutEpisode::default(),
         );
-        let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
+        let l = layout(1024, 768, PanelState::Open, Px::new(0), ChromeMode::Docked).unwrap();
         assert_eq!(applied, Some(PanelState::Open));
         assert_eq!(engine.0, [l.pages]);
         assert_eq!(chrome, Some(l.chrome));
@@ -1298,7 +1298,7 @@ mod tests {
             focus: Focus::Keep,
         };
         on_dock(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
-        let l = layout(1024, 768, PanelState::Open, Px::new(0)).unwrap();
+        let l = layout(1024, 768, PanelState::Open, Px::new(0), ChromeMode::Docked).unwrap();
         let seen = seen.into_inner();
         assert_eq!(
             (seen.chrome, seen.drawn, seen.focused),

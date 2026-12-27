@@ -17,6 +17,9 @@ pub enum AppearanceParseError {
     /// Not a backdrop style name.
     #[error("unknown backdrop style")]
     UnknownBackdrop,
+    /// Not a density name.
+    #[error("unknown density")]
+    UnknownDensity,
 }
 
 /// Declares a closed enum with `ALL`, `name` and exact-match `parse`.
@@ -77,6 +80,12 @@ named_enum!(
     /// Backdrop style.
     BackdropStyle, UnknownBackdrop,
     { Tint => "tint", Gradient => "gradient" }
+);
+
+named_enum!(
+    /// Interface density.
+    Density, UnknownDensity,
+    { Standard => "standard", Dense => "dense" }
 );
 
 /// Follow the system scheme, or a fixed theme.
@@ -143,6 +152,10 @@ pub struct Appearance {
     pub backdrop: BackdropStyle,
     /// Whether pages sit on a card.
     pub card: bool,
+    /// Whether the compact mode is on.
+    pub compact: bool,
+    /// Interface density.
+    pub density: Density,
 }
 
 impl Default for Appearance {
@@ -152,6 +165,8 @@ impl Default for Appearance {
             accent: Accent::Blue,
             backdrop: BackdropStyle::Tint,
             card: true,
+            compact: false,
+            density: Density::Standard,
         }
     }
 }
@@ -171,6 +186,10 @@ pub enum AppearanceCommand {
     SetBackdrop(BackdropStyle),
     /// Show pages on a card or not.
     SetCard(bool),
+    /// Turn the compact mode on or off.
+    SetCompact(bool),
+    /// Choose the density.
+    SetDensity(Density),
 }
 
 /// A fixed code the chrome turns into a message; no error text, no path.
@@ -195,6 +214,10 @@ pub struct Shown {
     pub backdrop: BackdropStyle,
     /// Whether pages sit on a card.
     pub card: bool,
+    /// Whether the compact mode is on.
+    pub compact: bool,
+    /// Interface density.
+    pub density: Density,
 }
 
 /// What the shell must do after an event.
@@ -309,6 +332,8 @@ impl AppearanceSession {
             AppearanceCommand::SetAccent(accent) => self.choice.accent = accent,
             AppearanceCommand::SetBackdrop(backdrop) => self.choice.backdrop = backdrop,
             AppearanceCommand::SetCard(card) => self.choice.card = card,
+            AppearanceCommand::SetCompact(compact) => self.choice.compact = compact,
+            AppearanceCommand::SetDensity(density) => self.choice.density = density,
         }
         let changed = self.choice != before.choice;
         let retry = self.faults.not_saved
@@ -377,6 +402,8 @@ const fn resolve(choice: Appearance, scheme: ColorScheme) -> Shown {
         accent: choice.accent,
         backdrop: choice.backdrop,
         card: choice.card,
+        compact: choice.compact,
+        density: choice.density,
     }
 }
 
@@ -565,6 +592,86 @@ mod tests {
         assert_eq!(a.accent, Accent::Blue);
         assert_eq!(a.backdrop, BackdropStyle::Tint);
         assert!(a.card);
+    }
+
+    #[test]
+    fn default_has_no_compact_and_standard_density() {
+        let a = Appearance::default();
+        assert!(!a.compact);
+        assert_eq!(a.density, Density::Standard);
+    }
+
+    #[test]
+    fn density_names_and_rejections() {
+        assert_eq!(Density::ALL, &[Density::Standard, Density::Dense]);
+        assert_eq!(Density::parse("standard"), Ok(Density::Standard));
+        assert_eq!(Density::parse("dense"), Ok(Density::Dense));
+        for bad in ["Dense", " dense", "", "compact", "d\u{435}nse"] {
+            assert_eq!(
+                Density::parse(bad),
+                Err(AppearanceParseError::UnknownDensity)
+            );
+        }
+        assert_eq!(
+            AppearanceParseError::UnknownDensity.to_string(),
+            "unknown density"
+        );
+        assert_eq!(
+            AppearanceStoreError::from(AppearanceParseError::UnknownDensity),
+            AppearanceStoreError::Malformed
+        );
+    }
+
+    #[test]
+    fn set_compact_saves_shows_and_repaints_once() {
+        let mut s = session(ColorScheme::Light);
+        let cmd = AppearanceCommand::SetCompact(true);
+        let e = s.apply(cmd);
+        assert_eq!(e.save.map(|a| a.compact), Some(true));
+        assert_eq!(e.show.map(|x| x.compact), Some(true));
+        assert!(e.repaint);
+        assert_eq!(s.apply(cmd), AppearanceEffects::default());
+    }
+
+    #[test]
+    fn set_density_saves_shows_and_repaints_once() {
+        let mut s = session(ColorScheme::Light);
+        let cmd = AppearanceCommand::SetDensity(Density::Dense);
+        let e = s.apply(cmd);
+        assert_eq!(e.save.map(|a| a.density), Some(Density::Dense));
+        assert_eq!(e.show.map(|x| x.density), Some(Density::Dense));
+        assert!(e.repaint);
+        assert_eq!(s.apply(cmd), AppearanceEffects::default());
+    }
+
+    #[test]
+    fn set_density_clears_unreadable_notice() {
+        let mut s =
+            AppearanceSession::new(Err(AppearanceStoreError::Malformed), Ok(ColorScheme::Light));
+        ignore(s.apply(AppearanceCommand::SetDensity(Density::Dense)));
+        assert_eq!(s.view().notice, None);
+    }
+
+    proptest! {
+        #[test]
+        fn density_round_trips(d in proptest::sample::select(Density::ALL)) {
+            prop_assert_eq!(Density::parse(d.name()), Ok(d));
+        }
+
+        #[test]
+        fn set_compact_and_density_reach_the_choice(
+            c in any::<bool>(),
+            d in proptest::sample::select(Density::ALL),
+        ) {
+            let mut s = session(ColorScheme::Light);
+            ignore(s.apply(AppearanceCommand::SetCompact(c)));
+            ignore(s.apply(AppearanceCommand::SetDensity(d)));
+            let choice = s.view().choice;
+            prop_assert_eq!(choice.compact, c);
+            prop_assert_eq!(choice.density, d);
+            prop_assert_eq!(s.shown().compact, c);
+            prop_assert_eq!(s.shown().density, d);
+        }
     }
 
     fn session(scheme: ColorScheme) -> AppearanceSession {
@@ -811,6 +918,8 @@ mod tests {
             proptest::sample::select(Accent::ALL).prop_map(AppearanceCommand::SetAccent),
             proptest::sample::select(BackdropStyle::ALL).prop_map(AppearanceCommand::SetBackdrop),
             any::<bool>().prop_map(AppearanceCommand::SetCard),
+            any::<bool>().prop_map(AppearanceCommand::SetCompact),
+            proptest::sample::select(Density::ALL).prop_map(AppearanceCommand::SetDensity),
         ]
     }
 

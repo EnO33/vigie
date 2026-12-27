@@ -4,6 +4,13 @@
 set -uo pipefail
 # Light column of one tab on 800x600: address field, active row, "New tab".
 one_tab_column="[*range(9, 38), *range(63, 91), *range(100, 122)]"
+# stubs shared by the appearance-walk and cue-shots models: no sleeping, no X server, a fixed window
+model_setup='u.time.sleep = lambda s: None
+u.time.monotonic = iter(range(0, 10**9)).__next__  # polls run out at once
+u.window_geometry = lambda: (0, 0, 800, 600)
+u.mark_driven = lambda: None
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
+u.shot = lambda path, w, h: open(path, "wb").close()'
 self=$(readlink -f "$0"); cd "$(dirname "$0")"; here=$PWD
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -62,7 +69,8 @@ PY
   [ "$(mapping)" = "$before" ] || fail "keycode 255 changed by a refused text"
 
   # SIGTERM (how measure.sh stops a driver) restores keycode 255 too.
-  python3 -I "$tmp/ui_drive.py" keys-cycle 30 & pid=$!
+  # the bare root is black: an unpainted window is no longer read as high-contrast, so the theme is stubbed
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import ui_drive as u; u.observed_theme = lambda h: "dark"; sys.argv = ["ui_drive.py", "keys-cycle", "30"]; u.main()' "$tmp" & pid=$!
   for _ in $(seq 100); do [ "$(mapping)" != "$before" ] && break; sleep 0.1; done
   [ "$(mapping)" != "$before" ] || { kill "$pid"; fail "driver never remapped keycode 255"; }
   kill -TERM "$pid"; wait "$pid"
@@ -103,6 +111,7 @@ PY
 import sys
 sys.path.insert(0, "$here")
 import ui_drive as u
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
 u.ORIGIN = (100, 50)
 reads, moves, frees, sleeps = [], [], [], []
 real_get, real_free = u.x11.XGetImage, u.x11.XDestroyImage
@@ -202,6 +211,27 @@ for bad in ("12", "12,40", "a b", "1 2 3"):
         assert e.code == 2, e.code
     else:
         raise AssertionError("accepted " + bad)
+# client size under VIGIE_ORIGIN: the frame (y 100, 808x626) has borders on every side; the client is read from X, not derived from the frame
+import os, subprocess, types
+assert u.client_size((0, 100, 800, 620), None) == (800, 620)
+real_run = subprocess.run
+asked = []
+def fake_run(cmd, **kw):
+    asked.append(cmd[-2:])
+    return types.SimpleNamespace(stdout="800 600\n", stderr="")
+subprocess.run = fake_run
+assert u.client_size((0, 100, 808, 626), (4, 120)) == (800, 600) and asked[0][1] == "size", asked
+seen = {}
+u.window_geometry = lambda: (0, 100, 808, 626)
+u.active_row = lambda h: seen.setdefault("height", h) and (0, 0)
+sys.argv = ["ui_drive.py", "probe"]
+os.environ["VIGIE_ORIGIN"] = "4 120"
+u.main()
+assert seen["height"] == 600 and u.ORIGIN == (4, 120), seen  # main() wires the client height
+subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout="", stderr="no window")
+refused(lambda: u.client_size((0, 100, 808, 626), (4, 120)), "client size not readable")
+subprocess.run = real_run
+del os.environ["VIGIE_ORIGIN"]
 PY
 
   # AI panel actions: each one clicks its own control (window-relative) and types only in the message field.
@@ -306,13 +336,9 @@ PY
 import sys
 sys.path.insert(0, "$tmp")
 import ui_drive as u
-u.time.sleep = lambda s: None
-u.time.monotonic = iter(range(0, 10**9)).__next__  # polls run out at once
-u.window_geometry = lambda: (0, 0, 800, 600)
-u.mark_driven = lambda: None
+$model_setup
 u.wait_row = lambda h, p, timeout=5.0, failure="": (0, 0)
 u.white_ys = lambda h: $one_tab_column
-u.shot = lambda path, w, h: open(path, "wb").close()
 u.observed_theme = lambda h: "light"
 def walk(*argv):
     sys.argv = ["ui_drive.py", "appearance-walk", *argv]
@@ -353,7 +379,7 @@ def press(keysym, shift=False):
             state["focus"] = "opener" if state["tabs"] == 7 else "page"
         else:
             state["focus"] = {"theme": ("opt", "accent", state["accent"]), "accent": ("opt", "backdrop", state["backdrop"]), "backdrop": ("opt", "card", 0)}[f[1]]
-    elif keysym == 0xFF09:
+    elif keysym == 0xFF09 and isinstance(f, tuple):
         state["focus"] = {"card": ("opt", "backdrop", state["backdrop"]), "backdrop": ("opt", "accent", state["accent"]), "accent": ("opt", "theme", state["theme"]), "theme": "close"}[f[1]]
     elif keysym == 0xFF0D:
         if f == "opener":
@@ -368,9 +394,12 @@ def press(keysym, shift=False):
         state[g] = max(0, min(len(u.GROUP_ROWS[g]) - 1, state[g] + d))
         state["focus"] = ("opt", g, state[g])
         state["ring"] = False  # the arrow hides the ring: the walk must report it, not pass it
+def painted():
+    """Theme on screen: the stored one, or the first (light) when the repaint never comes."""
+    return "light" if state.get("stuck") or state["theme"] == 0 else u.THEMES[state["theme"]]
 def colours_in(rect):
     box = box_of(state["focus"])
-    accents = {u.accent_rgb(t, i) for t in ("light", "dark", "high-contrast") for i in range(5)}
+    accents = {u.accent_rgb(painted(), state["accent"])}  # the one accent of the chosen accent group: a wrong index must not match
     if box and state["ring"] and rect in u.ring_bands(box):
         return accents
     if state["open"]:
@@ -386,14 +415,14 @@ presses.clear()
 u.key = lambda keysym: (presses.append(keysym), press(keysym))
 u.key_with = lambda mods, keysym: press(keysym, shift=True)
 u.colours_in = colours_in
-u.observed_theme = lambda h: "dark" if state["theme"] == 2 else "light" if state["theme"] <= 1 else "other"
+u.observed_theme = lambda h: painted()
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
     walk(out, "dark")
 lines = buf.getvalue().splitlines()
 shots = [l for l in lines if l.startswith("shot ")]
 assert len(shots) == 15, shots  # 5 down + 2 up + 5 accents + 2 backdrops + 1 card
-assert "opener_tabs=7" in lines and "theme_observed=dark" in lines, lines
+assert "opener_tabs=7" in lines and "theme_observed=dark" in lines and "expected_shots=15" in lines, lines
 assert "closed_focus_on_opener=yes" in lines and "reopened=yes" in lines, lines
 assert "card_toggled=yes" in lines, lines  # card on, Space turns it off: seen on, then off
 rings = {l.split()[1].rsplit("/", 1)[1]: l.split("ring=")[1].split()[0] for l in shots}
@@ -402,6 +431,31 @@ assert {n for n, r in rings.items() if r == "yes"} == tab_reached, rings
 assert all(r == "no" for n, r in rings.items() if n not in tab_reached), rings  # arrow-reached: ring hidden, reported not passed
 reached = {l.split()[1].rsplit("/", 1)[1]: l.split("reached=")[1] for l in shots}
 assert all(r == "yes" for r in reached.values()), reached  # ring or checked dot proves each stop
+# Theme never repainted: the colours are unknown (NOT-VERIFIED, not FAIL) and the walk still closes and reopens with the light accent.
+state.update({"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": True, "space_dead": False, "stuck": True})
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    walk(out, "dark")
+stuck_lines = buf.getvalue().splitlines()
+stuck = {l.split()[1].rsplit("/", 1)[1]: l.split("ring=")[1] for l in stuck_lines if l.startswith("shot ")}
+assert all(v == "unknown reached=unknown" for n, v in stuck.items() if n.split("-")[1] != "theme"), stuck
+assert stuck["dark-theme-3.png"] == "unknown reached=unknown" and stuck["dark-theme-5.png"] == "unknown reached=unknown", stuck  # Dark / Sage not painted
+assert "close_reached=yes" in stuck_lines and "closed_focus_on_opener=yes" in stuck_lines and "reopened=yes" in stuck_lines, stuck_lines
+state["stuck"] = False
+# Close never reached: the walk says so before it exits.
+state.update({"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": True, "space_dead": False})
+real_press = press
+press = lambda keysym, shift=False: real_press(keysym, shift) if not (shift and keysym == 0xFF09) else None
+buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(buf):
+        walk(out, "dark")
+except SystemExit as e:
+    assert "close button was not reached" in str(e.code), e.code
+else:
+    raise AssertionError("walk finished without reaching Close")
+assert "close_reached=no" in buf.getvalue().splitlines(), buf.getvalue()
+press = real_press
 # Card off at start and its dot never seen on: the dot reads "no" after Space too, which is not a toggle seen.
 state.update({"focus": "page", "tabs": 0, "open": False, "ignore": False, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": False, "space_dead": True})
 buf = io.StringIO()
@@ -411,12 +465,153 @@ assert "card_toggled=yes" not in buf.getvalue().splitlines() and "card_toggled=n
 # Arrows ignored: the focus never moves, so no arrow-reached shot may claim "yes".
 state.update({"focus": "page", "tabs": 0, "open": False, "ignore": True, "theme": 1, "accent": 0, "backdrop": 0, "ring": True, "card": True, "space_dead": False})
 buf = io.StringIO()
-with contextlib.redirect_stdout(buf):
-    walk(out, "dark")
+try:
+    with contextlib.redirect_stdout(buf):
+        walk(out, "dark")
+except SystemExit:
+    pass  # the accent never changed, so the Close search (Orange) finds nothing: the shots are what this case reads
 ignored = {l.split()[1].rsplit("/", 1)[1]: l.split("reached=")[1] for l in buf.getvalue().splitlines() if l.startswith("shot ")}
-assert ignored and ignored["dark-theme-5.png"] == "no", ignored
+assert ignored and ignored["dark-theme-5.png"] != "yes", ignored  # the theme never repaints either: unknown, never a claimed reach
 names = sorted(l.split()[1].rsplit("/", 1)[1] for l in shots)
 assert "dark-theme-1.png" in names and "dark-theme-7.png" in names and "dark-card-1.png" in names, names
+PY
+
+  # cue-shots: a model of the panel and the pointer. Prints the rest pixel before each hover, waits for the shell lines, refuses a bad theme.
+  python3 -I -B - <<PY || fail "cue-shots"
+import sys, tempfile, io, contextlib
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+$model_setup
+u.choose_theme = lambda theme, h: theme
+u.ai_button_y = lambda h, who="": 100
+lines = []
+u.log_size = lambda: 0
+u.expect_line = lambda token, timeout=5.0, since=0, prefix="ai command received: ": lines.append(prefix + token)
+# The popup shows a half-drawn frame, then the settled one; the pixel under the pointer follows the frame last read.
+model = {"hover": False, "frame": b"closed", "popup": None, "panel": False, "opens": True}
+def region_bytes(rect):
+    if rect == u.AI_MESSAGES:
+        return b"panel" if model["panel"] else b"blank"
+    if model["popup"] is not None:
+        model["frame"] = next(model["popup"], b"full")
+    return model["frame"]
+u.region_bytes = region_bytes
+u.hex_pixel = lambda x, y: "#ff0000" if model["hover"] else {b"closed": "#111111", b"half": "#333333", b"full": "#222222"}[model["frame"]]
+def click(x, y):
+    if x == u.AI_OPEN_X:
+        model["panel"] = model["opens"]
+    if (x, y) == u.AI_SELECT:
+        model["popup"] = iter([b"half", b"full"])
+u.click = click
+def hover(x, y): model["hover"] = True
+u.hover = hover
+def key(k):  # Escape closes the popup: the pointer is off its option
+    model.update(hover=False, popup=None, frame=b"closed")
+u.key = key
+def cue(theme):
+    sys.argv = ["ui_drive.py", "cue-shots", out, theme]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        u.main()
+    return buf.getvalue().splitlines()
+out = tempfile.mkdtemp()
+try:
+    cue("purple")
+except SystemExit as e:
+    assert "THEME must be one of" in str(e.code), e.code
+else:
+    raise AssertionError("unknown theme accepted")
+got = cue("dark")
+assert "theme_observed=dark" in got and "panel_observed=yes" in got and "popup_observed=yes" in got, got
+assert lines == ["ai command received: open", "ai panel shown"], lines  # the panel is proven by the shell lines
+assert "option_rest_pixel=#222222" in got, got  # the settled popup frame, not the first changed one
+assert "option_hover_pixel=#ff0000" in got and "popup_settled=yes" in got, got
+assert "button_rest_pixel=#111111" in got and "button_hover_pixel=#ff0000" in got, got
+assert got.index("option_rest_pixel=#222222") < got.index("option_hover_pixel=#ff0000"), got  # rest read before the hover
+# The panel region never paints: no pixel may be claimed on it.
+model.update(panel=False, opens=False)
+real_wait = u.wait_until
+u.wait_until = lambda pred, timeout, *a, **k: real_wait(pred, 0, *a, **k)
+assert "panel_observed=no" in cue("dark"), "unpainted panel reported as observed"
+u.wait_until = real_wait
+import os
+assert sorted(os.listdir(out)) == ["dark-button-hover.png", "dark-option-hover.png", "dark-select-closed.png"], os.listdir(out)
+PY
+
+  # wait_drawn: waits for the `interface shown` line (no fixed sleep), then returns the theme read.
+  python3 -I -B - <<PY || fail "wait-drawn"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+real_line = u.expect_line  # before the shared stub: this case tests the real one
+$model_setup
+import os, tempfile
+err = tempfile.mkdtemp() + "/shell.err"
+os.environ["VIGIE_SHELL_ERR"] = err
+def no_sleep(s):
+    raise AssertionError("fixed sleep")
+u.time.sleep = no_sleep
+u.observed_theme = lambda h: "dark"
+open(err, "w").write("vigie-shell : interface shown\\n")
+assert u.wait_drawn(600, "test") == "dark"
+open(err, "w").write("")  # line missing: exits non-zero naming who
+u.expect_line = lambda token, timeout=5.0, **kw: real_line(token, timeout=0.01, **kw)
+try:
+    u.wait_drawn(600, "test")
+except SystemExit as e:
+    assert "test:" in str(e.code) and "interface shown" in str(e.code), e.code
+else:
+    raise AssertionError("missing line did not exit")
+PY
+
+  # open_appearance: waits on the sidebar colour (Sage has no #fff row) and only then sends the first Tab.
+  python3 -I -B - <<PY || fail "open-appearance"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.expect_line = lambda *a, **k: None  # the interface-shown line: covered by wait-drawn
+events = []
+u.time.sleep = lambda s: events.append(("sleep", s))
+u.time.monotonic = iter(range(0, 10**9)).__next__
+u.wait_row = lambda *a, **k: events.append("wait_row") or (0, 0)  # would match a #fff button face in Sage
+themes = iter([None, None, "sage"] + ["sage"] * 50)
+u.observed_theme = lambda h: (events.append("theme"), next(themes))[1]
+u.key = lambda keysym: events.append("key")
+u.ring_state = lambda box, colours, timeout=0.3: "yes"
+u.ring_now = lambda box, colours: "yes"
+shown, start, tabs = u.open_appearance(600, "test")
+assert tabs == 1, tabs
+assert shown == "sage", shown
+assert "wait_row" not in events, events
+first_key = events.index("key")
+before_tab = events[:first_key]
+assert ("sleep", 1.0) not in before_tab, events  # no fixed settle
+assert before_tab[-1] == "theme", events  # the theme is read before the first Tab
+PY
+
+  # poll.sh keeps the theme list the scenarios loop over: it must be the driver's, minus System.
+  [ "$(bash -c 'source "$1/poll.sh"; echo "$THEMES"' _ "$here")" = "$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import ui_drive as u; print(*u.THEMES[1:])' "$here")" ] || fail "THEMES of poll.sh drifted from ui_drive.py"
+
+  # Palette gate: ACCENT_RGB and SIDEBAR_BG are hand copies of crates/vigie-app/src/design.rs; a drift must fail here.
+  python3 -I -B - <<PY || fail "palette copy drifted from design.rs"
+import re, sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+src = open("$here/../../crates/vigie-app/src/design.rs").read()
+accents = ["Blue", "Teal", "Violet", "Magenta", "Orange"]
+group = {"Light": "on-light", "Sage": "on-light", "Dark": "dark", "HighContrast": "high-contrast"}
+want = {}
+for acc, themes, r, g, b in re.findall(r"\(Accent::(\w+), ([\w:| ]+)\) => Rgb::new\((0x\w+), (0x\w+), (0x\w+)\)", src):
+    for t in re.findall(r"Theme::(\w+)", themes):
+        want.setdefault(group[t], {})[accent_i := accents.index(acc)] = int(r, 16) << 16 | int(g, 16) << 8 | int(b, 16)
+assert want.keys() == u.ACCENT_RGB.keys() and all(len(v) == 5 for v in want.values()), want
+for g, row in want.items():
+    assert tuple(row[i] for i in range(5)) == u.ACCENT_RGB[g], (g, row, u.ACCENT_RGB[g])
+names = {"LIGHT": "light", "DARK": "dark", "HIGH_CONTRAST": "high-contrast", "SAGE": "sage"}
+side = {}
+for const, r, g, b in re.findall(r"const (\w+): Palette = Palette \{\s*sidebar_bg: Rgb::new\((0x\w+), (0x\w+), (0x\w+)\)", src):
+    side[int(r, 16) << 16 | int(g, 16) << 8 | int(b, 16)] = names[const]
+assert side == u.SIDEBAR_BG, (side, u.SIDEBAR_BG)
 PY
 
   # keys-view-check: the row shifts both probes, the line has the exact format.
@@ -435,6 +630,43 @@ for answers, want in (((True, False), "configured=yes field_text=no"), ((False, 
     assert run(answers) == want, (answers, want)
     assert seen == [(rm[0], rm[1] + step, rm[2], rm[3]), (fd[0], fd[1] + step, fd[2], fd[3])], seen
 PY
+
+  # observed_theme: black alone is an unpainted window, high-contrast needs a second signal (a white border pixel).
+  python3 -I -B - <<PY || fail "observed_theme black"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.pixel = lambda x, y: 0x000000
+u.white_ys = lambda h: []
+assert u.observed_theme(600) is None
+u.white_ys = lambda h: None
+assert u.observed_theme(600) is None
+u.white_ys = lambda h: [8, 38]
+assert u.observed_theme(600) == "high-contrast"
+u.pixel = lambda x, y: 0x1B1C1F
+u.white_ys = lambda h: []
+assert u.observed_theme(600) == "dark"
+PY
+
+  # keys view: the field border grey (design.rs LIGHT border 0x6b6b6b) is not text.
+  python3 -I -B - <<PY || fail "keys-view-check border"
+import re, sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+src = open("$here/../../crates/vigie-app/src/design.rs").read()
+r, g, b = re.search(r"const LIGHT: Palette = Palette \{.*?border: Rgb::new\((0x\w+), (0x\w+), (0x\w+)\)", src, re.S).groups()
+border = int(r, 16) << 16 | int(g, 16) << 8 | int(b, 16)
+text = 0x222222
+u.colours_in = lambda rect: [border]
+assert u.keys_view_check(0) == "configured=no field_text=no"
+u.colours_in = lambda rect: [border, text]
+assert u.keys_view_check(0) == "configured=yes field_text=yes"
+PY
+
+  # accent-colour: same table as ACCENT_RGB (Blue), unknown theme refused.
+  [ "$(python3 -I "$here/ui_drive.py" accent-colour dark)" = "#7fb0ff" ] || fail "accent-colour dark"
+  [ "$(python3 -I "$here/ui_drive.py" accent-colour sage)" = "#0b57d0" ] || fail "accent-colour sage"
+  python3 -I "$here/ui_drive.py" accent-colour bogus 2>/dev/null && fail "accent-colour accepts an unknown theme"
 
   # repeat_key: sets the rate, proves it by read-back, restores the previous state on every exit path.
   python3 -I -B - <<PY || fail "repeat_key auto-repeat read-back / restore"

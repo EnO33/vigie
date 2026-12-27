@@ -4,7 +4,7 @@ use std::mem::{Discriminant, discriminant};
 
 use tao::dpi::LogicalSize;
 use vigie_app::design::Px;
-use vigie_app::layout::{Layout, LayoutError, PanelState, layout};
+use vigie_app::layout::{ChromeMode, Layout, LayoutError, PanelState, layout};
 use vigie_app::ports::{PageArea, PageEngine};
 
 use crate::report;
@@ -43,7 +43,7 @@ fn fit(
     episode: &mut LayoutEpisode,
     mut report: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<PanelState> {
-    let result = layout(size.width, size.height, state, margin);
+    let result = layout(size.width, size.height, state, margin, ChromeMode::Docked);
     let fresh = episode.should_report(&result);
     match result {
         Ok(l) => {
@@ -94,7 +94,14 @@ mod tests {
             &mut LayoutEpisode::default(),
             |_| {},
         );
-        let l = layout(1024, 768, PanelState::Closed, Px::new(0)).unwrap();
+        let l = layout(
+            1024,
+            768,
+            PanelState::Closed,
+            Px::new(0),
+            ChromeMode::Docked,
+        )
+        .unwrap();
         assert_eq!(engine.0, [l.pages]);
         assert_eq!(chrome, Some(l.chrome));
     }
@@ -221,9 +228,9 @@ mod tests {
             let mut prev = None;
             for step in &seq {
                 let result = match step {
-                    0 => layout(1024, 768, PanelState::Closed, Px::new(0)),
-                    1 => layout(200, 768, PanelState::Closed, Px::new(0)),
-                    _ => layout(1024, 0, PanelState::Closed, Px::new(0)),
+                    0 => layout(1024, 768, PanelState::Closed, Px::new(0), ChromeMode::Docked),
+                    1 => layout(200, 768, PanelState::Closed, Px::new(0), ChromeMode::Docked),
+                    _ => layout(1024, 0, PanelState::Closed, Px::new(0), ChromeMode::Docked),
                 };
                 if episode.should_report(&result) {
                     reported = usize::saturating_add(reported, 1);

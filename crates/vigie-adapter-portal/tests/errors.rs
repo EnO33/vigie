@@ -6,7 +6,9 @@ mod common;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use common::{Bus, FakePortal, Outcome, Reading, channel_sink, emit, emit_bare, serve, serve_bare};
+use common::{
+    BareReplyPortal, Bus, FakePortal, Outcome, Reading, channel_sink, emit, emit_bare, serve,
+};
 use vigie_adapter_portal::{CALL_BOUND, PortalColorScheme};
 use vigie_app::appearance::ColorScheme::{Dark, Light};
 use vigie_app::ports::ColorSchemeError::{
@@ -24,7 +26,7 @@ fn next(rx: &Receiver<Reading>) -> Option<Reading> {
     rx.recv_timeout(WAIT).ok()
 }
 
-fn failing(outcome: Outcome) -> FakePortal {
+fn portal_with(outcome: Outcome) -> FakePortal {
     FakePortal {
         outcome,
         ..FakePortal::replying(1)
@@ -32,9 +34,9 @@ fn failing(outcome: Outcome) -> FakePortal {
 }
 
 /// Starts following a fake that answers `ReadOne` with `outcome`; returns what the sink gets.
-fn follow_failing(outcome: Outcome) -> (Bus, zbus::blocking::Connection, Receiver<Reading>) {
+fn follow_with(outcome: Outcome) -> (Bus, zbus::blocking::Connection, Receiver<Reading>) {
     let bus = Bus::start();
-    let portal = serve(&bus.address, failing(outcome));
+    let portal = serve(&bus.address, portal_with(outcome));
     let (sink, rx) = channel_sink(None);
     Box::new(source(&bus)).follow(sink);
     (bus, portal, rx)
@@ -45,7 +47,7 @@ fn follow_failing(outcome: Outcome) -> (Bus, zbus::blocking::Connection, Receive
 #[test]
 fn read_one_timeout_is_reported_and_following_goes_on() {
     let bus = Bus::start();
-    let portal = serve(&bus.address, failing(Outcome::Hang));
+    let portal = serve(&bus.address, portal_with(Outcome::Hang));
     let (sink, rx) = channel_sink(None);
     let source =
         PortalColorScheme::new(Duration::from_secs(1)).with_bus_address(bus.address.as_str());
@@ -57,19 +59,19 @@ fn read_one_timeout_is_reported_and_following_goes_on() {
 
 #[test]
 fn not_found_is_setting_not_found() {
-    let (_bus, _portal, rx) = follow_failing(Outcome::NotFound);
+    let (_bus, _portal, rx) = follow_with(Outcome::NotFound);
     assert_eq!(next(&rx), Some(Err(SettingNotFound)));
 }
 
 #[test]
 fn unknown_method_is_unsupported() {
-    let (_bus, _portal, rx) = follow_failing(Outcome::UnknownMethod);
+    let (_bus, _portal, rx) = follow_with(Outcome::UnknownMethod);
     assert_eq!(next(&rx), Some(Err(Unsupported)));
 }
 
 #[test]
 fn unknown_interface_is_unsupported() {
-    let (_bus, _portal, rx) = follow_failing(Outcome::UnknownInterface);
+    let (_bus, _portal, rx) = follow_with(Outcome::UnknownInterface);
     assert_eq!(next(&rx), Some(Err(Unsupported)));
 }
 
@@ -88,14 +90,14 @@ fn unknown_reply_value_then_unknown_signal_value_keep_following() {
 
 #[test]
 fn string_reply_is_unknown_value() {
-    let (_bus, _portal, rx) = follow_failing(Outcome::Text);
+    let (_bus, _portal, rx) = follow_with(Outcome::Text);
     assert_eq!(next(&rx), Some(Err(UnknownValue)));
 }
 
 #[test]
 fn reply_body_that_is_not_a_variant_is_unknown_value() {
     let bus = Bus::start();
-    let _portal = serve_bare(&bus.address);
+    let _portal = serve(&bus.address, BareReplyPortal);
     let (sink, rx) = channel_sink(None);
     Box::new(source(&bus)).follow(sink);
     assert_eq!(next(&rx), Some(Err(UnknownValue)));

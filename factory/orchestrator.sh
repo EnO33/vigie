@@ -259,10 +259,17 @@ mark_steward_seen() { echo "$2 $(date -u +%F)" >"$STATE_DIR/steward-pr$1"; }
 WORK_TYPES='select([.labels[].name] | any(. == "type:story" or . == "type:chore" or . == "type:bug"))'
 
 # Work in progress, counted against WIP_LIMIT (board issues excluded).
+# A parent split into sub-issues is a container, not work in progress, whatever its type (#649).
+# An unreadable sub-issue count counts the issue: better a held slot than two stories at once.
 wip_count() {
-  gh issue list --repo "$REPO" --state open --label status:in-progress \
-    --json number,labels --limit 100 \
-    --jq "[.[] | $NOT_BOARD | $WORK_TYPES] | length"
+  local n count=0
+  for n in $(gh issue list --repo "$REPO" --state open --label status:in-progress \
+      --json number,labels --limit 100 \
+      --jq ".[] | $NOT_BOARD | $WORK_TYPES | .number"); do
+    n="${n%$'\r'}"
+    if [ "$(sub_issue_total "$n" 2>/dev/null || echo 0)" = "0" ]; then count=$((count + 1)); fi
+  done
+  echo "$count"
 }
 
 # Ready issues (story, chore or bug) by priority: p0 < p1 < p2 < no priority, then number.

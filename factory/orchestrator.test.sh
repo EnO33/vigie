@@ -51,6 +51,8 @@ issue() { local n="$1"; shift; jq -n --argjson n "$n" '{number: $n, labels: [$AR
   issue 20 type:chore status:in-progress prio:p1
   issue 21 type:epic  status:in-progress prio:p1
   issue 22 type:story status:in-progress prio:p1 board
+  # Split parent (#649): a chore in progress with sub-issues is not work in progress.
+  issue 23 type:chore status:in-progress prio:p1 | jq '. + {sub_issues_summary: {total: 2, completed: 0}}'
 } | jq -s . >"$TMP/issues.json"
 export GH_FIXTURE="$TMP/issues.json"
 export PATH="$TMP/bin:$PATH"
@@ -77,7 +79,7 @@ done
 expect_eq "order (p0 bug, p1 stories by number, p2 chore, no priority; neither epic nor board)" \
   "11 9 10 12 16" "${order# }"
 
-expect_eq "WIP: in-progress story/chore/bug, excluding epic and board" "1" "$(wip_count)"
+expect_eq "WIP: in-progress story/chore/bug, excluding epic, board and split parent" "1" "$(wip_count)"
 
 # Dependabot PRs: the steward goes over the same head only once per UTC day.
 pr() { jq -n --argjson n "$1" --arg h "$2" '{number: $n, headRefOid: $h, labels: [$ARGS.positional[] | {name: .}]}' --args "${@:3}"; }

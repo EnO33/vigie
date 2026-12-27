@@ -66,7 +66,9 @@ pub(crate) fn ai_step(
             AiCommand::Open | AiCommand::Close | AiCommand::Toggle => AiStep::Nothing,
         },
         // A notification from the view: nothing to decide, nothing to draw.
-        ShellEvent::Ui(Ok(UiCommand::AiPanelShown)) => AiStep::Nothing,
+        ShellEvent::Ui(Ok(
+            UiCommand::AiPanelShown | UiCommand::InterfaceShown | UiCommand::Conceal,
+        )) => AiStep::Nothing,
         ShellEvent::Ai(AiEvent::Ready(id)) => match take_active(panel, worker.as_ref(), id) {
             Some(text) => {
                 panel.append(&text);
@@ -209,19 +211,25 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_shown_notification_changes_nothing() {
-        let mut panel = AiPanel::new(None);
-        let before = panel.view().open;
-        let mut worker = None;
-        let step = ai_step(
-            &mut panel,
-            &mut worker,
-            no_worker,
-            ShellEvent::Ui(Ok(UiCommand::AiPanelShown)),
-        );
-        assert!(matches!(step, Ok(AiStep::Nothing)));
-        assert_eq!(panel.view().open, before);
-        assert!(worker.is_none());
+    fn the_shown_notifications_change_nothing() {
+        for command in [
+            UiCommand::AiPanelShown,
+            UiCommand::InterfaceShown,
+            UiCommand::Conceal,
+        ] {
+            let mut panel = AiPanel::new(None);
+            let before = panel.view().open;
+            let mut worker = None;
+            let step = ai_step(
+                &mut panel,
+                &mut worker,
+                no_worker,
+                ShellEvent::Ui(Ok(command)),
+            );
+            assert!(matches!(step, Ok(AiStep::Nothing)));
+            assert_eq!(panel.view().open, before);
+            assert!(worker.is_none());
+        }
     }
 
     #[test]

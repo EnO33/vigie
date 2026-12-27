@@ -31,6 +31,10 @@ If the story already has an open PR (`gh pr list --state open --search "<N> in:b
 back in `status:in-review` instead: the PR, still in `status:changes-requested`, sends the
 developer back to it with your decision. In `status:ready`, a second branch would be started.
 
+If you split the blocked story or chore into sub-issues instead, relabel the parent `type:epic`
+and `status:in-progress`: it then follows the epic path (closed automatically with its last
+sub-issue) and does not hold the WIP slot (#649).
+
 If the cause of the blocker still holds for a **lasting** reason (date not reached, dependency
 still open, action reserved for the board): leave `status:blocked`, do not put it back in
 `status:ready`. A single comment "Resume after <UTC date or #M>: <reason>", if none exists yet.

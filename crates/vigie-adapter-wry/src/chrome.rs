@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use vigie_app::address_bar::AddressBar;
 use vigie_app::ai_panel::AiPanelView;
-use vigie_app::appearance::{Accent, AppearanceView, Theme};
+use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::design::{FontWeight, TOKENS};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
@@ -65,25 +65,27 @@ fn font_face(weight: FontWeight, bytes: &[u8]) -> String {
 /// [`CHROME_HTML`] with the token marker replaced by the font faces and the `:root` block.
 fn compose(regular: &[u8], bold: &[u8]) -> String {
     let css = format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
         font_face(TOKENS.font_weight_regular, regular),
         font_face(TOKENS.font_weight_bold, bold),
         tokens_css::root_block(&TOKENS),
-        tokens_css::class_blocks()
+        tokens_css::class_blocks(),
+        tokens_css::density_blocks()
     );
     CHROME_HTML.replacen(tokens_css::MARKER, &css, 1)
 }
 
-/// The composed interface document with `<html>` carrying the classes of `theme` and `accent`,
+/// The composed interface document with `<html>` carrying the classes of `theme`, `accent` and `density`,
 /// so the first paint already has them. The composition is built once.
-fn chrome_document(theme: Theme, accent: Accent) -> String {
+fn chrome_document(theme: Theme, accent: Accent, density: Density) -> String {
     static DOCUMENT: LazyLock<String> = LazyLock::new(|| compose(FONT_REGULAR, FONT_BOLD));
     DOCUMENT.replacen(
         HTML_OPEN,
         &format!(
-            "<html lang=\"fr\" class=\"theme-{} accent-{}\">",
+            "<html lang=\"fr\" class=\"theme-{} accent-{} density-{}\">",
             theme.name(),
-            accent.name()
+            accent.name(),
+            density.name()
         ),
         1,
     )
@@ -113,6 +115,12 @@ pub enum ChromeError {
         /// wry message.
         reason: String,
     },
+    /// The interface document is not loaded: the view cannot be shown.
+    #[error("interface view not loaded")]
+    NotLoaded,
+    /// The interface view is not a child of the host layout.
+    #[error("interface view is not a child of the host layout")]
+    Detached,
     /// Le rendu n'a pas pu être encodé.
     #[error(transparent)]
     Encode(#[from] UiMessageError),
@@ -346,20 +354,21 @@ impl WryChrome {
     /// # Errors
     ///
     /// [`ChromeError::Build`] si wry échoue.
+    ///
+    /// `look` is the `(theme, accent, density)` the first document loads in.
     pub fn new(
         _env: X11Environment,
         host: ViewHost,
         area: PageArea,
         sink: Sink,
         on_lost: OnLost,
-        theme: Theme,
-        accent: Accent,
+        (theme, accent, density): (Theme, Accent, Density),
     ) -> Result<Self, ChromeError> {
         let first_load = Rc::new(InitialLoadOnly::default());
         let loading = Rc::new(Loading::default());
         let gate = Rc::clone(&first_load);
         let view = WebViewBuilder::new()
-            .with_html(chrome_document(theme, accent))
+            .with_html(chrome_document(theme, accent, density))
             .with_incognito(ViewConfig::SECURE.incognito)
             .with_devtools(ViewConfig::SECURE.devtools)
             .with_download_started_handler(|_, _| ViewConfig::SECURE.downloads)
@@ -415,7 +424,7 @@ impl WryChrome {
         })
     }
 
-    /// Loads the interface document again, after the web process died, in `theme` and `accent`
+    /// Loads the interface document again, after the web process died, in `theme`, `accent` and `density`
     /// (the session's choice: the adapter keeps none). Renders requested
     /// since the death are sent once the page has loaded. The page still cannot navigate by
     /// itself: one admission per successful call is added, and every navigation attempt consumes one.
@@ -423,11 +432,19 @@ impl WryChrome {
     /// # Errors
     ///
     /// [`ChromeError::Build`] if wry fails.
-    pub fn reload(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
+    pub fn reload(
+        &self,
+        theme: Theme,
+        accent: Accent,
+        density: Density,
+    ) -> Result<(), ChromeError> {
         // The previous page stays `Loaded` while the new load may hang or never emit `Finished`.
         self.loading.restart();
         self.first_load
-            .rearm_for(|| self.view.load_html(&chrome_document(theme, accent)))
+            .rearm_for(|| {
+                self.view
+                    .load_html(&chrome_document(theme, accent, density))
+            })
             .map_err(|e| build_error(&e))
     }
 
@@ -438,10 +455,15 @@ impl WryChrome {
     /// # Errors
     ///
     /// [`ChromeError::Build`] if wry fails.
-    pub fn restart(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
+    pub fn restart(
+        &self,
+        theme: Theme,
+        accent: Accent,
+        density: Density,
+    ) -> Result<(), ChromeError> {
         self.termination_requested.set(true);
         self.view.webview().terminate_web_process();
-        self.reload(theme, accent)
+        self.reload(theme, accent, density)
     }
 
     /// Whether the interface page has finished loading: `false` from construction, from a
@@ -453,14 +475,19 @@ impl WryChrome {
         self.loading.is_loaded()
     }
 
-    /// Switches the open interface to `theme` and `accent`, without a reload. Before the page
+    /// Switches the open interface to `theme`, `accent` and `density`, without a reload. Before the page
     /// has loaded, the last request is kept and sent first.
     ///
     /// # Errors
     ///
     /// [`ChromeError::Encode`] or [`ChromeError::Script`].
-    pub fn set_appearance(&self, theme: Theme, accent: Accent) -> Result<(), ChromeError> {
-        self.send(Slot::Appearance, encode_appearance(theme, accent)?)
+    pub fn set_appearance(
+        &self,
+        theme: Theme,
+        accent: Accent,
+        density: Density,
+    ) -> Result<(), ChromeError> {
+        self.send(Slot::Appearance, encode_appearance(theme, accent, density)?)
     }
 
     /// Affiche les onglets et la barre d'URL (texte seul : ADR-0006 §3). Avant la fin du chargement,
@@ -575,6 +602,28 @@ impl WryChrome {
             .map_err(|e| script_error(&e))
     }
 
+    /// Reports each time the keyboard focus enters (`true`) or leaves (`false`) the interface
+    /// view. Call it once: every call adds a listener.
+    ///
+    /// Returns the focus-in and focus-out handlers, for a caller that must disconnect them.
+    /// GTK also emits focus-out when the toplevel window is deactivated, so `false` does not
+    /// always mean the focus moved elsewhere in the window.
+    #[must_use]
+    pub fn on_focus(&self, sink: impl Fn(bool) + 'static) -> [gtk::glib::SignalHandlerId; 2] {
+        let sink = Rc::new(sink);
+        let on_in = Rc::clone(&sink);
+        let webview = self.view.webview();
+        let focus_in = gtk::prelude::WidgetExt::connect_focus_in_event(&webview, move |_, _| {
+            on_in(true);
+            gtk::glib::Propagation::Proceed
+        });
+        let focus_out = gtk::prelude::WidgetExt::connect_focus_out_event(&webview, move |_, _| {
+            sink(false);
+            gtk::glib::Propagation::Proceed
+        });
+        [focus_in, focus_out]
+    }
+
     /// Gives the keyboard focus to the interface view (the AI panel opened by its chord).
     ///
     /// # Errors
@@ -582,6 +631,38 @@ impl WryChrome {
     /// [`ChromeError::Focus`] if wry refuses the focus.
     pub fn focus(&self) -> Result<(), ChromeError> {
         self.view.focus().map_err(|e| focus_error(&e))
+    }
+
+    /// Raises the interface view above the page views at `area` and shows it.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::NotLoaded`] before the document has loaded, [`ChromeError::Detached`] if
+    /// the view is no longer in the host layout. Nothing replays a refused reveal: the caller
+    /// retries once the document has loaded.
+    pub fn reveal(&self, area: PageArea) -> Result<(), ChromeError> {
+        if !self.is_loaded() {
+            return Err(ChromeError::NotLoaded);
+        }
+        self.host.raise(&self.view, bounds(Some(area)))?;
+        self.area.set(Some(area));
+        self.view.set_visible(true).map_err(|e| build_error(&e))
+    }
+
+    /// Hides the interface view; the page views are not touched. Needs no loaded document, so a
+    /// crashed or reloading interface can still be taken off the page.
+    ///
+    /// # Errors
+    ///
+    /// [`ChromeError::Build`] if wry refuses to hide the view.
+    pub fn conceal(&self) -> Result<(), ChromeError> {
+        // `is_focus`, not `has_focus`: also true while the toplevel is inactive.
+        let held = gtk::prelude::WidgetExt::is_focus(&self.view.webview());
+        self.view.set_visible(false).map_err(|e| build_error(&e))?;
+        if held {
+            self.host.hand_focus_to_page(&self.view);
+        }
+        Ok(())
     }
 
     /// Places the interface view.
@@ -617,6 +698,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reveal_errors_carry_no_gtk_text() {
+        assert_eq!(
+            ChromeError::NotLoaded.to_string(),
+            "interface view not loaded"
+        );
+        assert_eq!(
+            ChromeError::Detached.to_string(),
+            "interface view is not a child of the host layout"
+        );
+    }
+
+    #[test]
     fn a_refused_focus_is_a_focus_error_not_a_script_error() {
         let reason = wry::Error::MessageSender.to_string();
         assert_eq!(
@@ -628,7 +721,7 @@ mod tests {
 
     #[test]
     fn appearance_radios_match_the_closed_enums() {
-        use vigie_app::appearance::{Accent, BackdropStyle, ThemeChoice};
+        use vigie_app::appearance::{Accent, BackdropStyle, Density, ThemeChoice};
         let radio =
             |group: &str, name: &str| format!(r#"name="appearance-{group}" value="{name}""#);
         for v in ThemeChoice::ALL {
@@ -652,6 +745,14 @@ mod tests {
                 v.name()
             );
         }
+        for v in Density::ALL {
+            assert!(
+                CHROME_HTML.contains(&radio("density", v.name())),
+                "{}",
+                v.name()
+            );
+        }
+        assert!(CHROME_HTML.contains(r#"<input type="checkbox" id="appearance-compact">"#));
     }
 
     #[test]
@@ -665,7 +766,7 @@ mod tests {
 
     #[test]
     fn composed_document_keeps_csp_and_script_bytes() {
-        let doc = &chrome_document(Theme::Light, Accent::Blue);
+        let doc = &chrome_document(Theme::Light, Accent::Blue, Density::Standard);
         assert!(!doc.contains(tokens_css::MARKER));
         assert!(doc.contains(&tokens_css::root_block(&TOKENS)));
         let csp = |h: &str| {
@@ -905,7 +1006,7 @@ mod tests {
         assert_eq!(
             content,
             "default-src 'none'; style-src 'unsafe-inline'; font-src data:; \
-             script-src 'sha256-mUjAz83RHcC9iNCr91gcvJ6WEkUXo6QebkqOIN2GeJU='"
+             script-src 'sha256-chymCaCfRhR03XC/hzkFC6Ojr0ztN8eb+Cr/HdYajng='"
         );
     }
 
@@ -937,7 +1038,7 @@ mod tests {
 
     #[test]
     fn composed_document_has_two_font_faces_and_only_those_urls() {
-        let doc = &chrome_document(Theme::Light, Accent::Blue);
+        let doc = &chrome_document(Theme::Light, Accent::Blue, Density::Standard);
         assert_eq!(doc.matches("@font-face").count(), 2);
         assert_eq!(
             doc.matches("font-family:\"Vigie Inter\";font-weight:400;")
@@ -958,7 +1059,7 @@ mod tests {
     #[test]
     fn composed_faces_decode_to_the_provenance_digests() {
         let table = between(PROVENANCE, "<!-- sha256:start -->", "<!-- sha256:end -->");
-        let doc = &chrome_document(Theme::Light, Accent::Blue);
+        let doc = &chrome_document(Theme::Light, Accent::Blue, Density::Standard);
         let payloads: Vec<&str> = doc
             .split("url(data:font/woff2;base64,")
             .skip(1)
@@ -1110,6 +1211,86 @@ mod tests {
     }
 
     #[test]
+    fn unconsumed_escape_conceals_after_every_consumer() {
+        // Anchored on the command it posts, not on a comment.
+        let listener = CHROME_HTML
+            .find(r#"cmd: "conceal""#)
+            .and_then(|at| {
+                CHROME_HTML
+                    .get(..at)?
+                    .rfind("document.addEventListener(\"keydown\"")
+            })
+            .and_then(|start| CHROME_HTML.get(start..)?.split_once("});"))
+            .map(|(body, _)| body);
+        let Some(listener) = listener else {
+            panic!("conceal listener");
+        };
+        for part in [
+            "defaultPrevented",
+            "composing(event)",
+            "event.repeat",
+            "event.shiftKey || event.ctrlKey || event.altKey || event.metaKey",
+            r#"cmd: "conceal""#,
+        ] {
+            assert!(listener.contains(part), "{part}");
+        }
+        assert_eq!(CHROME_HTML.matches(r#"cmd: "conceal""#).count(), 1);
+        // Registered last: after the history panel (closeHistory) and AI stop consumers.
+        let (Some(at), Some(last_consumer)) = (
+            CHROME_HTML.find(listener),
+            CHROME_HTML.rfind(r#"post({ cmd: "ai_stop" })"#),
+        ) else {
+            panic!("consumers and listener present");
+        };
+        assert!(at > last_consumer);
+        // Each consumer marks the key as handled.
+        for consumed in [
+            "{ event.preventDefault(); if (!event.repeat) post({ cmd: \"ai_stop\" }); }",
+            "if (input.value !== lastAddress) event.preventDefault();",
+        ] {
+            assert!(CHROME_HTML.contains(consumed), "{consumed}");
+        }
+    }
+
+    #[test]
+    fn escape_closes_the_innermost_open_panel_from_one_listener() {
+        // No per-panel Escape handler is left: one listener, guarded, closes `visibleClose()`.
+        for panel in ["panel", "appearancePanel", "keysPanel"] {
+            let handler = format!("{panel}.addEventListener(\"keydown\"");
+            assert!(!CHROME_HTML.contains(&handler), "{handler}");
+        }
+        let Some((_, rest)) =
+            CHROME_HTML.split_once("if (appearanceShown || keysShown || !panel.hidden)")
+        else {
+            panic!("panel branch");
+        };
+        let Some((branch, _)) = rest.split_once("conceal") else {
+            panic!("conceal after the panel branch");
+        };
+        assert!(branch.contains("event.preventDefault()"));
+        assert!(branch.contains("visibleClose().click()"));
+        // The guards sit before the branch: the same listener, so they cover both outcomes.
+        let Some((guards, _)) =
+            CHROME_HTML.split_once("if (appearanceShown || keysShown || !panel.hidden)")
+        else {
+            panic!("guards");
+        };
+        let Some((_, guards)) = guards.rsplit_once("document.addEventListener(\"keydown\"") else {
+            panic!("listener");
+        };
+        for part in [
+            "composing(event)",
+            "event.repeat",
+            "event.shiftKey",
+            "event.ctrlKey",
+            "event.altKey",
+            "event.metaKey",
+        ] {
+            assert!(guards.contains(part), "{part}");
+        }
+    }
+
+    #[test]
     fn ai_keys_ignore_ime_composition() {
         for guard in [
             "const composing = (event) => event.isComposing || event.keyCode === 229;",
@@ -1247,14 +1428,19 @@ mod tests {
         let accents: Vec<_> = Accent::ALL.iter().map(|a| a.name()).collect();
         assert_eq!(script_list("THEMES"), themes);
         assert_eq!(script_list("ACCENTS"), accents);
+        let densities: Vec<_> = Density::ALL.iter().map(|d| d.name()).collect();
+        assert_eq!(script_list("DENSITIES"), densities);
     }
 
     #[test]
     fn document_carries_every_block_and_the_requested_classes() {
-        let doc = chrome_document(Theme::Dark, Accent::Teal);
+        let doc = chrome_document(Theme::Dark, Accent::Teal, Density::Standard);
         assert!(doc.contains(&tokens_css::class_blocks()));
+        assert!(doc.contains(&tokens_css::density_blocks()));
         assert_eq!(doc.matches("<html ").count(), 1);
-        assert!(doc.contains("<html lang=\"fr\" class=\"theme-dark accent-teal\">"));
+        assert!(
+            doc.contains("<html lang=\"fr\" class=\"theme-dark accent-teal density-standard\">")
+        );
         assert_eq!(
             doc.matches(":root.theme-").count(),
             Theme::ALL.len() + Theme::ALL.len() * Accent::ALL.len()

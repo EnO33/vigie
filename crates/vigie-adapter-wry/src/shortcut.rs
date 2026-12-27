@@ -1,5 +1,6 @@
-//! The `Ctrl+Shift+A` chord that toggles the AI panel (ADR-0013 §6), caught on the toplevel
-//! before GTK forwards the key to the focused view, so the page never sees it.
+//! The `Ctrl+Shift` chords on the toplevel: `A` toggles the AI panel (ADR-0013 §6), `S` reveals
+//! and hides the chrome in compact mode (ADR-0017 §4). Caught before GTK forwards the key to
+//! the focused view, so the page never sees them.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -22,9 +23,28 @@ const CHORD_MODIFIERS: ModifierType = ModifierType::CONTROL_MASK
 
 const CHORD: ModifierType = ModifierType::CONTROL_MASK.union(ModifierType::SHIFT_MASK);
 
-/// Whether `key` with `modifiers` is exactly `Ctrl+Shift+A`; `A` and `a` both match.
-fn is_panel_toggle(key: Key, modifiers: ModifierType) -> bool {
-    modifiers & CHORD_MODIFIERS == CHORD && key.to_lower() == constants::a
+/// A `Ctrl+Shift+<letter>` chord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chord {
+    /// `Ctrl+Shift+A`: toggles the AI panel.
+    PanelToggle,
+    /// `Ctrl+Shift+S`: reveals or hides the chrome in compact mode.
+    RevealToggle,
+}
+
+impl Chord {
+    /// The lowercase letter key of the chord.
+    fn key(self) -> Key {
+        match self {
+            Self::PanelToggle => constants::a,
+            Self::RevealToggle => constants::s,
+        }
+    }
+}
+
+/// Whether `key` with `modifiers` is exactly `chord`; upper and lower case both match.
+fn is_chord(chord: Chord, key: Key, modifiers: ModifierType) -> bool {
+    modifiers & CHORD_MODIFIERS == CHORD && key.to_lower() == chord.key()
 }
 
 /// Whether `key` is an ASCII letter (`A`-`Z`, `a`-`z`).
@@ -43,11 +63,16 @@ fn group0_keyval(keycode: u16) -> Option<Key> {
 
 /// Whether a key press is the chord: the active key matches, or, for a non-Latin active key,
 /// the key of the same hardware key in group 0 (`group0`, only called then) does.
-fn is_toggle_press(key: Key, state: ModifierType, group0: impl FnOnce() -> Option<Key>) -> bool {
-    is_panel_toggle(key, state)
+fn is_chord_press(
+    chord: Chord,
+    key: Key,
+    state: ModifierType,
+    group0: impl FnOnce() -> Option<Key>,
+) -> bool {
+    is_chord(chord, key, state)
         || (state & CHORD_MODIFIERS == CHORD
             && !is_latin_letter(key)
-            && group0().is_some_and(|k| is_panel_toggle(k, state)))
+            && group0().is_some_and(|k| is_chord(chord, k, state)))
 }
 
 /// The hardware key of the chord while it is held down, so autorepeat presses do not toggle again.
@@ -75,7 +100,16 @@ impl Held {
     }
 }
 
-/// Calls `toggle` once per physical press of `Ctrl+Shift+A` and swallows its key presses,
+/// Calls `toggle` once per physical press of `Ctrl+Shift+A` (see [`on_chord`]).
+#[must_use]
+pub fn on_panel_toggle(
+    window: &impl IsA<gtk::Widget>,
+    toggle: impl Fn() + 'static,
+) -> Vec<SignalHandlerId> {
+    on_chord(window, Chord::PanelToggle, toggle)
+}
+
+/// Calls `toggle` once per physical press of `chord` and swallows its key presses,
 /// autorepeats included; every other key, and every release, goes on unchanged.
 /// Connect it on the toplevel: a handler there runs before the window's default handler, which
 /// is what forwards the key to the focused widget.
@@ -83,14 +117,15 @@ impl Held {
 /// Returns the connected handlers, for a caller that must disconnect them; dropping them keeps
 /// the handlers connected.
 #[must_use]
-pub fn on_panel_toggle(
+pub fn on_chord(
     window: &impl IsA<gtk::Widget>,
+    chord: Chord,
     toggle: impl Fn() + 'static,
 ) -> Vec<SignalHandlerId> {
     let held = Rc::new(Held::default());
     let on_press = Rc::clone(&held);
     let press = window.connect_key_press_event(move |_, event| {
-        if is_toggle_press(event.keyval(), event.state(), || {
+        if is_chord_press(chord, event.keyval(), event.state(), || {
             group0_keyval(event.hardware_keycode())
         }) {
             if on_press.press(event.hardware_keycode()) {
@@ -121,47 +156,64 @@ mod tests {
 
     #[test]
     fn the_chord_matches_in_either_case() {
-        assert!(is_panel_toggle(constants::A, CS));
-        assert!(is_panel_toggle(constants::a, CS));
+        assert!(is_chord(Chord::PanelToggle, constants::A, CS));
+        assert!(is_chord(Chord::PanelToggle, constants::a, CS));
     }
 
     #[test]
     fn lock_modifiers_are_ignored() {
         let locks = ModifierType::LOCK_MASK | ModifierType::MOD2_MASK;
-        assert!(is_panel_toggle(constants::A, CS | locks));
+        assert!(is_chord(Chord::PanelToggle, constants::A, CS | locks));
     }
 
     #[test]
     fn a_non_latin_key_falls_back_to_group_0_only_for_the_right_modifiers() {
         let ef = constants::Cyrillic_ef;
-        assert!(is_toggle_press(ef, CS, || Some(constants::a)));
-        assert!(!is_toggle_press(ef, CS, || Some(constants::b)));
-        assert!(!is_toggle_press(ef, CS, || None));
-        assert!(!is_toggle_press(ef, ModifierType::CONTROL_MASK, || Some(
+        assert!(is_chord_press(Chord::PanelToggle, ef, CS, || Some(
             constants::a
         )));
-        assert!(!is_toggle_press(ef, CS | ModifierType::MOD1_MASK, || Some(
-            constants::a
+        assert!(!is_chord_press(Chord::PanelToggle, ef, CS, || Some(
+            constants::b
         )));
+        assert!(!is_chord_press(Chord::PanelToggle, ef, CS, || None));
+        assert!(!is_chord_press(
+            Chord::PanelToggle,
+            ef,
+            ModifierType::CONTROL_MASK,
+            || Some(constants::a)
+        ));
+        assert!(!is_chord_press(
+            Chord::PanelToggle,
+            ef,
+            CS | ModifierType::MOD1_MASK,
+            || Some(constants::a)
+        ));
     }
 
     #[test]
     fn a_latin_key_never_asks_group_0() {
         // AZERTY group 0 with a QWERTY active group: Ctrl+Shift+Q must not toggle.
-        assert!(!is_toggle_press(constants::Q, CS, || panic!(
-            "group 0 asked"
-        )));
-        assert!(is_toggle_press(constants::A, CS, || panic!(
-            "group 0 asked"
-        )));
+        assert!(!is_chord_press(
+            Chord::PanelToggle,
+            constants::Q,
+            CS,
+            || panic!("group 0 asked")
+        ));
+        assert!(is_chord_press(
+            Chord::PanelToggle,
+            constants::A,
+            CS,
+            || panic!("group 0 asked")
+        ));
     }
 
     #[test]
     fn exactly_the_two_chord_modifiers_match() {
         let (c, s) = (ModifierType::CONTROL_MASK, ModifierType::SHIFT_MASK);
-        assert!(!is_panel_toggle(constants::A, c));
-        assert!(!is_panel_toggle(constants::A, s));
-        assert!(!is_panel_toggle(
+        assert!(!is_chord(Chord::PanelToggle, constants::A, c));
+        assert!(!is_chord(Chord::PanelToggle, constants::A, s));
+        assert!(!is_chord(
+            Chord::PanelToggle,
             constants::A,
             c ^ s ^ ModifierType::MOD1_MASK
         ));
@@ -169,7 +221,11 @@ mod tests {
 
     #[test]
     fn altgr_is_not_ignored() {
-        assert!(!is_panel_toggle(constants::A, CS | ModifierType::MOD5_MASK));
+        assert!(!is_chord(
+            Chord::PanelToggle,
+            constants::A,
+            CS | ModifierType::MOD5_MASK
+        ));
     }
 
     #[test]
@@ -181,16 +237,28 @@ mod tests {
     #[test]
     fn other_chords_do_not_match() {
         let none = ModifierType::empty();
-        assert!(!is_panel_toggle(constants::a, ModifierType::CONTROL_MASK)); // Ctrl+A
-        assert!(!is_panel_toggle(constants::A, ModifierType::SHIFT_MASK)); // Shift+A
-        assert!(!is_panel_toggle(constants::a, none)); // A
-        assert!(!is_panel_toggle(constants::B, CS)); // Ctrl+Shift+B
-        assert!(!is_panel_toggle(constants::A, CS | ModifierType::MOD1_MASK)); // Alt added
+        assert!(!is_chord(
+            Chord::PanelToggle,
+            constants::a,
+            ModifierType::CONTROL_MASK
+        )); // Ctrl+A
+        assert!(!is_chord(
+            Chord::PanelToggle,
+            constants::A,
+            ModifierType::SHIFT_MASK
+        )); // Shift+A
+        assert!(!is_chord(Chord::PanelToggle, constants::a, none)); // A
+        assert!(!is_chord(Chord::PanelToggle, constants::B, CS)); // Ctrl+Shift+B
+        assert!(!is_chord(
+            Chord::PanelToggle,
+            constants::A,
+            CS | ModifierType::MOD1_MASK
+        )); // Alt added
     }
 
     #[test]
     fn a_non_latin_keyval_does_not_match() {
-        assert!(!is_panel_toggle(constants::Cyrillic_ef, CS));
+        assert!(!is_chord(Chord::PanelToggle, constants::Cyrillic_ef, CS));
     }
 
     #[test]
@@ -246,7 +314,45 @@ mod tests {
             ModifierType::HYPER_MASK,
             ModifierType::META_MASK,
         ] {
-            assert!(!is_panel_toggle(constants::A, CS | extra));
+            assert!(!is_chord(Chord::PanelToggle, constants::A, CS | extra));
         }
+    }
+
+    #[test]
+    fn reveal_chord_matches_s_and_not_a_and_vice_versa() {
+        for k in [constants::S, constants::s] {
+            assert!(is_chord(Chord::RevealToggle, k, CS));
+            assert!(!is_chord(Chord::PanelToggle, k, CS));
+        }
+        assert!(is_chord(Chord::PanelToggle, constants::A, CS));
+        assert!(!is_chord(Chord::RevealToggle, constants::A, CS));
+    }
+
+    #[test]
+    fn reveal_chord_needs_exactly_ctrl_shift() {
+        let (c, s) = (ModifierType::CONTROL_MASK, ModifierType::SHIFT_MASK);
+        let r = |m| is_chord(Chord::RevealToggle, constants::s, m);
+        assert!(!r(c) && !r(s));
+        assert!(!r(CS | ModifierType::MOD1_MASK));
+        assert!(!r(CS | ModifierType::MOD5_MASK));
+        assert!(!r(CS | ModifierType::SUPER_MASK));
+        assert!(r(CS | ModifierType::LOCK_MASK | ModifierType::MOD2_MASK));
+    }
+
+    #[test]
+    fn reveal_chord_falls_back_to_group_0_for_a_non_latin_key() {
+        let es = constants::Cyrillic_es;
+        assert!(is_chord_press(Chord::RevealToggle, es, CS, || Some(
+            constants::s
+        )));
+        assert!(!is_chord_press(Chord::PanelToggle, es, CS, || Some(
+            constants::s
+        )));
+        assert!(!is_chord_press(
+            Chord::RevealToggle,
+            constants::A,
+            CS,
+            || panic!("group 0 asked")
+        ));
     }
 }

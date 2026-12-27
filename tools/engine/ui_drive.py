@@ -14,6 +14,7 @@
                                        Needs the scenario page of shell_scenario.sh (white body, marker block); views are
                                        no longer X windows (ADR-0011), so layout is read from pixels
   ui_drive.py marker-color             prints MARKER_COLOR as #rrggbb (needs DISPLAY, not the shell window); shell_scenario.sh builds its page with it
+  ui_drive.py accent-colour THEME      prints the Blue accent of THEME as #rrggbb (no window needed); chrome-cue-shots.sh takes its expected accent here
   ui_drive.py sidebar-colour THEME     prints the SIDEBAR_BG colour of THEME as #rrggbb (no window needed); scheme-e2e.sh takes its expected colours here
   ui_drive.py sidebar-pixel            prints the chrome sidebar pixel (below the controls) as #rrggbb, `none` when unreadable
   ui_drive.py shot FICHIER             PNG screenshot of the shell window (diagnostics)
@@ -38,7 +39,7 @@
                                        line per PNG, then `opener_tabs=`, `theme_observed=`, `closed_focus_on_opener=` and `reopened=`; THEME: light|dark|high-contrast|sage
   ui_drive.py cue-shots OUT_DIR THEME  story #1001: THEME chosen in the Appearance section by keys, then in the AI panel `THEME-select-closed.png`, `THEME-option-hover.png`
                                        (pointer on an option of the open provider popup) and `THEME-button-hover.png` (pointer on an enabled button);
-                                       prints `theme_observed=`, `panel_observed=`, `popup_observed=` and one `<cue>_pixel=#rrggbb` (`none` when unread) per cue
+                                       prints `theme_observed=`, `panel_observed=`, `select_face_pixel=`, `popup_observed=` and per cue `<cue>_rest_pixel=` (before the hover) and `<cue>_hover_pixel=` (`#rrggbb`, `none` when unread)
   ui_drive.py ai-chord                 Ctrl+Shift+A
   ui_drive.py ai-wait-panel [SECONDS]  waits for the panel pixels, no click (panel opened by a key or a replay)
   ui_drive.py ai-keys-text TEXT        types with no click; exit 0 when the field shows it, 3 when it stays empty (1 or other: the driver failed)
@@ -114,7 +115,7 @@ def pixel(x, y):
 
 
 def click_root(x, y):
-    xtst.XTestFakeMotionEvent(display, -1, x, y, 0)
+    move_root(x, y)
     xtst.XTestFakeButtonEvent(display, 1, 1, 0)
     xtst.XTestFakeButtonEvent(display, 1, 0, 0)
     x11.XFlush(display)
@@ -449,20 +450,17 @@ AI_FIELD = (320, 494, 340, 44)  # message field, past the caret column: dark tex
 
 
 def region_has(rect, test):
-    """True when a pixel of the window rectangle (x, y, w, h) satisfies test(0xRRGGBB)."""
-    x, y, w, h = rect
-    image = read_image(ORIGIN[0] + x, ORIGIN[1] + y, w, h)
-    if not image:
-        return False
-    try:
-        img = ctypes.cast(image, ctypes.POINTER(XImage)).contents
-        return any(test(color_at(img, i, j)) for j in range(img.height) for i in range(img.width))
-    finally:
-        x11.XDestroyImage(image)
+    """True when a pixel of the window rectangle (x, y, w, h) satisfies test(0xRRGGBB); False when it cannot be read."""
+    return any(test(c) for c in colours_in(rect) or ())
 
 
 def dark(c):
     return (c >> 16) < 0x90 and (c >> 8 & 0xFF) < 0x90 and (c & 0xFF) < 0x90
+
+
+def text_dark(c):
+    """Darker than the Light border grey 0x6b6b6b (design.rs), so a field border is not read as text; the Light text is 0x222222."""
+    return (c >> 16) < 0x60 and (c >> 8 & 0xFF) < 0x60 and (c & 0xFF) < 0x60
 
 
 FIELD_FILLED = "message field not empty (dark text pixels)"
@@ -484,8 +482,8 @@ def area_region(args):
     sys.exit(f"ai-area: unknown argument {args!r}; usage: ai-area [address]")
 
 
-def stable_hash(read, give_up=5.0):
-    """Two reads 200 ms apart must agree: a region still being painted is not measured."""
+def stable_hash(read, give_up=5.0, msg="ai-area: the region keeps changing"):
+    """Two reads 200 ms apart must agree: a region still being painted is not measured. Without msg, returns None instead of exiting."""
     last = [read()]
 
     def settled():
@@ -495,7 +493,7 @@ def stable_hash(read, give_up=5.0):
         last[0] = again
         return again if agreed else None
 
-    return wait_until(settled, give_up, "ai-area: the region keeps changing", interval=0)
+    return wait_until(settled, give_up, msg, interval=0)
 
 
 def dark_columns(rect):
@@ -528,7 +526,7 @@ def region_bytes(rect):
 
 def wheel(x, y, button):
     """One wheel step (button 4 up, 5 down) with the pointer at (x, y) of the window."""
-    xtst.XTestFakeMotionEvent(display, -1, ORIGIN[0] + x, ORIGIN[1] + y, 0)
+    move_root(ORIGIN[0] + x, ORIGIN[1] + y)
     xtst.XTestFakeButtonEvent(display, button, 1, 0)
     xtst.XTestFakeButtonEvent(display, button, 0, 0)
     x11.XFlush(display)
@@ -544,7 +542,7 @@ def provider_index(arg):
 def shell_err_path():
     path = os.environ.get("VIGIE_SHELL_ERR")
     if not path:
-        sys.exit("ai panel: VIGIE_SHELL_ERR is not set (path of the shell stderr file)")
+        sys.exit("VIGIE_SHELL_ERR is not set (path of the shell stderr file)")
     return path
 
 
@@ -556,7 +554,7 @@ def log_size():
         return 0
 
 
-def expect_line(token, timeout=5.0, since=0, prefix="ai command received: "):
+def expect_line(token, timeout=5.0, since=0, prefix="ai command received: ", who="ai panel"):
     """Waits for the shell's '<prefix><token>' stderr line written at or after byte offset `since`
     (log_size() before the click: an older line must not confirm this click). Needs --ready-marker."""
     path = shell_err_path()
@@ -571,7 +569,7 @@ def expect_line(token, timeout=5.0, since=0, prefix="ai command received: "):
             return False
         return wanted in text.splitlines()
 
-    wait_until(seen, timeout, f"ai panel: expected shell line not seen within {timeout:g} s: {wanted}")
+    wait_until(seen, timeout, f"{who}: expected shell line not seen within {timeout:g} s: {wanted}")
 
 
 def wait_state(name, timeout=5.0):
@@ -633,6 +631,20 @@ def window_geometry():
     if geometry is None:
         sys.exit(f"window not found: {err}")
     return geometry
+
+
+def client_size(geometry, origin):
+    """(width, height) of the client area: the frame's from window_tree.py, or, when VIGIE_ORIGIN says a frame surrounds the client, the client's own from X (wm_probe.py size)."""
+    if origin is None:
+        return geometry[2], geometry[3]
+    import subprocess
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wm_probe.py")
+    result = subprocess.run([sys.executable, "-I", tool, "size"], capture_output=True, text=True)
+    try:
+        width, height = (int(v) for v in result.stdout.split())
+    except ValueError:
+        sys.exit(f"client size not readable: {result.stderr.strip()}")
+    return width, height
 
 
 def layout_failure(w, h):
@@ -716,11 +728,14 @@ def dot_now(box, colours):
 
 def ring_state(box, colours, timeout=1.0):
     """ring_now, polled: the paint reaches X after the key; a ring that never shows costs the whole timeout."""
-    state = ring_now(box, colours)
-    end = time.monotonic() + timeout
-    while state == "no" and time.monotonic() < end:
-        time.sleep(0.1)
+    state = "no"
+
+    def seen():
+        nonlocal state
         state = ring_now(box, colours)
+        return state != "no"
+
+    wait_until(seen, timeout, interval=0.1)
     return state
 
 
@@ -731,18 +746,29 @@ def sidebar_probe(height):
 
 def observed_theme(height):
     """Theme whose sidebar colour shows below the controls of the interface column, or None."""
-    return SIDEBAR_BG.get(pixel(*sidebar_probe(height)))
+    theme = SIDEBAR_BG.get(pixel(*sidebar_probe(height)))
+    # Black is also an unpainted window: high-contrast needs a second signal, a white border pixel in the column.
+    if theme == "high-contrast" and not white_ys(height):
+        return None
+    return theme
 
 
 def appearance_walk(out_dir, theme, width, height):
     if theme not in THEMES[1:]:
         sys.exit(f"appearance-walk: THEME must be one of {', '.join(THEMES[1:])}, got {theme!r}")
     os.makedirs(out_dir, exist_ok=True)
-    wait_row(height, None, timeout=20.0, failure="appearance-walk: the interface was not drawn within 20 s")
-    shown = [observed_theme(height) or "light"]  # theme on screen now: the ring colours follow it
+    try:
+        shown, start, first = open_appearance(height, "appearance-walk")  # the theme on screen now: the ring colours follow it
+    except SystemExit:
+        shot(os.path.join(out_dir, f"{theme}-not-open.png"), width, height)  # diagnostics
+        raise
+    print(f"opener_tabs={first}")
+    # Theme group: down through every option, then up to the wanted theme, so the other groups are walked in THEME.
+    path_ = list(range(len(THEMES))) + list(range(len(THEMES) - 2, THEMES.index(theme) - 1, -1))
+    print(f"expected_shots={len(path_) + len(ACCENTS) + len(BACKDROPS) + 1}")  # the scenario counts the PNGs against this: one walk, one path
 
     def snap(group, n, box, accent_index, verified=True):
-        colours = [accent_rgb(t, accent_index) for t in (("light", "dark") if shown[0] == "system" else (shown[0],))]
+        colours = [accent_rgb(t, accent_index) for t in (("light", "dark") if shown == "system" else (shown,))]
         state = ring_state(box, colours)
         # Proof that focus is on this control: its ring, or (a radio is checked by the arrow) the accent dot in it.
         reached = state if state == "yes" else dot_now(box, colours)
@@ -750,42 +776,27 @@ def appearance_walk(out_dir, theme, width, height):
         shot(path, width, height)
         print(f"shot {path} ring={state if verified else 'unknown'} reached={reached if verified else 'unknown'}", flush=True)
 
-    first = None
-    for presses in range(1, TAB_LIMIT + 1):
-        key(KEY_NAMES["tab"])
-        if ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown[0], 0)], timeout=0.3) == "yes":
-            first = presses
-            break
-    if first is None:
-        sys.exit(f"appearance-walk: #appearance-open not reached within {TAB_LIMIT} Tab presses")
-    print(f"opener_tabs={first}")
-    key(KEY_NAMES["enter"])
-    # The focus lands on the checked theme radio (the saved choice, System by default): find it, then go back up to the first option.
-    start = wait_until(lambda: next((i + 1 for i in range(len(THEMES)) if ring_now(option_box("theme", i), [accent_rgb(shown[0], 0)]) == "yes"), None), 5.0)
-    if start is None:
-        shot(os.path.join(out_dir, f"{theme}-not-open.png"), width, height)  # diagnostics
-        sys.exit("appearance-walk: the section did not open with the focus on a theme radio")
+    # The focus lands on the checked theme radio (the saved choice, System by default): go back up to the first option.
     for _ in range(start - 1):  # start is the 1-based index: 0 is falsy for wait_until
         key(KEY_NAMES["up"])
         time.sleep(0.3)
 
-    # Theme group: down through every option, then up to the wanted one, so the other groups are walked in THEME.
-    wanted = THEMES.index(theme)
-    path_ = list(range(len(THEMES))) + list(range(len(THEMES) - 2, wanted - 1, -1))
     for n, index in enumerate(path_, 1):
         if n > 1:
             key(KEY_NAMES["down"] if index > path_[n - 2] else KEY_NAMES["up"])
             time.sleep(0.3)
-        shown[0] = THEMES[index]  # System: the desktop scheme decides, so snap accepts the Light and the Dark accent
-        snap("theme", n, option_box("theme", index), 0)
+        shown = THEMES[index]  # System: the desktop scheme decides, so snap accepts the Light and the Dark accent
+        # A theme the sidebar does not show (not repainted in time) leaves the ring colours unknown: NOT-VERIFIED, not FAIL.
+        painted = index == 0 or bool(wait_until(lambda: observed_theme(height) == THEMES[index], 2.0))
+        snap("theme", n, option_box("theme", index), 0, painted)
     observed = observed_theme(height)
     print(f"theme_observed={observed}")
     switched = observed == theme
-    shown[0] = theme
+    shown = theme if switched else (observed or "light")  # the colours really on screen follow what the sidebar shows
     for group, count in (("accent", len(ACCENTS)), ("backdrop", len(BACKDROPS))):
         key(KEY_NAMES["tab"])
         # Tab lands on the checked radio (the saved choice): find it, go up to the first option, then walk down.
-        ring = [accent_rgb(theme, 0 if group == "accent" else len(ACCENTS) - 1)]
+        ring = [accent_rgb(shown, 0 if group == "accent" else len(ACCENTS) - 1)]
         landed = wait_until(lambda: next((i + 1 for i in range(count) if ring_now(option_box(group, i), ring) == "yes"), None), 3.0)
         for _ in range((landed or 1) - 1):
             key(KEY_NAMES["up"])
@@ -800,30 +811,31 @@ def appearance_walk(out_dir, theme, width, height):
     # Space toggles the card (on at start): the checkbox must lose its accent. No page is loaded in this walk, so the margin
     # (window background around a page) shows the same pixels either way: the layout effect is not observed here.
     # Only a card seen on before Space can be seen toggled: a card that started off would also read "no" afterwards.
-    was_on = dot_now(option_box("card", 0), [accent_rgb(theme, 4)]) == "yes"
+    was_on = dot_now(option_box("card", 0), [accent_rgb(shown, 4)]) == "yes"
     key(KEY_NAMES["space"])
-    flipped = was_on and wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(theme, 4)]) == "no", 3.0)
+    flipped = was_on and wait_until(lambda: dot_now(option_box("card", 0), [accent_rgb(shown, 4)]) == "no", 3.0)
     print(f"card_toggled={'yes' if flipped else 'no'}", flush=True)
 
     # The close button comes before the groups in the document: Shift+Tab from the card reaches it in 4 presses.
     reached = False
     for _ in range(TAB_LIMIT):
         key_with((SHIFT,), KEY_NAMES["tab"])
-        if ring_state(APPEARANCE_CLOSE_BOX, [accent_rgb(theme, 4)], timeout=0.3) == "yes":
+        if ring_state(APPEARANCE_CLOSE_BOX, [accent_rgb(shown, 4)], timeout=0.3) == "yes":
             reached = True
             break
+    print(f"close_reached={'yes' if reached else 'no'}", flush=True)  # the scenario tells FAIL (no) from a walk that died earlier
     if not reached:
         sys.exit(f"appearance-walk: the close button was not reached within {TAB_LIMIT} Shift+Tab presses")
     key(KEY_NAMES["enter"])
-    print(f"closed_focus_on_opener={ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(theme, 4)], timeout=3.0)}")
+    print(f"closed_focus_on_opener={ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown, 4)], timeout=3.0)}")
     key(KEY_NAMES["enter"])
-    print(f"reopened={ring_state(option_box('theme', wanted), [accent_rgb(theme, 4)], timeout=5.0)}")
+    print(f"reopened={ring_state(option_box('theme', THEMES.index(theme)), [accent_rgb(shown, 4)], timeout=5.0)}")
 
 
 # Chrome cues (story #1001). Positions measured on an 800x600 window, AI panel open, one tab.
 CUE_SELECT_FACE = (500, 21)  # inside the closed #ai-provider, off its border and text
 CUE_POPUP_AREA = (305, 36, 316, 160)  # where the popup list is drawn under the select
-CUE_OPTION = (306, 60)  # window position of an option row: x is its left edge (indicator column)
+CUE_OPTION = (306, 72)  # window position of an option row: x is its left edge (indicator column); mid-row, clear of the checked row's accent down to y=58
 CUE_BUTTON = (365, 570)  # centre of an enabled button of the panel
 CUE_BUTTON_BORDER = (305, 570)  # a pixel of that button's border, on its left edge
 
@@ -846,11 +858,17 @@ def hover(x, y):
     time.sleep(0.5)
 
 
+def wait_drawn(height, who):
+    """Waits for the shell's `interface shown` line (layout done), then reads the theme on screen. Returns it."""
+    expect_line("shown", timeout=20.0, prefix="interface ", who=who)
+    return wait_until(lambda: observed_theme(height), 5.0, f"{who}: the interface theme was not readable after `interface shown`")
+
+
 def open_appearance(height, who):
-    """Tab to #appearance-open and Enter. Returns (theme shown before, 1-based index of the focused theme radio)."""
-    wait_row(height, None, timeout=20.0, failure=f"{who}: the interface was not drawn within 20 s")
-    shown = observed_theme(height) or "light"
-    for _ in range(TAB_LIMIT):
+    """Tab to #appearance-open and Enter. Returns (theme shown before, 1-based index of the focused theme radio, Tab presses to the opener)."""
+    # the sidebar colour, not the #fff active row: Sage has no #fff row, the check would match a button face
+    shown = wait_drawn(height, who)
+    for tabs in range(1, TAB_LIMIT + 1):
         key(KEY_NAMES["tab"])
         if ring_state(APPEARANCE_OPEN_BOX, [accent_rgb(shown, 0)], timeout=0.3) == "yes":
             break
@@ -861,12 +879,12 @@ def open_appearance(height, who):
     start = wait_until(focused, 5.0)  # 1-based: 0 would be falsy
     if not start:
         sys.exit(f"{who}: the section did not open with the focus on a theme radio")
-    return shown, start
+    return shown, start, tabs
 
 
 def choose_theme(theme, height):
     """Tab to #appearance-open, Enter, arrow to THEME, Shift+Tab to the close button, Enter. Returns the theme observed after."""
-    shown, start = open_appearance(height, "cue-shots")
+    shown, start, _ = open_appearance(height, "cue-shots")
     wanted = THEMES.index(theme)
     for _ in range(abs(wanted - (start - 1))):
         key(KEY_NAMES["down"] if wanted > start - 1 else KEY_NAMES["up"])
@@ -892,7 +910,7 @@ def theme_switch(count, width, height):
     """COUNT switches Light <-> Dark by arrow key from the Appearance section (story #945). Per switch, the time from the key
     to the new sidebar colour (chrome class) and to a changed margin pixel (window background repainted), in ms; `none` when
     not seen within 2 s. The key's XTest delivery is inside the time: an upper bound of the UI message to paint time."""
-    shown, start = open_appearance(height, "theme-switch")
+    shown, start, _ = open_appearance(height, "theme-switch")
     if shown != "light" or start != THEMES.index("light") + 1:
         sys.exit(f"theme-switch: start from the stored Light theme, got shown={shown} focus={start}")
     for n in range(1, count + 1):
@@ -914,7 +932,7 @@ def theme_switch(count, width, height):
 
 def theme_pick(themes, height):
     """Choose each of THEMES in turn by arrow key (strace scenario: several theme changes in one run)."""
-    shown, start = open_appearance(height, "theme-pick")
+    shown, start, _ = open_appearance(height, "theme-pick")
     at = start - 1
     for theme in themes:
         wanted = THEMES.index(theme)
@@ -934,21 +952,29 @@ def cue_shots(out_dir, theme, width, height):
     os.makedirs(out_dir, exist_ok=True)
     print(f"theme_observed={choose_theme(theme, height)}", flush=True)
     before = region_bytes(AI_MESSAGES)
+    since = log_size()
     click(AI_OPEN_X, ai_button_y(height, "cue-shots"))
+    # The shell lines prove the click opened the panel; PANEL_DRAWN is not used: it reads dark text, the Dark themes draw light text.
+    expect_line("open", since=since)
+    expect_line("shown", since=since, prefix="ai panel ")
+    # The shell line proves the layout, not the paint (X gets it later): wait for the message list to change before reading pixels.
     panel = wait_until(lambda: region_bytes(AI_MESSAGES) not in (None, before), 5.0)
     print(f"panel_observed={'yes' if panel else 'no'}", flush=True)
     print(f"select_face_pixel={hex_pixel(*CUE_SELECT_FACE)}", flush=True)
     shot(os.path.join(out_dir, f"{theme}-select-closed.png"), width, height)
     closed = region_bytes(CUE_POPUP_AREA)
     click(*AI_SELECT)
-    time.sleep(0.5)
     opened = wait_until(lambda: region_bytes(CUE_POPUP_AREA) != closed, 3.0)
     print(f"popup_observed={'yes' if opened else 'no'}", flush=True)
+    settled = stable_hash(lambda: region_bytes(CUE_POPUP_AREA), 3.0, msg=None)  # the popup animates: rest pixel only once two reads agree
+    print(f"popup_settled={'yes' if settled else 'no'}", flush=True)
+    print(f"option_rest_pixel={hex_pixel(*CUE_OPTION)}", flush=True)  # before the pointer arrives: the probe must change
     hover(*CUE_OPTION)
     print(f"option_hover_pixel={hex_pixel(*CUE_OPTION)}", flush=True)
     shot(os.path.join(out_dir, f"{theme}-option-hover.png"), width, height)
     key(KEY_NAMES["escape"])
     time.sleep(0.5)
+    print(f"button_rest_pixel={hex_pixel(*CUE_BUTTON_BORDER)}", flush=True)
     hover(*CUE_BUTTON)
     print(f"button_hover_pixel={hex_pixel(*CUE_BUTTON_BORDER)}", flush=True)
     shot(os.path.join(out_dir, f"{theme}-button-hover.png"), width, height)
@@ -957,7 +983,7 @@ def cue_shots(out_dir, theme, width, height):
 def keys_view_check(row):
     """`configured=yes|no field_text=yes|no` of the provider row of the open keys view."""
     dy = row * KEYS_ROW_STEP
-    probe = lambda r: "yes" if region_has((r[0], r[1] + dy, r[2], r[3]), dark) else "no"
+    probe = lambda r: "yes" if region_has((r[0], r[1] + dy, r[2], r[3]), text_dark) else "no"
     return f"configured={probe(KEYS_REMOVE_AREA)} field_text={probe(KEYS_FIELD_AREA)}"
 
 
@@ -985,11 +1011,17 @@ def main():
             sys.exit(f"sidebar-colour: unknown theme {theme!r}, want one of {sorted(SIDEBAR_BG.values())}")
         print(found[0])
         return
+    if sys.argv[1:2] == ["accent-colour"]:
+        theme = sys.argv[2] if len(sys.argv) > 2 else ""
+        if theme not in SIDEBAR_BG.values():
+            sys.exit(f"accent-colour: unknown theme {theme!r}, want one of {sorted(SIDEBAR_BG.values())}")
+        print(f"#{accent_rgb(theme, 0):06x}")  # Blue, the default accent
+        return
     origin = parse_origin(os.environ.get("VIGIE_ORIGIN"))
-    x, y, width, height = window_geometry()
-    ORIGIN = (x, y)
-    if origin is not None:
-        ORIGIN = origin
+    geometry = window_geometry()
+    x, y = geometry[:2]
+    width, height = client_size(geometry, origin)
+    ORIGIN = (x, y) if origin is None else origin
     page = (CHROME_WIDTH + (width - CHROME_WIDTH) // 2, height // 2)
     cmd = sys.argv[1]
     if cmd == "probe":
@@ -1093,9 +1125,7 @@ def main():
         time.sleep(0.5)
     elif cmd == "ai-open":
         if sys.argv[2:] == ["any-theme"]:  # story #945: the active row is read in the Light palette, any theme shows the sidebar colour
-            if not wait_until(lambda: observed_theme(height), 20.0):
-                sys.exit("ai panel: the interface was not drawn within 20 s")
-            time.sleep(1.0)  # no row to prove the tab list is up: let the first paint settle
+            wait_drawn(height, "ai panel")
         else:
             wait_row(height, None, timeout=20.0, failure="ai panel: the interface was not drawn within 20 s")  # the first paint after the ready marker can be slow
         since = log_size()

@@ -62,10 +62,12 @@ pub(crate) fn ai_command_line(command: &AiCommand) -> String {
     format!("{AI_COMMAND}{token}")
 }
 
-/// Writes the `--ready-marker` line of an AI command event to `out` when `enabled`; nothing otherwise.
+/// Writes the `--ready-marker` line of an AI command or interface notification to `out` when `enabled`; nothing otherwise.
 ///
-/// `ai panel shown` means the panel is open and laid out in the interface view, one frame later.
-/// It does not prove that the pixels reached the X server: that happens asynchronously.
+/// `ai panel shown` means the panel is open and its box fits the viewport in the interface view, plus
+/// one animation frame (the page sends nothing if the panel closes, a newer announcement replaces this one, or 10 s pass); `interface shown` means the
+/// first tab list of each document is laid out, two animation frames later (again after a recovery reload).
+/// Neither proves that the pixels reached the X server: that happens asynchronously.
 pub(crate) fn log_ai_event(
     enabled: bool,
     event: &ShellEvent,
@@ -77,6 +79,8 @@ pub(crate) fn log_ai_event(
     let line = match event {
         ShellEvent::Ui(Ok(UiCommand::Ai(command))) => ai_command_line(command),
         ShellEvent::Ui(Ok(UiCommand::AiPanelShown)) => "ai panel shown".to_owned(),
+        ShellEvent::Ui(Ok(UiCommand::InterfaceShown)) => "interface shown".to_owned(),
+        ShellEvent::Ui(Ok(UiCommand::Conceal)) => "conceal".to_owned(),
         ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
@@ -133,6 +137,13 @@ mod tests {
     fn the_panel_shown_line_follows_the_flag() {
         let event = ShellEvent::Ui(Ok(UiCommand::AiPanelShown));
         assert_eq!(logged(true, &event), "vigie-shell : ai panel shown\n");
+        assert_eq!(logged(false, &event), "");
+    }
+
+    #[test]
+    fn the_interface_shown_line_follows_the_flag() {
+        let event = ShellEvent::Ui(Ok(UiCommand::InterfaceShown));
+        assert_eq!(logged(true, &event), "vigie-shell : interface shown\n");
         assert_eq!(logged(false, &event), "");
     }
 

@@ -11,7 +11,7 @@ use tao::window::Window;
 use vigie_adapter_config::TomlSettings;
 use vigie_adapter_wry::{ChromeError, WryChrome, WryPageEngine, on_panel_toggle};
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
-use vigie_app::appearance::{Accent, AppearanceView, Theme};
+use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::browse::Browser;
 use vigie_app::design::Px;
 use vigie_app::ports::{PageArea, PageEngineError};
@@ -72,8 +72,8 @@ impl Screen {
     }
 
     /// Sets the theme and accent on the interface.
-    fn set_look(&self) -> impl Fn(Theme, Accent) -> Result<(), ChromeError> + Copy + '_ {
-        |t, a| self.chrome.set_appearance(t, a)
+    fn set_look(&self) -> impl Fn(Theme, Accent, Density) -> Result<(), ChromeError> + Copy + '_ {
+        |t, a, d| self.chrome.set_appearance(t, a, d)
     }
 
     /// Repaints the appearance section.
@@ -247,8 +247,8 @@ impl WindowLoop {
             wanted,
             &mut recovery.budget,
             &mut recovery.watch,
-            || look.recover(|t, a| screen.chrome.reload(t, a)),
-            || look.recover(|t, a| screen.chrome.restart(t, a)),
+            || look.recover(|t, a, d| screen.chrome.reload(t, a, d)),
+            || look.recover(|t, a, d| screen.chrome.restart(t, a, d)),
             &recovery.start_timer,
             || {
                 look.resend(set_look, render_look);

@@ -70,6 +70,9 @@ temp_home() {
   card_off "$XDG_CONFIG_HOME"
 }
 
+# colour <light|dark> : sidebar colour of the theme, from ui_drive.py. Needs $ROOT.
+colour() { python3 -I "$ROOT/tools/engine/ui_drive.py" sidebar-colour "$1"; }
+
 # drive <ui_drive.py args> : needs $ROOT, $T and $LABEL (the shell's stderr file is $T/$LABEL.err).
 drive() { VIGIE_SHELL_ERR="$T/$LABEL.err" python3 -I "$ROOT/tools/engine/ui_drive.py" "$@"; }
 # start <label> : a fresh shell; returns when it printed the ready marker. Needs $BIN, $T; sets LABEL and SPID.
@@ -95,3 +98,9 @@ nosvc_conf() {
     '<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>' >"$f"
   echo "$f"
 }
+
+# value <driver output> <key> : the value of the `key=value` line (empty when absent).
+value() { { grep -a "^$2=" "$1" 2>/dev/null | tail -n1; } | cut -d= -f2- || true; }
+
+# The themes the scenarios walk: the non-System THEMES of ui_drive.py (ui_drive_test.sh checks they agree).
+THEMES="light dark high-contrast sage"

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::appearance::{Accent, ColorScheme, Theme};
+use crate::appearance::{Accent, ColorScheme, Density, Theme};
 use crate::layout::CHROME_WIDTH;
 
 /// Opaque sRGB colour, no alpha.
@@ -451,6 +451,45 @@ pub const fn accent_colour(accent: Accent, theme: Theme) -> Rgb {
         (Accent::Magenta, Theme::Dark | Theme::HighContrast) => Rgb::new(0xff, 0x8a, 0xcb),
         (Accent::Orange, Theme::Light | Theme::Sage) => Rgb::new(0xa3, 0x3e, 0x00),
         (Accent::Orange, Theme::Dark | Theme::HighContrast) => Rgb::new(0xff, 0xa2, 0x4d),
+    }
+}
+
+/// Minimum size of a pointer target, WCAG 2.2 SC 2.5.8 (Target Size, Minimum): 24 by 24 CSS px.
+pub const TARGET_MIN: Px = Px::new(24);
+
+/// The four spacing steps of a density.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spacing {
+    /// `--space-1`.
+    pub space_1: Px,
+    /// `--space-2`.
+    pub space_2: Px,
+    /// `--space-3`.
+    pub space_3: Px,
+    /// `--space-4`.
+    pub space_4: Px,
+}
+
+/// The spacing values of a density. `Standard` is today's `TOKENS`.
+///
+/// `Dense` shrinks every step; in `chrome.html` this tightens the tab rows
+/// (`li` padding = `space_1`, `#tabs li` left padding = `space_4`, row gap = `space_2`)
+/// and every form, header and list that uses `--space-1..4`.
+#[must_use]
+pub const fn spacing(density: Density) -> Spacing {
+    match density {
+        Density::Standard => Spacing {
+            space_1: TOKENS.space_1,
+            space_2: TOKENS.space_2,
+            space_3: TOKENS.space_3,
+            space_4: TOKENS.space_4,
+        },
+        Density::Dense => Spacing {
+            space_1: Px::new(1),
+            space_2: Px::new(2),
+            space_3: Px::new(4),
+            space_4: Px::new(6),
+        },
     }
 }
 
@@ -1001,6 +1040,41 @@ mod tests {
         assert_eq!(css("sidebar-width").as_deref(), Some("300px"));
         assert_eq!(css("card-margin").as_deref(), Some("12px"));
         assert_eq!(css("card-radius"), None);
+    }
+
+    #[test]
+    fn target_min_is_24() {
+        assert_eq!(TARGET_MIN.get(), 24);
+    }
+
+    #[test]
+    fn standard_spacing_is_tokens() {
+        let s = spacing(Density::Standard);
+        assert_eq!(
+            (s.space_1, s.space_2, s.space_3, s.space_4),
+            (
+                TOKENS.space_1,
+                TOKENS.space_2,
+                TOKENS.space_3,
+                TOKENS.space_4
+            )
+        );
+    }
+
+    #[test]
+    fn dense_spacing_tightens_tab_row() {
+        let (d, s) = (spacing(Density::Dense), spacing(Density::Standard));
+        assert!(d.space_1 < s.space_1); // li padding
+        assert!(d.space_4 < s.space_4); // #tabs li left padding
+        assert!(d.space_2 <= s.space_2 && d.space_3 <= s.space_3);
+    }
+
+    #[test]
+    fn spacing_is_non_decreasing() {
+        for d in Density::ALL {
+            let s = spacing(*d);
+            assert!(s.space_1 <= s.space_2 && s.space_2 <= s.space_3 && s.space_3 <= s.space_4);
+        }
     }
 
     proptest::proptest! {
