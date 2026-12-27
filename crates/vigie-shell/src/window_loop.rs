@@ -1,5 +1,6 @@
 //! The window's event loop state, split by concern so that each handler borrows only its own part.
 
+use std::cell::Cell;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -9,12 +10,12 @@ use tao::event_loop::{ControlFlow, EventLoop};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use vigie_adapter_config::TomlSettings;
-use vigie_adapter_wry::{ChromeError, WryChrome, WryPageEngine, on_panel_toggle};
+use vigie_adapter_wry::{Chord, ChromeError, WryChrome, WryPageEngine, on_chord, on_panel_toggle};
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::browse::Browser;
-use vigie_app::design::Px;
 use vigie_app::ports::{PageArea, PageEngineError};
+use vigie_app::reveal::RevealEvent;
 use vigie_domain::TabId;
 
 use crate::ai::AiWorker;
@@ -26,13 +27,15 @@ use crate::events::{
     KeysGate, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown, appearance_step,
     keys_step,
 };
-use crate::fit::LayoutEpisode;
+use crate::fit::{Frame, LayoutEpisode};
 use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
+use crate::reveal::{Reveal, RevealPort};
 use crate::{
     Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, guard_first_load,
     logical_size, mark_ready, on_window_resized, read_panel_keys, recover_chrome, reload_wanted,
-    replay_interface, report, run_keys_step, timer_starter, toggle_poster, unavailable_line,
+    replay_interface, report, reveal_poster, run_keys_step, timer_starter, toggle_poster,
+    unavailable_line,
 };
 
 /// [`Surface`] over the real window; boxed so the type can be named.
@@ -51,19 +54,48 @@ struct Screen {
     chrome: WryChrome,
     window: Rc<Window>,
     episode: LayoutEpisode,
+    /// The chrome area of the last layout: where a reveal puts the chrome.
+    chrome_area: Cell<Option<PageArea>>,
+}
+
+/// The window's views, as the reveal policy acts on them. `active` is the tab the page focus
+/// returns to.
+struct RevealViews<'a> {
+    chrome: &'a WryChrome,
+    engine: &'a mut WryPageEngine,
+    active: Option<TabId>,
+}
+
+impl RevealPort for RevealViews<'_> {
+    fn reveal(&mut self, area: PageArea) -> Result<(), ChromeError> {
+        self.chrome.reveal(area)
+    }
+    fn conceal(&mut self) -> Result<(), ChromeError> {
+        self.chrome.conceal()
+    }
+    fn focus_chrome(&mut self) -> Result<(), ChromeError> {
+        self.chrome.focus()
+    }
+    fn focus_page(&mut self) -> Result<(), PageEngineError> {
+        self.active
+            .map_or(Ok(()), |tab| self.engine.focus_view(tab))
+    }
 }
 
 impl Screen {
     /// The window's side of [`Surface`]: the real engine, chrome and window. `active` is the tab
     /// the page focus returns to.
-    fn surface(&mut self, margin: Px, active: Option<TabId>) -> WindowSurface<'_> {
-        let chrome = &self.chrome;
+    fn surface(&mut self, frame: Frame, active: Option<TabId>) -> WindowSurface<'_> {
+        let (chrome, chrome_area) = (&self.chrome, &self.chrome_area);
         Surface {
             engine: &mut self.engine,
             size: logical_size(&self.window),
-            margin,
+            frame,
             episode: &mut self.episode,
-            set_chrome: Box::new(|a| chrome.set_area(a)),
+            set_chrome: Box::new(|a| {
+                chrome.set_area(a);
+                chrome_area.set(Some(a));
+            }),
             render: Box::new(|v| chrome.render_ai(v)),
             focus: Box::new(move |e| active.map_or(Ok(()), |tab| e.focus_view(tab))),
             focus_interface: Box::new(|| chrome.focus()),
@@ -148,6 +180,7 @@ pub(crate) struct WindowLoop {
     screen: Screen,
     browse: Browse,
     look: Look,
+    reveal: Reveal,
     ai: Ai,
     recovery: RecoveryGuards,
 }
@@ -177,12 +210,19 @@ impl WindowLoop {
             window.gtk_window(),
             toggle_poster(event_loop.create_proxy()),
         ));
-        Self {
+        drop(on_chord(
+            window.gtk_window(),
+            Chord::RevealToggle,
+            reveal_poster(event_loop.create_proxy()),
+        ));
+        let policy = Reveal::new(look.mode());
+        let mut this = Self {
             screen: Screen {
                 engine,
                 chrome,
                 window,
                 episode: LayoutEpisode::default(),
+                chrome_area: Cell::new(None),
             },
             browse: Browse {
                 browser,
@@ -191,6 +231,7 @@ impl WindowLoop {
                 history_path,
             },
             look,
+            reveal: policy,
             ai: Ai {
                 panel: AiPanel::new(None),
                 worker: None,
@@ -206,7 +247,37 @@ impl WindowLoop {
                 watch,
                 start_timer: Box::new(start_timer),
             },
+        };
+        // The first layout in the saved mode, and an overlay chrome off the page.
+        this.on_resized();
+        let (reveal, mut views) = this.reveal_parts();
+        reveal.start(&mut views, &mut |m| report(m));
+        this
+    }
+
+    /// The reveal policy and the views it acts on.
+    fn reveal_parts(&mut self) -> (&mut Reveal, RevealViews<'_>) {
+        let views = RevealViews {
+            chrome: &self.screen.chrome,
+            engine: &mut self.screen.engine,
+            active: self.browse.browser.active_id(),
+        };
+        (&mut self.reveal, views)
+    }
+
+    fn on_reveal_event(&mut self, event: RevealEvent) {
+        let area = self.screen.chrome_area.get();
+        let (reveal, mut views) = self.reveal_parts();
+        reveal.event(event, area, &mut views, &mut |m| report(m));
+    }
+
+    /// `Err` hands back an event this handler does not claim.
+    fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+        if !matches!(event, ShellEvent::RevealChord) {
+            return Err(event);
         }
+        self.on_reveal_event(RevealEvent::Chord);
+        Ok(())
     }
 
     /// One turn of the loop. The branch order is the contract: shutdown, interface recovery, user
@@ -265,13 +336,18 @@ impl WindowLoop {
     fn on_resized(&mut self) {
         let surface = self
             .screen
-            .surface(self.look.margin(), self.browse.browser.active_id());
+            .surface(self.look.frame(), self.browse.browser.active_id());
         on_window_resized(surface, &mut self.ai.panel);
+        // The chrome follows the new layout: kept on top and full height while shown.
+        let area = self.screen.chrome_area.get();
+        let (reveal, mut views) = self.reveal_parts();
+        reveal.laid_out(area, &mut views, &mut |m| report(m));
     }
 
     fn on_user_event(&mut self, event: ShellEvent) {
         log_ai_event(self.ai.log_events, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
-        self.on_look(event)
+        self.on_reveal(event)
+            .or_else(|e| self.on_look(e))
             .or_else(|e| self.on_keys(e))
             .or_else(|e| self.on_dock(e))
             .or_else(|e| self.on_ai(e))
@@ -282,8 +358,15 @@ impl WindowLoop {
     fn on_look(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let step = appearance_step(event)?;
         let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
-        if self.look.step(set_look, render_look, step, report) {
+        let before = self.look.mode();
+        let moved = self.look.step(set_look, render_look, step, report);
+        let mode = self.look.mode();
+        if moved || mode != before {
             self.on_resized();
+        }
+        // After the layout: a reveal puts the chrome at the new area.
+        if mode != before {
+            self.on_reveal_event(RevealEvent::Compact(mode));
         }
         Ok(())
     }
@@ -310,7 +393,7 @@ impl WindowLoop {
         let dock = dock_step(&mut ai.panel, &mut ai.default_read, &ai.settings, event)?;
         let surface = self
             .screen
-            .surface(self.look.margin(), self.browse.browser.active_id());
+            .surface(self.look.frame(), self.browse.browser.active_id());
         crate::on_dock(&dock, surface, &mut ai.panel);
         // After the layout: a refused open leaves no panel, so no keychain read.
         let chrome = &self.screen.chrome;
@@ -384,6 +467,9 @@ mod tests {
 
     /// The first stage of the dispatch chain that claims `event`, in the loop's order.
     fn claimed_by(event: ShellEvent) -> &'static str {
+        if matches!(event, ShellEvent::RevealChord) {
+            return "reveal";
+        }
         let Err(event) = appearance_step(event) else {
             return "look";
         };
@@ -465,6 +551,7 @@ mod tests {
             ),
             (ShellEvent::Ui(Err(UiMessageError::InputTooLong)), "browse"),
             (ShellEvent::KeysStopped, "keys"),
+            (ShellEvent::RevealChord, "reveal"),
             (ShellEvent::ChromeLost, "browse"),
             (ShellEvent::Shutdown, "browse"),
         ];

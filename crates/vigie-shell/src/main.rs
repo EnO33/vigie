@@ -13,6 +13,7 @@ mod fit;
 mod history;
 mod keys;
 mod ready;
+mod reveal;
 mod signals;
 mod window_loop;
 
@@ -37,9 +38,8 @@ use vigie_adapter_wry::{
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::appearance::{AppearanceSession, ColorScheme};
 use vigie_app::browse::{BrowseError, Browser};
-use vigie_app::design::Px;
 use vigie_app::keys_view::KeysView;
-use vigie_app::layout::{ChromeMode, LayoutError, PanelState, layout};
+use vigie_app::layout::{LayoutError, PanelState, layout};
 use vigie_app::ports::{
     ColorSchemeError, ColorSchemeSource, PageArea, PageEngine, PageEngineError, Settings,
 };
@@ -55,7 +55,7 @@ use crate::events::{
     KeysGate, KeysStep, RebuildBudget, ReloadTicket, ReloadWatch, ShellEvent, Shown, applied_lines,
     apply,
 };
-use crate::fit::{LayoutEpisode, on_resize};
+use crate::fit::{Frame, LayoutEpisode, chrome_mode, on_resize};
 use crate::history::{compose_history, unavailable_line};
 use crate::keys::{
     KeysWorker, dispatch, dispatch_panel, spawn_keys_worker, unavailable, worker_or_unavailable,
@@ -257,6 +257,7 @@ fn reload_wanted(
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
         | ShellEvent::PanelKeys(_)
+        | ShellEvent::RevealChord
         | ShellEvent::KeysStopped
         | ShellEvent::Ai(_)
         | ShellEvent::Scheme(_)
@@ -414,8 +415,8 @@ fn apply_event(
 struct Surface<'a, E, C, R, F, G> {
     engine: &'a mut E,
     size: LogicalSize<u32>,
-    /// Margin around the pages: the card's, or none.
-    margin: Px,
+    /// The margin around the pages (the card's, or none) and where the chrome sits.
+    frame: Frame,
     episode: &'a mut LayoutEpisode,
     set_chrome: C,
     render: R,
@@ -440,7 +441,7 @@ where
         &mut surface.set_chrome,
         surface.size,
         wanted(panel),
-        surface.margin,
+        surface.frame,
         surface.episode,
     );
     if forced_closed(panel, applied) {
@@ -455,7 +456,7 @@ fn on_dock<E, C, R, F, G>(
     Surface {
         engine,
         size,
-        margin,
+        frame,
         episode,
         set_chrome,
         render,
@@ -470,7 +471,7 @@ fn on_dock<E, C, R, F, G>(
     F: FnOnce(&mut E) -> Result<(), PageEngineError>,
     G: FnOnce() -> Result<(), ChromeError>,
 {
-    let applied = on_resize(engine, set_chrome, size, dock.state, margin, episode);
+    let applied = on_resize(engine, set_chrome, size, dock.state, frame, episode);
     follow_layout(panel, applied);
     draw_ai(AiStep::Render, panel, render, |_| Ok(()));
     // A refused open (window too narrow) leaves the focus where it was, e.g. in the URL bar:
@@ -578,7 +579,7 @@ fn start(args: &Args) -> Result<(EventLoop<ShellEvent>, Shell), ShellError> {
         size.height,
         PanelState::Closed,
         card_margin(first.card),
-        ChromeMode::Docked,
+        chrome_mode(first.compact),
     )?;
     let (page_proxy, ui_proxy, lost_proxy) = (
         event_loop.create_proxy(),
@@ -670,6 +671,13 @@ fn toggle_poster(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() + 'static {
     }
 }
 
+/// Posts the reveal chord to the loop.
+fn reveal_poster(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() + 'static {
+    move || {
+        forward(|e| proxy.send_event(e), ShellEvent::RevealChord, report);
+    }
+}
+
 /// Leaves the loop. Dropping the worker cancels a running send: it goes before the loop exits.
 fn exit(ai_worker: &mut Option<AiWorker>, flow: &mut ControlFlow) {
     *ai_worker = None;
@@ -689,6 +697,8 @@ fn run_window(args: &Args) -> ExitCode {
 mod tests {
     use crate::events::KeysGeneration;
     use vigie_app::ai::ProviderKind;
+    use vigie_app::design::Px;
+    use vigie_app::layout::ChromeMode;
     use vigie_app::ports::{HistoryStep, PageArea, PageEngineError};
     use vigie_domain::{TabId, WebUrl};
 
@@ -1187,7 +1197,7 @@ mod tests {
             |a| chrome = Some(a),
             LogicalSize::new(1024, 768),
             PanelState::Open,
-            Px::new(0),
+            Frame::docked(Px::new(0)),
             &mut LayoutEpisode::default(),
         );
         let l = layout(1024, 768, PanelState::Open, Px::new(0), ChromeMode::Docked).unwrap();
@@ -1205,7 +1215,7 @@ mod tests {
             |_| {},
             LogicalSize::new(480, 768),
             PanelState::Open,
-            Px::new(0),
+            Frame::docked(Px::new(0)),
             &mut LayoutEpisode::default(),
         );
         assert_eq!(applied, Some(PanelState::Closed));
@@ -1223,7 +1233,7 @@ mod tests {
             |_| {},
             LogicalSize::new(480, 768),
             PanelState::Open,
-            Px::new(0),
+            Frame::docked(Px::new(0)),
             &mut LayoutEpisode::default(),
         );
         follow_layout(&mut p, applied);
@@ -1265,7 +1275,7 @@ mod tests {
             Surface {
                 engine: &mut $engine,
                 size: LogicalSize::new($width, 768),
-                margin: Px::new(0),
+                frame: Frame::docked(Px::new(0)),
                 episode: &mut $episode,
                 set_chrome: |a| $seen.borrow_mut().chrome.push(a),
                 render: |v: &AiPanelView<'_>| {

@@ -73,6 +73,7 @@ pub(crate) fn dock_step(
         | ShellEvent::Ai(_)
         | ShellEvent::Keys(..)
         | ShellEvent::PanelKeys(_)
+        | ShellEvent::RevealChord
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)

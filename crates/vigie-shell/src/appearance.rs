@@ -8,12 +8,14 @@ use vigie_app::appearance::{
     Shown, Theme, window_background,
 };
 use vigie_app::design::{Px, TOKENS};
+use vigie_app::layout::ChromeMode;
 use vigie_app::ports::{AppearanceStore, AppearanceStoreError, ColorSchemeError, WindowSurface};
 
 use std::fmt::Display;
 use std::io::{self, Write};
 
 use crate::events::LookStep;
+use crate::fit::{Frame, chrome_mode};
 use crate::ready::LINE_PREFIX;
 use crate::report;
 
@@ -56,6 +58,19 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
     /// The layout margin of the current choice.
     pub(crate) const fn margin(&self) -> Px {
         card_margin(self.session.shown().card)
+    }
+
+    /// Where the chrome sits: over the pages in compact mode, else beside them.
+    pub(crate) const fn mode(&self) -> ChromeMode {
+        chrome_mode(self.session.shown().compact)
+    }
+
+    /// The layout inputs of the current choice.
+    pub(crate) const fn frame(&self) -> Frame {
+        Frame {
+            margin: self.margin(),
+            mode: self.mode(),
+        }
     }
 
     /// Reloads or restarts the interface in the session's theme, accent and density (ADR-0016).

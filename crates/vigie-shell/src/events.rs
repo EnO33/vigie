@@ -37,6 +37,8 @@ pub(crate) enum ShellEvent {
     Ai(AiEvent),
     /// The OS colour scheme was read, or changed, or could not be read.
     Scheme(Result<ColorScheme, ColorSchemeError>),
+    /// The reveal chord (`Ctrl+Shift+S`) was pressed.
+    RevealChord,
     /// A termination signal arrived: leave the loop.
     Shutdown,
 }
@@ -169,6 +171,7 @@ pub(crate) fn appearance_step(event: ShellEvent) -> Result<LookStep, ShellEvent>
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
         | ShellEvent::PanelKeys(_)
+        | ShellEvent::RevealChord
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
@@ -212,6 +215,7 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
         },
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
+        | ShellEvent::RevealChord
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
         | ShellEvent::Ai(_)
@@ -253,6 +257,7 @@ pub(crate) fn apply(
         ShellEvent::Ai(_)
         | ShellEvent::Keys(..)
         | ShellEvent::PanelKeys(_)
+        | ShellEvent::RevealChord
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
