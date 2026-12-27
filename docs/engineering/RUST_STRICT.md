@@ -32,7 +32,10 @@ panic.
 
 - No bare `String` / `u64` for domain concepts: **newtypes** (`TabId`, `WebUrl`, `ApiKey`).
 - A newtype is built **only** through a fallible constructor (`parse`, `TryFrom`):
-  an existing `WebUrl` is always valid.
+  an existing `WebUrl` is always valid. Exceptions: a newtype whose inner type has no invalid
+  value (`Rgb(u8, u8, u8)`, `Px(u32)`) may have an infallible `const fn new`; a compile-time
+  constant with a restricted range is built by a `const fn` that fails at compile time
+  (const generic + inline `const { assert!(..) }`, never a runtime panic).
 - Secrets have a masked `Debug` and are never `Display`.
 - Mutually exclusive states → an enum, not combined booleans.
 

@@ -115,6 +115,9 @@ run_gates() {
                         bash "$FACTORY_DIR/orchestrator-stall.test.sh"
   step "format";        cargo fmt --all --check
   step "lints";         cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+  # Production code alone, default features: a feature enabled only from [dev-dependencies]
+  # (vigie-app `testing`) must not be needed to build it (#460).
+  step "production build"; cargo check --workspace --locked
   step "tests";         cargo test --workspace --all-features --locked
   step "tools";         run_tool_tests
   step "architecture";  cargo xtask arch
