@@ -18,6 +18,14 @@ use vigie_app::send_to_model::{SendError, send_to_model};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SendId(u64);
 
+#[cfg(test)]
+impl SendId {
+    /// An id no worker handed out, for tests that route events without a worker.
+    pub(crate) const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
 impl fmt::Display for SendId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)

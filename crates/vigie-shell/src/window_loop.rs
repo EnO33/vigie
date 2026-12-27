@@ -288,6 +288,7 @@ impl WindowLoop {
         Ok(())
     }
 
+    /// `Err` hands back an event this handler does not claim.
     fn on_keys(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let step = keys_step(&mut self.ai.keys_gate, event)?;
         let chrome = &self.screen.chrome;
@@ -303,6 +304,7 @@ impl WindowLoop {
         Ok(())
     }
 
+    /// `Err` hands back an event this handler does not claim.
     fn on_dock(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let ai = &mut self.ai;
         let dock = dock_step(&mut ai.panel, &mut ai.default_read, &ai.settings, event)?;
@@ -316,6 +318,7 @@ impl WindowLoop {
         Ok(())
     }
 
+    /// `Err` hands back an event this handler does not claim.
     fn on_ai(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let ai = &mut self.ai;
         let step = ai_step(&mut ai.panel, &mut ai.worker, &ai.new_worker, event)?;
@@ -340,12 +343,21 @@ impl WindowLoop {
 mod tests {
     use std::cell::Cell;
 
+    use vigie_adapter_wry::UiMessageError;
+    use vigie_app::ai::MessageText;
     use vigie_app::ai::ProviderKind;
+    use vigie_app::ai_panel::AnswerEnd;
     use vigie_app::appearance::AppearanceCommand;
-    use vigie_app::ports::{Settings, SettingsError, StreamEnd};
+    use vigie_app::keys_view::{KeychainState, KeysView};
+    use vigie_app::ports::{
+        ColorSchemeError, PageEvent, PageEventKind, Settings, SettingsError, StreamEnd,
+    };
     use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
+    use vigie_domain::TabId;
 
     use super::*;
+    use crate::ai::{AiEvent, SendId};
+    use crate::events::{KeysGeneration, ReloadTicket};
 
     struct NoSettings;
 
@@ -382,9 +394,9 @@ mod tests {
         let Err(event) = dock_step(&mut panel, &mut read, &NoSettings, event) else {
             return "dock";
         };
-        let built = Cell::new(0_u8);
+        let built = Cell::new(false);
         let make = || {
-            built.set(1);
+            built.set(true);
             AiWorker::with_parts(|_| {}, |_| {}, |_, _, _, _| Ok(StreamEnd::Done))
         };
         let stage = match ai_step(&mut panel, &mut None, make, event) {
@@ -392,12 +404,20 @@ mod tests {
             Err(_) => "browse",
         };
         // Claiming by variant only: no claim test event starts the worker.
-        assert_eq!(built.get(), 0);
+        assert!(!built.get());
         stage
     }
 
     fn ui(command: UiCommand) -> ShellEvent {
         ShellEvent::Ui(Ok(command))
+    }
+
+    fn keys_view() -> KeysView {
+        KeysView {
+            keychain: KeychainState::Available,
+            rows: Vec::new(),
+            notice: None,
+        }
     }
 
     #[test]
@@ -410,6 +430,40 @@ mod tests {
             (ui(UiCommand::Ai(AiCommand::Stop)), "ai"),
             (ui(UiCommand::NewTab), "browse"),
             (ui(UiCommand::AiPanelShown), "ai"),
+            // A closed panel with no provider refuses the send: no worker is built.
+            (
+                ui(UiCommand::Ai(AiCommand::Send(
+                    MessageText::parse("hi").unwrap(),
+                ))),
+                "ai",
+            ),
+            (ui(UiCommand::Ai(AiCommand::Close)), "dock"),
+            (
+                ShellEvent::Scheme(Err(ColorSchemeError::Unavailable)),
+                "look",
+            ),
+            (
+                ShellEvent::Keys(KeysGeneration::default(), keys_view()),
+                "keys",
+            ),
+            (ShellEvent::PanelKeys(keys_view()), "keys"),
+            (ShellEvent::Ai(AiEvent::Ready(SendId::from_raw(0))), "ai"),
+            (
+                ShellEvent::Ai(AiEvent::End(SendId::from_raw(0), AnswerEnd::Interrupted)),
+                "ai",
+            ),
+            (
+                ShellEvent::Page(PageEvent {
+                    tab: TabId::from_raw(0),
+                    kind: PageEventKind::LoadStarted,
+                }),
+                "browse",
+            ),
+            (
+                ShellEvent::ChromeReloadDue(ReloadTicket::default()),
+                "browse",
+            ),
+            (ShellEvent::Ui(Err(UiMessageError::InputTooLong)), "browse"),
             (ShellEvent::KeysStopped, "keys"),
             (ShellEvent::ChromeLost, "browse"),
             (ShellEvent::Shutdown, "browse"),
