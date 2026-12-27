@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use vigie_app::appearance::ColorScheme;
 use vigie_app::ports::{ColorSchemeError, ColorSchemeSource, SchemeSink};
-use zbus::blocking::connection::Builder;
-use zbus::blocking::proxy::{Builder as ProxyBuilder, SignalIterator};
-use zbus::blocking::{Connection, Proxy};
-use zbus::proxy::CacheProperties;
+use zbus::connection::Builder;
+use zbus::export::futures_core::Stream;
+use zbus::proxy::{Builder as ProxyBuilder, CacheProperties, SignalStream};
 use zbus::zvariant::OwnedValue;
+use zbus::{Connection, Proxy};
 
 /// Bound of every bus call after the connection is open (ADR-0016 §6 point 4).
 pub const CALL_BOUND: Duration = Duration::from_secs(10);
@@ -97,17 +97,23 @@ impl Delivery {
 }
 
 fn run(source: &PortalColorScheme, delivery: &mut Delivery) {
-    let (_connection, proxy, signals) = match subscribe(source) {
+    // One `block_on` for the whole worker: the connection is driven by this thread.
+    zbus::block_on(follow_portal(source, delivery));
+}
+
+async fn follow_portal(source: &PortalColorScheme, delivery: &mut Delivery) {
+    let (_connection, proxy, signals) = match subscribe(source).await {
         Ok(parts) => parts,
         Err(error) => {
             delivery.deliver_last(Err(error));
             return;
         }
     };
-    if delivery.deliver(read_one(&proxy)).is_break() {
+    if delivery.deliver(read_one(&proxy).await).is_break() {
         return;
     }
-    for message in signals {
+    let mut signals = std::pin::pin!(signals);
+    while let Some(message) = std::future::poll_fn(|cx| signals.as_mut().poll_next(cx)).await {
         let reading = message
             .body()
             .deserialize::<(String, String, OwnedValue)>()
@@ -122,28 +128,31 @@ fn run(source: &PortalColorScheme, delivery: &mut Delivery) {
 }
 
 /// Steps 0 to 3 of ADR-0016 §6 point 1: connect, activate, find the owner, subscribe to it.
-fn subscribe(
+async fn subscribe(
     source: &PortalColorScheme,
-) -> Result<(Connection, Proxy<'static>, SignalIterator<'static>), ColorSchemeError> {
+) -> Result<(Connection, Proxy<'static>, SignalStream<'static>), ColorSchemeError> {
     let builder = match &source.bus_address {
         Some(address) => Builder::address(address.as_str()),
         None => Builder::session(),
     };
     let connection = builder
-        .and_then(|b| b.method_timeout(source.call_bound).build())
+        .map_err(|e| map_error(&e))?
+        .method_timeout(source.call_bound)
+        .build()
+        .await
         .map_err(|e| map_error(&e))?;
-    let bus = |method: &'static str, body: &(&str, u32)| {
-        connection.call_method(
+    // A bus refusal (e.g. `ServiceUnknown`: no service file, yet the portal may own the name,
+    // checked on a private bus) is not fatal: `GetNameOwner` decides. I/O errors still map.
+    let started = connection
+        .call_method(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
             Some("org.freedesktop.DBus"),
-            method,
-            body,
+            "StartServiceByName",
+            &(PORTAL, 0u32),
         )
-    };
-    // A bus refusal (e.g. `ServiceUnknown`: no service file, yet the portal may own the name,
-    // checked on a private bus) is not fatal: `GetNameOwner` decides. I/O errors still map.
-    match bus("StartServiceByName", &(PORTAL, 0)) {
+        .await;
+    match started {
         Err(zbus::Error::MethodError(..)) => {}
         other => {
             other.map_err(|e| map_error(&e))?;
@@ -157,6 +166,7 @@ fn subscribe(
             "GetNameOwner",
             &PORTAL,
         )
+        .await
         .map_err(|e| map_error(&e))?
         .body()
         .deserialize()
@@ -165,17 +175,22 @@ fn subscribe(
         .destination(owner)
         .and_then(|b| b.path(PATH))
         .and_then(|b| b.interface(INTERFACE))
-        .and_then(|b| b.cache_properties(CacheProperties::No).build())
+        .map_err(|e| map_error(&e))?
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
         .map_err(|e| map_error(&e))?;
     let signals = proxy
         .receive_signal_with_args("SettingChanged", &[(0, NAMESPACE), (1, KEY)])
+        .await
         .map_err(|e| map_error(&e))?;
     Ok((connection, proxy, signals))
 }
 
-fn read_one(proxy: &Proxy<'_>) -> Reading {
+async fn read_one(proxy: &Proxy<'_>) -> Reading {
     let reply = proxy
         .call_method("ReadOne", &(NAMESPACE, KEY))
+        .await
         .map_err(|e| map_error(&e))?;
     let value = reply
         .body()
