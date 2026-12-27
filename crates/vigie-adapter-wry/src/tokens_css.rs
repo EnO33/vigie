@@ -1,7 +1,7 @@
 //! Design tokens rendered as CSS custom properties (ADR-0015 §1).
 
-use vigie_app::appearance::{Accent, Theme};
-use vigie_app::design::{Tokens, tokens};
+use vigie_app::appearance::{Accent, Density, Theme};
+use vigie_app::design::{TARGET_MIN, Tokens, spacing, tokens};
 
 /// The placeholder in `assets/chrome.html` that [`chrome_document`](crate::chrome) replaces.
 pub(crate) const MARKER: &str = "/* vigie:tokens */";
@@ -52,6 +52,26 @@ pub(crate) fn class_blocks() -> String {
         })
     });
     themes.chain(accents).collect()
+}
+
+/// `:root{--target-min:24px;}` then one `:root.density-<name>{--space-1..4}` per density of
+/// `Density::ALL` but the default, from `spacing(<density>)`. The plain `:root` keeps the
+/// Standard spacing; each block carries spacing only (ADR-0017 §5).
+pub(crate) fn density_blocks() -> String {
+    let blocks = Density::ALL
+        .iter()
+        .filter(|d| **d != Density::Standard)
+        .fold(String::new(), |css, d| {
+            let s = spacing(*d);
+            let spaces = declarations([
+                ("space-1", s.space_1),
+                ("space-2", s.space_2),
+                ("space-3", s.space_3),
+                ("space-4", s.space_4),
+            ]);
+            css + &format!(":root.density-{}{{{spaces}}}", d.name())
+        });
+    format!(":root{{--target-min:{TARGET_MIN};}}{blocks}")
 }
 
 #[cfg(test)]
@@ -167,6 +187,45 @@ mod tests {
         let hit = |s: &str| selector_targets_control(s, &[], &classes);
         assert!(hit(".remove") && hit("#keys-rows .remove:hover"));
         assert!(!hit(".text") && !hit("#ai-turns .user"));
+    }
+
+    #[test]
+    fn dense_block_declares_only_the_four_space_properties() {
+        let css = density_blocks();
+        assert_eq!(
+            css,
+            ":root{--target-min:24px;}:root.density-dense{--space-1:1px;--space-2:2px;--space-3:4px;--space-4:6px;}"
+        );
+        let body = css
+            .split_once(":root.density-dense{")
+            .and_then(|(_, b)| b.strip_suffix('}'))
+            .expect("dense block");
+        let names: Vec<&str> = body
+            .split(';')
+            .filter(|d| !d.is_empty())
+            .filter_map(|d| d.split_once(':').map(|(n, _)| n))
+            .collect();
+        assert_eq!(names, ["--space-1", "--space-2", "--space-3", "--space-4"]);
+        assert_no_break_out(&css);
+    }
+
+    #[test]
+    fn every_non_default_density_has_a_block() {
+        let css = density_blocks();
+        for d in Density::ALL.iter().filter(|d| **d != Density::Standard) {
+            assert!(
+                css.contains(&format!(":root.density-{}{{", d.name())),
+                "no block for {}: {css}",
+                d.name()
+            );
+        }
+    }
+
+    /// Compares two constants only: the fixed sidebar is not narrower than `--target-min`. The
+    /// rendered width of each control is measured by the X11 probe in `run_chrome_density`.
+    #[test]
+    fn sidebar_is_not_narrower_than_the_target_floor() {
+        assert!(TOKENS.sidebar_width >= TARGET_MIN);
     }
 
     #[test]
@@ -704,7 +763,13 @@ mod tests {
 
     #[test]
     fn every_var_in_chrome_is_a_token() {
-        let known: Vec<&str> = TOKENS.entries().iter().map(|(n, _)| *n).collect();
+        // `--target-min` is declared by `density_blocks`, not by a `Tokens` field.
+        let known: Vec<&str> = TOKENS
+            .entries()
+            .iter()
+            .map(|(n, _)| *n)
+            .chain(["target-min"])
+            .collect();
         let mut used = 0;
         for part in var_tails(CHROME_HTML) {
             let name = var_name(part);

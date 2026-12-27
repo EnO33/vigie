@@ -5,12 +5,13 @@ use std::rc::Rc;
 
 use gtk::cairo::{Context, LinearGradient};
 use gtk::glib::Propagation;
-use gtk::prelude::{BoxExt, LayoutExt, WidgetExt};
+use gtk::prelude::{BoxExt, Cast, ContainerExt, LayoutExt, WidgetExt};
 use vigie_app::appearance::WindowBackground;
 use vigie_app::design::Rgb;
 use vigie_app::ports::WindowSurface;
 use wry::{Rect, WebView, WebViewExtUnix};
 
+use crate::chrome::ChromeError;
 use crate::environment::X11Environment;
 
 /// The `gtk::Layout` packed in the tao window; all views share its toplevel, so GTK routes focus.
@@ -54,6 +55,55 @@ impl ViewHost {
         let (x, y): (i32, i32) = rect.position.to_logical::<i32>(scale).into();
         widget.set_size_request(width, height);
         self.layout.move_(&widget, x, y);
+    }
+
+    /// Moves `view` to the top of the stacking order, then places it at `rect`. A `Layout` stacks
+    /// children in insertion order: remove and re-put is the only way up. The `GdkWindow` is raised on
+    /// every call, since mapping another view can change what is drawn on top. A view that held
+    /// the keyboard keeps it: unparenting drops the widget focus.
+    pub(crate) fn raise(&self, view: &WebView, rect: Rect) -> Result<(), ChromeError> {
+        // `widget` holds a reference, so `remove` does not destroy the view.
+        let widget = view.webview();
+        if widget
+            .parent()
+            .is_none_or(|p| p != *AsRef::<gtk::Widget>::as_ref(&self.layout))
+        {
+            return Err(ChromeError::Detached);
+        }
+        let on_top = self
+            .layout
+            .children()
+            .last()
+            .is_some_and(|top| top == widget.upcast_ref::<gtk::Widget>());
+        if !on_top {
+            let focused = widget.is_focus();
+            self.layout.remove(&widget);
+            self.layout.put(&widget, 0, 0);
+            if focused {
+                widget.grab_focus();
+            }
+        }
+        if let Some(window) = widget.window() {
+            window.raise();
+        }
+        self.place(view, rect);
+        Ok(())
+    }
+
+    /// Gives the keyboard to the topmost visible view other than `chrome`. With no visible page the
+    /// focus goes nowhere. A hidden widget keeps the focus and keys would go nowhere.
+    pub(crate) fn hand_focus_to_page(&self, chrome: &WebView) {
+        let widget = chrome.webview();
+        let chrome_widget: &gtk::Widget = widget.upcast_ref();
+        if let Some(page) = self
+            .layout
+            .children()
+            .iter()
+            .rev()
+            .find(|w| *w != chrome_widget && w.is_visible())
+        {
+            page.grab_focus();
+        }
     }
 }
 

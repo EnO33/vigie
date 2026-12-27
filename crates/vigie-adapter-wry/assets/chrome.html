@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-zFfkdDiMeRy6w5sbKvlx2kiLfIlXrscZKMF1WOB3Kg0='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-chymCaCfRhR03XC/hzkFC6Ojr0ztN8eb+Cr/HdYajng='">
 <title>Vigie</title>
 <style>
   /* vigie:tokens */
@@ -13,6 +13,8 @@
   #tabs li { padding-left: calc(var(--indicator-width) + var(--space-4)); }
   #tabs li.active { background: var(--surface); font-weight: var(--font-weight-bold); box-shadow: inset var(--indicator-width) 0 0 var(--accent); }
   button, input, select, textarea { box-sizing: border-box; font: inherit; background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); }
+  button, input, select, textarea, [role=button] { min-height: var(--target-min); }
+  button, select, input[type=radio], input[type=checkbox] { min-width: var(--target-min); }
   ::placeholder { color: var(--text-muted); }
   button { cursor: pointer; }
   button.tab { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -46,7 +48,7 @@
   #keys-rows input:focus-visible { outline: var(--focus-ring-width) solid var(--accent); outline-offset: var(--focus-ring-offset); }
   #ai { flex: 1; min-width: 0; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; padding: var(--space-2); border-left: var(--border-width) solid var(--border); }
   #ai-head { display: flex; gap: var(--space-2); padding: var(--space-2) 0; }
-  #ai-provider { flex: 1; min-width: 0; }
+  #ai-provider { flex: 1; min-width: var(--target-min); }
   /* base-select: the engine draws the popup as a styleable list instead of a user-agent menu; only declared pairs (text on control, text on user-turn). */
   #ai-provider, #ai-provider::picker(select) { appearance: base-select; }
   #ai-provider::picker(select) { background: var(--control); color: var(--text); border: var(--border-width) solid var(--border); }
@@ -125,6 +127,13 @@
 </fieldset>
 <fieldset><legend>Card</legend>
 <label><input type="checkbox" id="appearance-card"> Show pages on a card</label>
+</fieldset>
+<fieldset><legend>Compact mode</legend>
+<label><input type="checkbox" id="appearance-compact"> Use compact mode</label>
+</fieldset>
+<fieldset><legend>Density</legend>
+<label><input type="radio" name="appearance-density" value="standard"> Standard</label>
+<label><input type="radio" name="appearance-density" value="dense"> Dense</label>
 </fieldset>
 <p id="appearance-notice" role="status"></p>
 </section>
@@ -426,12 +435,6 @@ const closeHistory = () => {
 document.getElementById("history-close").onclick = closeHistory;
 // WebKit may deliver the committing key with `isComposing` false and `keyCode` 229.
 const composing = (event) => event.isComposing || event.keyCode === 229;
-panel.addEventListener("keydown", (event) => {
-  // Escape ends an IME composition; it must not also close the panel.
-  if (event.key !== "Escape" || composing(event)) return;
-  event.preventDefault();
-  closeHistory();
-});
 // One entry command per gesture: later clicks are ignored until `renderHistory` rebuilds the rows,
 // or until `SENT_MS` when the shell renders nothing back (failed open). A double click (`detail` > 1)
 // and a held key (`repeat`) are part of the gesture that already sent.
@@ -466,14 +469,15 @@ const restoreRowFocus = (was) => {
 };
 const THEMES = Array.of("light", "dark", "high-contrast", "sage");
 const ACCENTS = Array.of("blue", "teal", "violet", "magenta", "orange");
+const DENSITIES = Array.of("standard", "dense");
 // Classes only; an unknown name changes nothing.
 window.vigie.setAppearance = (state) => {
-  if (!THEMES.includes(state?.theme) || !ACCENTS.includes(state?.accent)) return;
+  if (!THEMES.includes(state?.theme) || !ACCENTS.includes(state?.accent) || !DENSITIES.includes(state?.density)) return;
   const list = document.documentElement.classList;
   for (const name of [...list]) {
-    if (name.startsWith("theme-") || name.startsWith("accent-")) list.remove(name);
+    if (/^(theme|accent|density)-/.test(name)) list.remove(name);
   }
-  list.add(`theme-${state.theme}`, `accent-${state.accent}`);
+  list.add(`theme-${state.theme}`, `accent-${state.accent}`, `density-${state.density}`);
   // The engine keeps the base-select popup and option faces of the previous theme: drop the
   // select and put it back, so the engine rebuilds its popup in place (no reload).
   // Detaching drops the focus to `body`: give it back. Only one `base-select` exists today;
@@ -566,11 +570,32 @@ const keysNotice = document.getElementById("keys-notice");
 const keysRows = document.getElementById("keys-rows");
 const removal = twoStep("Retirer");
 const resetRemoval = removal.reset;
+const keysClose = document.getElementById("keys-close");
+// Disabling or replacing the focused control drops focus to the body, where Escape would conceal
+// the chrome with the panel still open: refocus only when focus was lost, never when it sits elsewhere
+// on purpose (a late render must not steal the address bar).
+// A just-disabled button is still `activeElement` until WebKit's next focus fixup, so test `disabled` too.
+const keysKeepFocus = () => { const a = document.activeElement; if (a === null || a === document.body || (keysPanel.contains(a) && a.disabled)) keysClose.focus(); };
+// Focus on a key row control survives the rebuild: same row, same control.
+const focusedKeyControl = () => {
+  const active = document.activeElement;
+  const item = keysRows.contains(active) ? active.closest("li") : null;
+  if (item === null) return null;
+  return { index: [...keysRows.children].indexOf(item), slot: active.tagName === "INPUT" ? "input" : active.classList.contains("save") ? "save" : "remove" };
+};
+const restoreKeyFocus = (was) => {
+  if (was === null) return;
+  const item = keysRows.children[was.index];
+  item?.querySelector(was.slot === "input" ? "input" : "button." + was.slot)?.focus();
+};
 // Between sending and the next `renderKeys` (the worker may wait on an unlock prompt).
+let keysWas = null;
 const keysWorking = () => {
+  keysWas = focusedKeyControl() ?? keysWas;
   resetRemoval();
   for (const control of keysRows.querySelectorAll("button, input")) control.disabled = true;
   keysNotice.textContent = KEY_WORKING;
+  keysKeepFocus();
 };
 const saveKey = (provider, field) => {
   const value = field.value;
@@ -592,14 +617,16 @@ const removeKey = (provider, b) => {
   removal.arm(provider, b, "Confirmer le retrait");
 };
 keysOpenButton.onclick = () => {
+  keysWas = null;
   keysShown = true;
   keysOpening += 1;
   layout();
   keysNotice.textContent = KEY_WORKING;
   post({ cmd: "keys_open" });
-  document.getElementById("keys-close").focus();
+  keysClose.focus();
 };
-document.getElementById("keys-close").onclick = () => {
+keysClose.onclick = () => {
+  keysWas = null;
   resetRemoval();
   keysRows.replaceChildren();
   keysBanner.textContent = "";
@@ -611,6 +638,9 @@ document.getElementById("keys-close").onclick = () => {
 };
 window.vigie.renderKeys = (state) => {
   if (!keysShown || state.opening !== keysOpening) return;
+  // While a save or removal is in flight the focus sits on Close (`keysKeepFocus`): give it back to the row.
+  const was = focusedKeyControl() ?? (document.activeElement === keysClose ? keysWas : null);
+  keysWas = null;
   resetRemoval();
   keysRows.replaceChildren();
   const locked = state.keychain !== "available" && state.keychain !== "access_denied";
@@ -646,6 +676,8 @@ window.vigie.renderKeys = (state) => {
     }
     keysRows.appendChild(item);
   }
+  restoreKeyFocus(was);
+  keysKeepFocus();
 };
 
 // AI panel. Every turn and every appended chunk goes in as text (`textContent` / `Text.appendData`)
@@ -735,7 +767,8 @@ aiPrompt.addEventListener("keydown", (event) => {
 });
 aiPanel.addEventListener("keydown", (event) => {
   // Escape in the open provider picker only closes it: a menu key must not stop the answer.
-  if (event.key === "Escape" && !composing(event) && aiSending && !aiSelect.matches(":open")) { event.preventDefault(); post({ cmd: "ai_stop" }); }
+  // A held key is one gesture: one stop per press.
+  if (event.key === "Escape" && !composing(event) && aiSending && !aiSelect.matches(":open")) { event.preventDefault(); if (!event.repeat) post({ cmd: "ai_stop" }); }
 });
 aiSendButton.onclick = () => {
   const text = aiPrompt.value;
@@ -751,19 +784,21 @@ aiSendButton.onclick = () => {
   post({ cmd: "ai_send", text: text.toWellFormed() });
 };
 // "Appearance" section. A change of one control posts one command; the shell answers with `renderAppearance`.
-const APPEARANCE_GROUPS = { "appearance-theme": "appearance_theme", "appearance-accent": "appearance_accent", "appearance-backdrop": "appearance_backdrop" };
+const APPEARANCE_GROUPS = { "appearance-theme": "appearance_theme", "appearance-accent": "appearance_accent", "appearance-backdrop": "appearance_backdrop", "appearance-density": "appearance_density" };
 const APPEARANCE_NOTICES = {
   stored_choice_unreadable: "The saved appearance could not be read. Defaults are in use.",
   choice_not_saved: "The change could not be saved. It stays applied until you quit.",
   system_scheme_unavailable: "The system colour scheme is unavailable. Light is used.",
 };
 const appearanceCard = document.getElementById("appearance-card");
+const appearanceCompact = document.getElementById("appearance-compact");
 const appearanceNotice = document.getElementById("appearance-notice");
 const appearanceClose = document.getElementById("appearance-close");
 let appearanceOpening = false; // the first render after opening moves focus to the checked theme
 appearancePanel.addEventListener("change", (event) => {
   const target = event.target;
   if (target === appearanceCard) post({ cmd: "appearance_card", value: appearanceCard.checked });
+  else if (target === appearanceCompact) post({ cmd: "appearance_compact", value: appearanceCompact.checked });
   else if (target.type === "radio" && known(APPEARANCE_GROUPS, target.name)) {
     post({ cmd: known(APPEARANCE_GROUPS, target.name), value: target.value });
   }
@@ -796,6 +831,7 @@ window.vigie.renderAppearance = (state) => {
     }
   }
   appearanceCard.checked = state?.card === true;
+  appearanceCompact.checked = state?.compact === true;
   appearanceNotice.textContent = known(APPEARANCE_NOTICES, state?.notice) ?? "";
   if (appearanceOpening && appearanceShown) {
     appearanceOpening = false;
@@ -918,10 +954,18 @@ window.vigie.aiAppend = (text) => {
     aiFollow();
   });
 };
-// Registered last: an Escape no control above consumed asks the host to hide the chrome.
+// Registered last: a plain, first Escape no control above consumed closes the innermost open panel
+// (appearance, keys, history: the `visibleClose` order), or asks the host to hide the chrome when none is open.
+// Wherever the focus is, so a click on panel text or the address bar cannot hide the chrome behind an open panel.
 document.addEventListener("keydown", (event) => {
-  // Escape in the open provider picker closes the picker (its default action): it is not ours to take.
-  if (event.key !== "Escape" || event.defaultPrevented || composing(event) || aiSelect.matches(":open")) return;
+  // A held key is one gesture; a modified Escape is not ours. The open provider picker closes itself.
+  if (event.key !== "Escape" || event.defaultPrevented || event.repeat || composing(event)) return;
+  if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || aiSelect.matches(":open")) return;
+  if (appearanceShown || keysShown || !panel.hidden) {
+    event.preventDefault();
+    visibleClose().click();
+    return;
+  }
   post({ cmd: "conceal" });
 });
 </script>
