@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use vigie_app::appearance::ColorScheme;
 use vigie_app::ports::{ColorSchemeError, SchemeSink};
-use zbus::blocking::Connection;
-use zbus::blocking::connection::Builder;
+use zbus::Connection;
+use zbus::block_on;
+use zbus::connection::Builder;
 use zbus::export::serde::Serialize;
 use zbus::object_server::Interface;
 use zbus::zvariant::{DynamicType, OwnedValue, Value};
@@ -98,10 +99,12 @@ impl Bus {
     }
 
     pub(crate) fn connect(&self) -> Connection {
-        Builder::address(self.address.as_str())
-            .expect("address")
-            .build()
-            .expect("connect")
+        block_on(
+            Builder::address(self.address.as_str())
+                .expect("address")
+                .build(),
+        )
+        .expect("connect")
     }
 }
 
@@ -187,7 +190,7 @@ impl FakePortal {
         &self,
         namespace: String,
         key: String,
-        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(connection)] connection: &Connection,
     ) -> Result<OwnedValue, Failure> {
         assert_eq!(
             (namespace.as_str(), key.as_str()),
@@ -201,6 +204,7 @@ impl FakePortal {
             Outcome::Text => OwnedValue::try_from(Value::from("dark")).expect("owned value"),
             Outcome::Value => owned(self.value),
         };
+        // Blocking is fine: the delay is the point, and nothing else is served meanwhile.
         std::thread::sleep(self.delay);
         if let Some(value) = self.emit_before_reply {
             connection
@@ -222,22 +226,72 @@ impl FakePortal {
     }
 }
 
-/// Owns `PORTAL` on `address` and serves `interface` at the portal path.
-pub(crate) fn serve<I: Interface>(address: &str, interface: I) -> Connection {
-    Builder::address(address)
-        .expect("address")
-        .name(PORTAL)
-        .expect("name")
-        .serve_at(PATH, interface)
-        .expect("serve")
-        .build()
-        .expect("serve connection")
+/// A served fake portal. A dedicated thread drives the connection with `zbus::block_on` until
+/// the handle is dropped, so no thread outlives its test while holding the bus name.
+pub(crate) struct Served {
+    connection: Connection,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// Emits a `SettingChanged` with the given body from `connection`.
+impl std::ops::Deref for Served {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+impl Served {
+    /// Blocks until the connection closes (the daemon went away).
+    pub(crate) fn wait_closed(&self) {
+        block_on(self.connection.closed());
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        // Closing ends the serving thread's `closed()` wait; best effort if already closed.
+        match block_on(self.connection.clone().close()) {
+            Ok(()) | Err(_) => {}
+        }
+        if let Some(thread) = self.thread.take() {
+            match thread.join() {
+                Ok(()) | Err(_) => {}
+            }
+        }
+    }
+}
+
+/// Owns `PORTAL` on `address` and serves `interface` at the portal path.
+pub(crate) fn serve<I: Interface>(address: &str, interface: I) -> Served {
+    let address = address.to_owned();
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        block_on(async {
+            let connection = Builder::address(address.as_str())
+                .expect("address")
+                .name(PORTAL)
+                .expect("name")
+                .serve_at(PATH, interface)
+                .expect("serve")
+                .build()
+                .await
+                .expect("serve connection");
+            tx.send(connection.clone()).expect("hand over connection");
+            connection.closed().await;
+        });
+    });
+    let connection = rx.recv().expect("serving thread connection");
+    Served {
+        connection,
+        thread: Some(thread),
+    }
+}
+
+/// Emits a `SettingChanged` with the given body from `connection`. Runs `block_on` on the
+/// calling thread: allowed on any thread but a zbus task, and the test thread is not one.
 fn emit_body<B: Serialize + DynamicType>(connection: &Connection, body: &B) {
-    connection
-        .emit_signal(None::<&str>, PATH, INTERFACE, "SettingChanged", body)
+    block_on(connection.emit_signal(None::<&str>, PATH, INTERFACE, "SettingChanged", body))
         .expect("emit signal");
 }
 

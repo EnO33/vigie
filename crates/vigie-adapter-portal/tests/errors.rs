@@ -34,7 +34,7 @@ fn portal_with(outcome: Outcome) -> FakePortal {
 }
 
 /// Starts following a fake that answers `ReadOne` with `outcome`; returns what the sink gets.
-fn follow_with(outcome: Outcome) -> (Bus, zbus::blocking::Connection, Receiver<Reading>) {
+fn follow_with(outcome: Outcome) -> (Bus, common::Served, Receiver<Reading>) {
     let bus = Bus::start();
     let portal = serve(&bus.address, portal_with(outcome));
     let (sink, rx) = channel_sink(None);
