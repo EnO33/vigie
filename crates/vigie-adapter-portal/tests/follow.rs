@@ -126,7 +126,7 @@ fn serve_activated_fake_portal() {
     };
     let portal = serve(&address, FakePortal::replying(1));
     // Ends when the daemon goes away and the connection closes.
-    for _message in zbus::blocking::MessageIterator::from(&portal) {}
+    portal.wait_closed();
 }
 
 #[test]
