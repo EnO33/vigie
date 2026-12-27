@@ -64,6 +64,7 @@ after a big cleanup, compact `docker_data.vhdx` (Docker Desktop stopped, `diskpa
 |---|---|---|
 | Format | `cargo fmt --check` | formatting diff |
 | Strict lints | `cargo clippy --all-targets -- -D warnings` | a single warning |
+| Production build | `cargo check --workspace --locked` (default features) | production code needs a test-only feature |
 | Tests | `cargo test --workspace --locked` | a failure |
 | Architecture | `cargo xtask arch` | a forbidden dependency between layers |
 | Supply chain | `cargo deny check` | CVE, licence, banned crate (`anyhow`…), unknown source |
