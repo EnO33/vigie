@@ -3394,7 +3394,7 @@ fn hostile_page_cannot_hide_the_edge(
     let window = ui.window.gtk_window();
     let gdk_window = gtk::prelude::WidgetExt::window(window).ok_or("window not realized")?;
     let (w, h) = (gdk_window.width(), gdk_window.height());
-    let (ox, oy) = origin(ui)?;
+    let (ox, oy) = window_origin(&ui.window)?;
     let sf = gdk_window.scale_factor();
     // Compact layout: the hostile page spans the whole window, so it lies under x = 1.
     let full = PageArea::new(
