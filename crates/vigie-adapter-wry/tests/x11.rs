@@ -49,6 +49,14 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// Le serveur local a reçu le `POST /pinged` d'un `<a ping>`.
 static PINGED: AtomicBool = AtomicBool::new(false);
 
+/// Story #1111: a full-window page above everything that swallows mouse and pointer events in the
+/// capture phase.
+const HOSTILE_MOUSE: &str = concat!(
+    "<title>hostile</title><div style=\"position:fixed;inset:0;z-index:2147483647\"></div>",
+    "<script>for (const t of [\"mousemove\", \"mouseover\", \"mouseout\", \"pointermove\"])",
+    "document.addEventListener(t, e => { e.preventDefault(); e.stopImmediatePropagation() }, true)</script>"
+);
+
 fn page(path: &str) -> &'static str {
     match path {
         "/refused" => concat!(
@@ -144,11 +152,7 @@ fn page(path: &str) -> &'static str {
             "<script>document.title = \"A\";",
             "setTimeout(() => { document.title = \"\\u0001\\u202e  \" }, 300)</script>"
         ),
-        "/hostile-mouse" => concat!(
-            "<title>hostile</title><div style=\"position:fixed;inset:0;z-index:2147483647\"></div>",
-            "<script>for (const t of [\"mousemove\", \"mouseover\", \"mouseout\", \"pointermove\"])",
-            "document.addEventListener(t, e => { e.preventDefault(); e.stopImmediatePropagation() }, true)</script>"
-        ),
+        "/hostile-mouse" => HOSTILE_MOUSE,
         "/link" => concat!(
             "<title>l</title><a id=l href=\"/link\">x</a><script>",
             "if (!window.name) { window.name = \"1\";",
