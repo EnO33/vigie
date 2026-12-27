@@ -311,6 +311,17 @@ mod tests {
     }
 
     #[test]
+    fn the_frame_follows_the_compact_setting() {
+        let (mut look, chrome) = (look(), Chrome::default());
+        assert_eq!(look.mode(), ChromeMode::Docked);
+        cmd(&mut look, &chrome, AppearanceCommand::SetCompact(true));
+        assert_eq!(look.mode(), ChromeMode::Overlay);
+        assert_eq!(look.frame().mode, ChromeMode::Overlay);
+        cmd(&mut look, &chrome, AppearanceCommand::SetCompact(false));
+        assert_eq!(look.frame().mode, ChromeMode::Docked);
+    }
+
+    #[test]
     fn recovery_replays_the_session_after_a_failed_set_appearance() {
         let (mut look, chrome) = (look(), Chrome::default());
         cmd(

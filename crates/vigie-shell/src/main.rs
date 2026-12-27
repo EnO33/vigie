@@ -43,7 +43,7 @@ use vigie_app::layout::{LayoutError, PanelState, layout};
 use vigie_app::ports::{
     ColorSchemeError, ColorSchemeSource, PageArea, PageEngine, PageEngineError, Settings,
 };
-use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
+use vigie_app::ui_command::{KeyCommand, UiCommand};
 
 use crate::ai::AiWorker;
 use crate::ai_dock::{Dock, Focus, close, wanted};
@@ -660,22 +660,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// What the chord does: posts the AI panel toggle to the loop.
-fn toggle_poster(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() + 'static {
-    move || {
-        forward(
-            |e| proxy.send_event(e),
-            ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle))),
-            report,
-        );
-    }
-}
-
-/// Posts the reveal chord to the loop.
-fn reveal_poster(proxy: EventLoopProxy<ShellEvent>) -> impl Fn() + 'static {
-    move || {
-        forward(|e| proxy.send_event(e), ShellEvent::RevealChord, report);
-    }
+/// What a chord does: posts the event it stands for to the loop.
+fn poster(proxy: EventLoopProxy<ShellEvent>, event: fn() -> ShellEvent) -> impl Fn() + 'static {
+    move || forward(|e| proxy.send_event(e), event(), report)
 }
 
 /// Leaves the loop. Dropping the worker cancels a running send: it goes before the loop exits.

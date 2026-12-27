@@ -134,6 +134,33 @@ mod tests {
     }
 
     #[test]
+    fn compact_mode_lays_the_pages_over_the_whole_window() {
+        assert_eq!(chrome_mode(true), ChromeMode::Overlay);
+        assert_eq!(chrome_mode(false), ChromeMode::Docked);
+        let (mut docked, mut overlay) = (Recorder::default(), Recorder::default());
+        for (engine, compact) in [(&mut docked, false), (&mut overlay, true)] {
+            let frame = Frame {
+                margin: Px::new(0),
+                mode: chrome_mode(compact),
+            };
+            let episode = &mut LayoutEpisode::default();
+            let size = LogicalSize::new(1024, 768);
+            fit(
+                engine,
+                |_| {},
+                size,
+                PanelState::Closed,
+                frame,
+                episode,
+                |_| {},
+            );
+        }
+        assert_eq!(overlay.0.len(), 1);
+        assert_ne!(overlay.0, docked.0);
+        assert_eq!(overlay.0.first().map(PageArea::width), Some(1024));
+    }
+
+    #[test]
     fn fit_sends_nothing_for_a_too_narrow_window() {
         let mut engine = Recorder::default();
         let mut called = false;

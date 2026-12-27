@@ -9,6 +9,8 @@ use vigie_app::layout::ChromeMode;
 use vigie_app::ports::{PageArea, PageEngineError};
 use vigie_app::reveal::{ChromeReveal, FocusTarget, RevealEffects, RevealEvent};
 
+use crate::events::ShellEvent;
+
 /// The views the effects act on.
 pub(crate) trait RevealPort {
     /// Raises the chrome above the pages at `area` and shows it.
@@ -21,14 +23,36 @@ pub(crate) trait RevealPort {
     fn focus_page(&mut self) -> Result<(), PageEngineError>;
 }
 
+/// The reveal event a shell event stands for; `Err` hands back an event that is not one.
+pub(crate) fn reveal_step(event: ShellEvent) -> Result<RevealEvent, ShellEvent> {
+    match event {
+        ShellEvent::RevealChord => Ok(RevealEvent::Chord),
+        other @ (ShellEvent::Page(_)
+        | ShellEvent::Ui(_)
+        | ShellEvent::Keys(..)
+        | ShellEvent::PanelKeys(_)
+        | ShellEvent::KeysStopped
+        | ShellEvent::ChromeLost
+        | ShellEvent::ChromeReloadDue(_)
+        | ShellEvent::Ai(_)
+        | ShellEvent::Scheme(_)
+        | ShellEvent::Shutdown) => Err(other),
+    }
+}
+
+/// The event a change of chrome mode feeds the policy, if the mode changed.
+pub(crate) fn mode_change(before: ChromeMode, after: ChromeMode) -> Option<RevealEvent> {
+    (before != after).then_some(RevealEvent::Compact(after))
+}
+
 /// The policy, and what is needed to carry it out.
 pub(crate) struct Reveal {
     state: ChromeReveal,
     overlay: bool,
     /// A reveal failed and the chrome is still meant to be shown: the next layout retries it.
     retry: bool,
-    /// Kind of the chrome error being reported, until a reveal succeeds.
-    reported: Option<Discriminant<ChromeError>>,
+    /// Kinds of chrome error already reported, until a reveal succeeds.
+    reported: Vec<Discriminant<ChromeError>>,
 }
 
 impl Reveal {
@@ -37,7 +61,7 @@ impl Reveal {
             state: ChromeReveal::new(mode),
             overlay: mode == ChromeMode::Overlay,
             retry: false,
-            reported: None,
+            reported: Vec::new(),
         }
     }
 
@@ -75,6 +99,8 @@ impl Reveal {
         port: &mut impl RevealPort,
         report: &mut impl FnMut(&dyn Display),
     ) {
+        // A failure here keeps the chrome "shown": unlike the chord path, the view is still where
+        // the last successful reveal left it, so the policy matches the screen; the next layout retries.
         if self.state.is_shown() && (self.overlay || self.retry) {
             self.retry = !self.show(area, port, report);
         }
@@ -124,9 +150,11 @@ impl Reveal {
         port: &mut impl RevealPort,
         report: &mut impl FnMut(&dyn Display),
     ) -> bool {
-        match area.map_or(Err(ChromeError::Detached), |a| port.reveal(a)) {
+        // No layout yet: nothing to raise, and nothing wrong to report; the next layout retries.
+        let Some(area) = area else { return false };
+        match port.reveal(area) {
             Ok(()) => {
-                self.reported = None;
+                self.reported.clear();
                 self.retry = false;
                 true
             }
@@ -145,10 +173,10 @@ impl Reveal {
 
     fn note(&mut self, error: &ChromeError, report: &mut impl FnMut(&dyn Display)) {
         let kind = discriminant(error);
-        if self.reported != Some(kind) {
+        if !self.reported.contains(&kind) {
+            self.reported.push(kind);
             report(error);
         }
-        self.reported = Some(kind);
     }
 }
 
@@ -287,6 +315,52 @@ mod tests {
         rig.port.reveal_error = Some(|| ChromeError::Detached);
         rig.event(RevealEvent::Chord);
         assert_eq!(rig.reports, 2);
+    }
+
+    #[test]
+    fn alternating_error_kinds_are_each_reported_once() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        for _ in 0..2 {
+            rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+            rig.event(RevealEvent::Chord);
+            rig.port.reveal_error = Some(|| ChromeError::Detached);
+            rig.event(RevealEvent::Chord);
+        }
+        assert_eq!(rig.reports, 2);
+    }
+
+    #[test]
+    fn a_tab_opened_while_shown_is_followed_by_a_raise() {
+        // `on_browse` and `on_dock` call `laid_out` after every step: a new page view is on top.
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.laid_out(), ["reveal"]);
+        assert_eq!(rig.laid_out(), ["reveal"]);
+    }
+
+    #[test]
+    fn a_reveal_before_the_first_layout_is_not_an_error() {
+        let mut reveal = Reveal::new(ChromeMode::Overlay);
+        let (mut port, mut reports) = (Fake::default(), 0);
+        reveal.event(RevealEvent::Chord, None, &mut port, &mut |_| reports += 1);
+        assert_eq!((reports, port.calls.contains(&"reveal")), (0, false));
+    }
+
+    #[test]
+    fn the_chord_is_a_reveal_event_and_nothing_else_is() {
+        assert!(matches!(
+            reveal_step(ShellEvent::RevealChord),
+            Ok(RevealEvent::Chord)
+        ));
+        assert!(reveal_step(ShellEvent::Shutdown).is_err());
+    }
+
+    #[test]
+    fn only_a_changed_mode_is_fed_to_the_policy() {
+        let (d, o) = (ChromeMode::Docked, ChromeMode::Overlay);
+        assert!(matches!(mode_change(d, o), Some(RevealEvent::Compact(m)) if m == o));
+        assert!(matches!(mode_change(o, d), Some(RevealEvent::Compact(m)) if m == d));
+        assert!(mode_change(o, o).is_none());
     }
 
     #[test]

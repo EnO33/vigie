@@ -16,6 +16,7 @@ use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::browse::Browser;
 use vigie_app::ports::{PageArea, PageEngineError};
 use vigie_app::reveal::RevealEvent;
+use vigie_app::ui_command::{AiCommand, UiCommand};
 use vigie_domain::TabId;
 
 use crate::ai::AiWorker;
@@ -30,12 +31,11 @@ use crate::events::{
 use crate::fit::{Frame, LayoutEpisode};
 use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
-use crate::reveal::{Reveal, RevealPort};
+use crate::reveal::{Reveal, RevealPort, mode_change, reveal_step};
 use crate::{
     Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, guard_first_load,
-    logical_size, mark_ready, on_window_resized, read_panel_keys, recover_chrome, reload_wanted,
-    replay_interface, report, reveal_poster, run_keys_step, timer_starter, toggle_poster,
-    unavailable_line,
+    logical_size, mark_ready, on_window_resized, poster, read_panel_keys, recover_chrome,
+    reload_wanted, replay_interface, report, run_keys_step, timer_starter, unavailable_line,
 };
 
 /// [`Surface`] over the real window; boxed so the type can be named.
@@ -208,12 +208,14 @@ impl WindowLoop {
         guard_first_load(&mut watch, &start_timer);
         drop(on_panel_toggle(
             window.gtk_window(),
-            toggle_poster(event_loop.create_proxy()),
+            poster(event_loop.create_proxy(), || {
+                ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle)))
+            }),
         ));
         drop(on_chord(
             window.gtk_window(),
             Chord::RevealToggle,
-            reveal_poster(event_loop.create_proxy()),
+            poster(event_loop.create_proxy(), || ShellEvent::RevealChord),
         ));
         let policy = Reveal::new(look.mode());
         let mut this = Self {
@@ -273,11 +275,15 @@ impl WindowLoop {
 
     /// `Err` hands back an event this handler does not claim.
     fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
-        if !matches!(event, ShellEvent::RevealChord) {
-            return Err(event);
-        }
-        self.on_reveal_event(RevealEvent::Chord);
+        self.on_reveal_event(reveal_step(event)?);
         Ok(())
+    }
+
+    /// Raises a shown overlay chrome again: a page view mapped after it would cover it.
+    fn raise_chrome(&mut self) {
+        let area = self.screen.chrome_area.get();
+        let (reveal, mut views) = self.reveal_parts();
+        reveal.laid_out(area, &mut views, &mut |m| report(m));
     }
 
     /// One turn of the loop. The branch order is the contract: shutdown, interface recovery, user
@@ -339,9 +345,7 @@ impl WindowLoop {
             .surface(self.look.frame(), self.browse.browser.active_id());
         on_window_resized(surface, &mut self.ai.panel);
         // The chrome follows the new layout: kept on top and full height while shown.
-        let area = self.screen.chrome_area.get();
-        let (reveal, mut views) = self.reveal_parts();
-        reveal.laid_out(area, &mut views, &mut |m| report(m));
+        self.raise_chrome();
     }
 
     fn on_user_event(&mut self, event: ShellEvent) {
@@ -365,8 +369,8 @@ impl WindowLoop {
             self.on_resized();
         }
         // After the layout: a reveal puts the chrome at the new area.
-        if mode != before {
-            self.on_reveal_event(RevealEvent::Compact(mode));
+        if let Some(change) = mode_change(before, mode) {
+            self.on_reveal_event(change);
         }
         Ok(())
     }
@@ -398,6 +402,7 @@ impl WindowLoop {
         // After the layout: a refused open leaves no panel, so no keychain read.
         let chrome = &self.screen.chrome;
         read_panel_keys(&mut ai.panel, &mut ai.keys, |v| chrome.render_ai(v));
+        self.raise_chrome();
         Ok(())
     }
 
@@ -419,6 +424,8 @@ impl WindowLoop {
     fn on_browse(&mut self, event: ShellEvent) {
         self.browse.on_event(&mut self.screen.engine, event);
         self.browse.refresh_all(&self.screen);
+        // A new or shown page view lands on top of the chrome.
+        self.raise_chrome();
     }
 }
 
@@ -467,9 +474,9 @@ mod tests {
 
     /// The first stage of the dispatch chain that claims `event`, in the loop's order.
     fn claimed_by(event: ShellEvent) -> &'static str {
-        if matches!(event, ShellEvent::RevealChord) {
+        let Err(event) = reveal_step(event) else {
             return "reveal";
-        }
+        };
         let Err(event) = appearance_step(event) else {
             return "look";
         };
