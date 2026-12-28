@@ -22,6 +22,9 @@ pub enum ColorSchemeError {
     /// The service gave a value outside the known schemes.
     #[error("system colour scheme value unknown")]
     UnknownValue,
+    /// The service disconnected without replying (e.g. a portal crash).
+    #[error("system colour scheme service disconnected")]
+    Disconnected,
 }
 
 /// Receives every result; returning `Break` stops following.
@@ -40,12 +43,13 @@ pub trait ColorSchemeSource {
 mod tests {
     use super::*;
 
-    const ALL: [ColorSchemeError; 5] = [
+    const ALL: [ColorSchemeError; 6] = [
         ColorSchemeError::Unavailable,
         ColorSchemeError::SettingNotFound,
         ColorSchemeError::Unsupported,
         ColorSchemeError::Timeout,
         ColorSchemeError::UnknownValue,
+        ColorSchemeError::Disconnected,
     ];
 
     #[test]

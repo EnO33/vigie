@@ -276,7 +276,8 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
 
    | Variant | Cause (explicit `match` arm in the adapter) |
    |---|---|
-   | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; at step 1 a `MethodError` or `FDO` error is ignored unless it maps to `Timeout`, point 1); the portal disconnected without replying (`FDO(NoReply)`, any step); any other error (see below) |
+   | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; at step 1 a `MethodError` or `FDO` error is ignored unless it maps to `Timeout`, point 1); any other error (see below) |
+   | `Disconnected` | the portal disconnected without replying (`FDO(NoReply)`, any step; a crash during `ReadOne` is the case that matters, #1178) |
    | `SettingNotFound` | `MethodError` named `org.freedesktop.portal.Error.NotFound` (portal without an appearance backend) |
    | `Unsupported` | `FDO(UnknownMethod)` or `FDO(UnknownInterface)` (zbus 6 turns every error name defined by `fdo::Error` into `Error::FDO`; portal without `Settings.ReadOne`; no fallback to the older `Read`) |
    | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), or `FDO(TimedOut \| Timeout)` (bus activation timeout at step 1, B4), at any of steps 1 to 4 |
@@ -524,3 +525,5 @@ Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::s
   OS-scheme research may add one, through an amendment with `cargo info` proof. (Decided in §6 point 8:
   `vigie-adapter-portal`, `zbus` already in the tree; now 6.9.0, see the §6 amendment of #1161.)
 - Each PR that changes the look links Xvfb screenshots of each theme (ADR-0014 "Screenshots").
+
+**Amendment (2026-12-28, #1178): `NoReply` is `Disconnected`.** Steps 2 and 3 talk to the bus daemon, so a `NoReply` that matters is a portal crash at step 4 (facts B1 to B3). `map_error` now maps `FDO(NoReply)` to the new `ColorSchemeError::Disconnected` instead of `Unavailable`; this supersedes the #1165 decision above for `NoReply`. "No portal" still fails at step 2 as `Unavailable` and stays quiet. The shell is unchanged: `Disconnected` differs from the starting `Unavailable`, so a crash during the first read is logged once. Step 1 still ignores `FDO(NoReply)` (it does not map to `Timeout`). Accepted limit: on a bus with a bus-side reply timeout, `NoReply` is reported as `Disconnected` instead of `Timeout`.
