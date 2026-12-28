@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use serde::Serialize;
 use vigie_app::appearance::ColorScheme;
 use vigie_app::ports::{ColorSchemeError, SchemeSink};
 use zbus::Connection;
 use zbus::block_on;
 use zbus::connection::Builder;
-use zbus::export::serde::Serialize;
 use zbus::object_server::Interface;
 use zbus::zvariant::DynamicType;
 use zbus::{OwnedVariant, Variant};
