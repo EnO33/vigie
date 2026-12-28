@@ -198,8 +198,8 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    thread opens **one** session-bus connection (`Builder::session().method_timeout(call_bound)`), then, in this order, each
    through `Connection::call_method` (bounded, Z1) unless stated:
    1. `StartServiceByName("org.freedesktop.portal.Desktop", 0)` on `org.freedesktop.DBus`: activates a D-Bus-activated
-      portal that is not running yet; any `MethodError` or `FDO` error reply (`ServiceUnknown` is `FDO(ServiceUnknown)` in zbus 6) is
-      ignored and step 2 decides (PR #1025): `dbus-daemon` 1.16.6 answers `ServiceUnknown` for a name that is owned but
+      portal that is not running yet; a `MethodError` or `FDO` error reply (`ServiceUnknown` is `FDO(ServiceUnknown)` in zbus 6) is
+      ignored unless it maps to `Timeout` (point 5, #1165), and step 2 decides (PR #1025): `dbus-daemon` 1.16.6 answers `ServiceUnknown` for a name that is owned but
       has no service file (probe: `dbus-send … StartServiceByName` while a client owns the name, dbus-daemon 1.16.6 →
       `ServiceUnknown`; full command and output in the [architect comment on
       #1041](https://github.com/EnO33/vigie/issues/1041#issuecomment-7985275225); adapter test
@@ -276,22 +276,22 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
 
    | Variant | Cause (explicit `match` arm in the adapter) |
    |---|---|
-   | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; a `MethodError` or `FDO` error at step 1 is ignored, point 1); any other error (see below) |
+   | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; at step 1 a `MethodError` or `FDO` error is ignored unless it maps to `Timeout`, point 1); the portal disconnected without replying (`FDO(NoReply)`, any step); any other error (see below) |
    | `SettingNotFound` | `MethodError` named `org.freedesktop.portal.Error.NotFound` (portal without an appearance backend) |
    | `Unsupported` | `FDO(UnknownMethod)` or `FDO(UnknownInterface)` (zbus 6 turns every error name defined by `fdo::Error` into `Error::FDO`; portal without `Settings.ReadOne`; no fallback to the older `Read`) |
-   | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), at any of steps 1 to 4; or `FDO(NoReply \| TimedOut \| Timeout)`, at steps 2 to 4 only (step 1 ignores every `FDO` error) |
+   | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), or `FDO(TimedOut \| Timeout)` (bus activation timeout at step 1, B4), at any of steps 1 to 4 |
    | `UnknownValue` | in the `ReadOne` reply or in a `SettingChanged` signal: a value that is not a `u32`, a `u32` above `2`, or a body of the wrong D-Bus type (reply body not `v`, signal body not `(ssv)`) |
 
    One private `map_error(&zbus::Error) -> ColorSchemeError`. It matches `MethodError` by its error **name** (only `org.freedesktop.portal.Error.NotFound` is told apart), a string
    comparison, and `FDO` by its `fdo::Error` variant (Z4, A3); the inner `fdo::Error` match keeps a wildcard too. `zbus::Error` is `#[non_exhaustive]`, so the match needs one `_ => Unavailable` arm; the workspace denies
    `clippy::wildcard_enum_match_arm`, so that arm carries `#[expect(clippy::wildcard_enum_match_arm, reason = "zbus::Error
-   is non_exhaustive; ...")]` (reason text as in `lib.rs` l. 212; whether the lint fires on a foreign non-exhaustive enum: not verified). Every
+   is non_exhaustive; ...")]` (reason text as in `lib.rs` l. 218; whether the lint fires on a foreign non-exhaustive enum: not verified). Every
    other `zbus::Error` variant, including a lost connection, falls under `_ => Unavailable`. No `Other` variant carrying a source.
    **Values**: one private `scheme_from(OwnedVariant) -> Result<ColorScheme, ColorSchemeError>` for the reply and the signal:
    the reply body and the signal's value argument are deserialized to `zbus::OwnedVariant` (no direct `zvariant`
    dependency; zbus 6 has none), then `u32::try_from` (Z8): `0 | 2 → Light`, `1 → Dark`, anything else `UnknownValue`. Never deserialized
-   directly to `u32`. **Wrong body type** (PO decision, #1005 point 5): a body that fails to deserialize (zbus 6.9.0 has no `Error::Variant`; which `Error` variant a failed deserialize gives: not verified) is mapped to `UnknownValue` by the `ReadOne` reply code (`lib.rs` l. 198) and the signal code (l. 120) themselves, before `map_error`, because the bus works
-   and the notice must say what happened. Any other deserialize error, such as the `GetNameOwner` reply (l. 172-174), goes through `map_error` and gives `Unavailable`.
+   directly to `u32`. **Wrong body type** (PO decision, #1005 point 5): a body that fails to deserialize (zbus 6.9.0 has no `Error::Variant`; which `Error` variant a failed deserialize gives: not verified) is mapped to `UnknownValue` by the `ReadOne` reply code (`lib.rs` l. 204) and the signal code (l. 120) themselves, before `map_error`, because the bus works
+   and the notice must say what happened. Any other deserialize error, such as the `GetNameOwner` reply (l. 170-172), goes through `map_error` and gives `Unavailable`.
 6. **After an error.** A `ReadOne` error (after step 3) is delivered to the sink and the worker keeps its subscription:
    a later `SettingChanged` from the same portal is followed. An `UnknownValue` in a signal is delivered and following goes
    on. The worker **ends**, after delivering the error mapped by point 5, when: the connection cannot be opened; step 1, 2
@@ -371,7 +371,7 @@ blocking API of zbus 5.19.0 to the async API of zbus 6.9.0; the text above is up
 |---|---|---|
 | A1 | The workspace pins `zbus = "=6.9.0"` with `default-rt` and `proxy`; the adapter drives one `zbus::block_on` on its worker thread. | root `Cargo.toml` `[workspace.dependencies]`; `crates/vigie-adapter-portal/src/lib.rs` l. 100-101 |
 | A2 | The connection is `zbus::connection::Builder` (`session()`, `address()`, `method_timeout`, async `build`); a call waits for its reply under `method_timeout` and fails with `Error::InputOutput` of kind `TimedOut`. Subscription is `Proxy::receive_signal_with_args(..).await`, giving a `SignalStream`, read with `poll_next`. | `zbus-6.9.0` `src/connection/builder.rs` l. 139, 234, 735, 770; `src/connection/mod.rs` l. 682-688; `src/runtime/timeout.rs` l. 25-40; `src/proxy/mod.rs` l. 938-958 |
-| A3 | zbus 6 reports an error reply whose name is defined by `fdo::Error` as `Error::FDO`, whoever sent it; other names stay `MethodError`. This replaces Z4's "never `FDO(UnknownMethod)`": `map_error` now matches `Error::FDO(UnknownMethod \| UnknownInterface)` as `Unsupported` and `NoReply \| TimedOut \| Timeout` as `Timeout`, besides the `MethodError` name match; step 1 ignores both `MethodError` and `FDO`. | `zbus-6.9.0` `src/error.rs` l. 70-87, 391, 414-419; `crates/vigie-adapter-portal/src/lib.rs` l. 157, 214-235 |
+| A3 | zbus 6 reports an error reply whose name is defined by `fdo::Error` as `Error::FDO`, whoever sent it; other names stay `MethodError`. This replaces Z4's "never `FDO(UnknownMethod)`": `map_error` now matches `Error::FDO(UnknownMethod \| UnknownInterface)` as `Unsupported` and `TimedOut \| Timeout` as `Timeout` (`NoReply` as `Unavailable`, #1165), besides the `MethodError` name match; step 1 ignores both, except those that map to `Timeout` (#1165). | `zbus-6.9.0` `src/error.rs` l. 70-87, 391, 414-419; `crates/vigie-adapter-portal/src/lib.rs` l. 155, 191-194, 220-240 |
 | A4 | `SignalStream::new` still has a unique-name branch (one `MessageStream::for_match_rule`) and a well-known branch (`NameOwnerChanged` stream, `call_method_raw`, `.expect(..)` at l. 1226, 1234, 1240). The design (unique-name subscription, Z3) stands. | `zbus-6.9.0` `src/proxy/mod.rs` l. 1170-1290 |
 | A5 | `zbus::export` is `#[doc(hidden)]`, "Macro support module, not part of the public API", and re-exports `futures_core`. `SignalStream` implements `futures_core::stream::Stream`. | `zbus-6.9.0` `src/lib.rs` l. 192-200; `src/proxy/mod.rs` l. 13, 1320 |
 | A6 | `futures-core 0.3.34` is already in `Cargo.lock` (`MIT OR Apache-2.0`); `Stream` is not feature-gated. | `Cargo.lock`; `futures-core-0.3.34/src/lib.rs` l. 22-24, `src/stream.rs` l. 37 (architect's comment on #1161) |
@@ -383,6 +383,18 @@ is the same; no new crate in the graph (A6); `futures-lite` and `futures-util` r
 the normal graph). ADR-0001 layering is unchanged: `futures-core` stays inside the adapter and no `Stream` type is in its
 public API. The code change is story #1166, merged in PR #1169 (commit 87656e7): `lib.rs` now has `use futures_core::Stream;`
 (l. 9), and no `zbus::export` import remains in `crates/`.
+
+**Amendment (2026-12-28, #1165): step 1 forwards bus activation timeouts; `NoReply` is `Unavailable`.** Facts read at the source
+by the architect (dbus `main` 02ed952, dbus-broker `main` 2956b5d; not read on the dbus 1.16.6 tag, B4 is pinned by a test):
+
+| # | Fact | Proof |
+|---|---|---|
+| B1 | dbus-daemon sends `org.freedesktop.DBus.Error.NoReply` in two cases: the recipient disconnected without replying, or the bus-side reply timeout expired. | `bus/connection.c` l. 1806-1836 |
+| B2 | The bus-side reply timeout is off by default (`reply_timeout = -1`): on a default bus, `NoReply` means that the recipient disconnected. | `bus/config-parser.c` l. 551 |
+| B3 | dbus-broker sends `NoReply` in one case only: "Remote peer disconnected". | `src/bus/driver.c` l. 2579 |
+| B4 | dbus-daemon answers a `StartServiceByName` whose activation times out with `org.freedesktop.DBus.Error.TimedOut`; `service_start_timeout` defaults to 25 s and the bus config can change it. Pinned on the installed daemon by `bus_activation_timeout_is_reported_and_the_worker_ends` (`tests/errors.rs`). | `bus/activation.c` l. 1601-1605; `bus/config-parser.c` l. 507, 2126 |
+
+Decision: `FDO(NoReply)` maps to `Unavailable` at every step (a portal crash; a bus-side reply timeout on a non-default config is an accepted misreport, only the log line differs). Step 1 ignores a `MethodError` or `FDO` reply unless `map_error` gives `Timeout`, so `FDO(TimedOut | Timeout)` is delivered and the worker ends (point 6). `ServiceUnknown` for an owned name with no service file stays ignored.
 
 **Amendment (2026-12-18, #930): measured, the card ships square with the margin.** Prototype `spike/927-card-layout`
 (`14b2b08ba0fcc5e1495fab5a4029316c3371035b`), notes in `docs/knowledge/design-spike/c1-layout.md`, on Xvfb and WebKitGTK 2.54.3:
