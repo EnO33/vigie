@@ -54,8 +54,8 @@ pub(crate) fn mode_change(before: ChromeMode, after: ChromeMode) -> Option<Revea
 pub(crate) struct Reveal {
     state: ChromeReveal,
     overlay: bool,
-    /// Whether the policy was last told the AI panel is open.
-    panel: bool,
+    /// What the policy was last told about the AI panel.
+    panel: PanelState,
     /// A reveal failed and the chrome is still meant to be shown: the next layout retries it.
     retry: bool,
     /// Kinds of chrome error already reported, until a reveal succeeds.
@@ -67,7 +67,7 @@ impl Reveal {
         Self {
             state: ChromeReveal::new(mode),
             overlay: mode == ChromeMode::Overlay,
-            panel: false,
+            panel: PanelState::Closed,
             retry: false,
             reported: Vec::new(),
         }
@@ -117,18 +117,13 @@ impl Reveal {
     /// Tells the policy the AI panel is open or closed, if that is news.
     pub(crate) fn panel(
         &mut self,
-        open: bool,
+        state: PanelState,
         area: Option<PageArea>,
         port: &mut impl RevealPort,
         report: &mut impl FnMut(&dyn Display),
     ) {
-        if open != self.panel {
-            self.panel = open;
-            let state = if open {
-                PanelState::Open
-            } else {
-                PanelState::Closed
-            };
+        if state != self.panel {
+            self.panel = state;
             self.event(RevealEvent::Panel(state), area, port, report);
         }
     }
@@ -471,18 +466,18 @@ mod tests {
     #[test]
     fn the_panel_reveals_the_chrome_and_holds_it_until_closed() {
         let mut rig = Rig::new(ChromeMode::Overlay);
-        let panel = |r: &mut Rig, open| {
+        let panel = |r: &mut Rig, open: PanelState| {
             let reports = &mut r.reports;
             r.reveal
                 .panel(open, area(), &mut r.port, &mut |_| *reports += 1);
             std::mem::take(&mut r.port.calls)
         };
-        assert_eq!(panel(&mut rig, true), ["reveal"]);
-        assert_eq!(panel(&mut rig, true), NONE);
+        assert_eq!(panel(&mut rig, PanelState::Open), ["reveal"]);
+        assert_eq!(panel(&mut rig, PanelState::Open), NONE);
         assert_eq!(rig.event(RevealEvent::Chord), NONE);
         assert_eq!(rig.event(RevealEvent::Escape), NONE);
         // A forced close reaches the policy the same way.
-        assert_eq!(panel(&mut rig, false), ["conceal"]);
+        assert_eq!(panel(&mut rig, PanelState::Closed), ["conceal"]);
     }
 
     #[test]

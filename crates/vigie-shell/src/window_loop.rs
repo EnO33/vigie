@@ -287,9 +287,12 @@ impl WindowLoop {
 
     /// Tells the policy what the layout left of the AI panel (a window too small closes it).
     fn sync_panel(&mut self) {
-        let (open, area) = (self.ai.panel.is_open(), self.screen.chrome_area.get());
+        let (state, area) = (
+            crate::ai_dock::wanted(&self.ai.panel),
+            self.screen.chrome_area.get(),
+        );
         let (reveal, mut views) = self.reveal_parts();
-        reveal.panel(open, area, &mut views, &mut |m| report(m));
+        reveal.panel(state, area, &mut views, &mut |m| report(m));
     }
 
     /// Raises a shown overlay chrome again: a page view mapped after it would cover it.
