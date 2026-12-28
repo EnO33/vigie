@@ -578,7 +578,7 @@ mod tests {
             (ShellEvent::KeysStopped, "keys"),
             (ShellEvent::RevealChord, "reveal"),
             (ShellEvent::ChromeFocus(true), "reveal"),
-            (ShellEvent::Ui(Ok(UiCommand::Conceal)), "reveal"),
+            (ShellEvent::Ui(Ok(UiCommand::Conceal)), "browse"),
             (ShellEvent::ChromeLost, "browse"),
             (ShellEvent::Shutdown, "browse"),
         ];

@@ -229,11 +229,6 @@ c_chord_narrow() { local closed
 c_other_keys()  { click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
   xin chord ctrl a; xin chord shift a; xin chord ctrl,shift b; xin chord - a
   expect_input "aABa"; }  # Ctrl+A, Shift+A, Ctrl+Shift+B, A each reach the page (logged as a A B a)
-c_reveal_escape() { local hidden
-  reveal_chrome || return 1
-  xin escape
-  await_back "$hidden" "Escape did not hide the chrome" || return 1
-  await_focus true; }  # the page has the keyboard back; the first typed key is lost: #1183 (add expect_input there)
 # Deactivating the window sends the chrome's webview a focus-out; the shell must not read it as a move away (#1115).
 c_reveal_deactivate() { local hidden draft after
   reveal_chrome || return 1
@@ -345,7 +340,6 @@ run() {
     run_case focus-theft-control    theft.html c_theft_control
     run_case focus-theft-bar        theft.html c_bar_types
     run_case focus-theft-ai-keys    theft.html c_keys
-    run_compact_case reveal-escape     keys.html c_reveal_escape
     run_compact_case reveal-deactivate keys.html c_reveal_deactivate
     run_compact_case reveal-panel      size.html c_reveal_panel
     run_compact_case reveal-picker     keys.html c_reveal_picker

@@ -9,8 +9,6 @@ use vigie_app::layout::{ChromeMode, PanelState};
 use vigie_app::ports::PageArea;
 use vigie_app::reveal::{ChromeReveal, FocusTarget, RevealEffects, RevealEvent};
 
-use vigie_app::ui_command::UiCommand;
-
 use crate::events::ShellEvent;
 
 /// The views the effects act on.
@@ -30,7 +28,7 @@ pub(crate) trait RevealPort {
 pub(crate) fn reveal_step(event: ShellEvent) -> Result<RevealEvent, ShellEvent> {
     match event {
         ShellEvent::RevealChord => Ok(RevealEvent::Chord),
-        ShellEvent::Ui(Ok(UiCommand::Conceal)) => Ok(RevealEvent::Escape),
+        // `Conceal` (Escape in the chrome) hides nothing yet: #1183.
         ShellEvent::ChromeFocus(inside) => Ok(RevealEvent::Focus(inside)),
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
@@ -424,21 +422,11 @@ mod tests {
     }
 
     #[test]
-    fn conceal_and_chrome_focus_are_reveal_events() {
-        let conceal = ShellEvent::Ui(Ok(UiCommand::Conceal));
-        assert!(matches!(reveal_step(conceal), Ok(RevealEvent::Escape)));
+    fn chrome_focus_is_a_reveal_event() {
         assert!(matches!(
             reveal_step(ShellEvent::ChromeFocus(false)),
             Ok(RevealEvent::Focus(false))
         ));
-    }
-
-    #[test]
-    fn escape_hides_a_chord_shown_chrome() {
-        let mut rig = Rig::new(ChromeMode::Overlay);
-        rig.event(RevealEvent::Chord);
-        assert_eq!(rig.event(RevealEvent::Escape), ["conceal"]);
-        assert_eq!(rig.event(RevealEvent::Escape), NONE);
     }
 
     #[test]
