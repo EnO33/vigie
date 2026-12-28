@@ -25,7 +25,8 @@ pub(crate) struct Look<S = ViewHost, St = TomlAppearanceStore> {
     session: AppearanceSession,
     store: St,
     host: S,
-    /// The scheme error being reported, until a successful reading.
+    /// The scheme error being reported, until a successful reading. Starts as `Unavailable`
+    /// ("nothing has worked yet"), so a clean start without a portal is not logged.
     scheme_error: Option<ColorSchemeError>,
 }
 
@@ -35,14 +36,16 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
             session,
             store,
             host,
-            scheme_error: None,
+            scheme_error: Some(ColorSchemeError::Unavailable),
         }
     }
 
-    /// The error to log for this reading: once per episode, never `Unavailable` (no portal is a
-    /// normal desktop and the notice covers it, so a clean start stays quiet). Only a success
-    /// ends an episode: a silent `Unavailable` still replaces the remembered error, so
-    /// `Timeout`, `Unavailable`, `Timeout` logs `Timeout` twice.
+    /// The error to log for this reading: once per episode. Only a success ends an episode.
+    /// `Unavailable` is logged unless nothing has worked yet (the starting state, or a previous
+    /// `Unavailable`): no portal at start is a normal desktop and stays quiet. After a
+    /// success, `Unavailable` means the signal stream ended, i.e. the session bus connection was
+    /// lost (the stream does not track the portal's owner): that is logged once (#1175). A portal
+    /// crash during the first read (`NoReply`) is still silent.
     fn scheme_line(
         &mut self,
         reading: Result<ColorScheme, ColorSchemeError>,
@@ -50,7 +53,7 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         let error = reading.err();
         let fresh = error.filter(|e| self.scheme_error != Some(*e));
         self.scheme_error = error;
-        fresh.filter(|e| *e != ColorSchemeError::Unavailable)
+        fresh
     }
 
     /// The layout margin of the current choice.
@@ -390,8 +393,8 @@ mod tests {
     }
 
     #[test]
-    fn scheme_errors_are_logged_once_per_episode_and_never_unavailable() {
-        use ColorSchemeError::{SettingNotFound, Timeout, Unavailable, UnknownValue, Unsupported};
+    fn scheme_errors_are_logged_once_per_episode() {
+        use ColorSchemeError::{SettingNotFound, Timeout, UnknownValue, Unsupported};
         let (mut look, chrome) = (look(), Chrome::default());
         for e in [Timeout, Unsupported, SettingNotFound, UnknownValue] {
             chrome.lines.borrow_mut().clear();
@@ -403,10 +406,33 @@ mod tests {
             scheme(&mut look, &chrome, Err(e));
             assert_eq!(chrome.lines.borrow().len(), 2, "new episode after success");
         }
-        chrome.lines.borrow_mut().clear();
+    }
+
+    #[test]
+    fn a_portal_that_was_never_there_stays_quiet() {
+        let (mut look, chrome) = (look(), Chrome::default());
+        scheme(&mut look, &chrome, Err(ColorSchemeError::Unavailable));
+        assert!(chrome.lines.borrow().is_empty(), "clean start is silent");
+    }
+
+    #[test]
+    fn a_portal_lost_after_working_is_logged_once() {
+        let (mut look, chrome) = (look(), Chrome::default());
         scheme(&mut look, &chrome, Ok(ColorScheme::Dark));
-        scheme(&mut look, &chrome, Err(Unavailable));
-        assert!(chrome.lines.borrow().is_empty(), "Unavailable stays silent");
+        scheme(&mut look, &chrome, Err(ColorSchemeError::Unavailable));
+        scheme(&mut look, &chrome, Err(ColorSchemeError::Unavailable));
+        assert_eq!(
+            *chrome.lines.borrow(),
+            [ColorSchemeError::Unavailable.to_string()]
+        );
+    }
+
+    #[test]
+    fn unavailable_after_another_error_is_logged() {
+        let (mut look, chrome) = (look(), Chrome::default());
+        scheme(&mut look, &chrome, Err(ColorSchemeError::Timeout));
+        scheme(&mut look, &chrome, Err(ColorSchemeError::Unavailable));
+        assert_eq!(chrome.lines.borrow().len(), 2);
     }
 
     #[test]
