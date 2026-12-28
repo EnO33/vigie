@@ -3300,13 +3300,25 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     ai_picker_keys(&ui)
 }
 
+/// Moves the pointer to `(dx, dy)` logical px from the window origin `(ox, oy)` (logical px, as
+/// `gdk::Window::origin` reports): `XTest` takes device px, so `(o + d) * sf`.
+/// The "outside" move needs a screen wider than `(w + 20) * sf`: a smaller one clamps the pointer
+/// back over the window (`GDK_SCALE=2` needs e.g. `xvfb-run -s "-screen 0 2560x1600x24"`).
+fn pointer_at(origin: (i32, i32), sf: i32, dx: i32, dy: i32) -> Result<(), String> {
+    xtest(&[
+        "move",
+        &origin.0.saturating_add(dx).saturating_mul(sf).to_string(),
+        &origin.1.saturating_add(dy).saturating_mul(sf).to_string(),
+    ])
+}
+
 /// `watch_pointer` reports zone changes only, with a real `XTest` pointer, with and without
 /// animations (reduced motion), and stops when dropped.
 fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
     use vigie_app::reveal::PointerZone::{Chrome, Edge, Outside, Page};
     let window = ui.window.gtk_window();
     let gdk_window = gtk::prelude::WidgetExt::window(window).ok_or("window not realized")?;
-    let (_, ox, oy) = gdk_window.origin();
+    let origin = window_origin(&ui.window)?;
     let (w, h) = (gdk_window.width(), gdk_window.height());
     // XTest moves in device px; the watch reports logical px (GDK_SCALE=2 doubles the former).
     let sf = gdk_window.scale_factor();
@@ -3316,11 +3328,7 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
         for animations in [true, false] {
             gtk::prelude::GtkSettingsExt::set_gtk_enable_animations(&settings, animations);
             // Start in the page zone: the watch seeds its state from the first read.
-            xtest(&[
-                "move",
-                &ox.saturating_add(700).to_string(),
-                &oy.saturating_add(10).to_string(),
-            ])?;
+            pointer_at(origin, sf, 700, 10)?;
             pump(Duration::from_millis(100), || false);
             let seen = Rc::new(RefCell::new(Vec::new()));
             let sink = Rc::clone(&seen);
@@ -3330,20 +3338,13 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
                 move |zone| sink.borrow_mut().push(zone),
             )
             .map_err(|e| e.to_string())?;
-            let at = |dx: i32, dy: i32| {
-                xtest(&[
-                    "move",
-                    &ox.saturating_add(dx.saturating_mul(sf)).to_string(),
-                    &oy.saturating_add(dy.saturating_mul(sf)).to_string(),
-                ])
-            };
             for (dx, dy, zone) in [
                 (1, 10, Edge),
                 (150, 10, Chrome),
                 (700, 10, Page),
                 (w.saturating_add(20), 10, Outside),
             ] {
-                at(dx, dy)?;
+                pointer_at(origin, sf, dx, dy)?;
                 wait_until(&format!("zone {zone:?}"), || {
                     Ok(seen.borrow().last() == Some(&zone))
                 })?;
@@ -3351,7 +3352,7 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
                 pump(Duration::from_millis(100), || false);
             }
             let before = seen.borrow().len();
-            at(1, h.saturating_add(50))?;
+            pointer_at(origin, sf, 1, h.saturating_add(50))?;
             pump(Duration::from_millis(100), || false);
             check(
                 seen.borrow().len() == before,
@@ -3362,13 +3363,13 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
                 &format!("zones reported: {:?}", seen.borrow()),
             )?;
             drop(watch);
-            at(1, 10)?;
+            pointer_at(origin, sf, 1, 10)?;
             pump(Duration::from_millis(100), || false);
             check(
                 seen.borrow().len() == before,
                 "reported after the watch was dropped",
             )?;
-            at(0, 0)?;
+            pointer_at(origin, sf, 0, 0)?;
         }
         Ok(())
     })();
@@ -3398,7 +3399,7 @@ fn hostile_page_cannot_hide_the_edge(
     let window = ui.window.gtk_window();
     let gdk_window = gtk::prelude::WidgetExt::window(window).ok_or("window not realized")?;
     let (w, h) = (gdk_window.width(), gdk_window.height());
-    let (ox, oy) = window_origin(&ui.window)?;
+    let origin = window_origin(&ui.window)?;
     let sf = gdk_window.scale_factor();
     // Compact layout: the hostile page spans the whole window, so it lies under x = 1.
     let full = PageArea::new(
@@ -3422,11 +3423,7 @@ fn hostile_page_cannot_hide_the_edge(
         )
         .map_err(|e| e.to_string())?;
         for (dx, zone) in [(600_i32, Page), (1, Edge)] {
-            xtest(&[
-                "move",
-                &ox.saturating_add(dx.saturating_mul(sf)).to_string(),
-                &oy.saturating_add(10_i32.saturating_mul(sf)).to_string(),
-            ])?;
+            pointer_at(origin, sf, dx, 10)?;
             wait_until(&format!("hostile page: zone {zone:?}"), || {
                 Ok(seen.borrow().last() == Some(&zone))
             })?;
