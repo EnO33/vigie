@@ -6,7 +6,7 @@ use std::mem::{Discriminant, discriminant};
 
 use vigie_adapter_wry::ChromeError;
 use vigie_app::layout::ChromeMode;
-use vigie_app::ports::{PageArea, PageEngineError};
+use vigie_app::ports::PageArea;
 use vigie_app::reveal::{ChromeReveal, FocusTarget, RevealEffects, RevealEvent};
 
 use crate::events::ShellEvent;
@@ -15,12 +15,10 @@ use crate::events::ShellEvent;
 pub(crate) trait RevealPort {
     /// Raises the chrome above the pages at `area` and shows it.
     fn reveal(&mut self, area: PageArea) -> Result<(), ChromeError>;
-    /// Hides the chrome.
+    /// Hides the chrome, and gives the keyboard to the page if the chrome held it.
     fn conceal(&mut self) -> Result<(), ChromeError>;
     /// Gives the keyboard to the chrome.
     fn focus_chrome(&mut self) -> Result<(), ChromeError>;
-    /// Gives the keyboard to the active page.
-    fn focus_page(&mut self) -> Result<(), PageEngineError>;
 }
 
 /// The reveal event a shell event stands for; `Err` hands back an event that is not one.
@@ -115,7 +113,7 @@ impl Reveal {
     ) {
         if effects.show == Some(true) && !self.show(area, port, report) {
             if self.overlay {
-                // Back in line: hidden again, focus on the page. `Escape` cannot hide a chrome a
+                // Back in line: hidden again. `Escape` cannot hide a chrome a
                 // panel keeps open: that one is retried like a docked chrome.
                 let back = self.state.apply(RevealEvent::Escape);
                 self.retry = self.state.is_shown();
@@ -128,18 +126,12 @@ impl Reveal {
         if effects.show == Some(false) {
             self.conceal(port, report);
         }
-        match effects.focus {
-            Some(FocusTarget::Chrome) => {
-                if let Err(error) = port.focus_chrome() {
-                    self.note(&error, report);
-                }
-            }
-            Some(FocusTarget::Page) => {
-                if let Err(error) = port.focus_page() {
-                    report(&error);
-                }
-            }
-            None => {}
+        // `FocusTarget::Page` needs no call: the policy only asks for it along with a hide, and
+        // `conceal` hands the keyboard to the page (ADR-0017, amendment 1).
+        if effects.focus == Some(FocusTarget::Chrome)
+            && let Err(error) = port.focus_chrome()
+        {
+            self.note(&error, report);
         }
     }
 
@@ -204,10 +196,6 @@ mod tests {
             self.calls.push("focus_chrome");
             Ok(())
         }
-        fn focus_page(&mut self) -> Result<(), PageEngineError> {
-            self.calls.push("focus_page");
-            Ok(())
-        }
     }
 
     const NONE: [&str; 0] = [];
@@ -249,10 +237,10 @@ mod tests {
     }
 
     #[test]
-    fn the_chord_reveals_with_focus_in_the_chrome_then_hides_with_focus_on_the_page() {
+    fn the_chord_reveals_with_focus_in_the_chrome_then_hides() {
         let mut rig = Rig::new(ChromeMode::Overlay);
         assert_eq!(rig.event(RevealEvent::Chord), ["reveal", "focus_chrome"]);
-        assert_eq!(rig.event(RevealEvent::Chord), ["conceal", "focus_page"]);
+        assert_eq!(rig.event(RevealEvent::Chord), ["conceal"]);
         assert!(!rig.reveal.state.is_shown());
     }
 
@@ -293,17 +281,11 @@ mod tests {
     fn a_failed_chord_reveal_is_reported_then_put_back_hidden() {
         let mut rig = Rig::new(ChromeMode::Overlay);
         rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
-        assert_eq!(
-            rig.event(RevealEvent::Chord),
-            ["reveal", "conceal", "focus_page"]
-        );
+        assert_eq!(rig.event(RevealEvent::Chord), ["reveal", "conceal"]);
         assert_eq!(rig.reports, 1);
         assert!(!rig.reveal.state.is_shown());
         // The second chord tries again; the same kind is not reported again.
-        assert_eq!(
-            rig.event(RevealEvent::Chord),
-            ["reveal", "conceal", "focus_page"]
-        );
+        assert_eq!(rig.event(RevealEvent::Chord), ["reveal", "conceal"]);
         assert_eq!(rig.reports, 1);
     }
 

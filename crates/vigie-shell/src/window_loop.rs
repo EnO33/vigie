@@ -58,12 +58,9 @@ struct Screen {
     chrome_area: Cell<Option<PageArea>>,
 }
 
-/// The window's views, as the reveal policy acts on them. `active` is the tab the page focus
-/// returns to.
+/// The interface view, as the reveal policy acts on it.
 struct RevealViews<'a> {
     chrome: &'a WryChrome,
-    engine: &'a mut WryPageEngine,
-    active: Option<TabId>,
 }
 
 impl RevealPort for RevealViews<'_> {
@@ -75,10 +72,6 @@ impl RevealPort for RevealViews<'_> {
     }
     fn focus_chrome(&mut self) -> Result<(), ChromeError> {
         self.chrome.focus()
-    }
-    fn focus_page(&mut self) -> Result<(), PageEngineError> {
-        self.active
-            .map_or(Ok(()), |tab| self.engine.focus_view(tab))
     }
 }
 
@@ -257,12 +250,10 @@ impl WindowLoop {
         this
     }
 
-    /// The reveal policy and the views it acts on.
+    /// The reveal policy and the view it acts on.
     fn reveal_parts(&mut self) -> (&mut Reveal, RevealViews<'_>) {
         let views = RevealViews {
             chrome: &self.screen.chrome,
-            engine: &mut self.screen.engine,
-            active: self.browse.browser.active_id(),
         };
         (&mut self.reveal, views)
     }

@@ -301,7 +301,7 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
         step("chord conceals the chrome", &mut || {
             drive(&["reveal"]).is_some() && chrome_shown(false)
         });
-        // `focus_page`: the Tab after the concealing chord reaches the page, which turns green.
+        // `conceal` hands the keyboard to the page: the Tab after the concealing chord reaches the page, which turns green.
         step("chord gives the page the focus", &mut || {
             drive(&["tab"]).is_some()
                 && eventually(|| {

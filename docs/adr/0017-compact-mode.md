@@ -118,7 +118,8 @@ three adapter functions below.
   It runs only while compact mode is on (the `SourceId` is removed when it is turned off). No seat,
   no pointer or no `gdk::Window` → `HoverError::Unavailable`, reported once; the chord still works.
 - **Focus**: focus-in and focus-out of the chrome widget become `Focus(bool)`; `FocusTarget::Page`
-  calls `WryPageEngine::focus_view(active)`; `FocusTarget::Chrome` calls `WryChrome::focus()`.
+  is carried out by `WryChrome::conceal()` (amendment 1); `FocusTarget::Chrome` calls
+  `WryChrome::focus()`.
 - **Escape**: the chrome script posts `{ cmd: "conceal" }` (new `UiCommand::Conceal`) for a plain,
   first `Escape` that no control consumed and no panel is open to close (F9: an edited address and
   the AI stop keep priority, an open panel closes first).
@@ -182,3 +183,19 @@ behaviour. Roadmap item 14 inherits "motion + compact".
 - Stories of #1100 implement §1 to §5; the shell wiring waits for the `WindowLoop` extension point
   (#1075).
 - ADR-0016 §4 now allows missing keys for `compact` and `density` only.
+
+## Amendment 1 (2026-12-28): `conceal` carries out `FocusTarget::Page` (#1114, PR #1157)
+
+§4 had the shell call `WryPageEngine::focus_view(active)` for `FocusTarget::Page`. That call is
+dropped.
+
+- `ChromeReveal` asks for `FocusTarget::Page` only together with `show: Some(false)` (property test
+  in `vigie-app/src/reveal.rs`), so `WryChrome::conceal()` always runs first.
+- `WryChrome::conceal()` already gives the keyboard to the visible page when the chrome held it
+  (`hand_focus_to_page`). The second call changed nothing observable, and the mutation gate reported
+  it as a survivor.
+- The X11 test of `crates/vigie-shell/tests/window.rs` still checks the behaviour: after the
+  concealing chord, a key press reaches the page.
+
+Consequence: if `conceal()` fails, the error is reported and the keyboard is not moved.
+A future event that asks for `FocusTarget::Page` without hiding the chrome needs its own focus call.
