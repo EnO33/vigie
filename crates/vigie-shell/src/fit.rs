@@ -33,7 +33,7 @@ impl LayoutEpisode {
 }
 
 /// What the layout needs besides the window: the margin around the pages and how the chrome sits.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Frame {
     pub(crate) margin: Px,
     pub(crate) mode: ChromeMode,

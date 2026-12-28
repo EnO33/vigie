@@ -33,7 +33,7 @@ sys.exit(0 if found else 1)
 ";
 
 /// Prints the colour (0xRRGGBB) of the window pixel `argv[3]`,`argv[4]`, clicks there when `argv[2]` is `click`,
-/// types `argv[3]` then Enter when it is `type`, or presses `Ctrl+Shift+S` over the window when it is `reveal`. The window sits at the screen origin (no window manager).
+/// types `argv[3]` then Enter when it is `type`, presses Tab when it is `tab`, or presses `Ctrl+Shift+S` over the window when it is `reveal`. The window sits at the screen origin (no window manager).
 const DRIVE: &str = "
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -43,6 +43,8 @@ if sys.argv[2] == 'reveal':
     xlib.save_keycode(ui_drive.display)
     xtst.XTestFakeMotionEvent(ui_drive.display, -1, ORIGIN[0] + 600, ORIGIN[1] + 300, 0)
     ui_drive.key_with((CONTROL, SHIFT), ord('s'))
+elif sys.argv[2] == 'tab':
+    ui_drive.key(ui_drive.KEY_NAMES['tab'])
 elif sys.argv[2] == 'type':
     ui_drive.type_text(sys.argv[3])
     ui_drive.key(0xFF0D)
@@ -56,6 +58,11 @@ const CHROME_PIXEL: &str = "1776671";
 /// A window point left of the chrome's width, at mid-height of both window sizes.
 /// White: the page's own background, read in the middle of its area.
 const PAGE_PIXEL: &str = "16777215";
+/// The page's background once it got a Tab key (see `serve_pages`): the page has the keyboard focus.
+const FOCUSED_PAGE_PIXEL: &str = "65280";
+/// A point of the address field, and its colour while the chrome does not have the focus.
+const FIELD: (&str, &str) = ("20", "24");
+const FIELD_PIXEL: &str = "2895154";
 const PROBE: (&str, &str) = ("10", "400");
 
 fn drive(args: &[&str]) -> Option<String> {
@@ -132,7 +139,7 @@ fn serve_pages(marker: String) -> io::Result<u16> {
                 }
             }
             let body = format!(
-                "<title>{TITLE}</title><p>ok</p><div style=\"position:fixed;right:0;bottom:0;width:20px;height:20px;background:{marker}\"></div>"
+                "<title>{TITLE}</title><p>ok</p><script>addEventListener('keydown',e=>{{if(e.key==='Tab')document.body.style.background='#00ff00'}})</script><div style=\"position:fixed;right:0;bottom:0;width:20px;height:20px;background:{marker}\"></div>"
             );
             write!(
                 stream,
@@ -282,8 +289,22 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
         step("chord reveals the chrome", &mut || {
             drive(&["reveal"]).is_some() && chrome_shown(true)
         });
+        // `focus_chrome`: the first Tab goes to the chrome's address field.
+        step("chord gives the chrome the focus", &mut || {
+            drive(&["tab"]).is_some()
+                && eventually(|| {
+                    drive(&["pixel", FIELD.0, FIELD.1]).is_some_and(|c| c != FIELD_PIXEL)
+                })
+        });
         step("chord conceals the chrome", &mut || {
             drive(&["reveal"]).is_some() && chrome_shown(false)
+        });
+        // `focus_page`: the Tab after the concealing chord reaches the page, which turns green.
+        step("chord gives the page the focus", &mut || {
+            drive(&["tab"]).is_some()
+                && eventually(|| {
+                    drive(&["pixel", "600", "300"]).as_deref() == Some(FOCUSED_PAGE_PIXEL)
+                })
         });
         // `raise_chrome` in `on_resized`: a shown chrome follows the window.
         let (w, h) = (RESIZED.0.to_string(), RESIZED.1.to_string());

@@ -365,7 +365,7 @@ impl WindowLoop {
         let before = self.look.mode();
         let moved = self.look.step(set_look, render_look, step, report);
         let mode = self.look.mode();
-        if moved || mode != before {
+        if moved {
             self.on_resized();
         }
         // After the layout: a reveal puts the chrome at the new area.

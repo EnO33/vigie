@@ -113,7 +113,7 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         }
     }
 
-    /// Runs one step. Returns whether the layout margin changed: only a command can move it.
+    /// Runs one step. Returns whether the layout frame (margin or chrome mode) changed: only a command can move it.
     pub(crate) fn step(
         &mut self,
         set: impl FnOnce(Theme, Accent, Density) -> Sent,
@@ -130,14 +130,14 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
         }
     }
 
-    /// Runs a user command. Returns whether the layout margin changed: the pages must follow.
+    /// Runs a user command. Returns whether the layout frame changed: the pages must follow.
     fn command(
         &mut self,
         set: impl FnOnce(Theme, Accent, Density) -> Sent,
         render: impl FnOnce(AppearanceView) -> Sent,
         command: AppearanceCommand,
     ) -> bool {
-        let before = self.margin();
+        let before = self.frame();
         let page = recovery_look(&self.session);
         run(
             &mut self.session,
@@ -149,7 +149,7 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
                 render(*view).unwrap_or_else(|e| report(&e));
             },
         );
-        self.margin() != before
+        self.frame() != before
     }
 }
 
@@ -314,10 +314,14 @@ mod tests {
     fn the_frame_follows_the_compact_setting() {
         let (mut look, chrome) = (look(), Chrome::default());
         assert_eq!(look.mode(), ChromeMode::Docked);
-        cmd(&mut look, &chrome, AppearanceCommand::SetCompact(true));
+        assert!(cmd(&mut look, &chrome, AppearanceCommand::SetCompact(true)));
         assert_eq!(look.mode(), ChromeMode::Overlay);
         assert_eq!(look.frame().mode, ChromeMode::Overlay);
-        cmd(&mut look, &chrome, AppearanceCommand::SetCompact(false));
+        assert!(cmd(
+            &mut look,
+            &chrome,
+            AppearanceCommand::SetCompact(false)
+        ));
         assert_eq!(look.frame().mode, ChromeMode::Docked);
     }
 
