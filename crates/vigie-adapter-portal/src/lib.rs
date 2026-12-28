@@ -152,7 +152,8 @@ async fn subscribe(
         )
         .await;
     match started {
-        // zbus 6 reports bus-defined error names as `Error::FDO`, the rest as `MethodError`.
+        // zbus 6 reports any error name that `fdo::Error` defines as `Error::FDO`, whoever sent the reply;
+        // other names stay `MethodError`.
         Err(zbus::Error::MethodError(..) | zbus::Error::FDO(_)) => {}
         other => {
             other.map_err(|e| map_error(&e))?;
@@ -208,7 +209,7 @@ fn scheme_from(value: OwnedVariant) -> Reading {
 
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "zbus::Error is non_exhaustive"
+    reason = "zbus::Error is non_exhaustive; for fdo::Error (exhaustive) the wildcard deliberately folds every other bus failure into Unavailable"
 )]
 fn map_error(error: &zbus::Error) -> ColorSchemeError {
     match error {
@@ -217,14 +218,15 @@ fn map_error(error: &zbus::Error) -> ColorSchemeError {
         }
         zbus::Error::MethodError(name, _, _) => match name.as_str() {
             "org.freedesktop.portal.Error.NotFound" => ColorSchemeError::SettingNotFound,
-            "org.freedesktop.DBus.Error.UnknownMethod"
-            | "org.freedesktop.DBus.Error.UnknownInterface" => ColorSchemeError::Unsupported,
             _ => ColorSchemeError::Unavailable,
         },
         zbus::Error::FDO(e) => match **e {
             zbus::fdo::Error::UnknownMethod(_) | zbus::fdo::Error::UnknownInterface(_) => {
                 ColorSchemeError::Unsupported
             }
+            zbus::fdo::Error::NoReply(_)
+            | zbus::fdo::Error::TimedOut(_)
+            | zbus::fdo::Error::Timeout(_) => ColorSchemeError::Timeout,
             _ => ColorSchemeError::Unavailable,
         },
         _ => ColorSchemeError::Unavailable,
@@ -256,7 +258,7 @@ mod tests {
         assert_eq!(scheme_from(value(1i32)), unknown);
     }
 
-    fn method_error(name: &str) -> zbus::Error {
+    fn error_reply(name: &str) -> zbus::Error {
         let call = zbus::Message::method_call("/", "M")
             .build(&())
             .expect("call");
@@ -291,11 +293,23 @@ mod tests {
                 ColorSchemeError::Unsupported,
             ),
             (
+                "org.freedesktop.DBus.Error.NoReply",
+                ColorSchemeError::Timeout,
+            ),
+            (
+                "org.freedesktop.DBus.Error.TimedOut",
+                ColorSchemeError::Timeout,
+            ),
+            (
+                "org.freedesktop.DBus.Error.Timeout",
+                ColorSchemeError::Timeout,
+            ),
+            (
                 "org.freedesktop.DBus.Error.ServiceUnknown",
                 ColorSchemeError::Unavailable,
             ),
         ] {
-            assert_eq!(map_error(&method_error(name)), expected, "{name}");
+            assert_eq!(map_error(&error_reply(name)), expected, "{name}");
         }
         assert_eq!(
             map_error(&zbus::Error::Unsupported),
