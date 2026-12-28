@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,9 +55,6 @@ elif sys.argv[2] == 'click':
 else:
     print(ui_drive.pixel(int(sys.argv[3]), int(sys.argv[4])))
 ";
-/// The `dark` sidebar colour of `design.rs`: the chrome's pixel, where the page is white.
-const CHROME_PIXEL: &str = "1776671";
-/// A window point left of the chrome's width, at mid-height of both window sizes.
 /// White: the page's own background, read in the middle of its area.
 const PAGE_PIXEL: &str = "16777215";
 /// The page's background once it got a Tab key (see `serve_pages`): the page has the keyboard focus.
@@ -65,7 +62,15 @@ const FOCUSED_PAGE_PIXEL: &str = "65280";
 /// A point of the address field, and its colour while the chrome does not have the focus.
 const FIELD: (&str, &str) = ("20", "24");
 const FIELD_PIXEL: &str = "2895154";
+/// A window point left of the chrome's width, at mid-height of both window sizes.
 const PROBE: (&str, &str) = ("10", "400");
+/// Inside the page's left-edge strip (see `serve_pages`) once the page starts at the docked chrome's right edge
+/// (`CHROME_WIDTH` is 300). In overlay the page starts at 0 and the chrome covers this point: it never shows the strip.
+const BESIDE_CHROME: (&str, &str) = ("310", "50");
+/// The strip's colour (`#ff00ff`), distinct from the page, the chrome and the marker.
+const STRIP_PIXEL: &str = "16711935";
+/// The appearance theme of the shell under test, and so of `chrome_pixel`.
+const THEME: &str = "dark";
 
 fn drive(args: &[&str]) -> Option<String> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/engine");
@@ -76,14 +81,51 @@ fn drive(args: &[&str]) -> Option<String> {
         .stderr(Stdio::null())
         .output()
         .ok()?;
+    // A failed click or key injection exits non-zero: the step must not pass on it.
+    if !out.status.success() {
+        return None;
+    }
     String::from_utf8(out.stdout)
         .ok()
         .map(|s| s.trim().to_owned())
 }
 
+/// The sidebar colour of `THEME` as the decimal `drive` prints, from `ui_drive.py` rather than a copy of `design.rs`.
+/// Read once: it never changes.
+fn chrome_pixel() -> Option<&'static str> {
+    static CHROME: OnceLock<Option<String>> = OnceLock::new();
+    CHROME
+        .get_or_init(|| {
+            let out = tool("ui_drive.py")
+                .args(["sidebar-colour", THEME])
+                .output()
+                .ok()?;
+            let hex = String::from_utf8(out.stdout).ok()?;
+            let rgb = u32::from_str_radix(hex.trim().trim_start_matches('#'), 16).ok()?;
+            Some(rgb.to_string())
+        })
+        .as_deref()
+}
+
 /// Whether the probe pixel is the chrome's (`true`) or the page's (`false`) within the limit.
 fn chrome_shown(shown: bool) -> bool {
-    eventually(|| drive(&["pixel", PROBE.0, PROBE.1]).is_some_and(|c| (c == CHROME_PIXEL) == shown))
+    probe_is(PROBE, shown)
+}
+
+/// Within the limit, the pixel at `at` is the chrome's (`true`) or the page's (`false`), read by its colour.
+fn probe_is(at: (&str, &str), chrome: bool) -> bool {
+    let Some(chrome_colour) = chrome_pixel() else {
+        return false;
+    };
+    eventually(|| {
+        drive(&["pixel", at.0, at.1])
+            .is_some_and(|c| (c == chrome_colour) == chrome && (chrome || c == PAGE_PIXEL))
+    })
+}
+
+/// Within the limit, the pixel at `at` has the colour `colour`.
+fn pixel_is(at: (&str, &str), colour: &str) -> bool {
+    eventually(|| drive(&["pixel", at.0, at.1]).as_deref() == Some(colour))
 }
 
 /// The tests read the same screen origin: one window at a time.
@@ -141,7 +183,7 @@ fn serve_pages(marker: String) -> io::Result<u16> {
                 }
             }
             let body = format!(
-                "<title>{TITLE}</title><p>ok</p><script>addEventListener('keydown',e=>{{if(e.key==='Tab')document.body.style.background='#00ff00'}})</script><div style=\"position:fixed;right:0;bottom:0;width:20px;height:20px;background:{marker}\"></div>"
+                "<title>{TITLE}</title><p>ok</p><script>addEventListener('keydown',e=>{{if(e.key==='Tab')document.body.style.background='#00ff00'}})</script><div style=\"position:fixed;right:0;bottom:0;width:20px;height:20px;background:{marker}\"></div><div style=\"position:fixed;left:0;top:0;width:20px;height:100px;background:#ff00ff\"></div>"
             );
             write!(
                 stream,
@@ -245,43 +287,79 @@ fn the_loop_follows_the_page_the_window_and_a_lost_interface_then_exits_on_sigte
     }
 }
 
+/// A running shell on a config dir that holds `appearance.toml` with the given compact flag.
+struct Shell {
+    child: std::process::Child,
+    out: mpsc::Receiver<String>,
+    config: PathBuf,
+    port: u16,
+}
+
+impl Shell {
+    fn launch(compact: bool) -> io::Result<Self> {
+        let config = std::env::temp_dir().join(format!(
+            "vigie-window-compact-{compact}-{}",
+            std::process::id()
+        ));
+        let dir = config.join("vigie");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("appearance.toml"),
+            format!(
+                "theme = \"{THEME}\"\naccent = \"blue\"\nbackdrop = \"tint\"\ncard = false\ncompact = {compact}\ndensity = \"standard\"\n"
+            ),
+        )?;
+        let marker = tool("ui_drive.py").arg("marker-color").output()?;
+        if !marker.status.success() {
+            return Err(io::Error::other("marker-color failed"));
+        }
+        let marker = String::from_utf8(marker.stdout).map_err(io::Error::other)?;
+        let port = serve_pages(marker.trim().to_owned())?;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_vigie-shell"))
+            .args(["--ready-marker", &format!("http://127.0.0.1:{port}/")])
+            .env("XDG_CONFIG_HOME", &config)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let out = lines_of(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("no stdout"))?,
+        );
+        Ok(Self {
+            child,
+            out,
+            config,
+            port,
+        })
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+        std::fs::remove_dir_all(&self.config).ok();
+    }
+}
+
 #[test]
 fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
     let _screen = SCREEN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if std::env::var("VIGIE_REQUIRE_X11").is_ok_and(|v| v == "1") {
-        let config =
-            std::env::temp_dir().join(format!("vigie-window-compact-{}", std::process::id()));
-        let dir = config.join("vigie");
-        std::fs::create_dir_all(&dir).expect("config dir");
-        std::fs::write(
-            dir.join("appearance.toml"),
-            "theme = \"dark\"\naccent = \"blue\"\nbackdrop = \"tint\"\ncard = false\ncompact = true\ndensity = \"standard\"\n",
-        )
-        .expect("appearance file");
-        let marker = tool("ui_drive.py")
-            .arg("marker-color")
-            .output()
-            .expect("marker colour");
-        let marker = String::from_utf8(marker.stdout).expect("utf-8");
-        let port = serve_pages(marker.trim().to_owned()).expect("server");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vigie-shell"))
-            .args(["--ready-marker", &format!("http://127.0.0.1:{port}/")])
-            .env("XDG_CONFIG_HOME", &config)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn");
-        let out = lines_of(child.stdout.take().expect("stdout"));
-        let pid = child.id().to_string();
+        let shell = Shell::launch(true).expect("launch");
         let mut failed = None;
         let mut step = |name, run: &mut dyn FnMut() -> bool| {
             if failed.is_none() && !run() {
                 failed = Some(name);
             }
         };
-        step("ready line", &mut || line_with(&out, "VIGIE_SPIKE_READY"));
+        step("ready line", &mut || {
+            line_with(&shell.out, "VIGIE_SPIKE_READY")
+        });
         step("window title follows the page", &mut || {
             eventually(|| succeeds(tool("find_window_title.py").arg(TITLE)))
         });
@@ -318,11 +396,14 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
         });
         // `raise_chrome` after `on_browse`: a page view created while the chrome is shown is put on top of it by
         // the host layout, and must not stay there ("Nouvel onglet", the address field, the page's address).
-        let address = format!("127.0.0.1:{port}");
+        let address = format!("127.0.0.1:{}", shell.port);
         step("a page in a second tab", &mut || {
             // The new row's accent bar, then the focus in the address field, before the typing starts.
             drive(&["click", "150", "110"]).is_some()
-                && eventually(|| drive(&["pixel", "6", "104"]).is_some_and(|c| c != CHROME_PIXEL))
+                && eventually(|| {
+                    drive(&["pixel", "6", "104"])
+                        .is_some_and(|c| chrome_pixel().is_some_and(|chrome| c != chrome))
+                })
                 && drive(&["click", "150", "24"]).is_some()
                 && {
                     thread::sleep(Duration::from_millis(300));
@@ -333,9 +414,6 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
         step("chrome still shown over the new page", &mut || {
             chrome_shown(true)
         });
-        Command::new("kill").args(["-KILL", &pid]).status().ok();
-        child.wait().ok();
-        std::fs::remove_dir_all(&config).ok();
         assert_eq!(failed, None, "first failed step");
     }
 }
@@ -346,41 +424,23 @@ fn toggling_compact_in_the_appearance_panel_lays_the_pages_over_the_chrome_and_b
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if std::env::var("VIGIE_REQUIRE_X11").is_ok_and(|v| v == "1") {
-        let config =
-            std::env::temp_dir().join(format!("vigie-window-toggle-{}", std::process::id()));
-        let dir = config.join("vigie");
-        std::fs::create_dir_all(&dir).expect("config dir");
-        std::fs::write(
-            dir.join("appearance.toml"),
-            "theme = \"dark\"\naccent = \"blue\"\nbackdrop = \"tint\"\ncard = false\ncompact = false\ndensity = \"standard\"\n",
-        )
-        .expect("appearance file");
-        let marker = tool("ui_drive.py")
-            .arg("marker-color")
-            .output()
-            .expect("marker colour");
-        let marker = String::from_utf8(marker.stdout).expect("utf-8");
-        let port = serve_pages(marker.trim().to_owned()).expect("server");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vigie-shell"))
-            .args(["--ready-marker", &format!("http://127.0.0.1:{port}/")])
-            .env("XDG_CONFIG_HOME", &config)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn");
-        let out = lines_of(child.stdout.take().expect("stdout"));
-        let pid = child.id().to_string();
+        let shell = Shell::launch(false).expect("launch");
         let mut failed = None;
         let mut step = |name, run: &mut dyn FnMut() -> bool| {
             if failed.is_none() && !run() {
                 failed = Some(name);
             }
         };
-        step("ready line", &mut || line_with(&out, "VIGIE_SPIKE_READY"));
+        step("ready line", &mut || {
+            line_with(&shell.out, "VIGIE_SPIKE_READY")
+        });
         step("window title follows the page", &mut || {
             eventually(|| succeeds(tool("find_window_title.py").arg(TITLE)))
         });
         step("chrome docked at start", &mut || chrome_shown(true));
+        step("page right of the docked chrome", &mut || {
+            pixel_is(BESIDE_CHROME, STRIP_PIXEL)
+        });
         // The Appearance opener, then Tab from the checked theme radio: accent, background, card, compact.
         step("appearance panel open", &mut || {
             drive(&["click", "196", "139"]).is_some() && {
@@ -390,18 +450,19 @@ fn toggling_compact_in_the_appearance_panel_lays_the_pages_over_the_chrome_and_b
         });
         // `on_look`: compact on feeds `Compact(Overlay)` after the relayout, the chrome is concealed.
         step("compact on lays the page over the chrome", &mut || {
-            drive(&["space"]).is_some() && chrome_shown(false)
+            // The page covers the probe, not only "not the chrome".
+            drive(&["space"]).is_some() && probe_is(PROBE, false)
         });
         step("chord reveals the chrome", &mut || {
             drive(&["reveal"]).is_some() && chrome_shown(true)
         });
         // Compact off while shown: docked layout, the chrome stays.
         step("compact off shows the docked chrome", &mut || {
-            drive(&["space"]).is_some() && chrome_shown(true)
+            // The docked layout is back: the page starts right of the chrome, which stays.
+            drive(&["space"]).is_some()
+                && pixel_is(BESIDE_CHROME, STRIP_PIXEL)
+                && chrome_shown(true)
         });
-        Command::new("kill").args(["-KILL", &pid]).status().ok();
-        child.wait().ok();
-        std::fs::remove_dir_all(&config).ok();
         assert_eq!(failed, None, "first failed step");
     }
 }
