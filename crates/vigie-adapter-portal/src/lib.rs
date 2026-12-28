@@ -140,8 +140,7 @@ async fn subscribe(
         .build()
         .await
         .map_err(|e| map_error(&e))?;
-    // A bus refusal (e.g. `ServiceUnknown`: no service file, yet the portal may own the name,
-    // checked on a private bus) is not fatal: `GetNameOwner` decides. I/O errors still map.
+    // Which refusals are tolerated here: see `ignored_at_start`.
     let started = connection
         .call_method(
             Some("org.freedesktop.DBus"),
@@ -151,11 +150,10 @@ async fn subscribe(
             &(PORTAL, 0u32),
         )
         .await;
-    match started {
-        Err(e) if ignored_at_start(&e) => {}
-        other => {
-            other.map_err(|e| map_error(&e))?;
-        }
+    if let Err(e) = started
+        && !ignored_at_start(&e)
+    {
+        return Err(map_error(&e));
     }
     let owner: String = connection
         .call_method(
@@ -342,5 +340,8 @@ mod tests {
         let io =
             zbus::Error::InputOutput(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
         assert!(!ignored_at_start(&io));
+        let broken =
+            zbus::Error::InputOutput(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
+        assert!(!ignored_at_start(&broken));
     }
 }
