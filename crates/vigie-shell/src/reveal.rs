@@ -92,6 +92,7 @@ impl Reveal {
         port: &mut impl RevealPort,
         report: &mut impl FnMut(&dyn Display),
     ) {
+        let was_overlay = self.overlay;
         if let RevealEvent::Compact(mode) = event {
             self.overlay = mode == ChromeMode::Overlay;
         }
@@ -103,7 +104,13 @@ impl Reveal {
             return;
         }
         let effects = self.state.apply(event);
+        // A chrome that stays shown (a panel is open) when the pages grow under it must be
+        // raised above them: the policy has no effect to ask for it.
+        let raise = self.overlay && !was_overlay && effects.show.is_none();
         self.carry_out(effects, area, port, report);
+        if raise && self.state.is_shown() {
+            self.retry = !self.show(area, port, report);
+        }
     }
 
     /// Tells the policy the AI panel is open or closed, if that is news.
@@ -211,7 +218,6 @@ impl Reveal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vigie_app::layout::PanelState;
     use vigie_app::reveal::PointerZone;
 
     #[derive(Default)]
@@ -476,5 +482,15 @@ mod tests {
         assert_eq!(rig.event(RevealEvent::Escape), NONE);
         // A forced close reaches the policy the same way.
         assert_eq!(panel(&mut rig, false), ["conceal"]);
+    }
+
+    #[test]
+    fn compact_on_with_the_panel_open_raises_the_shown_chrome() {
+        let mut rig = Rig::new(ChromeMode::Docked);
+        rig.event(RevealEvent::Panel(PanelState::Open));
+        assert_eq!(
+            rig.event(RevealEvent::Compact(ChromeMode::Overlay)),
+            ["reveal"]
+        );
     }
 }
