@@ -279,24 +279,24 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; a `MethodError` or `FDO` error at step 1 is ignored, point 1); any other error (see below) |
    | `SettingNotFound` | `MethodError` named `org.freedesktop.portal.Error.NotFound` (portal without an appearance backend) |
    | `Unsupported` | `FDO(UnknownMethod)` or `FDO(UnknownInterface)` (zbus 6 turns every error name defined by `fdo::Error` into `Error::FDO`; portal without `Settings.ReadOne`; no fallback to the older `Read`) |
-   | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), or `FDO(NoReply \| TimedOut \| Timeout)`, at any of steps 1 to 4 |
+   | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), at any of steps 1 to 4; or `FDO(NoReply \| TimedOut \| Timeout)`, at steps 2 to 4 only (step 1 ignores every `FDO` error) |
    | `UnknownValue` | in the `ReadOne` reply or in a `SettingChanged` signal: a value that is not a `u32`, a `u32` above `2`, or a body of the wrong D-Bus type (reply body not `v`, signal body not `(ssv)`) |
 
    One private `map_error(&zbus::Error) -> ColorSchemeError`. It matches `MethodError` by its error **name** (only `org.freedesktop.portal.Error.NotFound` is told apart), a string
-   comparison, and `FDO` by its `fdo::Error` variant (Z4, A3); `fdo::Error` is exhaustive, so its inner match keeps a wildcard too. `zbus::Error` is `#[non_exhaustive]`, so the match needs one `_ => Unavailable` arm; the workspace denies
+   comparison, and `FDO` by its `fdo::Error` variant (Z4, A3); the inner `fdo::Error` match keeps a wildcard too. `zbus::Error` is `#[non_exhaustive]`, so the match needs one `_ => Unavailable` arm; the workspace denies
    `clippy::wildcard_enum_match_arm`, so that arm carries `#[expect(clippy::wildcard_enum_match_arm, reason = "zbus::Error
-   is non_exhaustive")]` (whether the lint fires on a foreign non-exhaustive enum: not verified; the PR says). The current
-   variants that mean "bus unreachable or connection lost" are their own arms before it. No `Other` variant carrying a source.
+   is non_exhaustive; ...")]` (reason text as in `lib.rs` l. 212; whether the lint fires on a foreign non-exhaustive enum: not verified). Every
+   other `zbus::Error` variant, including a lost connection, falls under `_ => Unavailable`. No `Other` variant carrying a source.
    **Values**: one private `scheme_from(OwnedVariant) -> Result<ColorScheme, ColorSchemeError>` for the reply and the signal:
    the reply body and the signal's value argument are deserialized to `zbus::OwnedVariant` (no direct `zvariant`
    dependency; zbus 6 has none), then `u32::try_from` (Z8): `0 | 2 → Light`, `1 → Dark`, anything else `UnknownValue`. Never deserialized
-   directly to `u32`. **Wrong body type** (PO decision, #1005 point 5): a body that fails to deserialize (zbus 6.9.0 has no `Error::Variant`; which `Error` variant a failed deserialize gives: not verified) is mapped to `UnknownValue` by the reply and signal code itself, before `map_error`, because the bus works
-   and the notice must say what happened; the code maps any deserialize error to `UnknownValue`, whatever its variant, and `map_error` never sees it.
+   directly to `u32`. **Wrong body type** (PO decision, #1005 point 5): a body that fails to deserialize (zbus 6.9.0 has no `Error::Variant`; which `Error` variant a failed deserialize gives: not verified) is mapped to `UnknownValue` by the `ReadOne` reply code (`lib.rs` l. 198) and the signal code (l. 120) themselves, before `map_error`, because the bus works
+   and the notice must say what happened. Any other deserialize error, such as the `GetNameOwner` reply (l. 172-174), goes through `map_error` and gives `Unavailable`.
 6. **After an error.** A `ReadOne` error (after step 3) is delivered to the sink and the worker keeps its subscription:
    a later `SettingChanged` from the same portal is followed. An `UnknownValue` in a signal is delivered and following goes
    on. The worker **ends**, after delivering the error mapped by point 5, when: the connection cannot be opened; step 1, 2
    or 3 fails (no subscription exists yet: no portal at start is `Unavailable` and the worker ends, point 1 cost); or the
-   signal iterator ends (connection closed: `Unavailable`). **Report once** (PO decision, #1015): the app keeps **one**
+   signal stream ends (`SignalStream` returns `None` from `poll_next`; connection closed: `Unavailable`). **Report once** (PO decision, #1015): the app keeps **one**
    flag, `scheme_error: bool`, and **one** notice, `AppearanceNotice::SystemSchemeUnavailable`, for every variant
    (`crates/vigie-app/src/appearance.rs`, `on_scheme`). An error sets the flag, a value clears it. The notice is a state, not an
    event (`AppearanceSession::notice()`): it shows while the flag is set **and** the theme is System **and** neither
@@ -310,20 +310,18 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    `follow` returns `Some(Err(Unavailable))` and does not give it to the sink; the shell shows the notice from the return
    value.
 7. **Stopping.** The worker exits when the sink returns `Break` (the shell's sink returns it when
-   `EventLoopProxy::send_event` fails: the loop is gone) or when the iterator ends. Blocked in the iterator, it sees a closed
-   sink only at the next signal; it is not joined at exit and holds the `AF_UNIX` socket, the connection's executor thread
-   (since #1159: the worker's own `zbus::block_on` runs zruntime's scheduler and reactor on the calling thread, Z6; whether a
-   a helper thread takes over the connection's work only after `block_on` returns with a live connection, `zbus-6.9.0` `src/utils.rs` l. 74-78; the worker never returns while it follows, so none) and the worker itself. Closing the connection from
+   `EventLoopProxy::send_event` fails: the loop is gone) or when the stream ends. Blocked waiting on the stream, it sees a closed
+   sink only at the next signal; it is not joined at exit and holds the `AF_UNIX` socket and the worker thread itself. Since #1159 the worker's `zbus::block_on` runs zruntime's scheduler and reactor on that thread (Z6), and a helper thread starts only after `block_on` returns with a live connection (`zbus-6.9.0` `src/utils.rs` l. 74-78); the worker never returns while it follows, so there is no other thread. Closing the connection from
    another thread to wake it is not used (not verified that it ends a pending `SignalStream`).
 8. **Crate.** New adapter crate **`vigie-adapter-portal`**, the only crate that names `zbus`; no D-Bus type in a public
    signature. Dependencies today (`crates/vigie-adapter-portal/Cargo.toml`): `vigie-app` and `zbus = { version = "=6.9.0", default-features = false, features
    = ["default-rt", "proxy"] }` in `[workspace.dependencies]` (`Cargo.toml` l. 38; originally `=5.19.0` with `blocking-api`
-   and `async-io`), ; `futures-core` for the `Stream` trait is added by #1166 (see the amendment), not yet present. It does not depend on `vigie-adapter-keyring`; only the shell wires it.
+   and `async-io`); `futures-core` for the `Stream` trait is added by #1166 (see the amendment), not yet present. It does not depend on `vigie-adapter-keyring`; only the shell wires it.
    `cargo xtask arch` needs no change. Rejected: a module in `vigie-adapter-keyring` (two external systems in one crate);
    a module in `vigie-adapter-wry` (a second runtime next to GTK in the largest adapter).
 9. **zbus 6, in the same PR as the keyring** (#1159). The original reason for zbus 5 was G7: no second `zbus` major beside
    `secret-service` 5 (#509). #1159 moved the keyring (`secret-service` 6.0.0, store 2.0.0) and this crate to zbus 6.9.0
-   together, so one major remains. `Cargo.lock` has no `zvariant` nor `zbus_names` entry, only `zbus` 6.9.0, so the `deny.toml` ignores for RUSTSEC-2026-0370/0371/0372/0724 look stale; protected file, chore issue for the board opened from #1167.
+   together, so one major remains. `Cargo.lock` has no `zvariant` nor `zbus_names` entry, only `zbus` 6.9.0, so the `deny.toml` ignores for RUSTSEC-2026-0370/0371/0372/0724 look stale; protected file; chore issue #1168 for the board (overlaps #1150, same `deny.toml` zbus 5 exceptions).
 10. **Accepted limits** (PO condition, #963; narrowed by point 1).
     1. *Portal owner.* The process that owns `org.freedesktop.portal.Desktop` at step 2 can switch the theme between Light
        and Dark repeatedly, and can show and clear the single notice repeatedly with `UnknownValue` (a bad value or body,
