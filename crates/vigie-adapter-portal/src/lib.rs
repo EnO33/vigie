@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use vigie_app::appearance::ColorScheme;
 use vigie_app::ports::{ColorSchemeError, ColorSchemeSource, SchemeSink};
+use zbus::OwnedVariant;
 use zbus::connection::Builder;
 use zbus::export::futures_core::Stream;
 use zbus::proxy::{Builder as ProxyBuilder, CacheProperties, SignalStream};
-use zbus::zvariant::OwnedValue;
 use zbus::{Connection, Proxy};
 
 /// Bound of every bus call after the connection is open (ADR-0016 §6 point 4).
@@ -116,7 +116,7 @@ async fn follow_portal(source: &PortalColorScheme, delivery: &mut Delivery) {
     while let Some(message) = std::future::poll_fn(|cx| signals.as_mut().poll_next(cx)).await {
         let reading = message
             .body()
-            .deserialize::<(String, String, OwnedValue)>()
+            .deserialize::<(String, String, OwnedVariant)>()
             .map_or(Err(ColorSchemeError::UnknownValue), |(_, _, value)| {
                 scheme_from(value)
             });
@@ -136,7 +136,6 @@ async fn subscribe(
         None => Builder::session(),
     };
     let connection = builder
-        .map_err(|e| map_error(&e))?
         .method_timeout(source.call_bound)
         .build()
         .await
@@ -153,7 +152,8 @@ async fn subscribe(
         )
         .await;
     match started {
-        Err(zbus::Error::MethodError(..)) => {}
+        // zbus 6 reports bus-defined error names as `Error::FDO`, the rest as `MethodError`.
+        Err(zbus::Error::MethodError(..) | zbus::Error::FDO(_)) => {}
         other => {
             other.map_err(|e| map_error(&e))?;
         }
@@ -173,9 +173,8 @@ async fn subscribe(
         .map_err(|e| map_error(&e))?;
     let proxy = ProxyBuilder::<Proxy<'static>>::new(&connection)
         .destination(owner)
-        .and_then(|b| b.path(PATH))
-        .and_then(|b| b.interface(INTERFACE))
-        .map_err(|e| map_error(&e))?
+        .path(PATH)
+        .interface(INTERFACE)
         .cache_properties(CacheProperties::No)
         .build()
         .await
@@ -194,12 +193,12 @@ async fn read_one(proxy: &Proxy<'_>) -> Reading {
         .map_err(|e| map_error(&e))?;
     let value = reply
         .body()
-        .deserialize::<OwnedValue>()
+        .deserialize::<OwnedVariant>()
         .map_err(|_| ColorSchemeError::UnknownValue)?;
     scheme_from(value)
 }
 
-fn scheme_from(value: OwnedValue) -> Reading {
+fn scheme_from(value: OwnedVariant) -> Reading {
     match u32::try_from(value) {
         Ok(0 | 2) => Ok(ColorScheme::Light),
         Ok(1) => Ok(ColorScheme::Dark),
@@ -222,6 +221,12 @@ fn map_error(error: &zbus::Error) -> ColorSchemeError {
             | "org.freedesktop.DBus.Error.UnknownInterface" => ColorSchemeError::Unsupported,
             _ => ColorSchemeError::Unavailable,
         },
+        zbus::Error::FDO(e) => match **e {
+            zbus::fdo::Error::UnknownMethod(_) | zbus::fdo::Error::UnknownInterface(_) => {
+                ColorSchemeError::Unsupported
+            }
+            _ => ColorSchemeError::Unavailable,
+        },
         _ => ColorSchemeError::Unavailable,
     }
 }
@@ -229,10 +234,10 @@ fn map_error(error: &zbus::Error) -> ColorSchemeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::Value;
+    use zbus::Variant;
 
-    fn value(v: impl Into<Value<'static>>) -> OwnedValue {
-        OwnedValue::try_from(v.into()).expect("owned value")
+    fn value(v: impl Into<Variant<'static>>) -> OwnedVariant {
+        OwnedVariant::try_from(v.into()).expect("owned value")
     }
 
     #[test]
@@ -253,10 +258,10 @@ mod tests {
 
     fn method_error(name: &str) -> zbus::Error {
         let call = zbus::Message::method_call("/", "M")
-            .and_then(|b| b.build(&()))
+            .build(&())
             .expect("call");
         let reply = zbus::Message::error(&call.header(), name)
-            .and_then(|b| b.build(&()))
+            .build(&())
             .expect("error reply");
         zbus::Error::from(reply)
     }
