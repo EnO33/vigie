@@ -167,7 +167,7 @@ points 10.1 and 10.2. Earlier wordings are in the git history of this file.
 #### Mechanism (story #929)
 
 The XDG portal `org.freedesktop.portal.Settings`: `ReadOne("org.freedesktop.appearance", "color-scheme")` (`0` no
-preference, `1` dark, `2` light) for the first value, the `SettingChanged` signal for changes, through `zbus 5.19.0`.
+preference, `1` dark, `2` light) for the first value, the `SettingChanged` signal for changes, through `zbus 6.9.0` (async API; see the amendment at the end of §6).
 Chosen against these criteria, in this order: no network (local D-Bus only, 0 `AF_INET`/`AF_INET6` under `strace`);
 does not block startup (bounded wait); sees a change while running; testable without a desktop (private bus); no
 second `zbus` major (G6, G7). Rejected: GTK `Settings` (under Xvfb it reports `Adwaita`, `prefer-dark = false`, never
@@ -178,15 +178,15 @@ failure in 0.7 ms with no bus, 2.3 ms with a bus and no portal, about 10 ms with
 
 | # | Fact | Proof |
 |---|---|---|
-| Z1 | `blocking::connection::Builder::method_timeout(Duration)` bounds `Connection::call_method`, which wraps the reply in `timeout(..)`; on expiry it returns `zbus::Error::InputOutput` of kind `TimedOut`. Bounded: `Connection::call_method`, `Proxy::call_method`, `Proxy::call`, and the `AddMatch` of a subscription. Not bounded (`Connection::call_method_raw`): `Proxy::call_with_flags` and the `GetNameOwner` that a subscription on a **well-known** name sends. With no call to `method_timeout`, the bound is `None`. | `zbus-5.19.0`: `src/blocking/connection/builder.rs` l. 295-301; `src/connection/mod.rs` l. 81, 262-272, 286, 998-1006; `src/proxy/mod.rs` l. 818-834, 842-851, 862-890; `src/message_stream.rs` l. 134 |
-| Z2 | `blocking::Proxy::receive_signal_with_args` adds the match rule on the bus before it returns; string-argument filters run on the bus side. | `src/blocking/proxy/mod.rs` l. 300-312; `src/proxy/mod.rs` l. 1133-1160 |
+| Z1 | `connection::Builder::method_timeout(Duration)` bounds `Connection::call_method`, which wraps the reply in `timeout(..)`; on expiry it returns `zbus::Error::InputOutput` of kind `TimedOut`. Bounded: `Connection::call_method`, `Proxy::call_method`, `Proxy::call`, and the `AddMatch` of a subscription. Not bounded (`Connection::call_method_raw`): `Proxy::call_with_flags` and the `GetNameOwner` that a subscription on a **well-known** name sends. With no call to `method_timeout`, the bound is `None`. | `zbus-5.19.0` (not re-read on 6.9.0 except as the amendment says): `src/blocking/connection/builder.rs` l. 295-301; `src/connection/mod.rs` l. 81, 262-272, 286, 998-1006; `src/proxy/mod.rs` l. 818-834, 842-851, 862-890; `src/message_stream.rs` l. 134 |
+| Z2 | `Proxy::receive_signal_with_args` (async since #1159) adds the match rule on the bus before it returns; string-argument filters run on the bus side. | `zbus-5.19.0` `src/blocking/proxy/mod.rs` l. 300-312, `src/proxy/mod.rs` l. 1133-1160; 6.9.0: `src/proxy/mod.rs` l. 938-958 (`SignalStream::new` is awaited inside `receive_signal_with_args`) |
 | Z3 | `SignalStream::new` has two branches. **Well-known** destination: it subscribes to `NameOwnerChanged` from `org.freedesktop.DBus`, sends an unbounded `GetNameOwner`, waits in a join loop that also breaks on a `NameOwnerChanged` for the name, and calls `.expect("`NameOwnerChanged` signal has no args")` on it; later it adopts any `new_owner` of a `NameOwnerChanged` that passes the filter. **Unique** destination: one `MessageStream::for_match_rule` on the signal rule, no `NameOwnerChanged` stream, no `GetNameOwner`, no `.expect`, and the stream keeps that unique name for its life. | `src/proxy/mod.rs` l. 1153-1159 (unique), 1160-1260 (well-known: `call_method_raw` at l. 1179-1189, join loop l. 1191-1231, `.expect` l. 1203), l. 1268-1281 (`filter`) |
-| Z4 | An error reply message, whatever its name, becomes `zbus::Error::MethodError(name, detail, message)`. `zbus::Error::FDO(..)` comes only from a typed proxy method returning `fdo::Result`, so a plain `call_method` yields `MethodError("org.freedesktop.DBus.Error.UnknownMethod", ..)`, never `FDO(UnknownMethod)`. `zbus::Error` is `#[non_exhaustive]`. | `src/error.rs` l. 12-15, 22, 40, 48, 253-259, 269-287; `src/connection/socket_reader.rs` l. 135 |
+| Z4 | (zbus 5.19.0; zbus 6 differs, see A3 of the #1161 amendment) An error reply message, whatever its name, becomes `zbus::Error::MethodError(name, detail, message)`. `zbus::Error::FDO(..)` comes only from a typed proxy method returning `fdo::Result`, so a plain `call_method` yields `MethodError("org.freedesktop.DBus.Error.UnknownMethod", ..)`, never `FDO(UnknownMethod)`. `zbus::Error` is `#[non_exhaustive]`. | `src/error.rs` l. 12-15, 22, 40, 48, 253-259, 269-287; `src/connection/socket_reader.rs` l. 135 |
 | Z5 | `method_timeout` reaches the connection only after `connect()` returns; SASL and the `Hello` reply are read inside `connect()`. Opening the connection is **not bounded**. | `src/connection/builder.rs` l. 595, 603; `src/connection/handshake/client.rs` l. 202-205 |
-| Z6 | zbus has no public timeout helper (`timeout` is `pub(crate)`; `block_on` is public but `#[doc(hidden)]`). | `src/abstractions/timeout.rs` l. 36; `src/utils.rs` l. 33, 39 |
+| Z6 | zbus has no public timeout helper (`runtime::timeout` is `pub(crate)`). Since 6.9.0 `zbus::block_on` is public and documented: the calling thread also runs zruntime's scheduler and I/O reactor for every connection built in it. | `zbus-6.9.0` `src/runtime/timeout.rs` l. 25; `src/utils.rs` l. 67-95 (5.19.0: `src/abstractions/timeout.rs` l. 36, `block_on` `#[doc(hidden)]`) |
 | Z7 | A match rule's `sender` is checked on the client side only when it is a **unique** name ("We can't match against a well-known name"). The socket reader applies `MatchRule::matches` to every message before it reaches a stream. A message's sender field is set by the bus, so a unique-name sender cannot be forged by another client. | `src/match_rule/mod.rs` l. 205-228; `src/connection/socket_reader.rs` l. 78-90; D-Bus specification, "Message Bus Specification" (sender set by the bus): not re-read for this text |
-| Z8 | `zvariant 5.15.1` (resolved in `Cargo.lock`) has `TryFrom<OwnedValue> for u32`. | `zvariant-5.15.1/src/owned_value.rs` l. 38-46, 67 |
-| Z9 | A proxy's default `CacheProperties` is `Lazily`: the cache starts on the first property read **or** the first property stream (`receive_property_changed`, which calls `get_property_cache`; `PropertyStream::poll_next`); `cache_properties(CacheProperties::No)` disables it. | `src/proxy/builder.rs` l. 11-20, 126-136; `src/proxy/mod.rs` l. 225 (`PropertyStream::poll_next`), 689-703 (`get_property_cache`), 788, 967-971; `src/blocking/proxy/builder.rs` l. 42 |
+| Z8 | zbus 6 has no separate `zvariant` crate in `Cargo.lock`: the wire format is `zbus::wire`, re-exported at the crate root (`zbus::OwnedVariant`, `zbus::Variant`). `OwnedVariant` has `TryFrom<OwnedVariant> for u32`. (5.19.0 used `zvariant 5.15.1` and `OwnedValue`.) | `zbus-6.9.0` `src/lib.rs` l. 70-75; `src/wire/owned_variant.rs` l. 41-52, 70; `Cargo.lock` (no `zvariant` entry) |
+| Z9 | A proxy's default `CacheProperties` is `Lazily`: the cache starts on the first property read **or** the first property stream (`receive_property_changed`, which calls `get_property_cache`; `PropertyStream::poll_next`); `cache_properties(CacheProperties::No)` disables it. | `zbus-5.19.0` `src/proxy/builder.rs` l. 11-20, 126-136; `src/proxy/mod.rs` l. 225, 689-703, 788, 967-971; 6.9.0 re-read only for the default: `src/proxy/builder.rs` l. 13-21 (`#[default] Lazily`) |
 
 Not verified: whether a real `xdg-desktop-portal` sends `NotFound` or `UnknownMethod` in the cases of point 5 (no portal
 in the image; the names come from the review of #948); whether it nests a second variant in the `ReadOne` reply; its
@@ -207,7 +207,7 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
       verified). Other errors (timeout, connection lost) map by point 5. With no owner, step 2 fails with
       `NameHasNoOwner` → `Unavailable`: the outcome is unchanged.
    2. `GetNameOwner("org.freedesktop.portal.Desktop")`: the portal's unique name.
-   3. Subscribe: a `blocking::Proxy` built with that **unique** name as destination, `/org/freedesktop/portal/desktop`,
+   3. Subscribe: a `Proxy` built with that **unique** name as destination, `/org/freedesktop/portal/desktop`,
       `org.freedesktop.portal.Settings` and `CacheProperties::No` (Z9; #1015: no effect today, since the adapter reads no
       property and opens no property stream; kept as an explicit choice so that a later property read or stream cannot
       start a background cache task), then `receive_signal_with_args("SettingChanged",
@@ -287,9 +287,9 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    `clippy::wildcard_enum_match_arm`, so that arm carries `#[expect(clippy::wildcard_enum_match_arm, reason = "zbus::Error
    is non_exhaustive")]` (whether the lint fires on a foreign non-exhaustive enum: not verified; the PR says). The current
    variants that mean "bus unreachable or connection lost" are their own arms before it. No `Other` variant carrying a source.
-   **Values**: one private `scheme_from(OwnedValue) -> Result<ColorScheme, ColorSchemeError>` for the reply and the signal:
-   the reply body and the signal's value argument are deserialized to `zbus::zvariant::OwnedValue` (no direct `zvariant`
-   dependency), then `u32::try_from` (Z8): `0 | 2 → Light`, `1 → Dark`, anything else `UnknownValue`. Never deserialized
+   **Values**: one private `scheme_from(OwnedVariant) -> Result<ColorScheme, ColorSchemeError>` for the reply and the signal:
+   the reply body and the signal's value argument are deserialized to `zbus::OwnedVariant` (no direct `zvariant`
+   dependency; zbus 6 has none), then `u32::try_from` (Z8): `0 | 2 → Light`, `1 → Dark`, anything else `UnknownValue`. Never deserialized
    directly to `u32`. **Wrong body type** (PO decision, #1005 point 5): a body that fails to deserialize (`zbus::Error::Variant`
    and the like) is mapped to `UnknownValue` by the reply and signal code itself, before `map_error`, because the bus works
    and the notice must say what happened; `map_error` keeps `Variant` under `_ => Unavailable` for every other step.
@@ -313,19 +313,19 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
 7. **Stopping.** The worker exits when the sink returns `Break` (the shell's sink returns it when
    `EventLoopProxy::send_event` fails: the loop is gone) or when the iterator ends. Blocked in the iterator, it sees a closed
    sink only at the next signal; it is not joined at exit and holds the `AF_UNIX` socket, the connection's executor thread
-   (`internal_executor: true` with the `async-io` backend spawns an OS thread: `src/connection/builder.rs` l. 653, 785-791)
-   and the worker itself. Closing the connection from another thread to wake it is not used (not verified that it ends a
-   blocking `SignalIterator`).
+   (since #1159: the worker's own `zbus::block_on` runs zruntime's scheduler and reactor on the calling thread, Z6; whether a
+   helper thread also remains while the connection lives: not verified) and the worker itself. Closing the connection from
+   another thread to wake it is not used (not verified that it ends a pending `SignalStream`).
 8. **Crate.** New adapter crate **`vigie-adapter-portal`**, the only crate that names `zbus`; no D-Bus type in a public
-   signature. Dependencies: `vigie-app`, `thiserror`, and `zbus = { version = "=5.19.0", default-features = false, features
-   = ["blocking-api", "async-io"] }` in `[workspace.dependencies]`, the set the keyring already enables, so `cargo tree`
-   gains no crate besides the new crate's edges. It does not depend on `vigie-adapter-keyring`; only the shell wires it.
+   signature. Dependencies: `vigie-app`, `thiserror`, and `zbus = { version = "=6.9.0", default-features = false, features
+   = ["default-rt", "proxy"] }` in `[workspace.dependencies]` (`Cargo.toml` l. 38; originally `=5.19.0` with `blocking-api`
+   and `async-io`), and `futures-core` (see the amendment) for the `Stream` trait. It does not depend on `vigie-adapter-keyring`; only the shell wires it.
    `cargo xtask arch` needs no change. Rejected: a module in `vigie-adapter-keyring` (two external systems in one crate);
    a module in `vigie-adapter-wry` (a second runtime next to GTK in the largest adapter).
-9. **zbus 5, not 6.** The reason is G7: no second `zbus` major beside `secret-service` 5 (#509). When the keyring moves to
-   zbus 6, this crate moves in the same PR. The `deny.toml` exceptions for zbus 5 (RUSTSEC-2026-0370/0371/0372) name only
-   the keyring path in their reasons; this crate adds a second path to the same crates (protected file: board follow-up,
-   #962).
+9. **zbus 6, in the same PR as the keyring** (#1159). The original reason for zbus 5 was G7: no second `zbus` major beside
+   `secret-service` 5 (#509). #1159 moved the keyring (`secret-service` 6.0.0, store 2.0.0) and this crate to zbus 6.9.0
+   together, so one major remains. Whether the `deny.toml` exceptions for zbus 5 (RUSTSEC-2026-0370/0371/0372, #962) are
+   still needed: not verified here (protected file, board).
 10. **Accepted limits** (PO condition, #963; narrowed by point 1).
     1. *Portal owner.* The process that owns `org.freedesktop.portal.Desktop` at step 2 can switch the theme between Light
        and Dark repeatedly, and can show and clear the single notice repeatedly with `UnknownValue` (a bad value or body,
@@ -367,6 +367,26 @@ window grows **and shrinks** with the corners kept, that a hostile page (`z-inde
 fullscreen request) cannot paint the corners, margin or chrome with the card on, and that the shape
 survives an interface view recovery (ADR-0012) and a tab switch. Otherwise the card ships
 square with the margin (PO decision 5), and the board sees it in the weekly report.
+
+**Amendment (2026-12-28, #1161): §6 on zbus 6.9.0, and the `Stream` path.** #1159 (`5117523`) moved the adapter from the
+blocking API of zbus 5.19.0 to the async API of zbus 6.9.0; the text above is updated in place. Facts read on `main` 23ea7bf:
+
+| # | Fact | Proof |
+|---|---|---|
+| A1 | The workspace pins `zbus = "=6.9.0"` with `default-rt` and `proxy`; the adapter drives one `zbus::block_on` on its worker thread. | `Cargo.toml` l. 38; `crates/vigie-adapter-portal/src/lib.rs` l. 100-101 |
+| A2 | The connection is `zbus::connection::Builder` (`session()`, `address()`, `method_timeout`, async `build`); a call waits for its reply under `method_timeout` and fails with `Error::InputOutput` of kind `TimedOut`. Subscription is `Proxy::receive_signal_with_args(..).await`, giving a `SignalStream`, read with `poll_next`. | `zbus-6.9.0` `src/connection/builder.rs` l. 139, 234, 735, 770; `src/connection/mod.rs` l. 682-688; `src/runtime/timeout.rs` l. 25-40; `src/proxy/mod.rs` l. 938-958 |
+| A3 | zbus 6 reports an error reply whose name is defined by `fdo::Error` as `Error::FDO`, whoever sent it; other names stay `MethodError`. This replaces Z4's "never `FDO(UnknownMethod)`": `map_error` now matches `Error::FDO(UnknownMethod \| UnknownInterface)` as `Unsupported` and `NoReply \| TimedOut \| Timeout` as `Timeout`, besides the `MethodError` name match; step 1 ignores both `MethodError` and `FDO`. | `zbus-6.9.0` `src/error.rs` l. 70-87, 391, 414-419; `crates/vigie-adapter-portal/src/lib.rs` l. 157, 214-235 |
+| A4 | `SignalStream::new` still has a unique-name branch (one `MessageStream::for_match_rule`) and a well-known branch (`NameOwnerChanged` stream, `call_method_raw`, `.expect(..)` at l. 1226, 1234, 1240). The design (unique-name subscription, Z3) stands. | `zbus-6.9.0` `src/proxy/mod.rs` l. 1170-1290 |
+| A5 | `zbus::export` is `#[doc(hidden)]`, "Macro support module, not part of the public API", and re-exports `futures_core`. `SignalStream` implements `futures_core::stream::Stream`. | `zbus-6.9.0` `src/lib.rs` l. 192-200; `src/proxy/mod.rs` l. 13, 1320 |
+| A6 | `futures-core 0.3.34` is already in `Cargo.lock` (`MIT OR Apache-2.0`); `Stream` is not feature-gated. | `Cargo.lock`; `futures-core-0.3.34/src/lib.rs` l. 22-24, `src/stream.rs` l. 37 (architect's comment on #1161) |
+
+**Decision (architect, #1161): the adapter depends on `futures-core` directly** (`futures-core = { version = "0.3.34",
+default-features = false }`) and imports `futures_core::Stream`, not `zbus::export::futures_core::Stream`. Reasons: A5 (a
+private module, free to change in any zbus minor; the exact pin hides this today and it returns at every bump); the trait
+is the same; no new crate in the graph (A6); `futures-lite` and `futures-util` rejected (more than one trait, a new crate in
+the normal graph). ADR-0001 layering is unchanged: `futures-core` stays inside the adapter and no `Stream` type is in its
+public API. The code change is story #1166. Until it merges, `lib.rs` still imports `zbus::export::futures_core::Stream`
+(l. 13).
 
 **Amendment (2026-12-18, #930): measured, the card ships square with the margin.** Prototype `spike/927-card-layout`
 (`14b2b08ba0fcc5e1495fab5a4029316c3371035b`), notes in `docs/knowledge/design-spike/c1-layout.md`, on Xvfb and WebKitGTK 2.54.3:
@@ -493,5 +513,5 @@ Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::s
   appearance section of the chrome and the window surface on `ViewHost`.
 - The CSP directives are unchanged; only the `script-src` hash moves (#947 point 12). No new crate is decided here; the
   OS-scheme research may add one, through an amendment with `cargo info` proof. (Decided in §6 point 8:
-  `vigie-adapter-portal`, `zbus` 5.19.0 already in the tree.)
+  `vigie-adapter-portal`, `zbus` already in the tree; now 6.9.0, see the §6 amendment of #1161.)
 - Each PR that changes the look links Xvfb screenshots of each theme (ADR-0014 "Screenshots").
