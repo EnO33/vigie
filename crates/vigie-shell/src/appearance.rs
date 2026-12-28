@@ -42,8 +42,10 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
 
     /// The error to log for this reading: once per episode. Only a success ends an episode.
     /// `Unavailable` is logged unless nothing has worked yet (the starting state, or a previous
-    /// `Unavailable`): no portal at start is a normal desktop and stays quiet, a portal that
-    /// crashed is logged once (#1175).
+    /// `Unavailable`): no portal at start is a normal desktop and stays quiet. After a
+    /// success, `Unavailable` means the signal stream ended, i.e. the session bus connection was
+    /// lost (the stream does not track the portal's owner): that is logged once (#1175). A portal
+    /// crash during the first read (`NoReply`) is still silent.
     fn scheme_line(
         &mut self,
         reading: Result<ColorScheme, ColorSchemeError>,
