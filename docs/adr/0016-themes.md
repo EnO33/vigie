@@ -180,11 +180,11 @@ failure in 0.7 ms with no bus, 2.3 ms with a bus and no portal, about 10 ms with
 |---|---|---|
 | Z1 | `connection::Builder::method_timeout(Duration)` bounds `Connection::call_method`, which wraps the reply in `timeout(..)`; on expiry it returns `zbus::Error::InputOutput` of kind `TimedOut`. Bounded: `Connection::call_method`, `Proxy::call_method`, `Proxy::call`, and the `AddMatch` of a subscription. Not bounded (`Connection::call_method_raw`): `Proxy::call_with_flags` and the `GetNameOwner` that a subscription on a **well-known** name sends. With no call to `method_timeout`, the bound is `None`. | `zbus-5.19.0` (not re-read on 6.9.0 except as the amendment says): `src/blocking/connection/builder.rs` l. 295-301; `src/connection/mod.rs` l. 81, 262-272, 286, 998-1006; `src/proxy/mod.rs` l. 818-834, 842-851, 862-890; `src/message_stream.rs` l. 134 |
 | Z2 | `Proxy::receive_signal_with_args` (async since #1159) adds the match rule on the bus before it returns; string-argument filters run on the bus side. | `zbus-5.19.0` `src/blocking/proxy/mod.rs` l. 300-312, `src/proxy/mod.rs` l. 1133-1160; 6.9.0: `src/proxy/mod.rs` l. 938-958 (`SignalStream::new` is awaited inside `receive_signal_with_args`) |
-| Z3 | `SignalStream::new` has two branches. **Well-known** destination: it subscribes to `NameOwnerChanged` from `org.freedesktop.DBus`, sends an unbounded `GetNameOwner`, waits in a join loop that also breaks on a `NameOwnerChanged` for the name, and calls `.expect("`NameOwnerChanged` signal has no args")` on it; later it adopts any `new_owner` of a `NameOwnerChanged` that passes the filter. **Unique** destination: one `MessageStream::for_match_rule` on the signal rule, no `NameOwnerChanged` stream, no `GetNameOwner`, no `.expect`, and the stream keeps that unique name for its life. | `src/proxy/mod.rs` l. 1153-1159 (unique), 1160-1260 (well-known: `call_method_raw` at l. 1179-1189, join loop l. 1191-1231, `.expect` l. 1203), l. 1268-1281 (`filter`) |
-| Z4 | (zbus 5.19.0; zbus 6 differs, see A3 of the #1161 amendment) An error reply message, whatever its name, becomes `zbus::Error::MethodError(name, detail, message)`. `zbus::Error::FDO(..)` comes only from a typed proxy method returning `fdo::Result`, so a plain `call_method` yields `MethodError("org.freedesktop.DBus.Error.UnknownMethod", ..)`, never `FDO(UnknownMethod)`. `zbus::Error` is `#[non_exhaustive]`. | `src/error.rs` l. 12-15, 22, 40, 48, 253-259, 269-287; `src/connection/socket_reader.rs` l. 135 |
-| Z5 | `method_timeout` reaches the connection only after `connect()` returns; SASL and the `Hello` reply are read inside `connect()`. Opening the connection is **not bounded**. | `src/connection/builder.rs` l. 595, 603; `src/connection/handshake/client.rs` l. 202-205 |
+| Z3 | `SignalStream::new` has two branches. **Well-known** destination: it subscribes to `NameOwnerChanged` from `org.freedesktop.DBus`, sends an unbounded `GetNameOwner`, waits in a join loop that also breaks on a `NameOwnerChanged` for the name, and calls `.expect("`NameOwnerChanged` signal has no args")` on it; later it adopts any `new_owner` of a `NameOwnerChanged` that passes the filter. **Unique** destination: one `MessageStream::for_match_rule` on the signal rule, no `NameOwnerChanged` stream, no `GetNameOwner`, no `.expect`, and the stream keeps that unique name for its life. | `zbus-5.19.0` (6.9.0: `.expect` at l. 1240, A4) `src/proxy/mod.rs` l. 1153-1159 (unique), 1160-1260 (well-known: `call_method_raw` at l. 1179-1189, join loop l. 1191-1231, `.expect` l. 1203), l. 1268-1281 (`filter`) |
+| Z4 | (zbus 5.19.0; zbus 6 differs, see A3 of the #1161 amendment) An error reply message, whatever its name, becomes `zbus::Error::MethodError(name, detail, message)`. `zbus::Error::FDO(..)` comes only from a typed proxy method returning `fdo::Result`, so a plain `call_method` yields `MethodError("org.freedesktop.DBus.Error.UnknownMethod", ..)`, never `FDO(UnknownMethod)`. `zbus::Error` is `#[non_exhaustive]`. | `zbus-5.19.0` `src/error.rs` l. 12-15, 22, 40, 48, 253-259, 269-287; `src/connection/socket_reader.rs` l. 135 |
+| Z5 | `method_timeout` reaches the connection only after `connect()` returns; SASL and the `Hello` reply are read inside `connect()`. Opening the connection is **not bounded**. | `zbus-5.19.0` (not re-read on 6.9.0) `src/connection/builder.rs` l. 595, 603; `src/connection/handshake/client.rs` l. 202-205 |
 | Z6 | zbus has no public timeout helper (`runtime::timeout` is `pub(crate)`). Since 6.9.0 `zbus::block_on` is public and documented: the calling thread also runs zruntime's scheduler and I/O reactor for every connection built in it. | `zbus-6.9.0` `src/runtime/timeout.rs` l. 25; `src/utils.rs` l. 67-95 (5.19.0: `src/abstractions/timeout.rs` l. 36, `block_on` `#[doc(hidden)]`) |
-| Z7 | A match rule's `sender` is checked on the client side only when it is a **unique** name ("We can't match against a well-known name"). The socket reader applies `MatchRule::matches` to every message before it reaches a stream. A message's sender field is set by the bus, so a unique-name sender cannot be forged by another client. | `src/match_rule/mod.rs` l. 205-228; `src/connection/socket_reader.rs` l. 78-90; D-Bus specification, "Message Bus Specification" (sender set by the bus): not re-read for this text |
+| Z7 | A match rule's `sender` is checked on the client side only when it is a **unique** name ("We can't match against a well-known name"). The socket reader applies `MatchRule::matches` to every message before it reaches a stream. A message's sender field is set by the bus, so a unique-name sender cannot be forged by another client. | `zbus-5.19.0` `src/match_rule/mod.rs` l. 205-228; `src/connection/socket_reader.rs` l. 78-90; D-Bus specification, "Message Bus Specification" (sender set by the bus): not re-read for this text |
 | Z8 | zbus 6 has no separate `zvariant` crate in `Cargo.lock`: the wire format is `zbus::wire`, re-exported at the crate root (`zbus::OwnedVariant`, `zbus::Variant`). `OwnedVariant` has `TryFrom<OwnedVariant> for u32`. (5.19.0 used `zvariant 5.15.1` and `OwnedValue`.) | `zbus-6.9.0` `src/lib.rs` l. 70-75; `src/wire/owned_variant.rs` l. 41-52, 70; `Cargo.lock` (no `zvariant` entry) |
 | Z9 | A proxy's default `CacheProperties` is `Lazily`: the cache starts on the first property read **or** the first property stream (`receive_property_changed`, which calls `get_property_cache`; `PropertyStream::poll_next`); `cache_properties(CacheProperties::No)` disables it. | `zbus-5.19.0` `src/proxy/builder.rs` l. 11-20, 126-136; `src/proxy/mod.rs` l. 225, 689-703, 788, 967-971; 6.9.0 re-read only for the default: `src/proxy/builder.rs` l. 13-21 (`#[default] Lazily`) |
 
@@ -195,10 +195,10 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
 #### Decision
 
 1. **Unique-name subscription, every bus step but the open bounded** (#1005, review of PR #975, design point 1). The worker
-   thread opens **one** session-bus connection (`Builder::session()?.method_timeout(call_bound)`), then, in this order, each
+   thread opens **one** session-bus connection (`Builder::session().method_timeout(call_bound)`), then, in this order, each
    through `Connection::call_method` (bounded, Z1) unless stated:
    1. `StartServiceByName("org.freedesktop.portal.Desktop", 0)` on `org.freedesktop.DBus`: activates a D-Bus-activated
-      portal that is not running yet; any `MethodError` reply (`ServiceUnknown` included) is
+      portal that is not running yet; any `MethodError` or `FDO` error reply (`ServiceUnknown` is `FDO(ServiceUnknown)` in zbus 6) is
       ignored and step 2 decides (PR #1025): `dbus-daemon` 1.16.6 answers `ServiceUnknown` for a name that is owned but
       has no service file (probe: `dbus-send … StartServiceByName` while a client owns the name, dbus-daemon 1.16.6 →
       `ServiceUnknown`; full command and output in the [architect comment on
@@ -276,23 +276,22 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
 
    | Variant | Cause (explicit `match` arm in the adapter) |
    |---|---|
-   | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; a `MethodError` at step 1 is ignored, point 1); any other error (see below) |
+   | `Unavailable` | the session bus cannot be reached or the connection is lost; no portal (`NameHasNoOwner` at step 2; a `MethodError` or `FDO` error at step 1 is ignored, point 1); any other error (see below) |
    | `SettingNotFound` | `MethodError` named `org.freedesktop.portal.Error.NotFound` (portal without an appearance backend) |
-   | `Unsupported` | `MethodError` named `org.freedesktop.DBus.Error.UnknownMethod` or `org.freedesktop.DBus.Error.UnknownInterface` (portal without `Settings.ReadOne`; no fallback to the older `Read`) |
-   | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), at any of steps 1 to 4 |
+   | `Unsupported` | `FDO(UnknownMethod)` or `FDO(UnknownInterface)` (zbus 6 turns every error name defined by `fdo::Error` into `Error::FDO`; portal without `Settings.ReadOne`; no fallback to the older `Read`) |
+   | `Timeout` | `InputOutput` of kind `TimedOut` (Z1), or `FDO(NoReply \| TimedOut \| Timeout)`, at any of steps 1 to 4 |
    | `UnknownValue` | in the `ReadOne` reply or in a `SettingChanged` signal: a value that is not a `u32`, a `u32` above `2`, or a body of the wrong D-Bus type (reply body not `v`, signal body not `(ssv)`) |
 
-   One private `map_error(&zbus::Error) -> ColorSchemeError`. It matches `MethodError` by its error **name** (Z4), a string
-   comparison. `zbus::Error` is `#[non_exhaustive]`, so the match needs one `_ => Unavailable` arm; the workspace denies
+   One private `map_error(&zbus::Error) -> ColorSchemeError`. It matches `MethodError` by its error **name** (only `org.freedesktop.portal.Error.NotFound` is told apart), a string
+   comparison, and `FDO` by its `fdo::Error` variant (Z4, A3); `fdo::Error` is exhaustive, so its inner match keeps a wildcard too. `zbus::Error` is `#[non_exhaustive]`, so the match needs one `_ => Unavailable` arm; the workspace denies
    `clippy::wildcard_enum_match_arm`, so that arm carries `#[expect(clippy::wildcard_enum_match_arm, reason = "zbus::Error
    is non_exhaustive")]` (whether the lint fires on a foreign non-exhaustive enum: not verified; the PR says). The current
    variants that mean "bus unreachable or connection lost" are their own arms before it. No `Other` variant carrying a source.
    **Values**: one private `scheme_from(OwnedVariant) -> Result<ColorScheme, ColorSchemeError>` for the reply and the signal:
    the reply body and the signal's value argument are deserialized to `zbus::OwnedVariant` (no direct `zvariant`
    dependency; zbus 6 has none), then `u32::try_from` (Z8): `0 | 2 → Light`, `1 → Dark`, anything else `UnknownValue`. Never deserialized
-   directly to `u32`. **Wrong body type** (PO decision, #1005 point 5): a body that fails to deserialize (`zbus::Error::Variant`
-   and the like) is mapped to `UnknownValue` by the reply and signal code itself, before `map_error`, because the bus works
-   and the notice must say what happened; `map_error` keeps `Variant` under `_ => Unavailable` for every other step.
+   directly to `u32`. **Wrong body type** (PO decision, #1005 point 5): a body that fails to deserialize (zbus 6.9.0 has no `Error::Variant`; which `Error` variant a failed deserialize gives: not verified) is mapped to `UnknownValue` by the reply and signal code itself, before `map_error`, because the bus works
+   and the notice must say what happened; the code maps any deserialize error to `UnknownValue`, whatever its variant, and `map_error` never sees it.
 6. **After an error.** A `ReadOne` error (after step 3) is delivered to the sink and the worker keeps its subscription:
    a later `SettingChanged` from the same portal is followed. An `UnknownValue` in a signal is delivered and following goes
    on. The worker **ends**, after delivering the error mapped by point 5, when: the connection cannot be opened; step 1, 2
@@ -314,18 +313,17 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    `EventLoopProxy::send_event` fails: the loop is gone) or when the iterator ends. Blocked in the iterator, it sees a closed
    sink only at the next signal; it is not joined at exit and holds the `AF_UNIX` socket, the connection's executor thread
    (since #1159: the worker's own `zbus::block_on` runs zruntime's scheduler and reactor on the calling thread, Z6; whether a
-   helper thread also remains while the connection lives: not verified) and the worker itself. Closing the connection from
+   a helper thread takes over the connection's work only after `block_on` returns with a live connection, `zbus-6.9.0` `src/utils.rs` l. 74-78; the worker never returns while it follows, so none) and the worker itself. Closing the connection from
    another thread to wake it is not used (not verified that it ends a pending `SignalStream`).
 8. **Crate.** New adapter crate **`vigie-adapter-portal`**, the only crate that names `zbus`; no D-Bus type in a public
-   signature. Dependencies: `vigie-app`, `thiserror`, and `zbus = { version = "=6.9.0", default-features = false, features
+   signature. Dependencies today (`crates/vigie-adapter-portal/Cargo.toml`): `vigie-app` and `zbus = { version = "=6.9.0", default-features = false, features
    = ["default-rt", "proxy"] }` in `[workspace.dependencies]` (`Cargo.toml` l. 38; originally `=5.19.0` with `blocking-api`
-   and `async-io`), and `futures-core` (see the amendment) for the `Stream` trait. It does not depend on `vigie-adapter-keyring`; only the shell wires it.
+   and `async-io`), ; `futures-core` for the `Stream` trait is added by #1166 (see the amendment), not yet present. It does not depend on `vigie-adapter-keyring`; only the shell wires it.
    `cargo xtask arch` needs no change. Rejected: a module in `vigie-adapter-keyring` (two external systems in one crate);
    a module in `vigie-adapter-wry` (a second runtime next to GTK in the largest adapter).
 9. **zbus 6, in the same PR as the keyring** (#1159). The original reason for zbus 5 was G7: no second `zbus` major beside
    `secret-service` 5 (#509). #1159 moved the keyring (`secret-service` 6.0.0, store 2.0.0) and this crate to zbus 6.9.0
-   together, so one major remains. Whether the `deny.toml` exceptions for zbus 5 (RUSTSEC-2026-0370/0371/0372, #962) are
-   still needed: not verified here (protected file, board).
+   together, so one major remains. `Cargo.lock` has no `zvariant` nor `zbus_names` entry, only `zbus` 6.9.0, so the `deny.toml` ignores for RUSTSEC-2026-0370/0371/0372/0724 look stale; protected file, chore issue for the board opened from #1167.
 10. **Accepted limits** (PO condition, #963; narrowed by point 1).
     1. *Portal owner.* The process that owns `org.freedesktop.portal.Desktop` at step 2 can switch the theme between Light
        and Dark repeatedly, and can show and clear the single notice repeatedly with `UnknownValue` (a bad value or body,
