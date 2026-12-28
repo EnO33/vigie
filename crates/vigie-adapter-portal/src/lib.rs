@@ -6,11 +6,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use futures_core::Stream;
 use vigie_app::appearance::ColorScheme;
 use vigie_app::ports::{ColorSchemeError, ColorSchemeSource, SchemeSink};
 use zbus::OwnedVariant;
 use zbus::connection::Builder;
-use zbus::export::futures_core::Stream;
 use zbus::proxy::{Builder as ProxyBuilder, CacheProperties, SignalStream};
 use zbus::{Connection, Proxy};
 
