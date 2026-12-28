@@ -3300,13 +3300,15 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     ai_picker_keys(&ui)
 }
 
-/// Moves the pointer to `(dx, dy)` logical px from the window origin `(ox, oy)` (device px);
-/// the scale factor `sf` applies to the offset only: `o + d * sf`.
+/// Moves the pointer to `(dx, dy)` logical px from the window origin `(ox, oy)` (logical px, as
+/// `gdk::Window::origin` reports): `XTest` takes device px, so `(o + d) * sf`.
+/// The "outside" move needs a screen wider than `(w + 20) * sf`: a smaller one clamps the pointer
+/// back over the window (`GDK_SCALE=2` needs e.g. `xvfb-run -s "-screen 0 2560x1600x24"`).
 fn pointer_at(origin: (i32, i32), sf: i32, dx: i32, dy: i32) -> Result<(), String> {
     xtest(&[
         "move",
-        &origin.0.saturating_add(dx.saturating_mul(sf)).to_string(),
-        &origin.1.saturating_add(dy.saturating_mul(sf)).to_string(),
+        &origin.0.saturating_add(dx).saturating_mul(sf).to_string(),
+        &origin.1.saturating_add(dy).saturating_mul(sf).to_string(),
     ])
 }
 
@@ -3336,14 +3338,13 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
                 move |zone| sink.borrow_mut().push(zone),
             )
             .map_err(|e| e.to_string())?;
-            let at = |dx: i32, dy: i32| pointer_at(origin, sf, dx, dy);
             for (dx, dy, zone) in [
                 (1, 10, Edge),
                 (150, 10, Chrome),
                 (700, 10, Page),
                 (w.saturating_add(20), 10, Outside),
             ] {
-                at(dx, dy)?;
+                pointer_at(origin, sf, dx, dy)?;
                 wait_until(&format!("zone {zone:?}"), || {
                     Ok(seen.borrow().last() == Some(&zone))
                 })?;
@@ -3351,7 +3352,7 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
                 pump(Duration::from_millis(100), || false);
             }
             let before = seen.borrow().len();
-            at(1, h.saturating_add(50))?;
+            pointer_at(origin, sf, 1, h.saturating_add(50))?;
             pump(Duration::from_millis(100), || false);
             check(
                 seen.borrow().len() == before,
@@ -3362,13 +3363,13 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
                 &format!("zones reported: {:?}", seen.borrow()),
             )?;
             drop(watch);
-            at(1, 10)?;
+            pointer_at(origin, sf, 1, 10)?;
             pump(Duration::from_millis(100), || false);
             check(
                 seen.borrow().len() == before,
                 "reported after the watch was dropped",
             )?;
-            at(0, 0)?;
+            pointer_at(origin, sf, 0, 0)?;
         }
         Ok(())
     })();

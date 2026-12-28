@@ -10,7 +10,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::gdk::{self, prelude::SeatExt};
-use gtk::glib::{ControlFlow, MainContext, SourceId, timeout_add_local};
+use gtk::glib::thread_guard::ThreadGuard;
+use gtk::glib::{ControlFlow, MainContext, Priority, Source, timeout_source_new};
 use gtk::prelude::{IsA, ObjectExt, WidgetExt};
 use vigie_app::reveal::{PointerZone, pointer_zone};
 
@@ -38,15 +39,15 @@ pub enum HoverError {
 /// ```
 #[derive(Debug)]
 pub struct PointerWatch {
-    id: SourceId,
+    source: Source,
     _not_send: PhantomData<Rc<()>>,
 }
 
 impl Drop for PointerWatch {
     fn drop(&mut self) {
-        // `SourceId::remove` panics when the source is already gone; destroy only if still found.
-        if let Some(source) = MainContext::default().find_source_by_id(&self.id) {
-            source.destroy();
+        // `SourceId::remove` panics when the source is already gone; the held `Source` knows.
+        if !self.source.is_destroyed() {
+            self.source.destroy();
         }
     }
 }
@@ -91,11 +92,17 @@ pub fn watch_pointer(
         .and_then(|seat| seat.pointer())
         .ok_or(HoverError::Unavailable)?;
     let window = window.as_ref().downgrade();
-    watch_with(move || read_pointer(&window, &pointer), widths, sink)
+    watch_with(
+        &MainContext::default(),
+        move || read_pointer(&window, &pointer),
+        widths,
+        sink,
+    )
 }
 
-/// [`watch_pointer`] with the pointer lookup injected; the first read fails early and seeds the last zone.
+/// [`watch_pointer`] with the context and the pointer lookup injected.
 fn watch_with(
+    context: &MainContext,
     lookup: impl Fn() -> Result<Option<u32>, HoverError> + 'static,
     widths: impl Fn() -> (u32, u32) + 'static,
     sink: impl Fn(PointerZone) + 'static,
@@ -103,7 +110,7 @@ fn watch_with(
     // The first read fails early and seeds `last`, so a quiet start emits nothing.
     let (c0, w0) = widths();
     let last = Cell::new(pointer_zone(lookup()?, c0, w0));
-    let id = timeout_add_local(POLL_INTERVAL, move || match lookup() {
+    let poll = ThreadGuard::new(move || match lookup() {
         Err(HoverError::WindowGone) => ControlFlow::Break,
         // A failed read (transient unrealize) keeps the last zone instead of hiding the chrome.
         Err(HoverError::Unavailable) => ControlFlow::Continue,
@@ -113,8 +120,13 @@ fn watch_with(
             ControlFlow::Continue
         }
     });
+    // The source is dispatched by the context's owning thread, the only one that touches `poll`.
+    let source = timeout_source_new(POLL_INTERVAL, None, Priority::DEFAULT, move || {
+        (poll.get_ref())()
+    });
+    source.attach(Some(context));
     Ok(PointerWatch {
-        id,
+        source,
         _not_send: PhantomData,
     })
 }
@@ -175,45 +187,64 @@ mod tests {
         );
     }
 
+    /// Runs every due poll of `ctx` (private to the test, so no other thread can own it).
+    fn dispatch(ctx: &MainContext) {
+        std::thread::sleep(POLL_INTERVAL.saturating_mul(3));
+        while ctx.iteration(false) {}
+    }
+
     #[test]
     fn dropping_a_watch_whose_source_is_gone_does_not_panic() {
-        let watch = watch_with(|| Ok(None), || (0, 0), |_| {}).expect("watch");
-        MainContext::default()
-            .find_source_by_id(&watch.id)
-            .expect("source")
-            .destroy();
+        let ctx = MainContext::new();
+        let watch = watch_with(&ctx, || Ok(None), || (0, 0), |_| {}).expect("watch");
+        watch.source.destroy();
         drop(watch);
     }
 
     #[test]
+    fn dropping_a_watch_removes_its_source() {
+        let ctx = MainContext::new();
+        let watch = watch_with(&ctx, || Ok(None), || (0, 0), |_| {}).expect("watch");
+        let source = watch.source.clone();
+        drop(watch);
+        assert!(source.is_destroyed());
+    }
+
+    #[test]
     fn a_destroyed_window_stops_the_watch_without_reporting() {
+        let ctx = MainContext::new();
         let reported = Rc::new(Cell::new(false));
         let flag = Rc::clone(&reported);
         let gone = Rc::new(Cell::new(false));
         let lookup_gone = Rc::clone(&gone);
+        // Seeded `Edge`: a stray report of `Outside` before the `Break` would flip `reported`.
         let watch = watch_with(
+            &ctx,
             move || {
                 if lookup_gone.get() {
                     Err(HoverError::WindowGone)
                 } else {
-                    Ok(None)
+                    Ok(Some(5))
                 }
             },
-            || (0, 0),
+            || (200, 800),
             move |_| flag.set(true),
         )
         .expect("watch");
         gone.set(true);
-        let ctx = MainContext::default();
-        std::thread::sleep(POLL_INTERVAL * 3);
-        while ctx.iteration(false) {}
-        assert!(ctx.find_source_by_id(&watch.id).is_none());
+        dispatch(&ctx);
+        assert!(watch.source.is_destroyed());
         assert!(!reported.get());
     }
 
     #[test]
     fn an_unavailable_pointer_is_an_error_not_a_panic() {
-        let r = watch_with(|| Err(HoverError::Unavailable), || (0, 0), |_| {});
+        let r = watch_with(
+            &MainContext::new(),
+            || Err(HoverError::Unavailable),
+            || (0, 0),
+            |_| {},
+        );
         assert_eq!(r.err(), Some(HoverError::Unavailable));
     }
 }
