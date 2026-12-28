@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,7 +55,6 @@ elif sys.argv[2] == 'click':
 else:
     print(ui_drive.pixel(int(sys.argv[3]), int(sys.argv[4])))
 ";
-/// A window point left of the chrome's width, at mid-height of both window sizes.
 /// White: the page's own background, read in the middle of its area.
 const PAGE_PIXEL: &str = "16777215";
 /// The page's background once it got a Tab key (see `serve_pages`): the page has the keyboard focus.
@@ -63,9 +62,15 @@ const FOCUSED_PAGE_PIXEL: &str = "65280";
 /// A point of the address field, and its colour while the chrome does not have the focus.
 const FIELD: (&str, &str) = ("20", "24");
 const FIELD_PIXEL: &str = "2895154";
+/// A window point left of the chrome's width, at mid-height of both window sizes.
 const PROBE: (&str, &str) = ("10", "400");
-/// Just right of the docked chrome (`CHROME_WIDTH` is 300): the page when docked, the chrome never.
-const BESIDE_CHROME: (&str, &str) = ("310", "400");
+/// Inside the page's left-edge strip (see `serve_pages`) once the page starts at the docked chrome's right edge
+/// (`CHROME_WIDTH` is 300). In overlay the page starts at 0 and the chrome covers this point: it never shows the strip.
+const BESIDE_CHROME: (&str, &str) = ("310", "50");
+/// The strip's colour (`#ff00ff`), distinct from the page, the chrome and the marker.
+const STRIP_PIXEL: &str = "16711935";
+/// The appearance theme of the shell under test, and so of `chrome_pixel`.
+const THEME: &str = "dark";
 
 fn drive(args: &[&str]) -> Option<String> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/engine");
@@ -85,15 +90,21 @@ fn drive(args: &[&str]) -> Option<String> {
         .map(|s| s.trim().to_owned())
 }
 
-/// The `dark` sidebar colour as the decimal `drive` prints, from `ui_drive.py` rather than a copy of `design.rs`.
-fn chrome_pixel() -> Option<String> {
-    let out = tool("ui_drive.py")
-        .args(["sidebar-colour", "dark"])
-        .output()
-        .ok()?;
-    let hex = String::from_utf8(out.stdout).ok()?;
-    let rgb = u32::from_str_radix(hex.trim().trim_start_matches('#'), 16).ok()?;
-    Some(rgb.to_string())
+/// The sidebar colour of `THEME` as the decimal `drive` prints, from `ui_drive.py` rather than a copy of `design.rs`.
+/// Read once: it never changes.
+fn chrome_pixel() -> Option<&'static str> {
+    static CHROME: OnceLock<Option<String>> = OnceLock::new();
+    CHROME
+        .get_or_init(|| {
+            let out = tool("ui_drive.py")
+                .args(["sidebar-colour", THEME])
+                .output()
+                .ok()?;
+            let hex = String::from_utf8(out.stdout).ok()?;
+            let rgb = u32::from_str_radix(hex.trim().trim_start_matches('#'), 16).ok()?;
+            Some(rgb.to_string())
+        })
+        .as_deref()
 }
 
 /// Whether the probe pixel is the chrome's (`true`) or the page's (`false`) within the limit.
@@ -110,6 +121,11 @@ fn probe_is(at: (&str, &str), chrome: bool) -> bool {
         drive(&["pixel", at.0, at.1])
             .is_some_and(|c| (c == chrome_colour) == chrome && (chrome || c == PAGE_PIXEL))
     })
+}
+
+/// Within the limit, the pixel at `at` has the colour `colour`.
+fn pixel_is(at: (&str, &str), colour: &str) -> bool {
+    eventually(|| drive(&["pixel", at.0, at.1]).as_deref() == Some(colour))
 }
 
 /// The tests read the same screen origin: one window at a time.
@@ -167,7 +183,7 @@ fn serve_pages(marker: String) -> io::Result<u16> {
                 }
             }
             let body = format!(
-                "<title>{TITLE}</title><p>ok</p><script>addEventListener('keydown',e=>{{if(e.key==='Tab')document.body.style.background='#00ff00'}})</script><div style=\"position:fixed;right:0;bottom:0;width:20px;height:20px;background:{marker}\"></div>"
+                "<title>{TITLE}</title><p>ok</p><script>addEventListener('keydown',e=>{{if(e.key==='Tab')document.body.style.background='#00ff00'}})</script><div style=\"position:fixed;right:0;bottom:0;width:20px;height:20px;background:{marker}\"></div><div style=\"position:fixed;left:0;top:0;width:20px;height:100px;background:#ff00ff\"></div>"
             );
             write!(
                 stream,
@@ -290,10 +306,13 @@ impl Shell {
         std::fs::write(
             dir.join("appearance.toml"),
             format!(
-                "theme = \"dark\"\naccent = \"blue\"\nbackdrop = \"tint\"\ncard = false\ncompact = {compact}\ndensity = \"standard\"\n"
+                "theme = \"{THEME}\"\naccent = \"blue\"\nbackdrop = \"tint\"\ncard = false\ncompact = {compact}\ndensity = \"standard\"\n"
             ),
         )?;
         let marker = tool("ui_drive.py").arg("marker-color").output()?;
+        if !marker.status.success() {
+            return Err(io::Error::other("marker-color failed"));
+        }
         let marker = String::from_utf8(marker.stdout).map_err(io::Error::other)?;
         let port = serve_pages(marker.trim().to_owned())?;
         let mut child = Command::new(env!("CARGO_BIN_EXE_vigie-shell"))
@@ -382,7 +401,8 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
             // The new row's accent bar, then the focus in the address field, before the typing starts.
             drive(&["click", "150", "110"]).is_some()
                 && eventually(|| {
-                    drive(&["pixel", "6", "104"]).is_some_and(|c| Some(c) != chrome_pixel())
+                    drive(&["pixel", "6", "104"])
+                        .is_some_and(|c| chrome_pixel().is_some_and(|chrome| c != chrome))
                 })
                 && drive(&["click", "150", "24"]).is_some()
                 && {
@@ -419,7 +439,7 @@ fn toggling_compact_in_the_appearance_panel_lays_the_pages_over_the_chrome_and_b
         });
         step("chrome docked at start", &mut || chrome_shown(true));
         step("page right of the docked chrome", &mut || {
-            probe_is(BESIDE_CHROME, false)
+            pixel_is(BESIDE_CHROME, STRIP_PIXEL)
         });
         // The Appearance opener, then Tab from the checked theme radio: accent, background, card, compact.
         step("appearance panel open", &mut || {
@@ -439,7 +459,9 @@ fn toggling_compact_in_the_appearance_panel_lays_the_pages_over_the_chrome_and_b
         // Compact off while shown: docked layout, the chrome stays.
         step("compact off shows the docked chrome", &mut || {
             // The docked layout is back: the page starts right of the chrome, which stays.
-            drive(&["space"]).is_some() && probe_is(BESIDE_CHROME, false) && chrome_shown(true)
+            drive(&["space"]).is_some()
+                && pixel_is(BESIDE_CHROME, STRIP_PIXEL)
+                && chrome_shown(true)
         });
         assert_eq!(failed, None, "first failed step");
     }
