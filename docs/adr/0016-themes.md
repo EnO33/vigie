@@ -315,8 +315,8 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    another thread to wake it is not used (not verified that it ends a pending `SignalStream`).
 8. **Crate.** New adapter crate **`vigie-adapter-portal`**, the only crate that names `zbus`; no D-Bus type in a public
    signature. Dependencies today (`crates/vigie-adapter-portal/Cargo.toml`): `vigie-app` and `zbus = { version = "=6.9.0", default-features = false, features
-   = ["default-rt", "proxy"] }` in `[workspace.dependencies]` (`Cargo.toml` l. 38; originally `=5.19.0` with `blocking-api`
-   and `async-io`); `futures-core` for the `Stream` trait is added by #1166 (see the amendment), not yet present. It does not depend on `vigie-adapter-keyring`; only the shell wires it.
+   = ["default-rt", "proxy"] }` in `[workspace.dependencies]` (root `Cargo.toml`; originally `=5.19.0` with `blocking-api`
+   and `async-io`); `futures-core` (workspace dependency) for the `Stream` trait, added by #1166 (PR #1169, merge commit 87656e7; see the amendment). It does not depend on `vigie-adapter-keyring`; only the shell wires it.
    `cargo xtask arch` needs no change. Rejected: a module in `vigie-adapter-keyring` (two external systems in one crate);
    a module in `vigie-adapter-wry` (a second runtime next to GTK in the largest adapter).
 9. **zbus 6, in the same PR as the keyring** (#1159). The original reason for zbus 5 was G7: no second `zbus` major beside
@@ -369,7 +369,7 @@ blocking API of zbus 5.19.0 to the async API of zbus 6.9.0; the text above is up
 
 | # | Fact | Proof |
 |---|---|---|
-| A1 | The workspace pins `zbus = "=6.9.0"` with `default-rt` and `proxy`; the adapter drives one `zbus::block_on` on its worker thread. | `Cargo.toml` l. 38; `crates/vigie-adapter-portal/src/lib.rs` l. 100-101 |
+| A1 | The workspace pins `zbus = "=6.9.0"` with `default-rt` and `proxy`; the adapter drives one `zbus::block_on` on its worker thread. | root `Cargo.toml` `[workspace.dependencies]`; `crates/vigie-adapter-portal/src/lib.rs` l. 100-101 |
 | A2 | The connection is `zbus::connection::Builder` (`session()`, `address()`, `method_timeout`, async `build`); a call waits for its reply under `method_timeout` and fails with `Error::InputOutput` of kind `TimedOut`. Subscription is `Proxy::receive_signal_with_args(..).await`, giving a `SignalStream`, read with `poll_next`. | `zbus-6.9.0` `src/connection/builder.rs` l. 139, 234, 735, 770; `src/connection/mod.rs` l. 682-688; `src/runtime/timeout.rs` l. 25-40; `src/proxy/mod.rs` l. 938-958 |
 | A3 | zbus 6 reports an error reply whose name is defined by `fdo::Error` as `Error::FDO`, whoever sent it; other names stay `MethodError`. This replaces Z4's "never `FDO(UnknownMethod)`": `map_error` now matches `Error::FDO(UnknownMethod \| UnknownInterface)` as `Unsupported` and `NoReply \| TimedOut \| Timeout` as `Timeout`, besides the `MethodError` name match; step 1 ignores both `MethodError` and `FDO`. | `zbus-6.9.0` `src/error.rs` l. 70-87, 391, 414-419; `crates/vigie-adapter-portal/src/lib.rs` l. 157, 214-235 |
 | A4 | `SignalStream::new` still has a unique-name branch (one `MessageStream::for_match_rule`) and a well-known branch (`NameOwnerChanged` stream, `call_method_raw`, `.expect(..)` at l. 1226, 1234, 1240). The design (unique-name subscription, Z3) stands. | `zbus-6.9.0` `src/proxy/mod.rs` l. 1170-1290 |
@@ -381,8 +381,8 @@ default-features = false }`) and imports `futures_core::Stream`, not `zbus::expo
 private module, free to change in any zbus minor; the exact pin hides this today and it returns at every bump); the trait
 is the same; no new crate in the graph (A6); `futures-lite` and `futures-util` rejected (more than one trait, a new crate in
 the normal graph). ADR-0001 layering is unchanged: `futures-core` stays inside the adapter and no `Stream` type is in its
-public API. The code change is story #1166. Until it merges, `lib.rs` still imports `zbus::export::futures_core::Stream`
-(l. 13).
+public API. The code change is story #1166, merged in PR #1169 (commit 87656e7): `lib.rs` now has `use futures_core::Stream;`
+(l. 9), and no `zbus::export` import remains in `crates/`.
 
 **Amendment (2026-12-18, #930): measured, the card ships square with the margin.** Prototype `spike/927-card-layout`
 (`14b2b08ba0fcc5e1495fab5a4029316c3371035b`), notes in `docs/knowledge/design-spike/c1-layout.md`, on Xvfb and WebKitGTK 2.54.3:
