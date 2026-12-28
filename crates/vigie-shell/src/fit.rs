@@ -32,6 +32,33 @@ impl LayoutEpisode {
     }
 }
 
+/// What the layout needs besides the window: the margin around the pages and how the chrome sits.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Frame {
+    pub(crate) margin: Px,
+    pub(crate) mode: ChromeMode,
+}
+
+/// The chrome mode of the compact setting.
+pub(crate) const fn chrome_mode(compact: bool) -> ChromeMode {
+    if compact {
+        ChromeMode::Overlay
+    } else {
+        ChromeMode::Docked
+    }
+}
+
+impl Frame {
+    /// The chrome beside the pages.
+    #[cfg(test)]
+    pub(crate) const fn docked(margin: Px) -> Self {
+        Self {
+            margin,
+            mode: ChromeMode::Docked,
+        }
+    }
+}
+
 /// Fits the bar and the pages in the window; a failure is reported without stopping the shell.
 /// A layout error is reported once per episode: `episode` holds its kind until a valid size.
 fn fit(
@@ -39,11 +66,11 @@ fn fit(
     set_chrome: impl FnOnce(PageArea),
     size: LogicalSize<u32>,
     state: PanelState,
-    margin: Px,
+    frame: Frame,
     episode: &mut LayoutEpisode,
     mut report: impl FnMut(&dyn std::fmt::Display),
 ) -> Option<PanelState> {
-    let result = layout(size.width, size.height, state, margin, ChromeMode::Docked);
+    let result = layout(size.width, size.height, state, frame.margin, frame.mode);
     let fresh = episode.should_report(&result);
     match result {
         Ok(l) => {
@@ -68,10 +95,10 @@ pub(crate) fn on_resize(
     set_chrome: impl FnOnce(PageArea),
     size: LogicalSize<u32>,
     state: PanelState,
-    margin: Px,
+    frame: Frame,
     episode: &mut LayoutEpisode,
 ) -> Option<PanelState> {
-    fit(engine, set_chrome, size, state, margin, episode, report)
+    fit(engine, set_chrome, size, state, frame, episode, report)
 }
 
 #[cfg(test)]
@@ -90,7 +117,7 @@ mod tests {
             },
             LogicalSize::new(1024, 768),
             PanelState::Closed,
-            Px::new(0),
+            Frame::docked(Px::new(0)),
             &mut LayoutEpisode::default(),
             |_| {},
         );
@@ -107,6 +134,33 @@ mod tests {
     }
 
     #[test]
+    fn compact_mode_lays_the_pages_over_the_whole_window() {
+        assert_eq!(chrome_mode(true), ChromeMode::Overlay);
+        assert_eq!(chrome_mode(false), ChromeMode::Docked);
+        let (mut docked, mut overlay) = (Recorder::default(), Recorder::default());
+        for (engine, compact) in [(&mut docked, false), (&mut overlay, true)] {
+            let frame = Frame {
+                margin: Px::new(0),
+                mode: chrome_mode(compact),
+            };
+            let episode = &mut LayoutEpisode::default();
+            let size = LogicalSize::new(1024, 768);
+            fit(
+                engine,
+                |_| {},
+                size,
+                PanelState::Closed,
+                frame,
+                episode,
+                |_| {},
+            );
+        }
+        assert_eq!(overlay.0.len(), 1);
+        assert_ne!(overlay.0, docked.0);
+        assert_eq!(overlay.0.first().map(PageArea::width), Some(1024));
+    }
+
+    #[test]
     fn fit_sends_nothing_for_a_too_narrow_window() {
         let mut engine = Recorder::default();
         let mut called = false;
@@ -117,7 +171,7 @@ mod tests {
             },
             LogicalSize::new(200, 768),
             PanelState::Closed,
-            Px::new(0),
+            Frame::docked(Px::new(0)),
             &mut LayoutEpisode::default(),
             |_| {},
         );
@@ -136,7 +190,7 @@ mod tests {
                 |_| {},
                 LogicalSize::new(width, 768),
                 PanelState::Closed,
-                Px::new(0),
+                Frame::docked(Px::new(0)),
                 &mut episode,
                 |_| lines += 1,
             );
@@ -155,7 +209,7 @@ mod tests {
                 |_| {},
                 LogicalSize::new(width, height),
                 PanelState::Closed,
-                Px::new(0),
+                Frame::docked(Px::new(0)),
                 &mut episode,
                 |_| lines += 1,
             );
@@ -174,7 +228,7 @@ mod tests {
                 |_| {},
                 LogicalSize::new(width, height),
                 PanelState::Closed,
-                Px::new(0),
+                Frame::docked(Px::new(0)),
                 &mut episode,
                 |_| lines += 1,
             );
@@ -193,7 +247,7 @@ mod tests {
                 |_| {},
                 LogicalSize::new(1024, 768),
                 PanelState::Closed,
-                Px::new(0),
+                Frame::docked(Px::new(0)),
                 &mut episode,
                 |_| lines += 1,
             );
@@ -210,7 +264,7 @@ mod tests {
             |a| chrome = Some(a),
             LogicalSize::new(1024, 768),
             PanelState::Closed,
-            Px::new(0),
+            Frame::docked(Px::new(0)),
             &mut LayoutEpisode::default(),
         );
         assert_eq!(engine.0.len(), 1);

@@ -85,6 +85,7 @@ pub(crate) fn log_ai_event(
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
         | ShellEvent::PanelKeys(_)
+        | ShellEvent::RevealChord
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
