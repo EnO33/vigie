@@ -108,8 +108,9 @@ impl Reveal {
         // raised above them: the policy has no effect to ask for it.
         let raise = self.overlay && !was_overlay && effects.show.is_none();
         self.carry_out(effects, area, port, report);
+        // A failure is retried by the next layout: the chrome is shown and in overlay mode.
         if raise && self.state.is_shown() {
-            self.retry = !self.show(area, port, report);
+            self.show(area, port, report);
         }
     }
 
