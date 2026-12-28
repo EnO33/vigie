@@ -131,6 +131,7 @@ open_keys() { # "Clés IA": the keys view must replace the page and show its inp
 # The body runs in a subshell under set -e: a failing command ends this case only, never the whole run.
 run_case() {
   local status=0; case_name=$1; shift
+  [ -z "${ONLY:-}" ] || [ "$ONLY" = "$case_name" ] || return 0
   if start_shell "$1"; then
     ( set -e; "${@:2}" ) & wait $! || status=$?
     [ "$status" -eq 0 ] || fail "a command failed (exit $status)"
@@ -232,14 +233,17 @@ c_reveal_escape() { local hidden
   reveal_chrome || return 1
   xin escape
   await_back "$hidden" "Escape did not hide the chrome" || return 1
-  await_focus true; }  # the page has the keyboard back; typed keys: see the PR, the first one is lost (not understood)
+  await_focus true; }  # the page has the keyboard back; the first typed key is lost: #1183 (add expect_input there)
 # Deactivating the window sends the chrome's webview a focus-out; the shell must not read it as a move away (#1115).
 c_reveal_deactivate() { local hidden draft after
   reveal_chrome || return 1
   click "$BAR_X" "$BAR_Y" 0.05; xin type zzz
   draft=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   python3 -I "$here/wm_probe.py" other & other_pid=$!  # not the `probe` function: kill must reach python
-  quiet_poll 5 bash -c "! python3 -I '$here/wm_probe.py' active" || { kill "$other_pid"; fail "the second window did not take the focus"; return 1; }
+  # Killed on any exit of this case body (a subshell): a second window left up would break the next cases.
+  trap 'kill "$other_pid" 2>/dev/null || true' EXIT
+  # `active` fails both when another window is active and when Vigie cannot be found: ask for the latter explicitly.
+  quiet_poll 5 bash -c "! python3 -I '$here/wm_probe.py' active && python3 -I '$here/wm_probe.py' origin" || { fail "the second window did not take the focus"; return 1; }
   settle; expect_shown "$hidden" "deactivating the window hid the chrome"
   kill "$other_pid"; wait "$other_pid" 2>/dev/null || true
   quiet_poll 5 probe active || { fail "the Vigie window was not activated again"; return 1; }
@@ -247,7 +251,9 @@ c_reveal_deactivate() { local hidden draft after
   after=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   [ -n "$(comm -12 <(echo "$draft") <(echo "$after"))" ] || fail "the address bar lost its draft"; }
 c_reveal_panel() { local hidden closed size
-  hidden=$(digests $BAR_REGION) closed=$(digests $AI_OPEN_REGION) size=$(page_size) || { fail "pixel probe failed"; return 1; }
+  hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
+  size=$(page_size) && [ -n "$size" ] || { fail "the page reports no size: '$(probe title)'"; return 1; }
   chord_opens || return 1
   expect_shown "$hidden" "the open panel did not reveal the chrome"
   xin chord ctrl,shift s; xin escape; settle
@@ -259,7 +265,8 @@ c_reveal_panel() { local hidden closed size
 # The provider picker lives in the AI panel: its native popup grabs the pointer and the chrome's webview gets a
 # focus-out; the chrome must stay shown, and Escape closes the popup only (#1115, decision 3).
 c_reveal_picker() { local hidden closed popup before
-  hidden=$(digests $BAR_REGION) closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
+  hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
   chord_opens || return 1
   popup="$((ox + 305)) $((oy + 36)) 316 160"
   before=$(digests $popup) || { fail "pixel probe failed"; return 1; }
