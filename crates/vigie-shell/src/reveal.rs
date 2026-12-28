@@ -4,10 +4,12 @@
 use std::fmt::Display;
 use std::mem::{Discriminant, discriminant};
 
-use vigie_adapter_wry::ChromeError;
-use vigie_app::layout::ChromeMode;
+use vigie_adapter_wry::{ChromeError, InterfaceFocus};
+use vigie_app::layout::{ChromeMode, PanelState};
 use vigie_app::ports::PageArea;
 use vigie_app::reveal::{ChromeReveal, FocusTarget, RevealEffects, RevealEvent};
+
+use vigie_app::ui_command::UiCommand;
 
 use crate::events::ShellEvent;
 
@@ -19,12 +21,17 @@ pub(crate) trait RevealPort {
     fn conceal(&mut self) -> Result<(), ChromeError>;
     /// Gives the keyboard to the chrome.
     fn focus_chrome(&mut self) -> Result<(), ChromeError>;
+    /// Whether the chrome is the window's focus widget right now. It stays so while the window is
+    /// deactivated.
+    fn chrome_focus(&self) -> InterfaceFocus;
 }
 
 /// The reveal event a shell event stands for; `Err` hands back an event that is not one.
 pub(crate) fn reveal_step(event: ShellEvent) -> Result<RevealEvent, ShellEvent> {
     match event {
         ShellEvent::RevealChord => Ok(RevealEvent::Chord),
+        ShellEvent::Ui(Ok(UiCommand::Conceal)) => Ok(RevealEvent::Escape),
+        ShellEvent::ChromeFocus(inside) => Ok(RevealEvent::Focus(inside)),
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
@@ -47,6 +54,8 @@ pub(crate) fn mode_change(before: ChromeMode, after: ChromeMode) -> Option<Revea
 pub(crate) struct Reveal {
     state: ChromeReveal,
     overlay: bool,
+    /// Whether the policy was last told the AI panel is open.
+    panel: bool,
     /// A reveal failed and the chrome is still meant to be shown: the next layout retries it.
     retry: bool,
     /// Kinds of chrome error already reported, until a reveal succeeds.
@@ -58,6 +67,7 @@ impl Reveal {
         Self {
             state: ChromeReveal::new(mode),
             overlay: mode == ChromeMode::Overlay,
+            panel: false,
             retry: false,
             reported: Vec::new(),
         }
@@ -85,8 +95,34 @@ impl Reveal {
         if let RevealEvent::Compact(mode) = event {
             self.overlay = mode == ChromeMode::Overlay;
         }
+        // A focus-out while the chrome is still the window's focus widget is a deactivation or a
+        // popup grab, not a move: the user keeps typing where they were.
+        if matches!(event, RevealEvent::Focus(false))
+            && matches!(port.chrome_focus(), InterfaceFocus::Focused)
+        {
+            return;
+        }
         let effects = self.state.apply(event);
         self.carry_out(effects, area, port, report);
+    }
+
+    /// Tells the policy the AI panel is open or closed, if that is news.
+    pub(crate) fn panel(
+        &mut self,
+        open: bool,
+        area: Option<PageArea>,
+        port: &mut impl RevealPort,
+        report: &mut impl FnMut(&dyn Display),
+    ) {
+        if open != self.panel {
+            self.panel = open;
+            let state = if open {
+                PanelState::Open
+            } else {
+                PanelState::Closed
+            };
+            self.event(RevealEvent::Panel(state), area, port, report);
+        }
     }
 
     /// After a layout: a shown overlay chrome is raised again at its new area, and so is a chrome
@@ -176,11 +212,13 @@ impl Reveal {
 mod tests {
     use super::*;
     use vigie_app::layout::PanelState;
+    use vigie_app::reveal::PointerZone;
 
     #[derive(Default)]
     struct Fake {
         calls: Vec<&'static str>,
         reveal_error: Option<fn() -> ChromeError>,
+        focused: bool,
     }
 
     impl RevealPort for Fake {
@@ -195,6 +233,13 @@ mod tests {
         fn focus_chrome(&mut self) -> Result<(), ChromeError> {
             self.calls.push("focus_chrome");
             Ok(())
+        }
+        fn chrome_focus(&self) -> InterfaceFocus {
+            if self.focused {
+                InterfaceFocus::Focused
+            } else {
+                InterfaceFocus::Unfocused
+            }
         }
     }
 
@@ -374,5 +419,62 @@ mod tests {
         assert!(rig.reveal.state.is_shown());
         rig.port.reveal_error = None;
         assert_eq!(rig.laid_out(), ["reveal"]);
+    }
+
+    #[test]
+    fn conceal_and_chrome_focus_are_reveal_events() {
+        let conceal = ShellEvent::Ui(Ok(UiCommand::Conceal));
+        assert!(matches!(reveal_step(conceal), Ok(RevealEvent::Escape)));
+        assert!(matches!(
+            reveal_step(ShellEvent::ChromeFocus(false)),
+            Ok(RevealEvent::Focus(false))
+        ));
+    }
+
+    #[test]
+    fn escape_hides_a_chord_shown_chrome() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.event(RevealEvent::Escape), ["conceal"]);
+        assert_eq!(rig.event(RevealEvent::Escape), NONE);
+    }
+
+    #[test]
+    fn a_pointer_leaving_does_not_hide_a_chrome_the_user_types_in() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Focus(true));
+        assert_eq!(rig.event(RevealEvent::Pointer(PointerZone::Page)), NONE);
+        assert!(rig.reveal.state.is_shown());
+    }
+
+    #[test]
+    fn a_focus_out_that_leaves_the_chrome_focused_is_dropped() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Focus(true));
+        rig.port.focused = true; // window deactivated, or a popup grab
+        assert_eq!(rig.event(RevealEvent::Focus(false)), NONE);
+        rig.event(RevealEvent::Pointer(PointerZone::Page));
+        assert!(rig.reveal.state.is_shown());
+        rig.port.focused = false; // the focus really moved
+        assert_eq!(rig.event(RevealEvent::Focus(false)), ["conceal"]);
+    }
+
+    #[test]
+    fn the_panel_reveals_the_chrome_and_holds_it_until_closed() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        let panel = |r: &mut Rig, open| {
+            let reports = &mut r.reports;
+            r.reveal
+                .panel(open, area(), &mut r.port, &mut |_| *reports += 1);
+            std::mem::take(&mut r.port.calls)
+        };
+        assert_eq!(panel(&mut rig, true), ["reveal"]);
+        assert_eq!(panel(&mut rig, true), NONE);
+        assert_eq!(rig.event(RevealEvent::Chord), NONE);
+        assert_eq!(rig.event(RevealEvent::Escape), NONE);
+        // A forced close reaches the policy the same way.
+        assert_eq!(panel(&mut rig, false), ["conceal"]);
     }
 }
