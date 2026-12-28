@@ -598,10 +598,12 @@ u.open_appearance = lambda h, who: ("light", 1, 1)
 sent = []
 u.key = lambda keysym: sent.append(keysym)
 rings = iter(["no", "no", "yes"])
-u.ring_state = lambda box, colours, timeout=0.3: (sent.append(box), next(rings))[1]
+boxes = []
+u.ring_state = lambda box, colours, timeout=0.3: (boxes.append(box), next(rings))[1]
 u.appearance_compact(600)
 assert sent.count(u.KEY_NAMES["tab"]) == 3, sent
 assert sent[-1] == u.KEY_NAMES["space"], sent
+assert set(boxes) == {u.COMPACT_BOX}, boxes
 sent.clear()
 u.ring_state = lambda box, colours, timeout=0.3: "no"
 try:

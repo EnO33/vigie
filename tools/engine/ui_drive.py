@@ -680,7 +680,10 @@ APPEARANCE_OPEN_BOX = (149, 127, 94, 24)
 APPEARANCE_CLOSE_BOX = (247, 63, 48, 25)
 RADIO_SIZE = (13, 13)  # box of a radio or a checkbox, left edge x = 14
 OPTION_X = 14
-GROUP_ROWS = {"theme": (123, 145, 167, 189, 211), "accent": (263, 285, 307, 329, 351), "backdrop": (403, 425), "card": (477,), "compact": (529,)}  # compact: same 52 px step as the groups above, not measured on a display
+GROUP_ROWS = {"theme": (123, 145, 167, 189, 211), "accent": (263, 285, 307, 329, 351), "backdrop": (403, 425), "card": (477,)}
+# The compact checkbox, measured under Xvfb on an 800x600 window with the box focused (the focus scrolls the panel to its end):
+# its ring is at x 12-13 and 40-41, wider than a radio's, and its mid row is y 453.
+COMPACT_BOX = (15, 447, 24, 13)
 RING_BAND = 5  # the ring sits 1 px (offset) + 2 px (width) outside the control box
 TAB_LIMIT = 12
 
@@ -886,9 +889,11 @@ def open_appearance(height, who):
 def appearance_compact(height):
     """Opens the Appearance section, Tabs to #appearance-compact (focus ring, at most TAB_LIMIT presses) and presses Space."""
     shown, _, _ = open_appearance(height, "appearance-compact")
+    box, accent = COMPACT_BOX, [accent_rgb(shown, 0)]
     for _ in range(TAB_LIMIT):
         key(KEY_NAMES["tab"])
-        if ring_state(option_box("compact", 0), [accent_rgb(shown, 0)], timeout=0.3) == "yes":
+        if ring_state(box, accent, timeout=0.3) == "yes":
+            # Space hides the chrome, the panel with it: the toggle is read on the page layout by the caller, not on the box.
             key(KEY_NAMES["space"])
             return
     sys.exit(f"appearance-compact: #appearance-compact not reached within {TAB_LIMIT} Tab presses")

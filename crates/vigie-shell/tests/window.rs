@@ -34,6 +34,7 @@ sys.exit(0 if found else 1)
 
 /// Prints the colour (0xRRGGBB) of the window pixel `argv[3]`,`argv[4]`, clicks there when `argv[2]` is `click`,
 /// types `argv[3]` then Enter when it is `type`, presses Tab when it is `tab`, or presses `Ctrl+Shift+S` over the window when it is `reveal`. The window sits at the screen origin (no window manager).
+/// Raw input only: the `ui_drive.py` subcommands (`appearance-compact`, ...) go through `tool`, never through this script.
 const DRIVE: &str = "
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -293,6 +294,8 @@ struct Shell {
     out: mpsc::Receiver<String>,
     config: PathBuf,
     port: u16,
+    /// The shell's stderr, for the `ui_drive.py` subcommands that wait for its lines (`VIGIE_SHELL_ERR`).
+    err: PathBuf,
 }
 
 impl Shell {
@@ -315,11 +318,12 @@ impl Shell {
         }
         let marker = String::from_utf8(marker.stdout).map_err(io::Error::other)?;
         let port = serve_pages(marker.trim().to_owned())?;
+        let err = config.join("shell.err");
         let mut child = Command::new(env!("CARGO_BIN_EXE_vigie-shell"))
             .args(["--ready-marker", &format!("http://127.0.0.1:{port}/")])
             .env("XDG_CONFIG_HOME", &config)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(std::fs::File::create(&err)?)
             .spawn()?;
         let out = lines_of(
             child
@@ -332,6 +336,7 @@ impl Shell {
             out,
             config,
             port,
+            err,
         })
     }
 }
@@ -442,7 +447,11 @@ fn toggling_compact_in_the_appearance_panel_lays_the_pages_over_the_chrome_and_b
             pixel_is(BESIDE_CHROME, STRIP_PIXEL)
         });
         step("appearance panel open and compact toggled", &mut || {
-            drive(&["appearance-compact"]).is_some()
+            succeeds(
+                tool("ui_drive.py")
+                    .arg("appearance-compact")
+                    .env("VIGIE_SHELL_ERR", &shell.err),
+            )
         });
         // `on_look`: compact on feeds `Compact(Overlay)` after the relayout, the chrome is concealed.
         step("compact on lays the page over the chrome", &mut || {
