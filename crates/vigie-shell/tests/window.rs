@@ -295,7 +295,7 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
         });
         // `raise_chrome` after `on_browse`: a page view created while the chrome is shown is put on top of it by
         // the host layout, and must not stay there ("Nouvel onglet", the address field, the page's address).
-        let address = format!("http://127.0.0.1:{port}/second");
+        let address = format!("127.0.0.1:{port}");
         step("a page in a second tab", &mut || {
             drive(&["click", "150", "110"]).is_some()
                 && drive(&["click", "150", "24"]).is_some()
