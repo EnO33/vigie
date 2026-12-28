@@ -441,17 +441,13 @@ fn toggling_compact_in_the_appearance_panel_lays_the_pages_over_the_chrome_and_b
         step("page right of the docked chrome", &mut || {
             pixel_is(BESIDE_CHROME, STRIP_PIXEL)
         });
-        // The Appearance opener, then Tab from the checked theme radio: accent, background, card, compact.
-        step("appearance panel open", &mut || {
-            drive(&["click", "196", "139"]).is_some() && {
-                thread::sleep(Duration::from_millis(300));
-                (0..4).all(|_| drive(&["tab"]).is_some())
-            }
+        step("appearance panel open and compact toggled", &mut || {
+            drive(&["appearance-compact"]).is_some()
         });
         // `on_look`: compact on feeds `Compact(Overlay)` after the relayout, the chrome is concealed.
         step("compact on lays the page over the chrome", &mut || {
             // The page covers the probe, not only "not the chrome".
-            drive(&["space"]).is_some() && probe_is(PROBE, false)
+            probe_is(PROBE, false)
         });
         step("chord reveals the chrome", &mut || {
             drive(&["reveal"]).is_some() && chrome_shown(true)

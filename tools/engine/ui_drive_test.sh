@@ -589,6 +589,30 @@ assert ("sleep", 1.0) not in before_tab, events  # no fixed settle
 assert before_tab[-1] == "theme", events  # the theme is read before the first Tab
 PY
 
+  # appearance-compact: Tabs until the compact ring shows, then Space; refuses when it never shows.
+  python3 -I -B - <<PY || fail "appearance-compact"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.open_appearance = lambda h, who: ("light", 1, 1)
+sent = []
+u.key = lambda keysym: sent.append(keysym)
+rings = iter(["no", "no", "yes"])
+u.ring_state = lambda box, colours, timeout=0.3: (sent.append(box), next(rings))[1]
+u.appearance_compact(600)
+assert sent.count(u.KEY_NAMES["tab"]) == 3, sent
+assert sent[-1] == u.KEY_NAMES["space"], sent
+sent.clear()
+u.ring_state = lambda box, colours, timeout=0.3: "no"
+try:
+    u.appearance_compact(600)
+    raise AssertionError("no refusal")
+except SystemExit as e:
+    assert "not reached within" in str(e.code), e.code
+assert sent.count(u.KEY_NAMES["tab"]) == u.TAB_LIMIT, sent
+assert u.KEY_NAMES["space"] not in sent, sent
+PY
+
   # poll.sh keeps the theme list the scenarios loop over: it must be the driver's, minus System.
   [ "$(bash -c 'source "$1/poll.sh"; echo "$THEMES"' _ "$here")" = "$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import ui_drive as u; print(*u.THEMES[1:])' "$here")" ] || fail "THEMES of poll.sh drifted from ui_drive.py"
 
