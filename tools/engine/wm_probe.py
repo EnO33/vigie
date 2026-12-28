@@ -11,6 +11,9 @@
   wm_probe.py title              prints the title of the Vigie window (its page's title)
   wm_probe.py origin             prints "X Y": root coordinates of the Vigie window's client area
   wm_probe.py resize W H         resizes the Vigie window's client area to W x H pixels
+  wm_probe.py other              maps a small second window far from the Vigie window (the window manager activates it)
+                                 and holds it until killed; the Vigie window is then deactivated. Killing it gives
+                                 the focus back to the Vigie window.
   wm_probe.py hash X Y W H [--samples N --interval S]
                                  prints a digest of the root pixels in that rectangle (a value is never read back).
                                  With --samples: N samples (1..50) S seconds apart (0..1), the distinct digests, one per line.
@@ -136,6 +139,13 @@ def main():
         # FocusIn, so _NET_ACTIVE_WINDOW stays unset (#342). Openbox then focuses its own check window: a stray client's
         # focus must not pass.
         sys.exit(0 if name and name.startswith(b"Openbox") and input_focus() == check else 1)
+    if cmd == "other":
+        other = xlib.create_window(display, root, 1250, 1000, 20, 20)
+        x11.XStoreName(display, other, b"other")
+        x11.XMapWindow(display, other)
+        x11.XSync(display, 0)
+        time.sleep(120)  # the scenario kills it; the bound only stops a leaked one
+        return
     if cmd == "hash":
         samples, interval = 1, 0.0
         rest = sys.argv[6:]
