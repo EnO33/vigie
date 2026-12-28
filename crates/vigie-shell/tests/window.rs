@@ -43,6 +43,8 @@ if sys.argv[2] == 'reveal':
     xlib.save_keycode(ui_drive.display)
     xtst.XTestFakeMotionEvent(ui_drive.display, -1, ORIGIN[0] + 600, ORIGIN[1] + 300, 0)
     ui_drive.key_with((CONTROL, SHIFT), ord('s'))
+elif sys.argv[2] == 'space':
+    ui_drive.key(0x20)
 elif sys.argv[2] == 'tab':
     ui_drive.key(ui_drive.KEY_NAMES['tab'])
 elif sys.argv[2] == 'type':
@@ -330,6 +332,72 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
         });
         step("chrome still shown over the new page", &mut || {
             chrome_shown(true)
+        });
+        Command::new("kill").args(["-KILL", &pid]).status().ok();
+        child.wait().ok();
+        std::fs::remove_dir_all(&config).ok();
+        assert_eq!(failed, None, "first failed step");
+    }
+}
+
+#[test]
+fn toggling_compact_in_the_appearance_panel_lays_the_pages_over_the_chrome_and_back() {
+    let _screen = SCREEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if std::env::var("VIGIE_REQUIRE_X11").is_ok_and(|v| v == "1") {
+        let config =
+            std::env::temp_dir().join(format!("vigie-window-toggle-{}", std::process::id()));
+        let dir = config.join("vigie");
+        std::fs::create_dir_all(&dir).expect("config dir");
+        std::fs::write(
+            dir.join("appearance.toml"),
+            "theme = \"dark\"\naccent = \"blue\"\nbackdrop = \"tint\"\ncard = false\ncompact = false\ndensity = \"standard\"\n",
+        )
+        .expect("appearance file");
+        let marker = tool("ui_drive.py")
+            .arg("marker-color")
+            .output()
+            .expect("marker colour");
+        let marker = String::from_utf8(marker.stdout).expect("utf-8");
+        let port = serve_pages(marker.trim().to_owned()).expect("server");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_vigie-shell"))
+            .args(["--ready-marker", &format!("http://127.0.0.1:{port}/")])
+            .env("XDG_CONFIG_HOME", &config)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let out = lines_of(child.stdout.take().expect("stdout"));
+        let pid = child.id().to_string();
+        let mut failed = None;
+        let mut step = |name, run: &mut dyn FnMut() -> bool| {
+            if failed.is_none() && !run() {
+                failed = Some(name);
+            }
+        };
+        step("ready line", &mut || line_with(&out, "VIGIE_SPIKE_READY"));
+        step("window title follows the page", &mut || {
+            eventually(|| succeeds(tool("find_window_title.py").arg(TITLE)))
+        });
+        step("chrome docked at start", &mut || chrome_shown(true));
+        // The Appearance opener, then Tab from the checked theme radio: accent, background, card, compact.
+        step("appearance panel open", &mut || {
+            drive(&["click", "196", "139"]).is_some() && {
+                thread::sleep(Duration::from_millis(300));
+                (0..4).all(|_| drive(&["tab"]).is_some())
+            }
+        });
+        // `on_look`: compact on feeds `Compact(Overlay)` after the relayout, the chrome is concealed.
+        step("compact on lays the page over the chrome", &mut || {
+            drive(&["space"]).is_some() && chrome_shown(false)
+        });
+        step("chord reveals the chrome", &mut || {
+            drive(&["reveal"]).is_some() && chrome_shown(true)
+        });
+        // Compact off while shown: docked layout, the chrome stays.
+        step("compact off shows the docked chrome", &mut || {
+            drive(&["space"]).is_some() && chrome_shown(true)
         });
         Command::new("kill").args(["-KILL", &pid]).status().ok();
         child.wait().ok();
