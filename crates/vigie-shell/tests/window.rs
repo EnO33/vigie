@@ -297,9 +297,14 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
         // the host layout, and must not stay there ("Nouvel onglet", the address field, the page's address).
         let address = format!("127.0.0.1:{port}");
         step("a page in a second tab", &mut || {
+            // The new row's accent bar, then the focus in the address field, before the typing starts.
             drive(&["click", "150", "110"]).is_some()
+                && eventually(|| drive(&["pixel", "6", "104"]).is_some_and(|c| c != CHROME_PIXEL))
                 && drive(&["click", "150", "24"]).is_some()
-                && drive(&["type", &address]).is_some()
+                && {
+                    thread::sleep(Duration::from_millis(300));
+                    drive(&["type", &address]).is_some()
+                }
                 && eventually(|| drive(&["pixel", "600", "300"]).as_deref() == Some(PAGE_PIXEL))
         });
         step("chrome still shown over the new page", &mut || {
