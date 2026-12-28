@@ -10,5 +10,8 @@ publish.workspace = true
 vigie-app = { path = "../vigie-app", version = "0.1.0" }
 zbus.workspace = true
 
+[dev-dependencies]
+zbus = { workspace = true, features = ["service"] }
+
 [lints]
 workspace = true

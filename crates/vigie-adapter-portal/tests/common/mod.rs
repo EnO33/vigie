@@ -16,7 +16,8 @@ use zbus::block_on;
 use zbus::connection::Builder;
 use zbus::export::serde::Serialize;
 use zbus::object_server::Interface;
-use zbus::zvariant::{DynamicType, OwnedValue, Value};
+use zbus::zvariant::DynamicType;
+use zbus::{OwnedVariant, Variant};
 
 pub(crate) const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -99,12 +100,7 @@ impl Bus {
     }
 
     pub(crate) fn connect(&self) -> Connection {
-        block_on(
-            Builder::address(self.address.as_str())
-                .expect("address")
-                .build(),
-        )
-        .expect("connect")
+        block_on(Builder::address(self.address.as_str()).build()).expect("connect")
     }
 }
 
@@ -180,8 +176,8 @@ impl FakePortal {
     }
 }
 
-fn owned(value: u32) -> OwnedValue {
-    OwnedValue::try_from(Value::U32(value)).expect("owned value")
+fn owned(value: u32) -> OwnedVariant {
+    OwnedVariant::try_from(Variant::U32(value)).expect("owned value")
 }
 
 #[zbus::interface(name = "org.freedesktop.portal.Settings")]
@@ -191,7 +187,7 @@ impl FakePortal {
         namespace: String,
         key: String,
         #[zbus(connection)] connection: &Connection,
-    ) -> Result<OwnedValue, Failure> {
+    ) -> Result<OwnedVariant, Failure> {
         assert_eq!(
             (namespace.as_str(), key.as_str()),
             ("org.freedesktop.appearance", "color-scheme")
@@ -201,7 +197,7 @@ impl FakePortal {
             Outcome::NotFound => return Err(Failure::NotFound),
             Outcome::UnknownMethod => return Err(Failure::UnknownMethod),
             Outcome::UnknownInterface => return Err(Failure::UnknownInterface),
-            Outcome::Text => OwnedValue::try_from(Value::from("dark")).expect("owned value"),
+            Outcome::Text => OwnedVariant::try_from(Variant::from("dark")).expect("owned value"),
             Outcome::Value => owned(self.value),
         };
         // Blocking is fine: the delay is the point, and nothing else is served meanwhile.
@@ -216,7 +212,7 @@ impl FakePortal {
                     &(
                         "org.freedesktop.appearance",
                         "color-scheme",
-                        Value::U32(value),
+                        Variant::U32(value),
                     ),
                 )
                 .await
@@ -269,11 +265,8 @@ pub(crate) fn serve<I: Interface>(address: &str, interface: I) -> Served {
     let thread = std::thread::spawn(move || {
         block_on(async {
             let connection = Builder::address(address.as_str())
-                .expect("address")
                 .name(PORTAL)
-                .expect("name")
                 .serve_at(PATH, interface)
-                .expect("serve")
                 .build()
                 .await
                 .expect("serve connection");
@@ -302,7 +295,7 @@ pub(crate) fn emit(connection: &Connection, value: u32) {
         &(
             "org.freedesktop.appearance",
             "color-scheme",
-            Value::U32(value),
+            Variant::U32(value),
         ),
     );
 }
