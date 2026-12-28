@@ -41,6 +41,12 @@ impl Bus {
         Self::start_with_service(None)
     }
 
+    /// A service file whose `Exec` never takes the name, and a bus activation timeout of
+    /// `start_timeout`.
+    pub(crate) fn start_with_activation_timeout(start_timeout: Duration) -> Self {
+        Self::start_configured(Some("/bin/sleep 30"), Some(start_timeout))
+    }
+
     /// Kills the daemon: every client sees the connection close.
     pub(crate) fn kill(&mut self) {
         match self.child.kill() {
@@ -54,6 +60,16 @@ impl Bus {
     /// `service_exec`: a D-Bus service file that activates `PORTAL` with this command line;
     /// `None`: no service file at all.
     pub(crate) fn start_with_service(service_exec: Option<&str>) -> Self {
+        Self::start_configured(service_exec, None)
+    }
+
+    fn start_configured(service_exec: Option<&str>, start_timeout: Option<Duration>) -> Self {
+        let limit = start_timeout.map_or_else(String::new, |t| {
+            format!(
+                "<limit name=\"service_start_timeout\">{}</limit>",
+                t.as_millis()
+            )
+        });
         let dir = std::env::temp_dir().join(format!(
             "vigie-portal-{}-{}",
             std::process::id(),
@@ -73,7 +89,7 @@ impl Bus {
         std::fs::write(
             &config,
             format!(
-                "<busconfig><type>session</type><listen>{address}</listen><auth>EXTERNAL</auth>\
+                "<busconfig><type>session</type><listen>{address}</listen><auth>EXTERNAL</auth>{limit}\
                  <servicedir>{}</servicedir><policy context=\"default\"><allow send_destination=\"*\" \
                  eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
                 services.display()

@@ -146,3 +146,13 @@ fn killed_bus_is_unavailable_and_the_worker_ends() {
     assert_eq!(next(&rx), Some(Err(Unavailable)));
     assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
 }
+
+/// B4: the bus answers a timed-out activation with `TimedOut`; step 1 forwards it.
+#[test]
+fn bus_activation_timeout_is_reported_and_the_worker_ends() {
+    let bus = Bus::start_with_activation_timeout(Duration::from_millis(500));
+    let (sink, rx) = channel_sink(None);
+    Box::new(source(&bus)).follow(sink);
+    assert_eq!(next(&rx), Some(Err(Timeout)));
+    assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
+}

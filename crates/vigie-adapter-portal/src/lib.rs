@@ -152,9 +152,7 @@ async fn subscribe(
         )
         .await;
     match started {
-        // zbus 6 reports any error name that `fdo::Error` defines as `Error::FDO`, whoever sent the reply;
-        // other names stay `MethodError`.
-        Err(zbus::Error::MethodError(..) | zbus::Error::FDO(_)) => {}
+        Err(e) if ignored_at_start(&e) => {}
         other => {
             other.map_err(|e| map_error(&e))?;
         }
@@ -185,6 +183,14 @@ async fn subscribe(
         .await
         .map_err(|e| map_error(&e))?;
     Ok((connection, proxy, signals))
+}
+
+/// Step 1 tolerates a bus refusal unless it is a timeout (ADR-0016 §6 point 1, #1165).
+/// zbus 6 reports any error name that `fdo::Error` defines as `Error::FDO`, whoever sent the
+/// reply; other names stay `MethodError`.
+fn ignored_at_start(error: &zbus::Error) -> bool {
+    matches!(error, zbus::Error::MethodError(..) | zbus::Error::FDO(_))
+        && map_error(error) != ColorSchemeError::Timeout
 }
 
 async fn read_one(proxy: &Proxy<'_>) -> Reading {
@@ -224,9 +230,9 @@ fn map_error(error: &zbus::Error) -> ColorSchemeError {
             zbus::fdo::Error::UnknownMethod(_) | zbus::fdo::Error::UnknownInterface(_) => {
                 ColorSchemeError::Unsupported
             }
-            zbus::fdo::Error::NoReply(_)
-            | zbus::fdo::Error::TimedOut(_)
-            | zbus::fdo::Error::Timeout(_) => ColorSchemeError::Timeout,
+            zbus::fdo::Error::TimedOut(_) | zbus::fdo::Error::Timeout(_) => {
+                ColorSchemeError::Timeout
+            }
             _ => ColorSchemeError::Unavailable,
         },
         _ => ColorSchemeError::Unavailable,
@@ -294,7 +300,7 @@ mod tests {
             ),
             (
                 "org.freedesktop.DBus.Error.NoReply",
-                ColorSchemeError::Timeout,
+                ColorSchemeError::Unavailable,
             ),
             (
                 "org.freedesktop.DBus.Error.TimedOut",
@@ -315,5 +321,26 @@ mod tests {
             map_error(&zbus::Error::Unsupported),
             ColorSchemeError::Unavailable
         );
+    }
+
+    #[test]
+    fn step_one_forwards_timeouts_and_ignores_the_rest() {
+        for name in [
+            "org.freedesktop.DBus.Error.TimedOut",
+            "org.freedesktop.DBus.Error.Timeout",
+        ] {
+            assert!(!ignored_at_start(&error_reply(name)), "{name}");
+        }
+        for name in [
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.NoReply",
+            "org.freedesktop.DBus.Error.AccessDenied",
+            "org.freedesktop.portal.Error.NotFound",
+        ] {
+            assert!(ignored_at_start(&error_reply(name)), "{name}");
+        }
+        let io =
+            zbus::Error::InputOutput(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+        assert!(!ignored_at_start(&io));
     }
 }
