@@ -752,6 +752,7 @@ mod tests {
             ColorSchemeError::Unsupported,
             ColorSchemeError::Timeout,
             ColorSchemeError::UnknownValue,
+            ColorSchemeError::Disconnected,
         ] {
             let mut s = session(ColorScheme::Dark);
             let e = s.on_scheme(Err(err));

@@ -231,6 +231,7 @@ fn map_error(error: &zbus::Error) -> ColorSchemeError {
             zbus::fdo::Error::TimedOut(_) | zbus::fdo::Error::Timeout(_) => {
                 ColorSchemeError::Timeout
             }
+            zbus::fdo::Error::NoReply(_) => ColorSchemeError::Disconnected,
             _ => ColorSchemeError::Unavailable,
         },
         _ => ColorSchemeError::Unavailable,
@@ -298,7 +299,7 @@ mod tests {
             ),
             (
                 "org.freedesktop.DBus.Error.NoReply",
-                ColorSchemeError::Unavailable,
+                ColorSchemeError::Disconnected,
             ),
             (
                 "org.freedesktop.DBus.Error.TimedOut",
