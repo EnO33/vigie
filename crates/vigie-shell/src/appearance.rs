@@ -425,9 +425,15 @@ mod tests {
 
     #[test]
     fn scheme_errors_are_logged_once_per_episode() {
-        use ColorSchemeError::{SettingNotFound, Timeout, UnknownValue, Unsupported};
+        use ColorSchemeError::{Disconnected, SettingNotFound, Timeout, UnknownValue, Unsupported};
         let (mut look, chrome) = (look(), Chrome::default());
-        for e in [Timeout, Unsupported, SettingNotFound, UnknownValue] {
+        for e in [
+            Timeout,
+            Unsupported,
+            SettingNotFound,
+            UnknownValue,
+            Disconnected,
+        ] {
             chrome.lines.borrow_mut().clear();
             scheme(&mut look, &chrome, Err(e));
             assert_eq!(*chrome.lines.borrow(), [e.to_string()]);
