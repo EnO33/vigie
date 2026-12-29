@@ -275,6 +275,7 @@ mod tests {
             | ShellEvent::Ui(_)
             | ShellEvent::PanelKeys(_)
             | ShellEvent::RevealChord
+            | ShellEvent::ChromeFocus(_)
             | ShellEvent::KeysStopped
             | ShellEvent::ChromeLost
             | ShellEvent::ChromeReloadDue(_)
@@ -576,6 +577,7 @@ mod tests {
             | ShellEvent::Ui(_)
             | ShellEvent::PanelKeys(_)
             | ShellEvent::RevealChord
+            | ShellEvent::ChromeFocus(_)
             | ShellEvent::KeysStopped
             | ShellEvent::ChromeLost
             | ShellEvent::ChromeReloadDue(_)

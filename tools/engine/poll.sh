@@ -57,10 +57,12 @@ card_off() {
   store_appearance light blue tint false "$1"
 }
 
-# store_appearance <theme> <accent> <backdrop> <card true|false> <config home> : writes the stored appearance of the shell.
+# store_appearance <theme> <accent> <backdrop> <card true|false> <config home> [compact true|false] : writes the stored
+# appearance of the shell; compact is written only when given.
 store_appearance() {
   mkdir -p "$5/vigie"
   printf 'theme = "%s"\naccent = "%s"\nbackdrop = "%s"\ncard = %s\n' "$1" "$2" "$3" "$4" >"$5/vigie/appearance.toml"
+  [ -z "${6:-}" ] || printf 'compact = %s\n' "$6" >>"$5/vigie/appearance.toml"
 }
 
 # temp_home : fresh HOME and XDG dirs under $T (the caller owns $T and its cleanup).

@@ -3614,8 +3614,18 @@ fn escape_on(
 /// Holds a real Escape: the X server auto-repeats it, so the page sees one press and repeats.
 fn hold_escape(ui: &Ui) -> Result<(), String> {
     ui.chrome.focus().map_err(|e| e.to_string())?;
+    // The press must not leave before the document has the keyboard focus, or it is lost.
+    wait_focus(ui, true)?;
     ui.received.borrow_mut().clear();
-    xtest(&["hold-escape"])
+    eval_ok(ui, "window.firsts = 0; 1")?;
+    xtest(&["hold-escape"])?;
+    // The press itself (repeat == false) must have reached the document, not only its repeats.
+    wait_js(
+        ui,
+        "String(window.firsts)",
+        "\"1\"",
+        "the first, non-repeated Escape keydown was lost",
+    )
 }
 
 /// Dispatches a plain cancelable `Escape` keydown on `selector`; closing a panel posts its own message.
@@ -3755,7 +3765,7 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
     // The server auto-repeats a really held Escape: the probe proves repeated keydowns reached the document.
     eval_ok(
         ui,
-        "window.repeats = 0; window.probe = (e) => { if (e.key === 'Escape' && e.repeat) window.repeats += 1; }; document.addEventListener('keydown', window.probe, true); 1",
+        "window.repeats = 0; window.firsts = 0; window.probe = (e) => { if (e.key === 'Escape') { if (e.repeat) window.repeats += 1; else window.firsts += 1; } }; document.addEventListener('keydown', window.probe, true); 1",
     )?;
     // A held Escape in the open history panel closes it and does not conceal.
     eval_ok(
