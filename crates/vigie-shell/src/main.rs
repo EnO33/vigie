@@ -434,7 +434,7 @@ where
     C: FnMut(PageArea),
     R: FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
     F: FnOnce(&mut E) -> Result<(), PageEngineError>,
-    G: FnOnce() -> Result<(), ChromeError>,
+    G: FnOnce(),
 {
     let applied = on_resize(
         surface.engine,
@@ -469,7 +469,7 @@ fn on_dock<E, C, R, F, G>(
     C: FnOnce(PageArea),
     R: FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
     F: FnOnce(&mut E) -> Result<(), PageEngineError>,
-    G: FnOnce() -> Result<(), ChromeError>,
+    G: FnOnce(),
 {
     let applied = on_resize(engine, set_chrome, size, dock.state, frame, episode);
     follow_layout(panel, applied);
@@ -485,10 +485,8 @@ fn on_dock<E, C, R, F, G>(
             }
         }
         Focus::Interface => {
-            if panel.is_open()
-                && let Err(error) = focus_interface()
-            {
-                report(&error);
+            if panel.is_open() {
+                focus_interface();
             }
         }
     }
@@ -1273,10 +1271,7 @@ mod tests {
                     $seen.borrow_mut().focused = true;
                     Ok(())
                 },
-                focus_interface: || {
-                    $seen.borrow_mut().interface_focused = true;
-                    Ok(())
-                },
+                focus_interface: || $seen.borrow_mut().interface_focused = true,
             }
         };
     }
