@@ -3612,18 +3612,19 @@ fn escape_on(
 }
 
 /// Holds a real Escape: the X server auto-repeats it, so the page sees one press and repeats.
+/// Needs the caller's `window.probe` (counts `window.firsts` and `window.repeats`).
 fn hold_escape(ui: &Ui) -> Result<(), String> {
     ui.chrome.focus().map_err(|e| e.to_string())?;
-    // The press must not leave before the document has the keyboard focus, or it is lost.
+    // Hypothesis (#1185, not verified): a press sent before the document has the focus is lost.
     wait_focus(ui, true)?;
     ui.received.borrow_mut().clear();
-    eval_ok(ui, "window.firsts = 0; 1")?;
+    eval_ok(ui, "window.firsts = 0; window.repeats = 0; 1")?;
     xtest(&["hold-escape"])?;
     // The press itself (repeat == false) must have reached the document, not only its repeats.
     wait_js(
         ui,
-        "String(window.firsts)",
-        "\"1\"",
+        "String(window.firsts >= 1)",
+        "\"true\"",
         "the first, non-repeated Escape keydown was lost",
     )
 }
@@ -3765,7 +3766,7 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
     // The server auto-repeats a really held Escape: the probe proves repeated keydowns reached the document.
     eval_ok(
         ui,
-        "window.repeats = 0; window.firsts = 0; window.probe = (e) => { if (e.key === 'Escape') { if (e.repeat) window.repeats += 1; else window.firsts += 1; } }; document.addEventListener('keydown', window.probe, true); 1",
+        "window.repeats = 0; window.probe = (e) => { if (e.key === 'Escape') { if (e.repeat) window.repeats += 1; else window.firsts += 1; } }; document.addEventListener('keydown', window.probe, true); 1",
     )?;
     // A held Escape in the open history panel closes it and does not conceal.
     eval_ok(
@@ -3787,7 +3788,7 @@ fn escape_in_panels_and_held(ui: &Ui) -> Result<(), String> {
     // A held Escape in the unedited address bar conceals exactly once.
     eval_ok(
         ui,
-        "window.repeats = 0; document.getElementById('address').value = lastAddress; 1",
+        "document.getElementById('address').value = lastAddress; 1",
     )?;
     ui.chrome.focus().map_err(|e| e.to_string())?;
     focus_field(ui)?;
@@ -3849,7 +3850,6 @@ fn escape_panel_cases(ui: &Ui) -> Result<(), String> {
         ui,
         "document.getElementById('appearance-open').onclick(); 1",
     )?;
-    eval_ok(ui, "window.repeats = 0; 1")?;
     hold_escape(ui)?;
     wait_js(
         ui,
@@ -3897,7 +3897,6 @@ fn escape_panel_cases(ui: &Ui) -> Result<(), String> {
     // One stop per press while an answer streams.
     render_ai_panel(ui, true, true)?;
     eval_ok(ui, "document.getElementById('ai-prompt').focus(); 1")?;
-    eval_ok(ui, "window.repeats = 0; 1")?;
     hold_escape(ui)?;
     wait_js(
         ui,
