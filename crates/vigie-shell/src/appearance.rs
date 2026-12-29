@@ -47,7 +47,8 @@ impl<S: WindowSurface, St: AppearanceStore> Look<S, St> {
     /// `Unavailable`): no portal at start is a normal desktop and stays quiet. After a
     /// success, `Unavailable` means the signal stream ended, i.e. the session bus connection was
     /// lost (the stream does not track the portal's owner): that is logged once (#1175). A portal
-    /// crash during the first read (`NoReply`) is still silent.
+    /// crash during the first read is reported by the port as `Disconnected`, which is logged
+    /// (#1178).
     fn scheme_line(
         &mut self,
         reading: Result<ColorScheme, ColorSchemeError>,
@@ -424,9 +425,15 @@ mod tests {
 
     #[test]
     fn scheme_errors_are_logged_once_per_episode() {
-        use ColorSchemeError::{SettingNotFound, Timeout, UnknownValue, Unsupported};
+        use ColorSchemeError::{Disconnected, SettingNotFound, Timeout, UnknownValue, Unsupported};
         let (mut look, chrome) = (look(), Chrome::default());
-        for e in [Timeout, Unsupported, SettingNotFound, UnknownValue] {
+        for e in [
+            Timeout,
+            Unsupported,
+            SettingNotFound,
+            UnknownValue,
+            Disconnected,
+        ] {
             chrome.lines.borrow_mut().clear();
             scheme(&mut look, &chrome, Err(e));
             assert_eq!(*chrome.lines.borrow(), [e.to_string()]);
@@ -443,6 +450,17 @@ mod tests {
         let (mut look, chrome) = (look(), Chrome::default());
         scheme(&mut look, &chrome, Err(ColorSchemeError::Unavailable));
         assert!(chrome.lines.borrow().is_empty(), "clean start is silent");
+    }
+
+    #[test]
+    fn a_portal_crash_during_the_first_read_is_logged_once() {
+        let (mut look, chrome) = (look(), Chrome::default());
+        scheme(&mut look, &chrome, Err(ColorSchemeError::Disconnected));
+        scheme(&mut look, &chrome, Err(ColorSchemeError::Disconnected));
+        assert_eq!(
+            *chrome.lines.borrow(),
+            [ColorSchemeError::Disconnected.to_string()]
+        );
     }
 
     #[test]

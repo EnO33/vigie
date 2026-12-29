@@ -380,13 +380,11 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use vigie_app::ai::{ApiKey, Message, MessageText, ModelName, Role};
-    use vigie_app::ports::{
-        LlmError, LlmProvider, LlmRequest, SecretStore, SecretStoreError, Settings, SettingsError,
-    };
-    use vigie_domain::OllamaEndpoint;
+    use vigie_app::ai::{ApiKey, Message, MessageText, Role};
+    use vigie_app::ports::{LlmError, LlmProvider, LlmRequest, SecretStore, SecretStoreError};
 
     use super::*;
+    use crate::test_support::FakeSettings;
 
     fn conversation(text: &str) -> Conversation {
         Conversation::new(vec![Message {
@@ -804,25 +802,6 @@ mod tests {
         }
     }
 
-    struct NoSettings;
-    impl Settings for NoSettings {
-        fn search_engine(&self) -> Result<Option<vigie_domain::SearchEngine>, SettingsError> {
-            Ok(None)
-        }
-        fn history_enabled(&self) -> Result<bool, SettingsError> {
-            Ok(true)
-        }
-        fn ai_model(&self, _: ProviderKind) -> Result<Option<ModelName>, SettingsError> {
-            Ok(None)
-        }
-        fn ollama_endpoint(&self) -> Result<Option<OllamaEndpoint>, SettingsError> {
-            Ok(None)
-        }
-        fn ai_default_provider(&self) -> Result<Option<ProviderKind>, SettingsError> {
-            Ok(None)
-        }
-    }
-
     struct Refusing;
     impl LlmProvider for Refusing {
         fn stream(
@@ -841,7 +820,7 @@ mod tests {
             send_to_model(
                 provider,
                 conversation,
-                &NoSettings,
+                &FakeSettings::new(),
                 &WitnessStore,
                 &Refusing,
                 cancel,

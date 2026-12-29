@@ -37,6 +37,7 @@
   ui_drive.py appearance-walk OUT_DIR THEME   keyboard only: Tab to "Appearance", Enter, arrow through the four groups with one PNG per focused control
                                        (OUT_DIR/THEME-GROUP-N.png), close, check the focus is back on the opener. Prints one `shot FILE ring=yes|no|unknown`
                                        line per PNG, then `opener_tabs=`, `theme_observed=`, `closed_focus_on_opener=` and `reopened=`; THEME: light|dark|high-contrast|sage
+  ui_drive.py appearance-compact       opens the Appearance section like appearance-walk, Tabs to "Use compact mode" by its focus ring (at most TAB_LIMIT presses, exit 1 otherwise), Space
   ui_drive.py cue-shots OUT_DIR THEME  story #1001: THEME chosen in the Appearance section by keys, then in the AI panel `THEME-select-closed.png`, `THEME-option-hover.png`
                                        (pointer on an option of the open provider popup) and `THEME-button-hover.png` (pointer on an enabled button);
                                        prints `theme_observed=`, `panel_observed=`, `select_face_pixel=`, `popup_observed=` and per cue `<cue>_rest_pixel=` (before the hover) and `<cue>_hover_pixel=` (`#rrggbb`, `none` when unread)
@@ -680,6 +681,9 @@ APPEARANCE_CLOSE_BOX = (247, 63, 48, 25)
 RADIO_SIZE = (13, 13)  # box of a radio or a checkbox, left edge x = 14
 OPTION_X = 14
 GROUP_ROWS = {"theme": (123, 145, 167, 189, 211), "accent": (263, 285, 307, 329, 351), "backdrop": (403, 425), "card": (477,)}
+# The compact checkbox, measured under Xvfb on an 800x600 window with the box focused (the focus scrolls the panel to its end):
+# its ring is at x 12-13 and 40-41, wider than a radio's, and its mid row is y 453.
+COMPACT_BOX = (15, 447, 24, 13)
 RING_BAND = 5  # the ring sits 1 px (offset) + 2 px (width) outside the control box
 TAB_LIMIT = 12
 
@@ -880,6 +884,19 @@ def open_appearance(height, who):
     if not start:
         sys.exit(f"{who}: the section did not open with the focus on a theme radio")
     return shown, start, tabs
+
+
+def appearance_compact(height):
+    """Opens the Appearance section, Tabs to #appearance-compact (focus ring, at most TAB_LIMIT presses) and presses Space."""
+    shown, _, _ = open_appearance(height, "appearance-compact")
+    box, accent = COMPACT_BOX, [accent_rgb(shown, 0)]
+    for _ in range(TAB_LIMIT):
+        key(KEY_NAMES["tab"])
+        if ring_state(box, accent, timeout=0.3) == "yes":
+            # Space hides the chrome, the panel with it: the toggle is read on the page layout by the caller, not on the box.
+            key(KEY_NAMES["space"])
+            return
+    sys.exit(f"appearance-compact: #appearance-compact not reached within {TAB_LIMIT} Tab presses")
 
 
 def choose_theme(theme, height):
@@ -1153,6 +1170,9 @@ def main():
         mark_driven()
     elif cmd == "appearance-walk":
         appearance_walk(sys.argv[2], sys.argv[3], width, height)
+        mark_driven()
+    elif cmd == "appearance-compact":
+        appearance_compact(height)
         mark_driven()
     elif cmd == "theme-switch":
         theme_switch(int(sys.argv[2]), width, height)

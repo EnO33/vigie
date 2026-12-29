@@ -3291,6 +3291,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     focus_sink_sees_in_then_out(&ui, &chrome_view)?;
     panel_chord_reaches_the_handler(&ui)?;
     pointer_watch_reports_zone_changes(&ui)?;
+    pointer_watch_ignores_foreign_window(&ui)?;
     let (mut engine, tab, events) = page_cannot_reach_bridge(env, &mut ui, port)?;
     abandoned_draft(&ui)?;
     // After `abandoned_draft`: it clicks the page view, which must not hold the hostile page.
@@ -3375,6 +3376,73 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
     })();
     // Restore even when a step failed, so later scenarios see the original setting.
     gtk::prelude::GtkSettingsExt::set_gtk_enable_animations(&settings, original);
+    result
+}
+
+/// A window of another X client over the left edge hides the pointer from the watch: `Outside`,
+/// never `Edge`; once it is gone the same position reads `Edge` again.
+fn pointer_watch_ignores_foreign_window(ui: &Ui) -> Result<(), String> {
+    use std::io::BufRead;
+    use vigie_app::reveal::PointerZone::{Edge, Outside};
+    let window = ui.window.gtk_window();
+    let gdk_window = gtk::prelude::WidgetExt::window(window).ok_or("window not realized")?;
+    let origin = window_origin(&ui.window)?;
+    let (w, h) = (gdk_window.width(), gdk_window.height());
+    let sf = gdk_window.scale_factor();
+    pointer_at(origin, sf, 700, 10)?;
+    pump(Duration::from_millis(100), || false);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&seen);
+    let _watch = vigie_adapter_wry::watch_pointer(
+        window,
+        move || (200, u32::try_from(w).unwrap_or(0)),
+        move |zone| sink.borrow_mut().push(zone),
+    )
+    .map_err(|e| e.to_string())?;
+    // A separate process: GDK must not know the covering window.
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/engine/cover_window.py");
+    let mut cover = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&script)
+        .args([
+            (origin.0.saturating_mul(sf)).to_string(),
+            (origin.1.saturating_mul(sf)).to_string(),
+            (50_i32.saturating_mul(sf)).to_string(),
+            (h.saturating_mul(sf)).to_string(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        let stdout = cover.stdout.take().ok_or("no cover stdout")?;
+        let mut line = String::new();
+        std::io::BufReader::new(stdout)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        check(line.trim() == "ready", "cover window mapped")?;
+        pointer_at(origin, sf, 1, 10)?;
+        wait_until("covered edge reads Outside", || {
+            Ok(seen.borrow().last() == Some(&Outside))
+        })?;
+        pump(Duration::from_millis(200), || false);
+        check(
+            !seen.borrow().contains(&Edge),
+            &format!("Edge under a foreign window: {:?}", seen.borrow()),
+        )?;
+        drop(cover.stdin.take()); // closing stdin unmaps the cover
+        wait_until("uncovered edge reads Edge", || {
+            Ok(seen.borrow().last() == Some(&Edge))
+        })?;
+        check(
+            *seen.borrow() == [Outside, Edge],
+            &format!("zones reported: {:?}", seen.borrow()),
+        )
+    })();
+    drop(cover.stdin.take());
+    drop(cover.wait());
+    pointer_at(origin, sf, 0, 0)?;
     result
 }
 

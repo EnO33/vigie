@@ -3,6 +3,7 @@
 
 use std::ops::ControlFlow;
 use std::sync::mpsc;
+use std::task::Poll;
 use std::thread;
 use std::time::Duration;
 
@@ -11,8 +12,9 @@ use vigie_app::appearance::ColorScheme;
 use vigie_app::ports::{ColorSchemeError, ColorSchemeSource, SchemeSink};
 use zbus::OwnedVariant;
 use zbus::connection::Builder;
+use zbus::message::Type;
 use zbus::proxy::{Builder as ProxyBuilder, CacheProperties, SignalStream};
-use zbus::{Connection, Proxy};
+use zbus::{Connection, MatchRule, Message, MessageStream, Proxy};
 
 /// Bound of every bus call after the connection is open (ADR-0016 §6 point 4).
 pub const CALL_BOUND: Duration = Duration::from_secs(10);
@@ -101,36 +103,97 @@ fn run(source: &PortalColorScheme, delivery: &mut Delivery) {
     zbus::block_on(follow_portal(source, delivery));
 }
 
+/// What woke the follow loop.
+enum Event {
+    Setting(Option<Message>),
+    Owner(Option<zbus::Result<Message>>),
+}
+
 async fn follow_portal(source: &PortalColorScheme, delivery: &mut Delivery) {
-    let (_connection, proxy, signals) = match subscribe(source).await {
+    let Subscription {
+        proxy,
+        signals,
+        owner_changes,
+        owner,
+        ..
+    } = match subscribe(source).await {
         Ok(parts) => parts,
         Err(error) => {
             delivery.deliver_last(Err(error));
             return;
         }
     };
-    if delivery.deliver(read_one(&proxy).await).is_break() {
+    let first = read_one(&proxy).await;
+    // The portal's connection is gone: the signal stream can never deliver again (ADR-0016 §6).
+    if first == Err(ColorSchemeError::Disconnected) {
+        delivery.deliver_last(first);
+        return;
+    }
+    if delivery.deliver(first).is_break() {
         return;
     }
     let mut signals = std::pin::pin!(signals);
-    while let Some(message) = std::future::poll_fn(|cx| signals.as_mut().poll_next(cx)).await {
-        let reading = message
-            .body()
-            .deserialize::<(String, String, OwnedVariant)>()
-            .map_or(Err(ColorSchemeError::UnknownValue), |(_, _, value)| {
-                scheme_from(value)
-            });
-        if delivery.deliver(reading).is_break() {
-            return;
+    let mut owner_changes = std::pin::pin!(owner_changes);
+    loop {
+        // Settings first, then the owner watch (§6 point 1).
+        let event = std::future::poll_fn(|cx| {
+            if let Poll::Ready(m) = signals.as_mut().poll_next(cx) {
+                return Poll::Ready(Event::Setting(m));
+            }
+            if let Poll::Ready(m) = owner_changes.as_mut().poll_next(cx) {
+                return Poll::Ready(Event::Owner(m));
+            }
+            Poll::Pending
+        })
+        .await;
+        match event {
+            Event::Setting(Some(message)) => {
+                let reading = message
+                    .body()
+                    .deserialize::<(String, String, OwnedVariant)>()
+                    .map_or(Err(ColorSchemeError::UnknownValue), |(_, _, value)| {
+                        scheme_from(value)
+                    });
+                if delivery.deliver(reading).is_break() {
+                    return;
+                }
+            }
+            Event::Owner(Some(Ok(message))) => {
+                if portal_lost(&message, &owner) {
+                    delivery.deliver_last(Err(ColorSchemeError::Disconnected));
+                    return;
+                }
+            }
+            // A failed read is followed by the end of the stream.
+            Event::Owner(Some(Err(_))) => {}
+            Event::Setting(None) | Event::Owner(None) => {
+                delivery.deliver_last(Err(ColorSchemeError::Unavailable));
+                return;
+            }
         }
     }
-    delivery.deliver_last(Err(ColorSchemeError::Unavailable));
 }
 
-/// Steps 0 to 3 of ADR-0016 §6 point 1: connect, activate, find the owner, subscribe to it.
-async fn subscribe(
-    source: &PortalColorScheme,
-) -> Result<(Connection, Proxy<'static>, SignalStream<'static>), ColorSchemeError> {
+/// Whether this `NameOwnerChanged` says that `owner` let go of the portal name. Any other
+/// change, or a body of another type, is not about the portal we follow.
+fn portal_lost(message: &Message, owner: &str) -> bool {
+    message
+        .body()
+        .deserialize::<(&str, &str, &str)>()
+        .is_ok_and(|(_, old_owner, _)| old_owner == owner)
+}
+
+/// The streams and the owner found by `subscribe`; `_connection` keeps the bus open.
+struct Subscription {
+    _connection: Connection,
+    proxy: Proxy<'static>,
+    signals: SignalStream<'static>,
+    owner_changes: MessageStream,
+    owner: String,
+}
+
+/// ADR-0016 §6 point 1: connect, activate, watch the name, find the owner, subscribe to it.
+async fn subscribe(source: &PortalColorScheme) -> Result<Subscription, ColorSchemeError> {
     let builder = match &source.bus_address {
         Some(address) => Builder::address(address.as_str()),
         None => Builder::session(),
@@ -155,6 +218,20 @@ async fn subscribe(
     {
         return Err(map_error(&e));
     }
+    // Opened before `GetNameOwner`: no owner change after it can be missed. The sender is the
+    // bus's unique-style name, so zbus checks it against the header sender (`MatchRule::matches`).
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender("org.freedesktop.DBus")
+        .path("/org/freedesktop/DBus")
+        .interface("org.freedesktop.DBus")
+        .member("NameOwnerChanged")
+        .arg(0, PORTAL)
+        .build()
+        .map_err(|e| map_error(&e))?;
+    let owner_changes = MessageStream::for_match_rule(rule, &connection, None)
+        .await
+        .map_err(|e| map_error(&e))?;
     let owner: String = connection
         .call_method(
             Some("org.freedesktop.DBus"),
@@ -169,7 +246,7 @@ async fn subscribe(
         .deserialize()
         .map_err(|e| map_error(&e))?;
     let proxy = ProxyBuilder::<Proxy<'static>>::new(&connection)
-        .destination(owner)
+        .destination(owner.clone())
         .path(PATH)
         .interface(INTERFACE)
         .cache_properties(CacheProperties::No)
@@ -180,7 +257,13 @@ async fn subscribe(
         .receive_signal_with_args("SettingChanged", &[(0, NAMESPACE), (1, KEY)])
         .await
         .map_err(|e| map_error(&e))?;
-    Ok((connection, proxy, signals))
+    Ok(Subscription {
+        _connection: connection,
+        proxy,
+        signals,
+        owner_changes,
+        owner,
+    })
 }
 
 /// Step 1 tolerates a bus refusal unless it is a timeout (ADR-0016 §6 point 1, #1165).
@@ -231,6 +314,7 @@ fn map_error(error: &zbus::Error) -> ColorSchemeError {
             zbus::fdo::Error::TimedOut(_) | zbus::fdo::Error::Timeout(_) => {
                 ColorSchemeError::Timeout
             }
+            zbus::fdo::Error::NoReply(_) => ColorSchemeError::Disconnected,
             _ => ColorSchemeError::Unavailable,
         },
         _ => ColorSchemeError::Unavailable,
@@ -262,11 +346,32 @@ mod tests {
         assert_eq!(scheme_from(value(1i32)), unknown);
     }
 
+    fn owner_changed<B: serde::Serialize + zbus::zvariant::DynamicType>(body: &B) -> Message {
+        Message::signal(
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+        )
+        .build(body)
+        .expect("signal")
+    }
+
+    #[test]
+    fn portal_lost_only_when_the_followed_owner_lets_go() {
+        let lost = owner_changed(&("p", ":1.1", ""));
+        let taken_over = owner_changed(&("p", ":1.1", ":1.9"));
+        let appeared = owner_changed(&("p", "", ":1.5"));
+        let wrong_type = owner_changed(&(1u32, 2u32));
+        assert!(portal_lost(&lost, ":1.1"));
+        assert!(portal_lost(&taken_over, ":1.1"));
+        assert!(!portal_lost(&appeared, ":1.1"));
+        assert!(!portal_lost(&lost, ":1.2"));
+        assert!(!portal_lost(&wrong_type, ":1.1"));
+    }
+
     fn error_reply(name: &str) -> zbus::Error {
-        let call = zbus::Message::method_call("/", "M")
-            .build(&())
-            .expect("call");
-        let reply = zbus::Message::error(&call.header(), name)
+        let call = Message::method_call("/", "M").build(&()).expect("call");
+        let reply = Message::error(&call.header(), name)
             .build(&())
             .expect("error reply");
         zbus::Error::from(reply)
@@ -298,7 +403,7 @@ mod tests {
             ),
             (
                 "org.freedesktop.DBus.Error.NoReply",
-                ColorSchemeError::Unavailable,
+                ColorSchemeError::Disconnected,
             ),
             (
                 "org.freedesktop.DBus.Error.TimedOut",

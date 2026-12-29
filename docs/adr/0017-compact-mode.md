@@ -27,7 +27,7 @@ Order from `VISION.md`: privacy > hostile web > secrets > robustness > performan
 | F3 | Spacing is four tokens `--space-1..4` = 2, 4, 6, 8 px; font sizes are separate tokens. No rule or test enforces a 24 × 24 px target today. | `crates/vigie-app/src/design.rs` l. 233-241; `crates/vigie-adapter-wry/src/tokens_css.rs` l. 177; `grep -n "min-height\|24px" crates/vigie-adapter-wry/assets/chrome.html` |
 | F4 | The toplevel chord mechanism (`connect_key_press_event` on the tao window, autorepeat guard, group-0 fallback) is generic; only `is_panel_toggle` names the key. | `crates/vigie-adapter-wry/src/shortcut.rs` l. 24-116 |
 | F5 | `Ctrl+Shift+S` is bound by neither the GNOME WM defaults nor openbox's default `rc.xml`; GTK 3's default key theme is empty (bindings are inline in widget code, not read). | `/usr/share/glib-2.0/schemas/org.gnome.desktop.wm.keybindings.gschema.xml` (all defaults use `Alt`, `Super` or `Control+Alt`); `/etc/xdg/openbox/rc.xml` l. 196-316 (`C-A-*`, `S-A-*`, `W-*`, `A-*`, `Print`); `/usr/share/themes/Default/gtk-3.0/gtk-keys.css` |
-| F6 | GDK 0.19 has `Display::default_seat`, `Seat::pointer` (both `Option`), `Window::device_position(&Device) -> (Option<Window>, i32, i32, ModifierType)`; glib 0.22.11 (the only glib in `Cargo.lock`; `gtk-0.19.0/Cargo.toml` requires `glib = "0.22"`) has `timeout_add_local(Duration, F) -> SourceId`; `gtk::Layout` has `put`, `move_`, and `ContainerExt::remove`. | `gdk-0.19.0/src/auto/display.rs` l. 85, `src/auto/seat.rs` l. 54, `src/auto/window.rs` l. 327; `glib-0.22.11/src/source.rs` l. 455; `gtk-0.19.0/src/auto/layout.rs` l. 362, 374, `src/auto/container.rs` l. 228 |
+| F6 | GDK 0.19 has `Display::default_seat`, `Seat::pointer` (both `Option`), `Window::device_position(&Device) -> (Option<Window>, i32, i32, ModifierType)`, `DeviceExt::window_at_position(&self) -> (Option<Window>, i32, i32)`; glib 0.22.11 (the only glib in `Cargo.lock`; `gtk-0.19.0/Cargo.toml` requires `glib = "0.22"`) has `timeout_add_local(Duration, F) -> SourceId`; `gtk::Layout` has `put`, `move_`, and `ContainerExt::remove`. | `gdk-0.19.0/src/auto/display.rs` l. 85, `src/auto/seat.rs` l. 54, `src/auto/window.rs` l. 327, `src/auto/device.rs` l. 230; `glib-0.22.11/src/source.rs` l. 455; `gtk-0.19.0/src/auto/layout.rs` l. 362, 374, `src/auto/container.rs` l. 228 |
 | F7 | The card ships square, no Shape (ADR-0016 §7): the card is only the page view's bounds. | `docs/adr/0016-themes.md` §7 |
 | F8 | The chrome is driven through concrete `WryChrome` methods (`render`, `focus`, `set_area`…), not a port trait; `WryPageEngine::focus_view(TabId)` exists outside the `PageEngine` port. | `crates/vigie-adapter-wry/src/chrome.rs` l. 472-600; `crates/vigie-adapter-wry/src/engine.rs` l. 336 |
 | F9 | `Escape` in the chrome (as merged in #1135, #1140): an edited, unsubmitted address consumes it (l. 195-197); AI stop while sending (l. 771). One listener, registered last (l. 957-962), ignores `defaultPrevented`, `repeat`, modified Escape and IME composition, closes the innermost open panel (appearance, keys, history), and only when none is open posts `conceal`. | `crates/vigie-adapter-wry/assets/chrome.html` |
@@ -112,9 +112,11 @@ three adapter functions below.
   the page never sees it and WebKit bindings cannot collide (F4). Chosen over `Ctrl+Shift+B`,
   `Ctrl+\`, `F6`: `S` was measured in the spike (24 of 24 keystrokes), no WM default binds it (F5),
   and it does not depend on a layout-specific key such as `\`.
-- **Hover**: a `glib::timeout_add_local` poller reads `device_position` of the seat pointer on the
-  toplevel's `gdk::Window` every 16 ms, maps it with `pointer_zone` and emits a `PointerZone` only
-  when it changes. The host reads the pointer, so a page script can neither fake nor block a reveal.
+- **Hover**: a `glib::timeout_add_local` poller reads the seat pointer every 16 ms. It first asks
+  `DeviceExt::window_at_position` which window is under the pointer: when that is not Vigie's
+  toplevel (another client's window, or one of Vigie's own popups), the pointer reads `Outside`.
+  Otherwise it reads `device_position` on the toplevel's `gdk::Window`, maps it with `pointer_zone`
+  and emits a `PointerZone` only when it changes. The host reads the pointer, so a page script can neither fake nor block a reveal.
   It runs only while compact mode is on (the `SourceId` is removed when it is turned off). No seat,
   no pointer or no `gdk::Window` → `HoverError::Unavailable`, reported once; the chord still works.
 - **Focus**: focus-in and focus-out of the chrome widget become `Focus(bool)`; `FocusTarget::Page`

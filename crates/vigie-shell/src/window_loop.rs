@@ -48,7 +48,7 @@ type WindowSurface<'a> = Surface<
     Box<dyn FnMut(PageArea) + 'a>,
     Box<dyn FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError> + 'a>,
     Box<dyn FnOnce(&mut WryPageEngine) -> Result<(), PageEngineError> + 'a>,
-    Box<dyn FnOnce() -> Result<(), ChromeError> + 'a>,
+    Box<dyn FnOnce() + 'a>,
 >;
 
 /// What the window shows: the engine, the interface view, the window and the layout episode.
@@ -84,7 +84,12 @@ impl RevealPort for RevealViews<'_> {
 impl Screen {
     /// The window's side of [`Surface`]: the real engine, chrome and window. `active` is the tab
     /// the page focus returns to.
-    fn surface(&mut self, frame: Frame, active: Option<TabId>) -> WindowSurface<'_> {
+    fn surface<'a>(
+        &'a mut self,
+        frame: Frame,
+        active: Option<TabId>,
+        reveal: &'a mut Reveal,
+    ) -> WindowSurface<'a> {
         let (chrome, chrome_area) = (&self.chrome, &self.chrome_area);
         Surface {
             engine: &mut self.engine,
@@ -97,7 +102,9 @@ impl Screen {
             }),
             render: Box::new(|v| chrome.render_ai(v)),
             focus: Box::new(move |e| active.map_or(Ok(()), |tab| e.focus_view(tab))),
-            focus_interface: Box::new(|| chrome.focus()),
+            focus_interface: Box::new(move || {
+                reveal.focus_chrome(&mut RevealViews { chrome }, &mut |m| report(m));
+            }),
         }
     }
 
@@ -326,12 +333,13 @@ impl WindowLoop {
     }
 
     fn recover(&mut self, event: &Event<'_, ShellEvent>) -> Option<Result<(), ShellError>> {
-        let (screen, browse, look, ai, recovery) = (
+        let (screen, browse, look, ai, recovery, reveal) = (
             &self.screen,
             &mut self.browse,
             &self.look,
             &mut self.ai,
             &mut self.recovery,
+            &mut self.reveal,
         );
         let wanted = reload_wanted(event, &mut recovery.watch, || screen.chrome.is_loaded());
         let (set_look, render_look) = (screen.set_look(), screen.render_look());
@@ -346,6 +354,7 @@ impl WindowLoop {
                 look.resend(set_look, render_look);
                 ai.keys_gate.reloaded();
                 browse.shown.reset();
+                reveal.rebuilt();
                 replay_interface(
                     &ai.panel,
                     || browse.refresh_all(screen),
@@ -356,9 +365,11 @@ impl WindowLoop {
     }
 
     fn on_resized(&mut self) {
-        let surface = self
-            .screen
-            .surface(self.look.frame(), self.browse.browser.active_id());
+        let surface = self.screen.surface(
+            self.look.frame(),
+            self.browse.browser.active_id(),
+            &mut self.reveal,
+        );
         on_window_resized(surface, &mut self.ai.panel);
         self.sync_panel();
         // The chrome follows the new layout: kept on top and full height while shown.
@@ -412,10 +423,12 @@ impl WindowLoop {
     fn on_dock(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let ai = &mut self.ai;
         let dock = dock_step(&mut ai.panel, &mut ai.default_read, &ai.settings, event)?;
-        let surface = self
-            .screen
-            .surface(self.look.frame(), self.browse.browser.active_id());
-        crate::on_dock(&dock, surface, &mut ai.panel);
+        let surface = self.screen.surface(
+            self.look.frame(),
+            self.browse.browser.active_id(),
+            &mut self.reveal,
+        );
+        crate::dock_panel(&dock, surface, &mut ai.panel);
         // After the layout: a refused open leaves no panel, so no keychain read.
         let chrome = &self.screen.chrome;
         read_panel_keys(&mut ai.panel, &mut ai.keys, |v| chrome.render_ai(v));
@@ -453,42 +466,17 @@ mod tests {
 
     use vigie_adapter_wry::UiMessageError;
     use vigie_app::ai::MessageText;
-    use vigie_app::ai::ProviderKind;
     use vigie_app::ai_panel::AnswerEnd;
     use vigie_app::appearance::AppearanceCommand;
     use vigie_app::keys_view::{KeychainState, KeysView};
-    use vigie_app::ports::{
-        ColorSchemeError, PageEvent, PageEventKind, Settings, SettingsError, StreamEnd,
-    };
+    use vigie_app::ports::{ColorSchemeError, PageEvent, PageEventKind, StreamEnd};
     use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
     use vigie_domain::TabId;
 
     use super::*;
     use crate::ai::{AiEvent, SendId};
     use crate::events::{KeysGeneration, ReloadTicket};
-
-    struct NoSettings;
-
-    impl Settings for NoSettings {
-        fn ai_default_provider(&self) -> Result<Option<ProviderKind>, SettingsError> {
-            Ok(None)
-        }
-        fn search_engine(&self) -> Result<Option<vigie_domain::SearchEngine>, SettingsError> {
-            Ok(None)
-        }
-        fn history_enabled(&self) -> Result<bool, SettingsError> {
-            Ok(true)
-        }
-        fn ai_model(
-            &self,
-            _: ProviderKind,
-        ) -> Result<Option<vigie_app::ai::ModelName>, SettingsError> {
-            Ok(None)
-        }
-        fn ollama_endpoint(&self) -> Result<Option<vigie_domain::OllamaEndpoint>, SettingsError> {
-            Ok(None)
-        }
-    }
+    use crate::test_support::FakeSettings;
 
     /// The first stage of the dispatch chain that claims `event`, in the loop's order.
     fn claimed_by(event: ShellEvent) -> &'static str {
@@ -502,7 +490,7 @@ mod tests {
             return "keys";
         };
         let (mut panel, mut read) = (AiPanel::new(None), false);
-        let Err(event) = dock_step(&mut panel, &mut read, &NoSettings, event) else {
+        let Err(event) = dock_step(&mut panel, &mut read, &FakeSettings::new(), event) else {
             return "dock";
         };
         let built = Cell::new(false);

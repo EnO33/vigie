@@ -22,7 +22,7 @@ use zbus::{OwnedVariant, Variant};
 pub(crate) const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
-/// Read by the activated fake portal (see `follow.rs`): the bus it must join.
+/// Read by the activated fake portal (see `follow.rs` and `errors.rs`): the bus it must join.
 pub(crate) const ACTIVATED_BUS_ENV: &str = "VIGIE_TEST_ACTIVATED_PORTAL_BUS";
 
 pub(crate) type Reading = Result<ColorScheme, ColorSchemeError>;
@@ -148,6 +148,8 @@ pub(crate) enum Outcome {
     Text,
     /// Never replies.
     Hang,
+    /// Activated child process only (in-process `serve` would kill the test runner): exits on the call, so the bus connection drops with a reply pending.
+    Exit,
     NotFound,
     UnknownMethod,
     UnknownInterface,
@@ -210,6 +212,7 @@ impl FakePortal {
         );
         let reply = match self.outcome {
             Outcome::Hang => std::future::pending().await,
+            Outcome::Exit => std::process::exit(0),
             Outcome::NotFound => return Err(Failure::NotFound),
             Outcome::UnknownMethod => return Err(Failure::UnknownMethod),
             Outcome::UnknownInterface => return Err(Failure::UnknownInterface),

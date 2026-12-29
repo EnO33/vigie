@@ -9,7 +9,10 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gtk::gdk::{self, prelude::SeatExt};
+use gtk::gdk::{
+    self,
+    prelude::{DeviceExt, SeatExt},
+};
 use gtk::glib::thread_guard::ThreadGuard;
 use gtk::glib::{ControlFlow, MainContext, Priority, Source, timeout_source_new};
 use gtk::prelude::{IsA, ObjectExt, WidgetExt};
@@ -62,6 +65,8 @@ fn inside(x: i32, y: i32, height: i32) -> Option<u32> {
 }
 
 /// Reads the pointer position in the toplevel's window coordinates.
+/// When the window under the pointer (`window_at_position`) is not Vigie's toplevel (another
+/// client's window, or one of Vigie's own popups), the pointer reads `Outside` (`None`).
 /// `device_position` reports GDK application coordinates, which are already logical px.
 fn read_pointer(
     window: &gtk::glib::WeakRef<gtk::Window>,
@@ -69,6 +74,12 @@ fn read_pointer(
 ) -> Result<Option<u32>, HoverError> {
     let window = window.upgrade().ok_or(HoverError::WindowGone)?;
     let gdk_window = window.window().ok_or(HoverError::Unavailable)?;
+    // `device_position` cannot tell: its window is `None` even uncovered. `window_at_position` is
+    // `None` over another client's window (GDK does not know that tree): not over Vigie.
+    let (under, _, _) = pointer.window_at_position();
+    if under.is_none_or(|w| w.toplevel() != gdk_window) {
+        return Ok(None);
+    }
     let (_, x, y, _) = gdk_window.device_position(pointer);
     Ok(inside(x, y, gdk_window.height()))
 }

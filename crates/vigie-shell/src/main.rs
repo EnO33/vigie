@@ -15,6 +15,8 @@ mod keys;
 mod ready;
 mod reveal;
 mod signals;
+#[cfg(test)]
+mod test_support;
 mod window_loop;
 
 use std::io::{self, Write};
@@ -435,7 +437,7 @@ where
     C: FnMut(PageArea),
     R: FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
     F: FnOnce(&mut E) -> Result<(), PageEngineError>,
-    G: FnOnce() -> Result<(), ChromeError>,
+    G: FnOnce(),
 {
     let applied = on_resize(
         surface.engine,
@@ -446,13 +448,13 @@ where
         surface.episode,
     );
     if forced_closed(panel, applied) {
-        on_dock(&close(panel), surface, panel);
+        dock_panel(&close(panel), surface, panel);
     }
 }
 
 /// Applies an open or a close: the layout, the panel view, then the focus the dock asks for
 /// (back to the page, or to the interface once the panel is open). A failure is reported, not fatal.
-fn on_dock<E, C, R, F, G>(
+fn dock_panel<E, C, R, F, G>(
     dock: &Dock,
     Surface {
         engine,
@@ -470,7 +472,7 @@ fn on_dock<E, C, R, F, G>(
     C: FnOnce(PageArea),
     R: FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError>,
     F: FnOnce(&mut E) -> Result<(), PageEngineError>,
-    G: FnOnce() -> Result<(), ChromeError>,
+    G: FnOnce(),
 {
     let applied = on_resize(engine, set_chrome, size, dock.state, frame, episode);
     follow_layout(panel, applied);
@@ -486,10 +488,8 @@ fn on_dock<E, C, R, F, G>(
             }
         }
         Focus::Interface => {
-            if panel.is_open()
-                && let Err(error) = focus_interface()
-            {
-                report(&error);
+            if panel.is_open() {
+                focus_interface();
             }
         }
     }
@@ -1274,10 +1274,7 @@ mod tests {
                     $seen.borrow_mut().focused = true;
                     Ok(())
                 },
-                focus_interface: || {
-                    $seen.borrow_mut().interface_focused = true;
-                    Ok(())
-                },
+                focus_interface: || $seen.borrow_mut().interface_focused = true,
             }
         };
     }
@@ -1295,7 +1292,7 @@ mod tests {
             state: PanelState::Open,
             focus: Focus::Keep,
         };
-        on_dock(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
+        dock_panel(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
         let l = layout(1024, 768, PanelState::Open, Px::new(0), ChromeMode::Docked).unwrap();
         let seen = seen.into_inner();
         assert_eq!(
@@ -1319,7 +1316,7 @@ mod tests {
             state: PanelState::Open,
             focus: Focus::Interface,
         };
-        on_dock(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
+        dock_panel(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
         assert!(seen.into_inner().interface_focused);
     }
 
@@ -1336,7 +1333,7 @@ mod tests {
             state: PanelState::Open,
             focus: Focus::Interface,
         };
-        on_dock(&dock, recorded_surface!(engine, 480, ep, seen), &mut p);
+        dock_panel(&dock, recorded_surface!(engine, 480, ep, seen), &mut p);
         let seen = seen.into_inner();
         assert_eq!(
             (seen.drawn, seen.focused, seen.interface_focused),
@@ -1354,7 +1351,7 @@ mod tests {
         );
         let mut p = open_panel();
         let dock = close(&mut p);
-        on_dock(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
+        dock_panel(&dock, recorded_surface!(engine, 1024, ep, seen), &mut p);
         let seen = seen.into_inner();
         assert_eq!((seen.drawn, seen.focused), (vec![false], true));
     }
