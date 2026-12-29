@@ -179,6 +179,11 @@ impl Reveal {
         self.reported.retain(|(done, _)| *done != operation);
     }
 
+    /// The interface view was rebuilt: a new view, so a new failure episode for every operation.
+    pub(crate) fn rebuilt(&mut self) {
+        self.reported.clear();
+    }
+
     fn note(
         &mut self,
         operation: Operation,
@@ -509,5 +514,43 @@ mod tests {
         assert!(rig.reveal.state.is_shown());
         rig.port.reveal_error = None;
         assert_eq!(rig.laid_out(), ["reveal"]);
+    }
+
+    #[test]
+    fn a_rebuilt_view_starts_a_new_episode_for_every_operation() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
+        rig.port.focus_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        let first = rig.reports;
+        assert_eq!(first, 2);
+        rig.reveal.rebuilt();
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reports, first * 2);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reports, first * 2);
+    }
+
+    #[test]
+    fn a_rebuilt_view_re_reports_each_operation() {
+        for op in 0..3 {
+            let mut rig = Rig::new(ChromeMode::Overlay);
+            match op {
+                0 => rig.port.conceal_error = Some(|| ChromeError::NotLoaded),
+                1 => rig.port.focus_error = Some(|| ChromeError::NotLoaded),
+                _ => rig.port.reveal_error = Some(|| ChromeError::NotLoaded),
+            }
+            rig.event(RevealEvent::Chord);
+            rig.event(RevealEvent::Chord);
+            assert_eq!(rig.reports, 1);
+            rig.reveal.rebuilt();
+            rig.event(RevealEvent::Chord);
+            rig.event(RevealEvent::Chord);
+            assert_eq!(rig.reports, 2, "operation {op}");
+        }
     }
 }

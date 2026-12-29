@@ -301,12 +301,13 @@ impl WindowLoop {
     }
 
     fn recover(&mut self, event: &Event<'_, ShellEvent>) -> Option<Result<(), ShellError>> {
-        let (screen, browse, look, ai, recovery) = (
+        let (screen, browse, look, ai, recovery, reveal) = (
             &self.screen,
             &mut self.browse,
             &self.look,
             &mut self.ai,
             &mut self.recovery,
+            &mut self.reveal,
         );
         let wanted = reload_wanted(event, &mut recovery.watch, || screen.chrome.is_loaded());
         let (set_look, render_look) = (screen.set_look(), screen.render_look());
@@ -321,6 +322,7 @@ impl WindowLoop {
                 look.resend(set_look, render_look);
                 ai.keys_gate.reloaded();
                 browse.shown.reset();
+                reveal.rebuilt();
                 replay_interface(
                     &ai.panel,
                     || browse.refresh_all(screen),
