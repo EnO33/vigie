@@ -271,7 +271,14 @@ c_reveal_again() { local hidden
   reveal_chrome || return 1
   xin chord ctrl,shift s; await_back "$hidden" "the second chord did not hide the chrome" || return 1
   xin chord ctrl,shift s; await_change "$hidden" "the third chord did not reveal the chrome" $BAR_REGION || return 1
-  click "$BAR_X" "$BAR_Y" 0.05; bar_types; }
+  # A lost first key leaves "b" in the bar, a pixel change too: so compare with the same text typed again over the
+  # selection (the flag is spent by then; a Ctrl+A would spend it, so the selection is a triple click). Equal digest sets = same text; "b" and "ab" share no digest.
+  local first second
+  xin click "$BAR_X" "$BAR_Y"; xin click "$BAR_X" "$BAR_Y"; click "$BAR_X" "$BAR_Y" 0.05; xin type ab; settle
+  first=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  xin chord ctrl a; xin type ab; settle
+  second=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  [ -n "$(comm -12 <(echo "$first") <(echo "$second"))" ] || fail "the address bar does not hold 'ab' after the first typing: a key was lost"; }
 # The provider picker lives in the AI panel: its native popup grabs the pointer and the chrome's webview gets a
 # focus-out; the chrome must stay shown, and Escape closes the popup only (#1115, decision 3).
 c_reveal_picker() { local hidden closed popup before
