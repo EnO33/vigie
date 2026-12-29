@@ -109,7 +109,13 @@ async fn follow_portal(source: &PortalColorScheme, delivery: &mut Delivery) {
             return;
         }
     };
-    if delivery.deliver(read_one(&proxy).await).is_break() {
+    let first = read_one(&proxy).await;
+    // The portal's connection is gone: the signal stream can never deliver again (ADR-0016 §6).
+    if first == Err(ColorSchemeError::Disconnected) {
+        delivery.deliver_last(first);
+        return;
+    }
+    if delivery.deliver(first).is_break() {
         return;
     }
     let mut signals = std::pin::pin!(signals);

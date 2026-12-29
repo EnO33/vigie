@@ -223,9 +223,12 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    **Cost, accepted**: the stream is tied to the owner found at step 2. A portal started after step 1 failed, or a portal
    that exits and restarts while Vigie runs, is **not** followed: the app keeps the last value delivered (or Light after a
    startup error) until Vigie restarts, with no new notice. A portal is normally running for the whole session or
-   activated by step 1. The same cost covers a portal that exits **between step 2 and step 4** (#1015): `ReadOne` fails
-   (`Unavailable`, delivered), the subscription stays on a unique name that will never send again, and the worker waits
-   until Vigie exits, holding the resources listed in point 7. Revisit if a user report shows it.
+   activated by step 1. The same cost covers a portal that exits **between step 2 and step 4** (#1015). If it exits while
+   `ReadOne` is pending, the bus answers `NoReply`: `ReadOne` fails `Disconnected`, delivered, and the worker ends (#1191).
+   If it exits after step 2 and before `ReadOne` is sent, the destination (its unique name) has no owner and the bus
+   answers `NameHasNoOwner` (dbus 1.14.4 `bus/dispatch.c` l. 458-471; zbus 6.9.0 `src/fdo/error.rs` l. 26), which `map_error`
+   gives as `Unavailable`: delivered, and the worker still waits until Vigie exits (cost kept, accepted; not verified in
+   dbus-daemon 1.16.6). A portal that restarts later is still not followed (re-subscription rejected, #1187). Revisit if a user report shows it.
    **Rejected**: (a) the well-known `Proxy` subscription (the #949 and #963 design): it follows a later portal (Z3), but it
    keeps an unbounded `GetNameOwner` (Z1, Z3), and zbus does not check a well-known sender on the client side (Z7), so a
    `NameOwnerChanged` forged by a same-user client would pass the stream's filter and reach the zbus `.expect` (Z3). Not
@@ -293,10 +296,10 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    dependency; zbus 6 has none), then `u32::try_from` (Z8): `0 | 2 → Light`, `1 → Dark`, anything else `UnknownValue`. Never deserialized
    directly to `u32`. **Wrong body type** (PO decision, #1005 point 5): a body that fails to deserialize (zbus 6.9.0 has no `Error::Variant`; which `Error` variant a failed deserialize gives: not verified) is mapped to `UnknownValue` by the `ReadOne` reply code (`lib.rs` l. 204) and the signal code (l. 120) themselves, before `map_error`, because the bus works
    and the notice must say what happened. Any other deserialize error, such as the `GetNameOwner` reply (l. 170-172), goes through `map_error` and gives `Unavailable`.
-6. **After an error.** A `ReadOne` error (after step 3) is delivered to the sink and the worker keeps its subscription:
+6. **After an error.** A `ReadOne` error (after step 3; except `Disconnected`, below) is delivered to the sink and the worker keeps its subscription:
    a later `SettingChanged` from the same portal is followed. An `UnknownValue` in a signal is delivered and following goes
    on. The worker **ends**, after delivering the error mapped by point 5, when: the connection cannot be opened; step 1, 2
-   or 3 fails (no subscription exists yet: no portal at start is `Unavailable` and the worker ends, point 1 cost); or the
+   or 3 fails (no subscription exists yet: no portal at start is `Unavailable` and the worker ends, point 1 cost); the first `ReadOne` fails with `Disconnected` (#1191); or the
    signal stream ends (`SignalStream` returns `None` from `poll_next`; connection closed: `Unavailable`). **Report once** (PO decision, #1015): the app keeps **one**
    flag, `scheme_error: bool`, and **one** notice, `AppearanceNotice::SystemSchemeUnavailable`, for every variant
    (`crates/vigie-app/src/appearance.rs`, `on_scheme`). An error sets the flag, a value clears it. The notice is a state, not an
@@ -311,7 +314,7 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    `follow` returns `Some(Err(Unavailable))` and does not give it to the sink; the shell shows the notice from the return
    value.
 7. **Stopping.** The worker exits when the sink returns `Break` (the shell's sink returns it when
-   `EventLoopProxy::send_event` fails: the loop is gone) or when the stream ends. Blocked waiting on the stream, it sees a closed
+   `EventLoopProxy::send_event` fails: the loop is gone), when the first `ReadOne` fails with `Disconnected` (#1191), or when the stream ends. Blocked waiting on the stream, it sees a closed
    sink only at the next signal; it is not joined at exit and holds the `AF_UNIX` socket and the worker thread itself. Since #1159 the worker's `zbus::block_on` runs zruntime's scheduler and reactor on that thread (Z6), and a helper thread starts only after `block_on` returns with a live connection (`zbus-6.9.0` `src/utils.rs` l. 74-78); the worker never returns while it follows, so there is no other thread. Closing the connection from
    another thread to wake it is not used (not verified that it ends a pending `SignalStream`).
 8. **Crate.** New adapter crate **`vigie-adapter-portal`**, the only crate that names `zbus`; no D-Bus type in a public
@@ -353,7 +356,7 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
     ends (sink dropped); the fake portal already running without a service file → `StartServiceByName` answers
     `ServiceUnknown` (not asserted by the test), which is ignored, and the value is read; no bus →
     `Unavailable` and the worker ends; the private bus killed while following → `Unavailable` and the worker ends; sink
-    returns `Break`, one more signal → the worker ends (sink dropped); `TimedOut` at a subscribe step → `Timeout` (unit test
+    returns `Break`, one more signal → the worker ends (sink dropped); the portal process exits while `ReadOne` is pending → `Disconnected` and the worker ends (sink dropped; #1191); `TimedOut` at a subscribe step → `Timeout` (unit test
     of `map_error` if no fake can delay `AddMatch`, which `dbus-daemon` answers). Every row of the point 5 table has at
     least one test. Plus the `strace` run (0 `AF_INET`/`AF_INET6`).
 
@@ -526,4 +529,6 @@ Not verified: how WebKitGTK 2.54 draws the `<select>` popup, scrollbars and `::s
   `vigie-adapter-portal`, `zbus` already in the tree; now 6.9.0, see the §6 amendment of #1161.)
 - Each PR that changes the look links Xvfb screenshots of each theme (ADR-0014 "Screenshots").
 
-**Amendment (2026-12-28, #1178): `NoReply` is `Disconnected`.** Steps 2 and 3 talk to the bus daemon, so a `NoReply` that matters is a portal crash at step 4 (facts B1 to B3). `map_error` now maps `FDO(NoReply)` to the new `ColorSchemeError::Disconnected` instead of `Unavailable`; this supersedes the #1165 decision above for `NoReply`. "No portal" still fails at step 2 as `Unavailable` and stays quiet. The shell is unchanged: `Disconnected` differs from the starting `Unavailable`, so a crash during the first read is logged once. Step 1 still ignores `FDO(NoReply)` (it does not map to `Timeout`). Accepted limit: on a bus with a bus-side reply timeout, `NoReply` is reported as `Disconnected` instead of `Timeout`.
+**Amendment (2026-12-28, #1178): `NoReply` is `Disconnected`.** Steps 2 and 3 talk to the bus daemon, so a `NoReply` that matters is a portal crash at step 4 (facts B1 to B3). `map_error` now maps `FDO(NoReply)` to the new `ColorSchemeError::Disconnected` instead of `Unavailable`; this supersedes the #1165 decision above for `NoReply`. "No portal" still fails at step 2 as `Unavailable` and stays quiet. The shell is unchanged: `Disconnected` differs from the starting `Unavailable`, so a crash during the first read is logged once. Step 1 still ignores `FDO(NoReply)` (it does not map to `Timeout`). Accepted limit: on a bus with a bus-side reply timeout, `NoReply` is reported as `Disconnected` instead of `Timeout` (since #1191 the worker also ends on a live portal in that case; the default `reply_timeout` is never, 1.14.4 `bus/config-parser.c` l. 549).
+
+**Amendment (2026-12-29, #1191): the worker ends after `Disconnected`.** `Disconnected` (`NoReply`) means the portal's connection to the bus is gone, so the signal stream, tied to that unique name (point 1), can never deliver again. `follow_portal` delivers a first reading that is `Err(Disconnected)` with `deliver_last` and returns, instead of waiting on a dead stream until Vigie exits. Other `ReadOne` errors (`Timeout`, `SettingNotFound`, `Unsupported`, `UnknownValue`) come from a portal that is still connected: they are delivered and following goes on. Points 1 (cost, accepted), 6, 7 and 11 are updated above. Basis: fact B1 and the dbus-daemon 1.14.4 source read in #1187 (`bus/connection.c`: `bus_connection_drop_pending_replies`, `bus_pending_reply_send_no_reply`); the integration test `portal_exit_during_read_one_is_disconnected_and_the_worker_ends` (dbus-daemon 1.16.6, a fake portal process that exits on `ReadOne`) shows the caller gets `Disconnected`.
