@@ -45,7 +45,7 @@ type WindowSurface<'a> = Surface<
     Box<dyn FnMut(PageArea) + 'a>,
     Box<dyn FnOnce(&AiPanelView<'_>) -> Result<(), ChromeError> + 'a>,
     Box<dyn FnOnce(&mut WryPageEngine) -> Result<(), PageEngineError> + 'a>,
-    Box<dyn FnOnce() -> Result<(), ChromeError> + 'a>,
+    Box<dyn FnOnce() + 'a>,
 >;
 
 /// What the window shows: the engine, the interface view, the window and the layout episode.
@@ -78,7 +78,12 @@ impl RevealPort for RevealViews<'_> {
 impl Screen {
     /// The window's side of [`Surface`]: the real engine, chrome and window. `active` is the tab
     /// the page focus returns to.
-    fn surface(&mut self, frame: Frame, active: Option<TabId>) -> WindowSurface<'_> {
+    fn surface<'a>(
+        &'a mut self,
+        frame: Frame,
+        active: Option<TabId>,
+        reveal: &'a mut Reveal,
+    ) -> WindowSurface<'a> {
         let (chrome, chrome_area) = (&self.chrome, &self.chrome_area);
         Surface {
             engine: &mut self.engine,
@@ -91,7 +96,9 @@ impl Screen {
             }),
             render: Box::new(|v| chrome.render_ai(v)),
             focus: Box::new(move |e| active.map_or(Ok(()), |tab| e.focus_view(tab))),
-            focus_interface: Box::new(|| chrome.focus()),
+            focus_interface: Box::new(move || {
+                reveal.focus_chrome(&mut RevealViews { chrome }, &mut |m| report(m));
+            }),
         }
     }
 
@@ -333,9 +340,11 @@ impl WindowLoop {
     }
 
     fn on_resized(&mut self) {
-        let surface = self
-            .screen
-            .surface(self.look.frame(), self.browse.browser.active_id());
+        let surface = self.screen.surface(
+            self.look.frame(),
+            self.browse.browser.active_id(),
+            &mut self.reveal,
+        );
         on_window_resized(surface, &mut self.ai.panel);
         // The chrome follows the new layout: kept on top and full height while shown.
         self.raise_chrome();
@@ -388,9 +397,11 @@ impl WindowLoop {
     fn on_dock(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let ai = &mut self.ai;
         let dock = dock_step(&mut ai.panel, &mut ai.default_read, &ai.settings, event)?;
-        let surface = self
-            .screen
-            .surface(self.look.frame(), self.browse.browser.active_id());
+        let surface = self.screen.surface(
+            self.look.frame(),
+            self.browse.browser.active_id(),
+            &mut self.reveal,
+        );
         crate::on_dock(&dock, surface, &mut ai.panel);
         // After the layout: a refused open leaves no panel, so no keychain read.
         let chrome = &self.screen.chrome;
