@@ -402,7 +402,7 @@ impl WindowLoop {
             self.browse.browser.active_id(),
             &mut self.reveal,
         );
-        crate::on_dock(&dock, surface, &mut ai.panel);
+        crate::dock_panel(&dock, surface, &mut ai.panel);
         // After the layout: a refused open leaves no panel, so no keychain read.
         let chrome = &self.screen.chrome;
         read_panel_keys(&mut ai.panel, &mut ai.keys, |v| chrome.render_ai(v));
@@ -439,42 +439,17 @@ mod tests {
 
     use vigie_adapter_wry::UiMessageError;
     use vigie_app::ai::MessageText;
-    use vigie_app::ai::ProviderKind;
     use vigie_app::ai_panel::AnswerEnd;
     use vigie_app::appearance::AppearanceCommand;
     use vigie_app::keys_view::{KeychainState, KeysView};
-    use vigie_app::ports::{
-        ColorSchemeError, PageEvent, PageEventKind, Settings, SettingsError, StreamEnd,
-    };
+    use vigie_app::ports::{ColorSchemeError, PageEvent, PageEventKind, StreamEnd};
     use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
     use vigie_domain::TabId;
 
     use super::*;
     use crate::ai::{AiEvent, SendId};
     use crate::events::{KeysGeneration, ReloadTicket};
-
-    struct NoSettings;
-
-    impl Settings for NoSettings {
-        fn ai_default_provider(&self) -> Result<Option<ProviderKind>, SettingsError> {
-            Ok(None)
-        }
-        fn search_engine(&self) -> Result<Option<vigie_domain::SearchEngine>, SettingsError> {
-            Ok(None)
-        }
-        fn history_enabled(&self) -> Result<bool, SettingsError> {
-            Ok(true)
-        }
-        fn ai_model(
-            &self,
-            _: ProviderKind,
-        ) -> Result<Option<vigie_app::ai::ModelName>, SettingsError> {
-            Ok(None)
-        }
-        fn ollama_endpoint(&self) -> Result<Option<vigie_domain::OllamaEndpoint>, SettingsError> {
-            Ok(None)
-        }
-    }
+    use crate::test_support::NoSettings;
 
     /// The first stage of the dispatch chain that claims `event`, in the loop's order.
     fn claimed_by(event: ShellEvent) -> &'static str {
