@@ -260,6 +260,7 @@ fn reload_wanted(
         | ShellEvent::Keys(..)
         | ShellEvent::PanelKeys(_)
         | ShellEvent::RevealChord
+        | ShellEvent::ChromeFocus(_)
         | ShellEvent::KeysStopped
         | ShellEvent::Ai(_)
         | ShellEvent::Scheme(_)

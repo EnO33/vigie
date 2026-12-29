@@ -66,9 +66,7 @@ pub(crate) fn ai_step(
             AiCommand::Open | AiCommand::Close | AiCommand::Toggle => AiStep::Nothing,
         },
         // A notification from the view: nothing to decide, nothing to draw.
-        ShellEvent::Ui(Ok(
-            UiCommand::AiPanelShown | UiCommand::InterfaceShown | UiCommand::Conceal,
-        )) => AiStep::Nothing,
+        ShellEvent::Ui(Ok(UiCommand::AiPanelShown | UiCommand::InterfaceShown)) => AiStep::Nothing,
         ShellEvent::Ai(AiEvent::Ready(id)) => match take_active(panel, worker.as_ref(), id) {
             Some(text) => {
                 panel.append(&text);
@@ -95,6 +93,7 @@ pub(crate) fn ai_step(
         | ShellEvent::Keys(..)
         | ShellEvent::PanelKeys(_)
         | ShellEvent::RevealChord
+        | ShellEvent::ChromeFocus(_)
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
@@ -213,11 +212,7 @@ mod tests {
 
     #[test]
     fn the_shown_notifications_change_nothing() {
-        for command in [
-            UiCommand::AiPanelShown,
-            UiCommand::InterfaceShown,
-            UiCommand::Conceal,
-        ] {
+        for command in [UiCommand::AiPanelShown, UiCommand::InterfaceShown] {
             let mut panel = AiPanel::new(None);
             let before = panel.view().open;
             let mut worker = None;

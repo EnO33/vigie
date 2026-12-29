@@ -33,7 +33,7 @@ sys.exit(0 if found else 1)
 ";
 
 /// Prints the colour (0xRRGGBB) of the window pixel `argv[3]`,`argv[4]`, clicks there when `argv[2]` is `click`,
-/// types `argv[3]` then Enter when it is `type`, presses Tab when it is `tab`, or presses `Ctrl+Shift+S` over the window when it is `reveal`. The window sits at the screen origin (no window manager).
+/// types `argv[3]` then Enter when it is `type`, presses Tab when it is `tab`, or presses `Ctrl+Shift+S` over the window when it is `reveal`, `Ctrl+Shift+A` when it is `panel`. The window sits at the screen origin (no window manager).
 /// Raw input only: the `ui_drive.py` subcommands (`appearance-compact`, ...) go through `tool`, never through this script.
 const DRIVE: &str = "
 import sys
@@ -44,6 +44,8 @@ if sys.argv[2] == 'reveal':
     xlib.save_keycode(ui_drive.display)
     xtst.XTestFakeMotionEvent(ui_drive.display, -1, ORIGIN[0] + 600, ORIGIN[1] + 300, 0)
     ui_drive.key_with((CONTROL, SHIFT), ord('s'))
+elif sys.argv[2] == 'panel':
+    ui_drive.key_with((CONTROL, SHIFT), ord('a'))
 elif sys.argv[2] == 'space':
     ui_drive.key(0x20)
 elif sys.argv[2] == 'tab':
@@ -390,6 +392,14 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
                 && eventually(|| {
                     drive(&["pixel", "600", "300"]).as_deref() == Some(FOCUSED_PAGE_PIXEL)
                 })
+        });
+        // `sync_panel` after `on_dock`: the open AI panel reveals the hidden chrome and holds it, its close hides it.
+        step("opening the AI panel reveals the chrome", &mut || {
+            drive(&["panel"]).is_some() && chrome_shown(true)
+        });
+        step("closing the AI panel conceals the chrome", &mut || {
+            // The page kept the green the Tab gave it.
+            drive(&["panel"]).is_some() && pixel_is(PROBE, FOCUSED_PAGE_PIXEL)
         });
         // `raise_chrome` in `on_resized`: a shown chrome follows the window.
         let (w, h) = (RESIZED.0.to_string(), RESIZED.1.to_string());
