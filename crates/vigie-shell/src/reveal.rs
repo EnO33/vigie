@@ -43,14 +43,22 @@ pub(crate) fn mode_change(before: ChromeMode, after: ChromeMode) -> Option<Revea
     (before != after).then_some(RevealEvent::Compact(after))
 }
 
+/// The chrome call a failure came from; each is deduplicated on its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Reveal,
+    Conceal,
+    Focus,
+}
+
 /// The policy, and what is needed to carry it out.
 pub(crate) struct Reveal {
     state: ChromeReveal,
     overlay: bool,
     /// A reveal failed and the chrome is still meant to be shown: the next layout retries it.
     retry: bool,
-    /// Kinds of chrome error already reported, until a reveal succeeds.
-    reported: Vec<Discriminant<ChromeError>>,
+    /// Kinds of chrome error already reported per operation, until a reveal succeeds.
+    reported: Vec<(Operation, Discriminant<ChromeError>)>,
 }
 
 impl Reveal {
@@ -131,7 +139,7 @@ impl Reveal {
         if effects.focus == Some(FocusTarget::Chrome)
             && let Err(error) = port.focus_chrome()
         {
-            self.note(&error, report);
+            self.note(Operation::Focus, &error, report);
         }
     }
 
@@ -151,7 +159,7 @@ impl Reveal {
                 true
             }
             Err(error) => {
-                self.note(&error, report);
+                self.note(Operation::Reveal, &error, report);
                 false
             }
         }
@@ -159,14 +167,19 @@ impl Reveal {
 
     fn conceal(&mut self, port: &mut impl RevealPort, report: &mut impl FnMut(&dyn Display)) {
         if let Err(error) = port.conceal() {
-            self.note(&error, report);
+            self.note(Operation::Conceal, &error, report);
         }
     }
 
-    fn note(&mut self, error: &ChromeError, report: &mut impl FnMut(&dyn Display)) {
-        let kind = discriminant(error);
-        if !self.reported.contains(&kind) {
-            self.reported.push(kind);
+    fn note(
+        &mut self,
+        operation: Operation,
+        error: &ChromeError,
+        report: &mut impl FnMut(&dyn Display),
+    ) {
+        let key = (operation, discriminant(error));
+        if !self.reported.contains(&key) {
+            self.reported.push(key);
             report(error);
         }
     }
@@ -181,6 +194,8 @@ mod tests {
     struct Fake {
         calls: Vec<&'static str>,
         reveal_error: Option<fn() -> ChromeError>,
+        conceal_error: Option<fn() -> ChromeError>,
+        focus_error: Option<fn() -> ChromeError>,
     }
 
     impl RevealPort for Fake {
@@ -190,11 +205,11 @@ mod tests {
         }
         fn conceal(&mut self) -> Result<(), ChromeError> {
             self.calls.push("conceal");
-            Ok(())
+            self.conceal_error.map_or(Ok(()), |e| Err(e()))
         }
         fn focus_chrome(&mut self) -> Result<(), ChromeError> {
             self.calls.push("focus_chrome");
-            Ok(())
+            self.focus_error.map_or(Ok(()), |e| Err(e()))
         }
     }
 
@@ -308,6 +323,28 @@ mod tests {
             rig.port.reveal_error = Some(|| ChromeError::Detached);
             rig.event(RevealEvent::Chord);
         }
+        assert_eq!(rig.reports, 2);
+    }
+
+    #[test]
+    fn a_reveal_failure_is_reported_after_the_same_kind_failed_in_conceal() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
+        rig.reveal.start(&mut rig.port, &mut |_| rig.reports += 1);
+        assert_eq!(rig.reports, 1);
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        // The reveal failure, then the put-back conceal failure (already reported).
+        assert_eq!(rig.reports, 2);
+    }
+
+    #[test]
+    fn a_focus_failure_is_reported_after_the_same_kind_failed_in_conceal() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
+        rig.reveal.start(&mut rig.port, &mut |_| rig.reports += 1);
+        rig.port.focus_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
         assert_eq!(rig.reports, 2);
     }
 
