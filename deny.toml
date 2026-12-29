@@ -10,14 +10,6 @@ yanked = "deny"
 # Without it, cargo-deny 0.22.0 did not report them (trials in #66).
 unmaintained = "all"
 unsound = "all"
-# Exceptions pulled in by zbus 5 (ADR-0009, #214): lift them when zbus-secret-service-keyring-store
-# moves to secret-service 6 / zbus 6. Review by 2027-01-31 at the latest.
-ignore = [
-  { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.1 (unmaintained, merged into zbus 6) via zbus 5 <- secret-service 5.2.0 <- zbus-secret-service-keyring-store 1.0.1, the latest store release (#214, ADR-0009)." },
-  { id = "RUSTSEC-2026-0371", reason = "zbus_names 4.3.5 (unmaintained, merged into zbus 6) via zbus 5 <- secret-service 5.2.0 <- zbus-secret-service-keyring-store 1.0.1, the latest store release (#214, ADR-0009)." },
-  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5.15.1 (unmaintained, merged into zbus 6) via zbus 5 <- secret-service 5.2.0 <- zbus-secret-service-keyring-store 1.0.1, the latest store release (#214, ADR-0009)." },
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 stops reading on an unknown header field: a peer on the session bus can cut off the portal and Secret Service connections (denial of service, no data exposed). Fixed only in zbus >= 6.9.0, which needs the zbus 6 / secret-service 6 / store 2.0 migration tracked in #509. Temporary: remove with #509, by 2027-01-15 at the latest." },
-]
 
 [licenses]
 version = 2
