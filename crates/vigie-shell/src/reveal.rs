@@ -8,6 +8,7 @@ use vigie_adapter_wry::{ChromeError, InterfaceFocus};
 use vigie_app::layout::{ChromeMode, PanelState};
 use vigie_app::ports::PageArea;
 use vigie_app::reveal::{ChromeReveal, FocusTarget, RevealEffects, RevealEvent};
+use vigie_app::ui_command::UiCommand;
 
 use crate::events::ShellEvent;
 
@@ -24,12 +25,14 @@ pub(crate) trait RevealPort {
     fn chrome_focus(&self) -> InterfaceFocus;
 }
 
-/// The reveal event a shell event stands for; `Err` hands back an event that is not one.
-pub(crate) fn reveal_step(event: ShellEvent) -> Result<RevealEvent, ShellEvent> {
+/// The reveal event a shell event stands for, `None` when it is claimed but changes nothing;
+/// `Err` hands back an event that is not one.
+pub(crate) fn reveal_step(event: ShellEvent) -> Result<Option<RevealEvent>, ShellEvent> {
     match event {
-        ShellEvent::RevealChord => Ok(RevealEvent::Chord),
-        // `Conceal` (Escape in the chrome) hides nothing yet: #1183.
-        ShellEvent::ChromeFocus(inside) => Ok(RevealEvent::Focus(inside)),
+        ShellEvent::RevealChord => Ok(Some(RevealEvent::Chord)),
+        ShellEvent::ChromeFocus(inside) => Ok(Some(RevealEvent::Focus(inside))),
+        // Escape in the chrome hides nothing yet: #1183.
+        ShellEvent::Ui(Ok(UiCommand::Conceal)) => Ok(None),
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
@@ -600,7 +603,7 @@ mod tests {
     fn the_chord_is_a_reveal_event_and_nothing_else_is() {
         assert!(matches!(
             reveal_step(ShellEvent::RevealChord),
-            Ok(RevealEvent::Chord)
+            Ok(Some(RevealEvent::Chord))
         ));
         assert!(reveal_step(ShellEvent::Shutdown).is_err());
     }
@@ -648,7 +651,15 @@ mod tests {
     fn chrome_focus_is_a_reveal_event() {
         assert!(matches!(
             reveal_step(ShellEvent::ChromeFocus(false)),
-            Ok(RevealEvent::Focus(false))
+            Ok(Some(RevealEvent::Focus(false)))
+        ));
+    }
+
+    #[test]
+    fn escape_in_the_chrome_is_claimed_and_changes_nothing() {
+        assert!(matches!(
+            reveal_step(ShellEvent::Ui(Ok(UiCommand::Conceal))),
+            Ok(None)
         ));
     }
 

@@ -288,7 +288,9 @@ impl WindowLoop {
 
     /// `Err` hands back an event this handler does not claim.
     fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
-        self.on_reveal_event(reveal_step(event)?);
+        if let Some(event) = reveal_step(event)? {
+            self.on_reveal_event(event);
+        }
         Ok(())
     }
 
@@ -566,7 +568,7 @@ mod tests {
             (ShellEvent::KeysStopped, "keys"),
             (ShellEvent::RevealChord, "reveal"),
             (ShellEvent::ChromeFocus(true), "reveal"),
-            (ShellEvent::Ui(Ok(UiCommand::Conceal)), "browse"),
+            (ui(UiCommand::Conceal), "reveal"),
             (ShellEvent::ChromeLost, "browse"),
             (ShellEvent::Shutdown, "browse"),
         ];
