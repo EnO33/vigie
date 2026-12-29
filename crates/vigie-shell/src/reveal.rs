@@ -143,7 +143,7 @@ impl Reveal {
         }
     }
 
-    /// Whether the chrome is now on screen; a failure is reported once per kind.
+    /// Whether the chrome is now on screen; a failure is reported once per operation and kind.
     fn show(
         &mut self,
         area: Option<PageArea>,
@@ -242,6 +242,13 @@ mod tests {
             std::mem::take(&mut self.port.calls)
         }
 
+        fn start(&mut self) {
+            let reports = &mut self.reports;
+            self.reveal.start(&mut self.port, &mut |_| {
+                *reports = reports.saturating_add(1);
+            });
+        }
+
         fn laid_out(&mut self) -> Vec<&'static str> {
             let reports = &mut self.reports;
             self.reveal.laid_out(area(), &mut self.port, &mut |_| {
@@ -330,7 +337,7 @@ mod tests {
     fn a_reveal_failure_is_reported_after_the_same_kind_failed_in_conceal() {
         let mut rig = Rig::new(ChromeMode::Overlay);
         rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
-        rig.reveal.start(&mut rig.port, &mut |_| rig.reports += 1);
+        rig.start();
         assert_eq!(rig.reports, 1);
         rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
         rig.event(RevealEvent::Chord);
@@ -340,10 +347,31 @@ mod tests {
 
     #[test]
     fn a_focus_failure_is_reported_after_the_same_kind_failed_in_conceal() {
+        // Through `event` a successful reveal clears the list before focus, so this drives `note`.
         let mut rig = Rig::new(ChromeMode::Overlay);
         rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
-        rig.reveal.start(&mut rig.port, &mut |_| rig.reports += 1);
-        rig.port.focus_error = Some(|| ChromeError::NotLoaded);
+        rig.start();
+        assert_eq!(rig.reports, 1);
+        let count = std::cell::Cell::new(0_usize);
+        let mut report = |_: &dyn Display| count.set(count.get().saturating_add(1));
+        rig.reveal
+            .note(Operation::Conceal, &ChromeError::NotLoaded, &mut report);
+        assert_eq!(count.get(), 0);
+        rig.reveal
+            .note(Operation::Focus, &ChromeError::NotLoaded, &mut report);
+        assert_eq!(count.get(), 1);
+    }
+
+    #[test]
+    fn a_successful_reveal_re_arms_the_reporting() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reports, 1);
+        rig.port.reveal_error = None;
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
         rig.event(RevealEvent::Chord);
         assert_eq!(rig.reports, 2);
     }
