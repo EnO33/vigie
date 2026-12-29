@@ -57,7 +57,8 @@ pub(crate) struct Reveal {
     overlay: bool,
     /// A reveal failed and the chrome is still meant to be shown: the next layout retries it.
     retry: bool,
-    /// Kinds of chrome error already reported per operation, until a reveal succeeds.
+    /// Kinds of chrome error already reported per operation. A failure is reported once per
+    /// episode: the operation's own next success ends it and clears only its entries.
     reported: Vec<(Operation, Discriminant<ChromeError>)>,
 }
 
@@ -136,10 +137,11 @@ impl Reveal {
         }
         // `FocusTarget::Page` needs no call: the policy only asks for it along with a hide, and
         // `conceal` hands the keyboard to the page (ADR-0017, amendment 1).
-        if effects.focus == Some(FocusTarget::Chrome)
-            && let Err(error) = port.focus_chrome()
-        {
-            self.note(Operation::Focus, &error, report);
+        if effects.focus == Some(FocusTarget::Chrome) {
+            match port.focus_chrome() {
+                Ok(()) => self.succeeded(Operation::Focus),
+                Err(error) => self.note(Operation::Focus, &error, report),
+            }
         }
     }
 
@@ -154,7 +156,7 @@ impl Reveal {
         let Some(area) = area else { return false };
         match port.reveal(area) {
             Ok(()) => {
-                self.reported.clear();
+                self.succeeded(Operation::Reveal);
                 self.retry = false;
                 true
             }
@@ -166,9 +168,15 @@ impl Reveal {
     }
 
     fn conceal(&mut self, port: &mut impl RevealPort, report: &mut impl FnMut(&dyn Display)) {
-        if let Err(error) = port.conceal() {
-            self.note(Operation::Conceal, &error, report);
+        match port.conceal() {
+            Ok(()) => self.succeeded(Operation::Conceal),
+            Err(error) => self.note(Operation::Conceal, &error, report),
         }
+    }
+
+    /// Ends the failure episode of `operation`; the other operations' episodes go on.
+    fn succeeded(&mut self, operation: Operation) {
+        self.reported.retain(|(done, _)| *done != operation);
     }
 
     fn note(
@@ -347,19 +355,81 @@ mod tests {
 
     #[test]
     fn a_focus_failure_is_reported_after_the_same_kind_failed_in_conceal() {
-        // Through `event` a successful reveal clears the list before focus, so this drives `note`.
         let mut rig = Rig::new(ChromeMode::Overlay);
         rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
         rig.start();
         assert_eq!(rig.reports, 1);
-        let count = std::cell::Cell::new(0_usize);
-        let mut report = |_: &dyn Display| count.set(count.get().saturating_add(1));
-        rig.reveal
-            .note(Operation::Conceal, &ChromeError::NotLoaded, &mut report);
-        assert_eq!(count.get(), 0);
-        rig.reveal
-            .note(Operation::Focus, &ChromeError::NotLoaded, &mut report);
-        assert_eq!(count.get(), 1);
+        rig.port.focus_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reports, 2);
+    }
+
+    #[test]
+    fn a_repeating_focus_failure_is_reported_once_across_reveals() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.focus_error = Some(|| ChromeError::NotLoaded);
+        for _ in 0..3 {
+            rig.event(RevealEvent::Chord);
+            rig.event(RevealEvent::Chord);
+        }
+        assert_eq!(rig.reports, 1);
+    }
+
+    #[test]
+    fn a_repeating_conceal_failure_is_reported_once_across_cycles() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
+        for _ in 0..3 {
+            rig.event(RevealEvent::Chord);
+            rig.event(RevealEvent::Chord);
+        }
+        assert_eq!(rig.reports, 1);
+    }
+
+    #[test]
+    fn a_conceal_failure_after_a_conceal_success_is_reported_again() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reports, 1);
+        rig.port.conceal_error = None;
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reports, 2);
+    }
+
+    #[test]
+    fn a_focus_failure_after_a_focus_success_is_reported_again() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.focus_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reports, 1);
+        rig.port.focus_error = None;
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        rig.port.focus_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reports, 2);
+    }
+
+    #[test]
+    fn a_reveal_success_keeps_the_conceal_and_focus_entries() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.conceal_error = Some(|| ChromeError::NotLoaded);
+        rig.port.focus_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reports, 2);
+        for _ in 0..2 {
+            rig.event(RevealEvent::Chord);
+            rig.event(RevealEvent::Chord);
+        }
+        assert_eq!(rig.reports, 2);
     }
 
     #[test]
