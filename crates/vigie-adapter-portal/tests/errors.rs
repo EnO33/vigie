@@ -183,3 +183,17 @@ fn portal_exit_during_read_one_is_disconnected_and_the_worker_ends() {
     assert_eq!(next(&rx), Some(Err(Disconnected)));
     assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
 }
+
+/// The portal's connection closes while the worker waits for signals: the unique-name signal
+/// stream cannot see it, the owner watch does (#1192).
+#[test]
+fn portal_closing_while_following_is_disconnected_and_the_worker_ends() {
+    let bus = Bus::start();
+    let portal = serve(&bus.address, FakePortal::replying(1));
+    let (sink, rx) = channel_sink(None);
+    Box::new(source(&bus)).follow(sink);
+    assert_eq!(next(&rx), Some(Ok(Dark)));
+    drop(portal);
+    assert_eq!(next(&rx), Some(Err(Disconnected)));
+    assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
+}
