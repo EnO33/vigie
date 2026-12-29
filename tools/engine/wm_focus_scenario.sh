@@ -31,6 +31,10 @@ addEventListener("keydown",e=>{if(e.key.length===1){log+=e.key;r()}});setInterva
 # Same page, plus a page script that keeps taking the focus back (security audit of #267).
 THEFT_PAGE="${PROBE_PAGE%</script>}"';setInterval(()=>{window.focus();document.querySelector("input").focus()},50)</script>'
 
+# Same page, plus the page's own size: a compact reveal overlays the page, it never resizes it (#1115).
+SIZE_PAGE='<body style="margin:0"><script>function r(){document.title="in=|s="+innerWidth+"x"+innerHeight+"|f="+document.hasFocus()}
+setInterval(r,100);r()</script>'
+
 # A failure is also recorded in a file: case bodies run in a subshell, where `rc` is not visible.
 # The state line is the evidence a flake leaves behind (#832); `state` exits 0 once the display opens; the `|| true` covers the rest.
 fail() { echo "FAIL [$case_name]: $*" >&2
@@ -68,6 +72,8 @@ start_shell() { # PAGE (file name under $site)
   origin=$(probe origin) && read -r ox oy <<<"$origin" && [ -n "${oy:-}" ] || { fail "cannot read the window origin"; return 1; }
   origin_at_start="$ox,$oy"
   set_regions
+  # Compact starts with the chrome concealed: nothing to wait for before the chord reveals it.
+  [ -z "${compact_case:-}" ] || return 0
   # Interface view drawn: the URL is painted in the bar (see bar_drawn).
   quiet_poll 30 bar_drawn || { fail "the interface view was never drawn (no URL in the bar, or still changing)"; return 1; }
   # After the paint: the position is read from the live tab list column.
@@ -125,12 +131,34 @@ open_keys() { # "Clés IA": the keys view must replace the page and show its inp
 # The body runs in a subshell under set -e: a failing command ends this case only, never the whole run.
 run_case() {
   local status=0; case_name=$1; shift
+  [ -z "${ONLY:-}" ] || [ "$ONLY" = "$case_name" ] || return 0
   if start_shell "$1"; then
     ( set -e; "${@:2}" ) & wait $! || status=$?
     [ "$status" -eq 0 ] || fail "a command failed (exit $status)"
   fi
   stop_shell
 }
+
+# Compact cases (#1115): the stored appearance has compact on, the chrome starts concealed and the chord reveals it.
+run_compact_case() {
+  store_appearance light blue tint false "$XDG_CONFIG_HOME" true; compact_case=1
+  run_case "$@"
+  compact_case=; card_off "$XDG_CONFIG_HOME"
+}
+# shown BEFORE: the bar region differs from BEFORE (the digests of the concealed chrome) in every sample.
+expect_shown() { local after; after=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  [ -z "$(comm -12 <(echo "$1") <(echo "$after"))" ] || fail "$2"; }
+# await_back BEFORE MSG: the bar region is back to BEFORE within 5 samples (each takes ~1 s).
+await_back() { local i after
+  for i in $(seq 5); do
+    after=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+    [ "$after" = "$1" ] && return 0
+  done
+  fail "$2"; return 1; }
+reveal_chrome() { # sets hidden: digests of the concealed chrome's place
+  hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  xin chord ctrl,shift s
+  await_change "$hidden" "the chord did not reveal the chrome" $BAR_REGION; }
 
 # bar_types: after a bar click, type: the bar changes. Callers click first; it samples the bar before typing.
 bar_types() {
@@ -201,6 +229,49 @@ c_chord_narrow() { local closed
 c_other_keys()  { click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
   xin chord ctrl a; xin chord shift a; xin chord ctrl,shift b; xin chord - a
   expect_input "aABa"; }  # Ctrl+A, Shift+A, Ctrl+Shift+B, A each reach the page (logged as a A B a)
+# Deactivating the window sends the chrome's webview a focus-out; the shell must not read it as a move away (#1115).
+c_reveal_deactivate() { local hidden draft after
+  reveal_chrome || return 1
+  click "$BAR_X" "$BAR_Y" 0.05; xin type zzz
+  draft=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  python3 -I "$here/wm_probe.py" other & other_pid=$!  # not the `probe` function: kill must reach python
+  # Killed on any exit of this case body (a subshell): a second window left up would break the next cases.
+  trap 'kill "$other_pid" 2>/dev/null || true' EXIT
+  # `active` fails both when another window is active and when Vigie cannot be found: ask for the latter explicitly.
+  quiet_poll 5 bash -c "! python3 -I '$here/wm_probe.py' active && python3 -I '$here/wm_probe.py' origin" || { fail "the second window did not take the focus"; return 1; }
+  settle; expect_shown "$hidden" "deactivating the window hid the chrome"
+  kill "$other_pid"; wait "$other_pid" 2>/dev/null || true
+  quiet_poll 5 probe active || { fail "the Vigie window was not activated again"; return 1; }
+  settle; expect_shown "$hidden" "activating the window again hid the chrome"
+  after=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  [ -n "$(comm -12 <(echo "$draft") <(echo "$after"))" ] || fail "the address bar lost its draft"; }
+c_reveal_panel() { local hidden closed size
+  hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
+  size=$(page_size) && [ -n "$size" ] || { fail "the page reports no size: '$(probe title)'"; return 1; }
+  chord_opens || return 1
+  expect_shown "$hidden" "the open panel did not reveal the chrome"
+  xin chord ctrl,shift s; xin escape; settle
+  expect_shown "$hidden" "Ctrl+Shift+S or Escape hid the chrome while the panel is open"
+  [ "$(digests $AI_OPEN_REGION)" != "$closed" ] || fail "the panel closed on Ctrl+Shift+S or Escape"
+  [ "$(page_size)" = "$size" ] || fail "the page was resized by the open panel: $size -> $(page_size)"
+  xin chord ctrl,shift a; expect_closed "$closed"
+  await_back "$hidden" "closing the panel did not hide the chrome"; }
+# The provider picker lives in the AI panel: its native popup grabs the pointer and the chrome's webview gets a
+# focus-out; the chrome must stay shown, and Escape closes the popup only (#1115, decision 3).
+c_reveal_picker() { local hidden closed popup before
+  hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
+  chord_opens || return 1
+  popup="$((ox + 305)) $((oy + 36)) 316 160"
+  before=$(digests $popup) || { fail "pixel probe failed"; return 1; }
+  click "$((ox + 460))" "$((oy + 22))" 0.5
+  await_change "$before" "the provider popup did not open" $popup || return 1
+  expect_shown "$hidden" "the open provider popup hid the chrome"
+  xin escape; settle
+  expect_shown "$hidden" "Escape in the open popup hid the chrome"
+  [ "$(digests $AI_OPEN_REGION)" != "$closed" ] || fail "Escape in the open popup closed the panel"; }
+page_size() { probe title | sed -n 's/.*|s=\([0-9]*x[0-9]*\)|.*/\1/p'; }
 keys_types() { local region=$KEY_REGION before
   open_keys; click "$((ox + 150))" "$((oy + 167))"; before=$(digests $region) || { fail "pixel probe failed"; return 1; }
   expect_typing_lands "$before" $region
@@ -239,6 +310,7 @@ run() {
   printf '%s' "$PROBE_PAGE" >"$site/probe.html"
   printf '%s' "$KEYS_PAGE" >"$site/keys.html"
   printf '%s' "$THEFT_PAGE" >"$site/theft.html"
+  printf '%s' "$SIZE_PAGE" >"$site/size.html"
   port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$site" >/dev/null 2>"$tmp/http.log" &
   srv=$!
@@ -268,6 +340,9 @@ run() {
     run_case focus-theft-control    theft.html c_theft_control
     run_case focus-theft-bar        theft.html c_bar_types
     run_case focus-theft-ai-keys    theft.html c_keys
+    run_compact_case reveal-deactivate keys.html c_reveal_deactivate
+    run_compact_case reveal-panel      size.html c_reveal_panel
+    run_compact_case reveal-picker     keys.html c_reveal_picker
   fi
   compgen -G "$tmp/failed.*" >/dev/null && rc=1
   return "$rc"

@@ -10,7 +10,9 @@ use tao::event_loop::{ControlFlow, EventLoop};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use vigie_adapter_config::TomlSettings;
-use vigie_adapter_wry::{Chord, ChromeError, WryChrome, WryPageEngine, on_chord, on_panel_toggle};
+use vigie_adapter_wry::{
+    Chord, ChromeError, InterfaceFocus, WryChrome, WryPageEngine, on_chord, on_panel_toggle,
+};
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::browse::Browser;
@@ -33,9 +35,10 @@ use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
 use crate::reveal::{Reveal, RevealPort, mode_change, reveal_step};
 use crate::{
-    Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, guard_first_load,
-    logical_size, mark_ready, on_window_resized, poster, read_panel_keys, recover_chrome,
-    reload_wanted, replay_interface, report, run_keys_step, timer_starter, unavailable_line,
+    Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, forward,
+    guard_first_load, logical_size, mark_ready, on_window_resized, poster, read_panel_keys,
+    recover_chrome, reload_wanted, replay_interface, report, run_keys_step, timer_starter,
+    unavailable_line,
 };
 
 /// [`Surface`] over the real window; boxed so the type can be named.
@@ -72,6 +75,9 @@ impl RevealPort for RevealViews<'_> {
     }
     fn focus_chrome(&mut self) -> Result<(), ChromeError> {
         self.chrome.focus()
+    }
+    fn chrome_focus(&self) -> InterfaceFocus {
+        self.chrome.focus_state()
     }
 }
 
@@ -217,6 +223,15 @@ impl WindowLoop {
             Chord::RevealToggle,
             poster(event_loop.create_proxy(), || ShellEvent::RevealChord),
         ));
+        let focus_proxy = event_loop.create_proxy();
+        // Never disconnected, like the chords.
+        drop(chrome.on_focus(move |inside| {
+            forward(
+                |e| focus_proxy.send_event(e),
+                ShellEvent::ChromeFocus(inside),
+                report,
+            );
+        }));
         let policy = Reveal::new(look.mode());
         let mut this = Self {
             screen: Screen {
@@ -273,8 +288,20 @@ impl WindowLoop {
 
     /// `Err` hands back an event this handler does not claim.
     fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
-        self.on_reveal_event(reveal_step(event)?);
+        if let Some(event) = reveal_step(event)? {
+            self.on_reveal_event(event);
+        }
         Ok(())
+    }
+
+    /// Tells the policy what the layout left of the AI panel (a window too small closes it).
+    fn sync_panel(&mut self) {
+        let (state, area) = (
+            crate::ai_dock::wanted(&self.ai.panel),
+            self.screen.chrome_area.get(),
+        );
+        let (reveal, mut views) = self.reveal_parts();
+        reveal.panel(state, area, &mut views, &mut |m| report(m));
     }
 
     /// Raises a shown overlay chrome again: a page view mapped after it would cover it.
@@ -346,6 +373,7 @@ impl WindowLoop {
             &mut self.reveal,
         );
         on_window_resized(surface, &mut self.ai.panel);
+        self.sync_panel();
         // The chrome follows the new layout: kept on top and full height while shown.
         self.raise_chrome();
     }
@@ -406,6 +434,7 @@ impl WindowLoop {
         // After the layout: a refused open leaves no panel, so no keychain read.
         let chrome = &self.screen.chrome;
         read_panel_keys(&mut ai.panel, &mut ai.keys, |v| chrome.render_ai(v));
+        self.sync_panel();
         self.raise_chrome();
         Ok(())
     }
@@ -538,6 +567,8 @@ mod tests {
             (ShellEvent::Ui(Err(UiMessageError::InputTooLong)), "browse"),
             (ShellEvent::KeysStopped, "keys"),
             (ShellEvent::RevealChord, "reveal"),
+            (ShellEvent::ChromeFocus(true), "reveal"),
+            (ui(UiCommand::Conceal), "reveal"),
             (ShellEvent::ChromeLost, "browse"),
             (ShellEvent::Shutdown, "browse"),
         ];

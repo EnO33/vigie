@@ -498,7 +498,7 @@ impl WryChrome {
     /// [`ChromeError::Encode`] ou [`ChromeError::Script`].
     pub fn render(&self, rows: &[TabRow], bar: &AddressBar) -> Result<(), ChromeError> {
         // A render queued before the page loads keeps the value read now: no draft exists yet.
-        let focus = focus_of(gtk::prelude::WidgetExt::is_focus(&self.view.webview()));
+        let focus = self.focus_state();
         self.send(Slot::Render, encode_render(rows, bar, focus)?)
     }
 
@@ -622,6 +622,13 @@ impl WryChrome {
             gtk::glib::Propagation::Proceed
         });
         [focus_in, focus_out]
+    }
+
+    /// Whether the interface view is its toplevel's focus widget. Unlike the focus events, this
+    /// stays `Focused` while the window is merely deactivated.
+    #[must_use]
+    pub fn focus_state(&self) -> InterfaceFocus {
+        focus_of(gtk::prelude::WidgetExt::is_focus(&self.view.webview()))
     }
 
     /// Gives the keyboard focus to the interface view (the AI panel opened by its chord).

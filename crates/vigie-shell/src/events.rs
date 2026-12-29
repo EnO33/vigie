@@ -39,6 +39,9 @@ pub(crate) enum ShellEvent {
     Scheme(Result<ColorScheme, ColorSchemeError>),
     /// The reveal chord (`Ctrl+Shift+S`) was pressed.
     RevealChord,
+    /// The interface view gained (`true`) or lost (`false`) the keyboard focus. A loss may only
+    /// be the window being deactivated: the reveal handler checks before believing it.
+    ChromeFocus(bool),
     /// A termination signal arrived: leave the loop.
     Shutdown,
 }
@@ -172,6 +175,7 @@ pub(crate) fn appearance_step(event: ShellEvent) -> Result<LookStep, ShellEvent>
         | ShellEvent::Keys(..)
         | ShellEvent::PanelKeys(_)
         | ShellEvent::RevealChord
+        | ShellEvent::ChromeFocus(_)
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
@@ -216,6 +220,7 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::RevealChord
+        | ShellEvent::ChromeFocus(_)
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
         | ShellEvent::Ai(_)
@@ -258,6 +263,7 @@ pub(crate) fn apply(
         | ShellEvent::Keys(..)
         | ShellEvent::PanelKeys(_)
         | ShellEvent::RevealChord
+        | ShellEvent::ChromeFocus(_)
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
