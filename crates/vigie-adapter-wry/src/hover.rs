@@ -65,6 +65,8 @@ fn inside(x: i32, y: i32, height: i32) -> Option<u32> {
 }
 
 /// Reads the pointer position in the toplevel's window coordinates.
+/// When the window under the pointer (`window_at_position`) is not Vigie's toplevel (another
+/// client's window, or one of Vigie's own popups), the pointer reads `Outside` (`None`).
 /// `device_position` reports GDK application coordinates, which are already logical px.
 fn read_pointer(
     window: &gtk::glib::WeakRef<gtk::Window>,

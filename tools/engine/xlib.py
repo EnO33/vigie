@@ -40,6 +40,8 @@ x11.XChangeProperty.argtypes = [_VOID, _ULONG, _ULONG, _ULONG, ctypes.c_int, cty
 x11.XDeleteProperty.argtypes = [_VOID, _ULONG, _ULONG]
 x11.XSetInputFocus.argtypes = [_VOID, _ULONG, ctypes.c_int, _ULONG]
 x11.XSync.argtypes = [_VOID, ctypes.c_int]
+x11.XCreateWindow.restype = _ULONG
+x11.XMapRaised.argtypes = [_VOID, _ULONG]
 x11.XFlush.argtypes = [_VOID]
 x11.XGetImage.restype = _VOID
 x11.XGetImage.argtypes = [_VOID, _ULONG, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, _ULONG, ctypes.c_int]
@@ -76,6 +78,37 @@ class Attributes(ctypes.Structure):
         ("override_redirect", ctypes.c_int),
         ("screen", ctypes.c_void_p),
     ]
+
+
+CW_OVERRIDE_REDIRECT = 1 << 9
+
+
+class SetWindowAttributes(ctypes.Structure):
+    """XSetWindowAttributes."""
+
+    _fields_ = [
+        ("background_pixmap", ctypes.c_ulong),
+        ("background_pixel", ctypes.c_ulong),
+        ("border_pixmap", ctypes.c_ulong),
+        ("border_pixel", ctypes.c_ulong),
+        ("bit_gravity", ctypes.c_int),
+        ("win_gravity", ctypes.c_int),
+        ("backing_store", ctypes.c_int),
+        ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong),
+        ("save_under", ctypes.c_int),
+        ("event_mask", ctypes.c_long),
+        ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int),
+        ("colormap", ctypes.c_ulong),
+        ("cursor", ctypes.c_ulong),
+    ]
+
+
+x11.XCreateWindow.argtypes = [
+    _VOID, _ULONG, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
+    ctypes.c_uint, ctypes.c_int, ctypes.c_uint, _VOID, _ULONG, ctypes.POINTER(SetWindowAttributes),
+]
 
 
 IS_VIEWABLE = 2
