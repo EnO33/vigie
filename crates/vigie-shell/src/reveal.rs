@@ -31,8 +31,7 @@ pub(crate) fn reveal_step(event: ShellEvent) -> Result<Option<RevealEvent>, Shel
     match event {
         ShellEvent::RevealChord => Ok(Some(RevealEvent::Chord)),
         ShellEvent::ChromeFocus(inside) => Ok(Some(RevealEvent::Focus(inside))),
-        // Escape in the chrome hides nothing yet: #1183.
-        ShellEvent::Ui(Ok(UiCommand::Conceal)) => Ok(None),
+        ShellEvent::Ui(Ok(UiCommand::Conceal)) => Ok(Some(RevealEvent::Escape)),
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
@@ -656,10 +655,10 @@ mod tests {
     }
 
     #[test]
-    fn escape_in_the_chrome_is_claimed_and_changes_nothing() {
+    fn escape_in_the_chrome_is_a_reveal_event() {
         assert!(matches!(
             reveal_step(ShellEvent::Ui(Ok(UiCommand::Conceal))),
-            Ok(None)
+            Ok(Some(RevealEvent::Escape))
         ));
     }
 

@@ -12,6 +12,7 @@ use tao::window::Window;
 use vigie_adapter_config::TomlSettings;
 use vigie_adapter_wry::{
     Chord, ChromeError, InterfaceFocus, WryChrome, WryPageEngine, on_chord, on_panel_toggle,
+    on_replay,
 };
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
@@ -212,6 +213,8 @@ impl WindowLoop {
         let start_timer = timer_starter(event_loop.create_proxy());
         // The first load is guarded like any reload: a hang is recovered by the same path.
         guard_first_load(&mut watch, &start_timer);
+        // Before the chords: it must see the modifier presses of the reveal chord.
+        drop(on_replay(window.gtk_window()));
         drop(on_panel_toggle(
             window.gtk_window(),
             poster(event_loop.create_proxy(), || {
