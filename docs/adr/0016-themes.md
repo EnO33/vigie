@@ -274,7 +274,7 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
    port live in `vigie_app::ports::color_scheme`; nothing goes to `vigie-domain`.
 3. **Startup bound and late reply.** `STARTUP_BOUND = 50 ms` in the adapter: `follow` waits on an `mpsc` channel with
    `recv_timeout(STARTUP_BOUND)`. `None` means "no answer yet", not an error: the shell shows Light with no notice and the
-   late value arrives through the sink as an ordinary event. The four steps of point 1 add round trips that were not
+   late value arrives through the sink as an ordinary event. The steps of point 1 (including the `AddMatch` of the owner watch, #1192) add round trips that were not
    measured (the 50 ms rests on #929's single-read timings), and a D-Bus-activated portal's cold start is not measured
    either: both end as **Light, then an event**. After `follow` returns `None` its `Receiver` is dropped; the worker
    matches the result of the startup-channel send explicitly (no `?`, no `let _ =`, which the workspace denies), still
@@ -316,7 +316,7 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
 6. **After an error.** A `ReadOne` error (after step 3; except `Disconnected`, below) is delivered to the sink and the worker keeps its subscription:
    a later `SettingChanged` from the same portal is followed. An `UnknownValue` in a signal is delivered and following goes
    on. The worker **ends**, after delivering the error mapped by point 5, when: the connection cannot be opened; step 1, 2
-   or 3 fails (no subscription exists yet: no portal at start is `Unavailable` and the worker ends, point 1 cost); the first `ReadOne` fails with `Disconnected` (#1191); the owner watch sees the portal lose its name (`Disconnected`, #1192); or the
+   or 3 fails (no subscription exists yet: no portal at start is `Unavailable` and the worker ends, point 1 cost); the first `ReadOne` fails with `Disconnected` (#1191); the owner watch sees the portal lose its name (`Disconnected`, #1192; if the portal dies between step 2 and `ReadOne`, the first read may give a non-final `Unavailable` and the buffered owner change then `Disconnected`: two errors for one event, one `scheme_error` flag); or the
    signal stream or the owner stream ends (`None` from `poll_next`; connection closed: `Unavailable`). **Report once** (PO decision, #1015): the app keeps **one**
    flag, `scheme_error: bool`, and **one** notice, `AppearanceNotice::SystemSchemeUnavailable`, for every variant
    (`crates/vigie-app/src/appearance.rs`, `on_scheme`). An error sets the flag, a value clears it. The notice is a state, not an
@@ -356,8 +356,7 @@ cold-start time; the dbus-broker reply to `StartServiceByName` for a name that i
     2. *Squatter.* What matters is who owns the name at step 2 (`GetNameOwner`). When no portal runs, any same-user client
        can own the name by then (whether or not a portal is activatable) and is then the owner of limit 1. It may also take
        the name from a running portal before step 2 if that portal requested it with `AllowReplacement` (the portal's
-       flags: not verified). A takeover after step 2 gives the new owner no control: the stream stays on the old unique
-       name (Z3, Z7). If the old portal then exits, the owner watch (point 1, #1192) watches the owner of step 2, not the squatter: the worker delivers `Disconnected` and ends (before #1192 following went silent). Accepted: the same user can already `kill` the process.
+       flags: not verified). A takeover after step 2 does not redirect the stream: it stays on the old unique name (Z3, Z7). But the owner watch (point 1, #1192) sees `NameOwnerChanged(PORTAL, <step-2 owner>, <squatter>)`: the worker delivers `Disconnected` and ends at the takeover, while the old portal is still alive (test `name_takeover_is_disconnected_and_the_worker_ends`). The new owner can therefore end following and show the notice, nothing more. Accepted: the same user can already `kill` the process.
     3. *Other clients.* Any other client is ignored (Z7, point 1): it cannot change the theme, show a notice or reach the
        zbus `.expect` of the well-known branch.
     Any later change that lets a portal value do more (a string, a stored setting, an accent) must revisit this point first.

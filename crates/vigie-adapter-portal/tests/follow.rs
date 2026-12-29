@@ -195,13 +195,33 @@ fn unrelated_name_change_is_ignored() {
     let (sink, rx) = channel_sink(None);
     Box::new(source(&bus)).follow(sink);
     assert_eq!(next(&rx), Some(Ok(Dark)));
-    let other = bus.connect();
-    zbus::block_on(other.request_name("org.example.Unrelated")).expect("request name");
-    zbus::block_on(other.release_name("org.example.Unrelated")).expect("release name");
+    // On the portal's own connection: its unique name is the step-2 owner, so only the arg0
+    // filter and the `old_owner` check keep this change out.
+    zbus::block_on(portal.request_name("org.example.Unrelated")).expect("request name");
+    zbus::block_on(portal.release_name("org.example.Unrelated")).expect("release name");
     assert_eq!(
         rx.recv_timeout(Duration::from_millis(300)),
         Err(RecvTimeoutError::Timeout)
     );
     emit(&portal, 2);
     assert_eq!(next(&rx), Some(Ok(Light)));
+}
+
+/// A client takes the name over (the fake portal allows replacement): the owner of step 2 lost
+/// it, so the worker ends while that portal still runs (ADR-0016 §6 point 10.2).
+#[test]
+fn name_takeover_is_disconnected_and_the_worker_ends() {
+    let bus = Bus::start();
+    let portal = serve(&bus.address, FakePortal::replying(1));
+    let (sink, rx) = channel_sink(None);
+    Box::new(source(&bus)).follow(sink);
+    assert_eq!(next(&rx), Some(Ok(Dark)));
+    let squatter = bus.connect();
+    zbus::block_on(squatter.request_name(common::PORTAL)).expect("take the name over");
+    assert_eq!(next(&rx), Some(Err(ColorSchemeError::Disconnected)));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(300)),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    drop(portal);
 }

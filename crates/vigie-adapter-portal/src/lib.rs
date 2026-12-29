@@ -179,7 +179,7 @@ async fn follow_portal(source: &PortalColorScheme, delivery: &mut Delivery) {
 fn portal_lost(message: &Message, owner: &str) -> bool {
     message
         .body()
-        .deserialize::<(String, String, String)>()
+        .deserialize::<(&str, &str, &str)>()
         .is_ok_and(|(_, old_owner, _)| old_owner == owner)
 }
 
@@ -344,6 +344,29 @@ mod tests {
         assert_eq!(scheme_from(value(u32::MAX)), unknown);
         assert_eq!(scheme_from(value("dark")), unknown);
         assert_eq!(scheme_from(value(1i32)), unknown);
+    }
+
+    fn owner_changed<B: serde::Serialize + zbus::zvariant::DynamicType>(body: &B) -> Message {
+        Message::signal(
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+        )
+        .build(body)
+        .expect("signal")
+    }
+
+    #[test]
+    fn portal_lost_only_when_the_followed_owner_lets_go() {
+        let lost = owner_changed(&("p", ":1.1", ""));
+        let taken_over = owner_changed(&("p", ":1.1", ":1.9"));
+        let appeared = owner_changed(&("p", "", ":1.5"));
+        let wrong_type = owner_changed(&(1u32, 2u32));
+        assert!(portal_lost(&lost, ":1.1"));
+        assert!(portal_lost(&taken_over, ":1.1"));
+        assert!(!portal_lost(&appeared, ":1.1"));
+        assert!(!portal_lost(&lost, ":1.2"));
+        assert!(!portal_lost(&wrong_type, ":1.1"));
     }
 
     fn error_reply(name: &str) -> zbus::Error {
