@@ -449,7 +449,7 @@ mod tests {
     use super::*;
     use crate::ai::{AiEvent, SendId};
     use crate::events::{KeysGeneration, ReloadTicket};
-    use crate::test_support::NoSettings;
+    use crate::test_support::FakeSettings;
 
     /// The first stage of the dispatch chain that claims `event`, in the loop's order.
     fn claimed_by(event: ShellEvent) -> &'static str {
@@ -463,7 +463,7 @@ mod tests {
             return "keys";
         };
         let (mut panel, mut read) = (AiPanel::new(None), false);
-        let Err(event) = dock_step(&mut panel, &mut read, &NoSettings, event) else {
+        let Err(event) = dock_step(&mut panel, &mut read, &FakeSettings::new(), event) else {
             return "dock";
         };
         let built = Cell::new(false);

@@ -384,7 +384,7 @@ mod tests {
     use vigie_app::ports::{LlmError, LlmProvider, LlmRequest, SecretStore, SecretStoreError};
 
     use super::*;
-    use crate::test_support::NoSettings;
+    use crate::test_support::FakeSettings;
 
     fn conversation(text: &str) -> Conversation {
         Conversation::new(vec![Message {
@@ -820,7 +820,7 @@ mod tests {
             send_to_model(
                 provider,
                 conversation,
-                &NoSettings,
+                &FakeSettings::new(),
                 &WitnessStore,
                 &Refusing,
                 cancel,

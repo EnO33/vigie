@@ -103,11 +103,11 @@ pub(crate) fn wanted(panel: &AiPanel) -> PanelState {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use vigie_app::ai::ProviderKind;
     use vigie_app::ai_panel::AiNotice;
     use vigie_app::ports::SettingsError;
+
+    use crate::test_support::FakeSettings;
 
     use super::*;
 
@@ -115,34 +115,10 @@ mod tests {
         ShellEvent::Ui(Ok(UiCommand::Ai(c)))
     }
 
-    struct Counting(Cell<u32>, Result<Option<ProviderKind>, SettingsError>);
-
-    impl Settings for Counting {
-        fn ai_default_provider(&self) -> Result<Option<ProviderKind>, SettingsError> {
-            self.0.set(self.0.get().saturating_add(1));
-            self.1
-        }
-        fn search_engine(&self) -> Result<Option<vigie_domain::SearchEngine>, SettingsError> {
-            Ok(None)
-        }
-        fn history_enabled(&self) -> Result<bool, SettingsError> {
-            Ok(true)
-        }
-        fn ai_model(
-            &self,
-            _: ProviderKind,
-        ) -> Result<Option<vigie_app::ai::ModelName>, SettingsError> {
-            Ok(None)
-        }
-        fn ollama_endpoint(&self) -> Result<Option<vigie_domain::OllamaEndpoint>, SettingsError> {
-            Ok(None)
-        }
-    }
-
     #[test]
     fn the_panel_shown_notification_passes_the_dock_step_untouched() {
         let (mut p, mut read) = (AiPanel::new(None), false);
-        let s = Counting(Cell::new(0), Ok(None));
+        let s = FakeSettings::new();
         let event = ShellEvent::Ui(Ok(UiCommand::AiPanelShown));
         assert!(matches!(
             dock_step(&mut p, &mut read, &s, event),
@@ -150,13 +126,13 @@ mod tests {
         ));
         assert!(!p.is_open());
         assert!(!read);
-        assert_eq!(s.0.get(), 0);
+        assert_eq!(s.reads(), 0);
     }
 
     #[test]
     fn open_shows_the_panel_and_close_hides_it_and_keeps_the_focus_in_the_interface() {
         let (mut p, mut read) = (AiPanel::new(None), false);
-        let s = Counting(Cell::new(0), Ok(None));
+        let s = FakeSettings::new();
         let opened = dock_step(&mut p, &mut read, &s, cmd(AiCommand::Open)).unwrap();
         assert_eq!(
             opened,
@@ -181,7 +157,7 @@ mod tests {
     #[test]
     fn toggle_opens_with_the_interface_focused_then_closes_with_the_page_focused() {
         let (mut p, mut read) = (AiPanel::new(None), false);
-        let s = Counting(Cell::new(0), Ok(None));
+        let s = FakeSettings::new();
         let opened = dock_step(&mut p, &mut read, &s, cmd(AiCommand::Toggle)).unwrap();
         assert_eq!(
             opened,
@@ -204,18 +180,18 @@ mod tests {
 
     #[test]
     fn the_default_provider_is_read_once_and_preselected() {
-        let s = Counting(Cell::new(0), Ok(Some(ProviderKind::Ollama)));
+        let s = FakeSettings::with_default_provider(Ok(Some(ProviderKind::Ollama)));
         let (mut p, mut read) = (AiPanel::new(None), false);
         for c in [AiCommand::Open, AiCommand::Close, AiCommand::Open] {
             dock_step(&mut p, &mut read, &s, cmd(c)).unwrap();
         }
-        assert_eq!(s.0.get(), 1);
+        assert_eq!(s.reads(), 1);
         assert_eq!(p.selected(), Some(ProviderKind::Ollama));
     }
 
     #[test]
     fn no_default_preselects_nothing() {
-        let s = Counting(Cell::new(0), Ok(None));
+        let s = FakeSettings::new();
         let (mut p, mut read) = (AiPanel::new(None), false);
         dock_step(&mut p, &mut read, &s, cmd(AiCommand::Open)).unwrap();
         assert_eq!(p.selected(), None);
@@ -224,13 +200,13 @@ mod tests {
 
     #[test]
     fn an_invalid_file_preselects_nothing_and_says_so_once() {
-        let s = Counting(Cell::new(0), Err(SettingsError::Malformed));
+        let s = FakeSettings::with_default_provider(Err(SettingsError::Malformed));
         let (mut p, mut read) = (AiPanel::new(None), false);
         dock_step(&mut p, &mut read, &s, cmd(AiCommand::Open)).unwrap();
         assert_eq!(p.selected(), None);
         assert_eq!(p.view().notice, Some(AiNotice::SettingsInvalid));
         dock_step(&mut p, &mut read, &s, cmd(AiCommand::Open)).unwrap();
-        assert_eq!(s.0.get(), 1);
+        assert_eq!(s.reads(), 1);
     }
 
     #[test]
@@ -250,14 +226,9 @@ mod tests {
     #[test]
     fn only_an_open_has_the_open_state() {
         let state = |c, mut p: AiPanel| {
-            dock_step(
-                &mut p,
-                &mut false,
-                &Counting(Cell::new(0), Ok(None)),
-                cmd(c),
-            )
-            .map(|d| d.state)
-            .ok()
+            dock_step(&mut p, &mut false, &FakeSettings::new(), cmd(c))
+                .map(|d| d.state)
+                .ok()
         };
         assert_eq!(
             state(AiCommand::Open, AiPanel::new(None)),
@@ -279,7 +250,7 @@ mod tests {
     #[test]
     fn other_events_come_back() {
         let (mut p, mut read) = (AiPanel::new(None), false);
-        let s = Counting(Cell::new(0), Ok(None));
+        let s = FakeSettings::new();
         assert!(dock_step(&mut p, &mut read, &s, cmd(AiCommand::Stop)).is_err());
         assert!(dock_step(&mut p, &mut read, &s, ShellEvent::Shutdown).is_err());
         assert!(!read);
