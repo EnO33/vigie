@@ -141,3 +141,67 @@ fn portal_is_activated_by_start_service_by_name() {
     Box::new(source(&bus)).follow(sink);
     assert_eq!(next(&rx), Some(Ok(Dark)));
 }
+
+/// A client that is not the bus sends `NameOwnerChanged` straight to every other client: the
+/// owner watch only accepts the bus as sender, so nothing is delivered. Whether the daemon
+/// routes such a unicast is not verified; the assertions hold either way.
+#[test]
+fn forged_name_owner_changed_is_ignored() {
+    let bus = Bus::start();
+    let portal = serve(&bus.address, FakePortal::replying(1));
+    let (sink, rx) = channel_sink(None);
+    Box::new(source(&bus)).follow(sink);
+    assert_eq!(next(&rx), Some(Ok(Dark)));
+    let forger = bus.connect();
+    let names: Vec<String> = zbus::block_on(forger.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "ListNames",
+        &(),
+    ))
+    .expect("ListNames")
+    .body()
+    .deserialize()
+    .expect("names");
+    let own = forger.unique_name().expect("forger name").to_string();
+    let body = (
+        common::PORTAL,
+        portal.unique_name().expect("portal name").as_str(),
+        "",
+    );
+    for target in names.iter().filter(|n| n.starts_with(':') && **n != own) {
+        zbus::block_on(forger.emit_signal(
+            Some(target.as_str()),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+            &body,
+        ))
+        .expect("forge");
+    }
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(300)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    emit(&portal, 2);
+    assert_eq!(next(&rx), Some(Ok(Light)));
+}
+
+#[test]
+fn unrelated_name_change_is_ignored() {
+    let bus = Bus::start();
+    let portal = serve(&bus.address, FakePortal::replying(1));
+    let (sink, rx) = channel_sink(None);
+    Box::new(source(&bus)).follow(sink);
+    assert_eq!(next(&rx), Some(Ok(Dark)));
+    let other = bus.connect();
+    zbus::block_on(other.request_name("org.example.Unrelated")).expect("request name");
+    zbus::block_on(other.release_name("org.example.Unrelated")).expect("release name");
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(300)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    emit(&portal, 2);
+    assert_eq!(next(&rx), Some(Ok(Light)));
+}
