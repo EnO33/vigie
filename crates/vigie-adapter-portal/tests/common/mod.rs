@@ -148,6 +148,8 @@ pub(crate) enum Outcome {
     Text,
     /// Never replies.
     Hang,
+    /// The process exits on receiving the call: the bus connection drops with a reply pending.
+    Exit,
     NotFound,
     UnknownMethod,
     UnknownInterface,
@@ -210,6 +212,7 @@ impl FakePortal {
         );
         let reply = match self.outcome {
             Outcome::Hang => std::future::pending().await,
+            Outcome::Exit => std::process::exit(0),
             Outcome::NotFound => return Err(Failure::NotFound),
             Outcome::UnknownMethod => return Err(Failure::UnknownMethod),
             Outcome::UnknownInterface => return Err(Failure::UnknownInterface),

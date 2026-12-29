@@ -12,7 +12,7 @@ use common::{
 use vigie_adapter_portal::{CALL_BOUND, PortalColorScheme};
 use vigie_app::appearance::ColorScheme::{Dark, Light};
 use vigie_app::ports::ColorSchemeError::{
-    SettingNotFound, Timeout, Unavailable, UnknownValue, Unsupported,
+    Disconnected, SettingNotFound, Timeout, Unavailable, UnknownValue, Unsupported,
 };
 use vigie_app::ports::ColorSchemeSource;
 
@@ -154,5 +154,32 @@ fn bus_activation_timeout_is_reported_and_the_worker_ends() {
     let (sink, rx) = channel_sink(None);
     Box::new(source(&bus)).follow(sink);
     assert_eq!(next(&rx), Some(Err(Timeout)));
+    assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
+}
+
+/// Service entry point of the exiting portal (see `portal_exit_during_read_one_...`). Without
+/// the env var (a normal run) the test does nothing.
+#[test]
+fn serve_exiting_fake_portal() {
+    let Ok(address) = std::env::var(common::ACTIVATED_BUS_ENV) else {
+        return;
+    };
+    let portal = serve(&address, portal_with(Outcome::Exit));
+    portal.wait_closed();
+}
+
+/// The portal process exits while `ReadOne` is pending: the bus answers `NoReply`, mapped to
+/// `Disconnected`; the signal stream can never deliver again, so the worker ends (#1191).
+#[test]
+fn portal_exit_during_read_one_is_disconnected_and_the_worker_ends() {
+    let exe = std::env::current_exe().expect("test exe");
+    let exec = format!(
+        "\"{}\" --exact serve_exiting_fake_portal --nocapture",
+        exe.display()
+    );
+    let bus = Bus::start_with_service(Some(&exec));
+    let (sink, rx) = channel_sink(None);
+    Box::new(source(&bus)).follow(sink);
+    assert_eq!(next(&rx), Some(Err(Disconnected)));
     assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
 }
