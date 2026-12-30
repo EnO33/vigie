@@ -146,17 +146,14 @@ impl Reveal {
         port: &mut impl RevealPort,
         report: &mut impl FnMut(&dyn Display),
     ) {
-        if self.state.is_shown() && (self.overlay || self.retry) && !self.show(area, port, report) {
-            // A new page view may have been mapped above the chrome, so it may be hidden behind
-            // the page: an overlay chrome goes back to hidden, as after a failed chord reveal,
-            // unless a panel keeps it open (then the next layout retries). A docked one retries.
-            let back = if self.overlay {
-                self.state.apply(RevealEvent::Escape)
-            } else {
-                RevealEffects::default()
+        if self.state.is_shown() && (self.overlay || self.retry) {
+            // Same as a reveal: a failed raise (a new page view may sit above the chrome) puts an
+            // overlay chrome back to hidden, unless a panel keeps it open (retried next layout).
+            let reveal = RevealEffects {
+                show: Some(true),
+                focus: None,
             };
-            self.retry = self.state.is_shown();
-            self.carry_out(back, area, port, report);
+            self.carry_out(reveal, area, port, report);
         }
     }
 
