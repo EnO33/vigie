@@ -191,7 +191,7 @@ pub(crate) struct WindowLoop {
     recovery: RecoveryGuards,
 }
 
-/// The dispatch chain's stages. `dispatch` is the one place that fixes their order, so the
+/// The dispatch chain's stages. `run_stages` is the one place that fixes their order, so the
 /// production loop and the tests cannot disagree on it.
 ///
 /// Each `on_*` stage returns `Err(event)` to hand back an event it does not claim.
@@ -206,7 +206,7 @@ trait Stages {
 }
 
 /// Hands `event` to the first stage that claims it: reveal, look, keys, dock, AI, then browser.
-fn dispatch(stages: &mut impl Stages, event: ShellEvent) {
+fn run_stages(stages: &mut impl Stages, event: ShellEvent) {
     stages
         .on_reveal(event)
         .or_else(|e| stages.on_look(e))
@@ -329,7 +329,7 @@ impl WindowLoop {
     }
 
     /// One turn of the loop. The branch order is the contract: shutdown, interface recovery, user
-    /// events (see `dispatch` for the stage order), then window events.
+    /// events (see `run_stages` for the stage order), then window events.
     pub(crate) fn handle(&mut self, event: Event<'_, ShellEvent>) -> ControlFlow {
         let mut flow = ControlFlow::Wait;
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
@@ -397,7 +397,7 @@ impl WindowLoop {
 
     fn on_user_event(&mut self, event: ShellEvent) {
         log_ai_event(self.ai.log_events, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
-        dispatch(self, event);
+        run_stages(self, event);
     }
 }
 
@@ -494,7 +494,7 @@ mod tests {
     use crate::events::{KeysGeneration, ReloadTicket};
     use crate::test_support::FakeSettings;
 
-    /// Real step functions behind the production `dispatch`: records which stage took the event.
+    /// Real step functions behind the production `run_stages`: records which stage took the event.
     struct Probe {
         gate: KeysGate,
         panel: AiPanel,
@@ -592,7 +592,7 @@ mod tests {
         }
     }
 
-    /// Runs the production `dispatch` over the real step functions.
+    /// Runs the production `run_stages` over the real step functions.
     fn claimed_by(event: ShellEvent) -> &'static str {
         let mut probe = Probe {
             gate: KeysGate::default(),
@@ -602,10 +602,10 @@ mod tests {
             built: false,
             claimed: None,
         };
-        dispatch(&mut probe, event);
+        run_stages(&mut probe, event);
         // Claiming by variant only: no claim test event starts the worker.
         assert!(!probe.built);
-        probe.claimed.unwrap_or_default()
+        probe.claimed.expect("no stage claimed")
     }
 
     fn ui(command: UiCommand) -> ShellEvent {
@@ -621,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn each_event_is_claimed_by_the_first_stage_in_dispatch_order() {
+    fn each_event_is_claimed_by_the_first_stage_in_run_stages_order() {
         let events = [
             ui(UiCommand::Appearance(AppearanceCommand::Open)),
             ui(UiCommand::Keys(KeyCommand::Open)),
