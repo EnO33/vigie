@@ -2666,10 +2666,11 @@ fn window_surface_at(env: &X11Environment, inner: Option<(u32, u32)>) -> Result<
         let now = pixel(&window, chrome_probe.0, chrome_probe.1)?;
         let stable = last == Some(now);
         last = Some(now);
+        // Settle period between two samples; the wait's own 50 ms pump is too short to tell stable from slow.
         pump(Duration::from_millis(100), || false);
         Ok(stable)
     })?;
-    let chrome_before = pixel(&window, chrome_probe.0, chrome_probe.1)?;
+    let chrome_before = last.ok_or("no chrome sample")?;
     let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
     host.paint(WindowBackground {
         start,
@@ -3133,14 +3134,19 @@ fn run_chrome_reveal_stacking(env: &X11Environment) -> Result<(), String> {
     chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
     wait_shows_page(&window, &areas, false, "chrome above the shown tab")?;
     click_chrome(&chrome, &window, &areas.chrome, "new")?;
+    // Sample right after the click: that is the state the click met, not the one 10 s later.
+    let page_at_click = shows_page(&window, &areas)?;
     if !pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab)) {
         // Tell a stacking failure from an undelivered click.
-        return Err(if shows_page(&window, &areas)? {
+        let page_after = shows_page(&window, &areas)?;
+        let at_click = if page_at_click {
             "chrome not on top at click time"
         } else {
             "chrome on top, click not delivered"
-        }
-        .to_owned());
+        };
+        return Err(format!(
+            "{at_click} (after timeout: page shown={page_after})"
+        ));
     }
     // A page view created while revealed, then `reveal` again.
     commands.borrow_mut().clear();
