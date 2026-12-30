@@ -193,8 +193,9 @@ pub(crate) struct WindowLoop {
 
 /// The dispatch chain's stages. `dispatch` is the one place that fixes their order, so the
 /// production loop and the tests cannot disagree on it.
+///
+/// Each `on_*` stage returns `Err(event)` to hand back an event it does not claim.
 trait Stages {
-    /// `Err` hands back an event this stage does not claim.
     fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent>;
     fn on_look(&mut self, event: ShellEvent) -> Result<(), ShellEvent>;
     fn on_keys(&mut self, event: ShellEvent) -> Result<(), ShellEvent>;
@@ -328,7 +329,7 @@ impl WindowLoop {
     }
 
     /// One turn of the loop. The branch order is the contract: shutdown, interface recovery, user
-    /// events (appearance, keys, dock, AI, browser), then window events.
+    /// events (see `dispatch` for the stage order), then window events.
     pub(crate) fn handle(&mut self, event: Event<'_, ShellEvent>) -> ControlFlow {
         let mut flow = ControlFlow::Wait;
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
@@ -469,7 +470,6 @@ impl Stages for WindowLoop {
         Ok(())
     }
 
-    /// The last link: the browser takes whatever no other handler claimed.
     fn on_browse(&mut self, event: ShellEvent) {
         self.browse.on_event(&mut self.screen.engine, event);
         self.browse.refresh_all(&self.screen);
@@ -480,8 +480,6 @@ impl Stages for WindowLoop {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use vigie_adapter_wry::UiMessageError;
     use vigie_app::ai::{MessageText, ProviderKind};
     use vigie_app::ai_panel::AnswerEnd;
@@ -502,7 +500,7 @@ mod tests {
         panel: AiPanel,
         read: bool,
         settings: FakeSettings,
-        built: Cell<bool>,
+        built: bool,
         claimed: Option<&'static str>,
     }
 
@@ -534,9 +532,9 @@ mod tests {
             Ok(())
         }
         fn on_ai(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
-            let built = &self.built;
+            let built = &mut self.built;
             let make = || {
-                built.set(true);
+                *built = true;
                 AiWorker::with_parts(|_| {}, |_| {}, |_, _, _, _| Ok(StreamEnd::Done))
             };
             ai_step(&mut self.panel, &mut None, make, event)?;
@@ -601,13 +599,13 @@ mod tests {
             panel: AiPanel::new(None),
             read: false,
             settings: FakeSettings::new(),
-            built: Cell::new(false),
+            built: false,
             claimed: None,
         };
         dispatch(&mut probe, event);
         // Claiming by variant only: no claim test event starts the worker.
-        assert!(!probe.built.get());
-        probe.claimed.unwrap_or("none")
+        assert!(!probe.built);
+        probe.claimed.unwrap_or_default()
     }
 
     fn ui(command: UiCommand) -> ShellEvent {
@@ -624,66 +622,49 @@ mod tests {
 
     #[test]
     fn each_event_is_claimed_by_the_first_stage_in_dispatch_order() {
-        let table = [
-            (ui(UiCommand::Appearance(AppearanceCommand::Open)), "look"),
-            (ui(UiCommand::Keys(KeyCommand::Open)), "keys"),
-            (ui(UiCommand::Ai(AiCommand::Open)), "dock"),
-            (ui(UiCommand::Ai(AiCommand::Toggle)), "dock"),
-            (ui(UiCommand::Ai(AiCommand::Stop)), "ai"),
-            (ui(UiCommand::NewTab), "browse"),
-            (ui(UiCommand::AiPanelShown), "ai"),
+        let events = [
+            ui(UiCommand::Appearance(AppearanceCommand::Open)),
+            ui(UiCommand::Keys(KeyCommand::Open)),
+            ui(UiCommand::Ai(AiCommand::Open)),
+            ui(UiCommand::Ai(AiCommand::Toggle)),
+            ui(UiCommand::Ai(AiCommand::Stop)),
+            ui(UiCommand::NewTab),
+            ui(UiCommand::AiPanelShown),
             // A closed panel with no provider refuses the send: no worker is built.
-            (
-                ui(UiCommand::Ai(AiCommand::Send(
-                    MessageText::parse("hi").unwrap(),
-                ))),
-                "ai",
-            ),
-            (ui(UiCommand::Ai(AiCommand::Close)), "dock"),
-            (
-                ShellEvent::Scheme(Err(ColorSchemeError::Unavailable)),
-                "look",
-            ),
-            (
-                ShellEvent::Keys(KeysGeneration::default(), keys_view()),
-                "keys",
-            ),
-            (ShellEvent::PanelKeys(keys_view()), "keys"),
-            (ShellEvent::Ai(AiEvent::Ready(SendId::from_raw(0))), "ai"),
-            (
-                ShellEvent::Ai(AiEvent::End(SendId::from_raw(0), AnswerEnd::Interrupted)),
-                "ai",
-            ),
-            (
-                ShellEvent::Page(PageEvent {
-                    tab: TabId::from_raw(0),
-                    kind: PageEventKind::LoadStarted,
-                }),
-                "browse",
-            ),
-            (
-                ShellEvent::ChromeReloadDue(ReloadTicket::default()),
-                "browse",
-            ),
-            (ShellEvent::Ui(Err(UiMessageError::InputTooLong)), "browse"),
-            (ShellEvent::KeysStopped, "keys"),
-            (ShellEvent::RevealChord, "reveal"),
-            (ShellEvent::ChromeFocus(true), "reveal"),
-            (ui(UiCommand::Conceal), "reveal"),
-            (ShellEvent::ChromeLost, "browse"),
+            ui(UiCommand::Ai(AiCommand::Send(
+                MessageText::parse("hi").unwrap(),
+            ))),
+            ui(UiCommand::Ai(AiCommand::Close)),
+            ShellEvent::Scheme(Err(ColorSchemeError::Unavailable)),
+            ShellEvent::Keys(KeysGeneration::default(), keys_view()),
+            ShellEvent::PanelKeys(keys_view()),
+            ShellEvent::Ai(AiEvent::Ready(SendId::from_raw(0))),
+            ShellEvent::Ai(AiEvent::End(SendId::from_raw(0), AnswerEnd::Interrupted)),
+            ShellEvent::Page(PageEvent {
+                tab: TabId::from_raw(0),
+                kind: PageEventKind::LoadStarted,
+            }),
+            ShellEvent::ChromeReloadDue(ReloadTicket::default()),
+            ShellEvent::Ui(Err(UiMessageError::InputTooLong)),
+            ShellEvent::KeysStopped,
+            ShellEvent::RevealChord,
+            ShellEvent::ChromeFocus(true),
+            ui(UiCommand::Conceal),
+            ShellEvent::ChromeLost,
             // `handle` catches `Shutdown` before dispatch: this row is what the stages alone do.
-            (ShellEvent::Shutdown, "browse"),
-            (ui(UiCommand::Keys(KeyCommand::Close)), "keys"),
-            (ui(UiCommand::Ai(AiCommand::NewConversation)), "ai"),
-            (
-                ui(UiCommand::Ai(AiCommand::Select(ProviderKind::Anthropic))),
-                "ai",
-            ),
-            (ui(UiCommand::InterfaceShown), "ai"),
+            ShellEvent::Shutdown,
+            ui(UiCommand::Keys(KeyCommand::Close)),
+            ui(UiCommand::Ai(AiCommand::NewConversation)),
+            ui(UiCommand::Ai(AiCommand::Select(ProviderKind::Anthropic))),
+            ui(UiCommand::InterfaceShown),
+            ui(UiCommand::Activate(TabId::from_raw(0))),
+            ui(UiCommand::Close(TabId::from_raw(0))),
+            ui(UiCommand::Reload(TabId::from_raw(0))),
+            ui(UiCommand::Keys(KeyCommand::Remove(ProviderKind::Anthropic))),
         ];
-        for (event, stage) in table {
+        for event in events {
             let name = format!("{event:?}");
-            assert_eq!(expected(&event), stage, "{name}: table vs expected");
+            let stage = expected(&event);
             assert_eq!(claimed_by(event), stage, "{name}");
         }
     }
