@@ -228,7 +228,7 @@ mod tests {
         let flag = Rc::clone(&reported);
         let gone = Rc::new(Cell::new(false));
         let lookup_gone = Rc::clone(&gone);
-        // Seeded `Edge`: a stray report of `Outside` before the `Break` would flip `reported`.
+        // The lookup fails before the first tick reads a position: any report would flip `reported`.
         let watch = watch_with(
             &ctx,
             move || {

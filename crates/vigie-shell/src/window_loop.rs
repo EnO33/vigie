@@ -434,10 +434,12 @@ impl WindowLoop {
             self.on_resized();
         }
         // After the layout: a reveal puts the chrome at the new area.
+        // The watch starts or stops on a compact transition only: a failed start is not retried
+        // on every appearance event.
         if let Some(change) = mode_change(before, mode) {
             self.on_reveal_event(change);
+            self.sync_hover();
         }
-        self.sync_hover();
         Ok(())
     }
 
