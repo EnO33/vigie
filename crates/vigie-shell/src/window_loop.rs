@@ -380,12 +380,17 @@ impl WindowLoop {
 
     fn on_user_event(&mut self, event: ShellEvent) {
         log_ai_event(self.ai.log_events, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
+        // The claiming AI step does nothing for it: a reloaded interface needs the chrome raised.
+        let interface_shown = matches!(event, ShellEvent::Ui(Ok(UiCommand::InterfaceShown)));
         self.on_reveal(event)
             .or_else(|e| self.on_look(e))
             .or_else(|e| self.on_keys(e))
             .or_else(|e| self.on_dock(e))
             .or_else(|e| self.on_ai(e))
             .unwrap_or_else(|e| self.on_browse(e));
+        if interface_shown {
+            self.raise_chrome();
+        }
     }
 
     /// `Err` hands back an event this handler does not claim.
