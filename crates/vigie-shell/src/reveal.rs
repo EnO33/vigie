@@ -88,7 +88,8 @@ impl Reveal {
         }
     }
 
-    /// Feeds one event. `area` is the chrome area of the last layout.
+    /// Feeds one event. `area` is the chrome area reported by `WryChrome::area()`: the construction area, or the last
+    /// `set_area` / `reveal`.
     pub(crate) fn event(
         &mut self,
         event: RevealEvent,
@@ -202,7 +203,8 @@ impl Reveal {
         port: &mut impl RevealPort,
         report: &mut impl FnMut(&dyn Display),
     ) -> bool {
-        // No layout yet: nothing to raise, and nothing wrong to report; the next layout retries.
+        // Production always has an area (`WryChrome::area()` starts at `Some`, see the #1226 decision);
+        // the `None` guard is kept for the port signature and the rig tests.
         let Some(area) = area else { return false };
         match port.reveal(area) {
             Ok(()) => {

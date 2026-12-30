@@ -2969,6 +2969,12 @@ fn run_chrome_reveal(env: &X11Environment) -> Result<(), String> {
         chrome.area() == Some(areas.chrome),
         "area() at construction",
     )?;
+    // `reveal` records the area it was given: use one that differs from the construction area.
+    check(areas.pages != areas.chrome, "fixture areas must differ")?;
+    chrome.reveal(areas.pages).map_err(|e| e.to_string())?;
+    check(chrome.area() == Some(areas.pages), "area() after reveal(B)")?;
+    chrome.conceal().map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, true, "page back on top")?;
     for round in 0..10 {
         let start = Instant::now();
         chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
