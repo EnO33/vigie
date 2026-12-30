@@ -207,8 +207,6 @@ impl WindowLoop {
         let start_timer = timer_starter(event_loop.create_proxy());
         // The first load is guarded like any reload: a hang is recovered by the same path.
         guard_first_load(&mut watch, &start_timer);
-        // Before the chords: a chord handler that stops the last key of a chord would otherwise hide
-        // that press from the log, and its replay would not be redirected.
         drop(on_replay(window.gtk_window()));
         drop(on_panel_toggle(
             window.gtk_window(),

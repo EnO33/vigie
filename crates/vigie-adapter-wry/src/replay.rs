@@ -50,8 +50,8 @@ impl<T: PartialEq> ReplayLog<T> {
     /// Notes a press about to go to `target`. Returns the view it must go to instead when it is a
     /// replay whose first pass went to another view.
     ///
-    /// A press with `time == 0` is synthetic (`XSendEvent`) and never matched: it could pair with an
-    /// unrelated entry.
+    /// A press with `time == 0` is treated as synthetic (`XSendEvent`) and never matched: it could
+    /// pair with an unrelated entry.
     pub(crate) fn press(&mut self, key: KeyId, target: T) -> Option<T> {
         if key.time == 0 {
             return None;
@@ -89,12 +89,14 @@ pub fn on_replay(window: &impl IsA<gtk::Window>) -> SignalHandlerId {
         };
         let key = KeyId::new(event.time(), event.hardware_keycode());
         let redirect = log.borrow_mut().press(key, focus.downgrade());
-        match redirect.and_then(|sender| sender.upgrade()) {
-            Some(sender) if sender.is_realized() => {
-                sender.event(event);
-                Propagation::Stop
-            }
-            _ => Propagation::Proceed,
+        let sender = redirect
+            .and_then(|sender| sender.upgrade())
+            .filter(WidgetExt::is_realized);
+        if let Some(sender) = sender {
+            sender.event(event);
+            Propagation::Stop
+        } else {
+            Propagation::Proceed
         }
     })
 }
@@ -157,10 +159,10 @@ mod tests {
     #[test]
     fn the_oldest_entry_is_dropped_when_the_log_is_full() {
         let mut log = ReplayLog::default();
-        for time in 0..=u32::try_from(CAPACITY).unwrap_or(0) {
+        for time in 1..=u32::try_from(CAPACITY + 1).unwrap_or(0) {
             log.press(KeyId::new(time, 1), 1);
         }
-        assert_eq!(log.press(KeyId::new(1, 1), 2), Some(1));
-        assert_eq!(log.press(KeyId::new(0, 1), 2), None);
+        assert_eq!(log.press(KeyId::new(2, 1), 2), Some(1));
+        assert_eq!(log.press(KeyId::new(1, 1), 2), None);
     }
 }
