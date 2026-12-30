@@ -139,7 +139,8 @@ impl Reveal {
     }
 
     /// After a layout: a shown overlay chrome is raised again at its new area, and so is a chrome
-    /// whose last reveal failed.
+    /// whose last reveal failed. If the raise fails, an overlay chrome goes back to hidden (focus
+    /// moves to the page) unless a panel keeps it open.
     pub(crate) fn laid_out(
         &mut self,
         area: Option<PageArea>,
@@ -147,13 +148,13 @@ impl Reveal {
         report: &mut impl FnMut(&dyn Display),
     ) {
         if self.state.is_shown() && (self.overlay || self.retry) {
-            // Same as a reveal: a failed raise (a new page view may sit above the chrome) puts an
-            // overlay chrome back to hidden, unless a panel keeps it open (retried next layout).
-            let reveal = RevealEffects {
+            // The screen may not show the chrome after a failed raise: hide it, as a failed reveal
+            // does. A chrome a panel keeps open is retried on the next layout.
+            let effects = RevealEffects {
                 show: Some(true),
                 focus: None,
             };
-            self.carry_out(reveal, area, port, report);
+            self.carry_out(effects, area, port, report);
         }
     }
 

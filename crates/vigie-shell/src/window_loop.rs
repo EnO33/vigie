@@ -304,7 +304,8 @@ impl WindowLoop {
         reveal.panel(state, area, &mut views, &mut |m| report(m));
     }
 
-    /// Raises a shown overlay chrome again: a page view mapped after it would cover it.
+    /// Raises a shown overlay chrome again (a page view mapped after it would cover it). If the
+    /// raise fails, the chrome may go back to hidden and focus moves to the page.
     fn raise_chrome(&mut self) {
         let area = self.screen.chrome_area.get();
         let (reveal, mut views) = self.reveal_parts();
