@@ -13,13 +13,16 @@ allow-indexing-slicing-in-tests = true
 #   windows_* target crates) stay in the `cargo metadata` resolve through the weak feature
 #   `ring?/alloc` of rustls-webpki 0.103, although ring is not enabled (we use aws-lc-rs);
 # - zbus 6 migration (#509): windows-link gets a second version (checked with a trial
-#   `cargo update` to zbus 6.9.0 / secret-service 6.0.0 / store 2.0.0).
+#   `cargo update` to zbus 6.9.0 / secret-service 6.0.0 / store 2.0.0);
+# - zbus 6.11 security bump (#1215, RUSTSEC-2026-0740, 2026-12-30): zruntime 0.2 (direct
+#   dependency of secret-service 6.0.0) next to zruntime 0.3 (zbus 6.11.0), until
+#   secret-service moves to zruntime 0.3.
 # Add an entry only for a transitive duplicate that cannot be removed.
 allowed-duplicate-crates = [
   "getrandom", "jni-sys", "syn", "system-deps", "thiserror", "thiserror-impl", "windows-link",
   "windows-sys", "windows-targets", "windows_aarch64_gnullvm", "windows_aarch64_msvc",
   "windows_i686_gnu", "windows_i686_msvc", "windows_x86_64_gnu", "windows_x86_64_gnullvm",
-  "windows_x86_64_msvc",
+  "windows_x86_64_msvc", "zruntime",
 ]
 
 # Equivalents of `unknown` and `try/catch`
