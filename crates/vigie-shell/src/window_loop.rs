@@ -284,9 +284,7 @@ impl WindowLoop {
 
     /// `Err` hands back an event this handler does not claim.
     fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
-        if let Some(event) = reveal_step(event)? {
-            self.on_reveal_event(event);
-        }
+        self.on_reveal_event(reveal_step(event)?);
         Ok(())
     }
 
