@@ -1,6 +1,5 @@
 //! The window's event loop state, split by concern so that each handler borrows only its own part.
 
-use std::cell::Cell;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -34,7 +33,7 @@ use crate::events::{
 use crate::fit::{Frame, LayoutEpisode};
 use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
-use crate::reveal::{Reveal, RevealPort, mode_change, reveal_step};
+use crate::reveal::{Reveal, RevealPort, reveal_step};
 use crate::{
     Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, forward,
     guard_first_load, logical_size, mark_ready, on_window_resized, poster, read_panel_keys,
@@ -58,8 +57,6 @@ struct Screen {
     chrome: WryChrome,
     window: Rc<Window>,
     episode: LayoutEpisode,
-    /// The chrome area of the last layout: where a reveal puts the chrome.
-    chrome_area: Cell<Option<PageArea>>,
 }
 
 /// The interface view, as the reveal policy acts on it.
@@ -91,16 +88,13 @@ impl Screen {
         active: Option<TabId>,
         reveal: &'a mut Reveal,
     ) -> WindowSurface<'a> {
-        let (chrome, chrome_area) = (&self.chrome, &self.chrome_area);
+        let chrome = &self.chrome;
         Surface {
             engine: &mut self.engine,
             size: logical_size(&self.window),
             frame,
             episode: &mut self.episode,
-            set_chrome: Box::new(|a| {
-                chrome.set_area(a);
-                chrome_area.set(Some(a));
-            }),
+            set_chrome: Box::new(|a| chrome.set_area(a)),
             render: Box::new(|v| chrome.render_ai(v)),
             focus: Box::new(move |e| active.map_or(Ok(()), |tab| e.focus_view(tab))),
             focus_interface: Box::new(move || {
@@ -242,7 +236,6 @@ impl WindowLoop {
                 chrome,
                 window,
                 episode: LayoutEpisode::default(),
-                chrome_area: Cell::new(None),
             },
             browse: Browse {
                 browser,
@@ -284,7 +277,7 @@ impl WindowLoop {
     }
 
     fn on_reveal_event(&mut self, event: RevealEvent) {
-        let area = self.screen.chrome_area.get();
+        let area = self.screen.chrome.area();
         let (reveal, mut views) = self.reveal_parts();
         reveal.event(event, area, &mut views, &mut |m| report(m));
     }
@@ -299,7 +292,7 @@ impl WindowLoop {
     fn sync_panel(&mut self) {
         let (state, area) = (
             crate::ai_dock::wanted(&self.ai.panel),
-            self.screen.chrome_area.get(),
+            self.screen.chrome.area(),
         );
         let (reveal, mut views) = self.reveal_parts();
         reveal.panel(state, area, &mut views, &mut |m| report(m));
@@ -308,7 +301,7 @@ impl WindowLoop {
     /// Raises a shown overlay chrome again (a page view mapped after it would cover it). If the
     /// raise fails, the chrome may go back to hidden and focus moves to the page.
     fn raise_chrome(&mut self) {
-        let area = self.screen.chrome_area.get();
+        let area = self.screen.chrome.area();
         let (reveal, mut views) = self.reveal_parts();
         reveal.laid_out(area, &mut views, &mut |m| report(m));
     }
@@ -398,16 +391,12 @@ impl WindowLoop {
     fn on_look(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let step = appearance_step(event)?;
         let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
-        let before = self.look.mode();
         let moved = self.look.step(set_look, render_look, step, report);
-        let mode = self.look.mode();
         if moved {
             self.on_resized();
         }
-        // After the layout: a reveal puts the chrome at the new area.
-        if let Some(change) = mode_change(before, mode) {
-            self.on_reveal_event(change);
-        }
+        // After the layout: a reveal puts the chrome at the new area. An unchanged mode is a no-op.
+        self.on_reveal_event(RevealEvent::Compact(self.look.mode()));
         Ok(())
     }
 

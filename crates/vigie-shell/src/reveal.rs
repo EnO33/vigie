@@ -44,11 +44,6 @@ pub(crate) fn reveal_step(event: ShellEvent) -> Result<RevealEvent, ShellEvent> 
     }
 }
 
-/// The event a change of chrome mode feeds the policy, if the mode changed.
-pub(crate) fn mode_change(before: ChromeMode, after: ChromeMode) -> Option<RevealEvent> {
-    (before != after).then_some(RevealEvent::Compact(after))
-}
-
 /// The chrome call a failure came from; each is deduplicated on its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
@@ -102,7 +97,8 @@ impl Reveal {
         }
     }
 
-    /// Feeds one event. `area` is the chrome area of the last layout.
+    /// Feeds one event. `area` is the chrome area reported by `WryChrome::area()`: the construction area, or the last
+    /// `set_area` / `reveal`.
     pub(crate) fn event(
         &mut self,
         event: RevealEvent,
@@ -220,7 +216,9 @@ impl Reveal {
         port: &mut impl RevealPort,
         report: &mut impl FnMut(&dyn Display),
     ) -> Raised {
-        // No layout yet: nothing to raise, and nothing wrong to report; the next layout retries.
+        // Production always has an area (`WryChrome::area()` starts at `Some`, see the #1226
+        // decision); the `None` guard is kept for the port signature and the rig tests.
+        // Nothing to raise and nothing wrong to report; the next layout retries.
         let Some(area) = area else {
             self.retry = true;
             return Raised::Pending;
@@ -729,11 +727,25 @@ mod tests {
     }
 
     #[test]
-    fn only_a_changed_mode_is_fed_to_the_policy() {
-        let (d, o) = (ChromeMode::Docked, ChromeMode::Overlay);
-        assert!(matches!(mode_change(d, o), Some(RevealEvent::Compact(m)) if m == o));
-        assert!(matches!(mode_change(o, d), Some(RevealEvent::Compact(m)) if m == d));
-        assert!(mode_change(o, o).is_none());
+    fn an_unchanged_mode_makes_no_chrome_call() {
+        for mode in [ChromeMode::Docked, ChromeMode::Overlay] {
+            let mut rig = Rig::new(mode);
+            rig.start();
+            rig.port.calls.clear();
+            assert_eq!(rig.event(RevealEvent::Compact(mode)), Vec::<&str>::new());
+        }
+    }
+
+    #[test]
+    fn an_unchanged_mode_does_not_hide_a_shown_overlay_chrome() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.start();
+        rig.event(RevealEvent::Chord);
+        assert_eq!(
+            rig.event(RevealEvent::Compact(ChromeMode::Overlay)),
+            Vec::<&str>::new()
+        );
+        assert!(rig.reveal.state.is_shown());
     }
 
     #[test]
