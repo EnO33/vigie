@@ -25,13 +25,12 @@ pub(crate) trait RevealPort {
     fn chrome_focus(&self) -> InterfaceFocus;
 }
 
-/// The reveal event a shell event stands for, `None` when it is claimed but changes nothing;
-/// `Err` hands back an event that is not one.
-pub(crate) fn reveal_step(event: ShellEvent) -> Result<Option<RevealEvent>, ShellEvent> {
+/// The reveal event a shell event stands for; `Err` hands back an event that is not one.
+pub(crate) fn reveal_step(event: ShellEvent) -> Result<RevealEvent, ShellEvent> {
     match event {
-        ShellEvent::RevealChord => Ok(Some(RevealEvent::Chord)),
-        ShellEvent::ChromeFocus(inside) => Ok(Some(RevealEvent::Focus(inside))),
-        ShellEvent::Ui(Ok(UiCommand::Conceal)) => Ok(Some(RevealEvent::Escape)),
+        ShellEvent::RevealChord => Ok(RevealEvent::Chord),
+        ShellEvent::ChromeFocus(inside) => Ok(RevealEvent::Focus(inside)),
+        ShellEvent::Ui(Ok(UiCommand::Conceal)) => Ok(RevealEvent::Escape),
         other @ (ShellEvent::Page(_)
         | ShellEvent::Ui(_)
         | ShellEvent::Keys(..)
@@ -56,6 +55,16 @@ enum Operation {
     Reveal,
     Conceal,
     Focus,
+}
+
+/// How a raise of the chrome ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Raised {
+    Shown,
+    /// The chrome cannot be shown yet (no layout, or the interface document is reloading): the
+    /// policy stays as it is and a later raise retries.
+    Pending,
+    Failed,
 }
 
 /// The policy, and what is needed to carry it out.
@@ -138,7 +147,7 @@ impl Reveal {
     }
 
     /// After a layout: a shown overlay chrome is raised again at its new area, and so is a chrome
-    /// whose last reveal failed. If the raise fails, an overlay chrome goes back to hidden (focus
+    /// whose last reveal failed. If the raise fails for real, an overlay chrome goes back to hidden (focus
     /// moves to the page) unless a panel keeps it open.
     pub(crate) fn laid_out(
         &mut self,
@@ -164,7 +173,11 @@ impl Reveal {
         port: &mut impl RevealPort,
         report: &mut impl FnMut(&dyn Display),
     ) {
-        if effects.show == Some(true) && !self.show(area, port, report) {
+        let raised = (effects.show == Some(true)).then(|| self.show(area, port, report));
+        if raised == Some(Raised::Pending) {
+            return;
+        }
+        if raised == Some(Raised::Failed) {
             if self.overlay {
                 // Back in line: hidden again. `Escape` cannot hide a chrome a
                 // panel keeps open: that one is retried like a docked chrome.
@@ -206,18 +219,26 @@ impl Reveal {
         area: Option<PageArea>,
         port: &mut impl RevealPort,
         report: &mut impl FnMut(&dyn Display),
-    ) -> bool {
+    ) -> Raised {
         // No layout yet: nothing to raise, and nothing wrong to report; the next layout retries.
-        let Some(area) = area else { return false };
+        let Some(area) = area else {
+            self.retry = true;
+            return Raised::Pending;
+        };
         match port.reveal(area) {
             Ok(()) => {
                 self.succeeded(Operation::Reveal);
                 self.retry = false;
-                true
+                Raised::Shown
             }
             Err(error) => {
                 self.note(Operation::Reveal, &error, report);
-                false
+                if matches!(error, ChromeError::NotLoaded) {
+                    self.retry = true;
+                    Raised::Pending
+                } else {
+                    Raised::Failed
+                }
             }
         }
     }
@@ -450,7 +471,7 @@ mod tests {
     #[test]
     fn a_failed_chord_reveal_is_reported_then_put_back_hidden() {
         let mut rig = Rig::new(ChromeMode::Overlay);
-        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.port.reveal_error = Some(|| ChromeError::Detached);
         assert_eq!(rig.event(RevealEvent::Chord), ["reveal", "conceal"]);
         assert_eq!(rig.reports, 1);
         assert!(!rig.reveal.state.is_shown());
@@ -462,9 +483,11 @@ mod tests {
     #[test]
     fn another_kind_of_error_is_reported_too() {
         let mut rig = Rig::new(ChromeMode::Overlay);
-        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
-        rig.event(RevealEvent::Chord);
         rig.port.reveal_error = Some(|| ChromeError::Detached);
+        rig.event(RevealEvent::Chord);
+        rig.port.reveal_error = Some(|| ChromeError::Build {
+            reason: String::new(),
+        });
         rig.event(RevealEvent::Chord);
         assert_eq!(rig.reports, 2);
     }
@@ -473,7 +496,9 @@ mod tests {
     fn alternating_error_kinds_are_each_reported_once() {
         let mut rig = Rig::new(ChromeMode::Overlay);
         for _ in 0..2 {
-            rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+            rig.port.reveal_error = Some(|| ChromeError::Build {
+                reason: String::new(),
+            });
             rig.event(RevealEvent::Chord);
             rig.port.reveal_error = Some(|| ChromeError::Detached);
             rig.event(RevealEvent::Chord);
@@ -575,13 +600,13 @@ mod tests {
     #[test]
     fn a_successful_reveal_re_arms_the_reporting() {
         let mut rig = Rig::new(ChromeMode::Overlay);
-        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.port.reveal_error = Some(|| ChromeError::Detached);
         rig.event(RevealEvent::Chord);
         assert_eq!(rig.reports, 1);
         rig.port.reveal_error = None;
         rig.event(RevealEvent::Chord);
         rig.event(RevealEvent::Chord);
-        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.port.reveal_error = Some(|| ChromeError::Detached);
         rig.event(RevealEvent::Chord);
         assert_eq!(rig.reports, 2);
     }
@@ -599,7 +624,7 @@ mod tests {
     fn a_failed_raise_above_a_new_page_view_hides_the_policy_so_the_chord_reveals() {
         let mut rig = Rig::new(ChromeMode::Overlay);
         rig.event(RevealEvent::Chord);
-        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.port.reveal_error = Some(|| ChromeError::Detached);
         assert_eq!(rig.laid_out(), ["reveal", "conceal"]);
         assert!(!rig.reveal.state.is_shown());
         rig.port.reveal_error = None;
@@ -617,6 +642,75 @@ mod tests {
         assert_eq!(rig.laid_out(), ["reveal"]);
     }
 
+    fn shown_overlay_rig() -> Rig {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.event(RevealEvent::Chord);
+        rig
+    }
+
+    #[test]
+    fn a_not_loaded_layout_raise_keeps_the_chrome_shown_and_the_next_raise_shows_it() {
+        let mut rig = shown_overlay_rig();
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        assert_eq!(rig.laid_out(), ["reveal"]);
+        assert!(rig.reveal.state.is_shown());
+        assert!(rig.reveal.retry);
+        rig.port.reveal_error = None;
+        assert_eq!(rig.laid_out(), ["reveal"]);
+        assert!(!rig.reveal.retry);
+    }
+
+    #[test]
+    fn no_layout_yet_keeps_an_overlay_chrome_shown_with_a_retry_and_reports_nothing() {
+        let mut rig = shown_overlay_rig();
+        rig.reveal
+            .laid_out(None, &mut rig.port, &mut |_| rig.reports += 1);
+        assert_eq!(std::mem::take(&mut rig.port.calls), NONE);
+        assert!(rig.reveal.state.is_shown() && rig.reveal.retry);
+        assert_eq!(rig.reports, 0);
+    }
+
+    #[test]
+    fn a_hover_reveal_survives_a_not_loaded_layout_raise() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.event(RevealEvent::Pointer(PointerZone::Edge));
+        assert!(rig.reveal.state.is_shown());
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.laid_out();
+        assert!(rig.reveal.state.is_shown() && rig.reveal.retry);
+        rig.port.reveal_error = None;
+        assert_eq!(rig.laid_out(), ["reveal"]);
+    }
+
+    #[test]
+    fn a_not_loaded_raise_on_the_docked_switch_neither_hides_nor_flickers() {
+        let mut rig = shown_overlay_rig();
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        // `on_resized` raises while `overlay` is still true, then the mode change arrives.
+        rig.laid_out();
+        assert_eq!(rig.event(RevealEvent::Compact(ChromeMode::Docked)), NONE);
+        assert!(rig.reveal.state.is_shown());
+        assert!(!rig.port.calls.contains(&"conceal"));
+    }
+
+    #[test]
+    fn another_failed_layout_raise_still_hides_the_chrome() {
+        let mut rig = shown_overlay_rig();
+        rig.port.reveal_error = Some(|| ChromeError::Detached);
+        assert_eq!(rig.laid_out(), ["reveal", "conceal"]);
+        assert!(!rig.reveal.state.is_shown());
+    }
+
+    #[test]
+    fn a_repeating_not_loaded_raise_is_reported_once() {
+        let mut rig = shown_overlay_rig();
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        for _ in 0..3 {
+            rig.laid_out();
+        }
+        assert_eq!(rig.reports, 1);
+    }
+
     #[test]
     fn a_reveal_before_the_first_layout_is_not_an_error() {
         let mut reveal = Reveal::new(ChromeMode::Overlay);
@@ -629,7 +723,7 @@ mod tests {
     fn the_chord_is_a_reveal_event_and_nothing_else_is() {
         assert!(matches!(
             reveal_step(ShellEvent::RevealChord),
-            Ok(Some(RevealEvent::Chord))
+            Ok(RevealEvent::Chord)
         ));
         assert!(reveal_step(ShellEvent::Shutdown).is_err());
     }
@@ -677,7 +771,7 @@ mod tests {
     fn chrome_focus_is_a_reveal_event() {
         assert!(matches!(
             reveal_step(ShellEvent::ChromeFocus(false)),
-            Ok(Some(RevealEvent::Focus(false)))
+            Ok(RevealEvent::Focus(false))
         ));
     }
 
@@ -685,7 +779,7 @@ mod tests {
     fn escape_in_the_chrome_is_a_reveal_event() {
         assert!(matches!(
             reveal_step(ShellEvent::Ui(Ok(UiCommand::Conceal))),
-            Ok(Some(RevealEvent::Escape))
+            Ok(RevealEvent::Escape)
         ));
     }
 
