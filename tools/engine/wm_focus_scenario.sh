@@ -249,6 +249,8 @@ c_reveal_panel() { local hidden closed size
   hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
   size=$(page_size) && [ -n "$size" ] || { fail "the page reports no size: '$(probe title)'"; return 1; }
+  # The hover watch keeps a chrome shown while the pointer rests on it: leave it on the page (#1116).
+  xin move "$INPUT_X" "$INPUT_Y"
   chord_opens || return 1
   expect_shown "$hidden" "the open panel did not reveal the chrome"
   xin chord ctrl,shift s; xin escape; settle

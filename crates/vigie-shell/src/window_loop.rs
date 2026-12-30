@@ -6,16 +6,18 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopProxy};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use vigie_adapter_config::TomlSettings;
 use vigie_adapter_wry::{
-    Chord, ChromeError, InterfaceFocus, WryChrome, WryPageEngine, on_chord, on_panel_toggle,
+    Chord, ChromeError, InterfaceFocus, PointerWatch, WryChrome, WryPageEngine, on_chord,
+    on_panel_toggle, watch_pointer,
 };
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::browse::Browser;
+use vigie_app::layout::ChromeMode;
 use vigie_app::ports::{PageArea, PageEngineError};
 use vigie_app::reveal::RevealEvent;
 use vigie_app::ui_command::{AiCommand, UiCommand};
@@ -33,7 +35,7 @@ use crate::events::{
 use crate::fit::{Frame, LayoutEpisode};
 use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
-use crate::reveal::{Reveal, RevealPort, mode_change, reveal_step};
+use crate::reveal::{Reveal, RevealPort, mode_change, reveal_step, sync_hover};
 use crate::{
     Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, forward,
     guard_first_load, logical_size, mark_ready, on_window_resized, poster, read_panel_keys,
@@ -58,7 +60,7 @@ struct Screen {
     window: Rc<Window>,
     episode: LayoutEpisode,
     /// The chrome area of the last layout: where a reveal puts the chrome.
-    chrome_area: Cell<Option<PageArea>>,
+    chrome_area: Rc<Cell<Option<PageArea>>>,
 }
 
 /// The interface view, as the reveal policy acts on it.
@@ -187,6 +189,9 @@ pub(crate) struct WindowLoop {
     browse: Browse,
     look: Look,
     reveal: Reveal,
+    /// The pointer watch: present only while compact is on.
+    hover: Option<PointerWatch>,
+    proxy: EventLoopProxy<ShellEvent>,
     ai: Ai,
     recovery: RecoveryGuards,
 }
@@ -239,7 +244,7 @@ impl WindowLoop {
                 chrome,
                 window,
                 episode: LayoutEpisode::default(),
-                chrome_area: Cell::new(None),
+                chrome_area: Rc::new(Cell::new(None)),
             },
             browse: Browse {
                 browser,
@@ -249,6 +254,8 @@ impl WindowLoop {
             },
             look,
             reveal: policy,
+            hover: None,
+            proxy: event_loop.create_proxy(),
             ai: Ai {
                 panel: AiPanel::new(None),
                 worker: None,
@@ -269,7 +276,35 @@ impl WindowLoop {
         this.on_resized();
         let (reveal, mut views) = this.reveal_parts();
         reveal.start(&mut views, &mut |m| report(m));
+        this.sync_hover();
         this
+    }
+
+    /// Starts or drops the pointer watch to match the chrome mode. Each zone goes through the
+    /// loop's event channel, like the chord.
+    fn sync_hover(&mut self) {
+        let (window, area) = (
+            Rc::clone(&self.screen.window),
+            Rc::clone(&self.screen.chrome_area),
+        );
+        let proxy = self.proxy.clone();
+        sync_hover(
+            &mut self.hover,
+            self.look.mode() == ChromeMode::Overlay,
+            || {
+                let widths = {
+                    let window = Rc::clone(&window);
+                    move || {
+                        let chrome = area.get().map_or(0, |a| a.width());
+                        (chrome, logical_size(&window).width)
+                    }
+                };
+                watch_pointer(window.gtk_window(), widths, move |zone| {
+                    forward(|e| proxy.send_event(e), ShellEvent::Pointer(zone), report);
+                })
+            },
+            &mut |m| report(m),
+        );
     }
 
     /// The reveal policy and the view it acts on.
@@ -402,6 +437,7 @@ impl WindowLoop {
         if let Some(change) = mode_change(before, mode) {
             self.on_reveal_event(change);
         }
+        self.sync_hover();
         Ok(())
     }
 

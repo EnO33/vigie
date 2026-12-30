@@ -94,6 +94,7 @@ pub(crate) fn ai_step(
         | ShellEvent::PanelKeys(_)
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
+        | ShellEvent::Pointer(_)
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
