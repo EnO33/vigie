@@ -466,8 +466,8 @@ impl WindowLoop {
     }
 }
 
-/// A reloaded interface is mapped above the page: the chrome needs raising again. The AI step
-/// claims the event and does nothing for it.
+/// A reloaded interface can end up under the page view: the chrome needs raising again. The AI
+/// step claims the event and does nothing for it.
 fn raises_chrome(event: &ShellEvent) -> bool {
     matches!(event, ShellEvent::Ui(Ok(UiCommand::InterfaceShown)))
 }
