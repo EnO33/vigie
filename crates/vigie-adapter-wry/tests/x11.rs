@@ -6492,7 +6492,8 @@ enum Sender {
 /// Story #1233: types one key into a toplevel with two entries, and replays it the way `WebKit`
 /// does, once the focus has moved. Returns how many times a handler connected after `on_replay`
 /// saw the press: 1 when `on_replay` redirected (and stopped) the replay, 2 when it let it go on.
-fn replay_presses(sender: Sender) -> Result<u32, String> {
+/// Also returns whether the sender was freed once removed: false when the log keeps it alive.
+fn replay_presses(sender: Sender) -> Result<(u32, bool), String> {
     use gtk::prelude::{BoxExt, GtkWindowExt, WidgetExt};
     let top = gtk::Window::new(gtk::WindowType::Toplevel);
     top.set_default_size(200, 100);
@@ -6509,6 +6510,9 @@ fn replay_presses(sender: Sender) -> Result<u32, String> {
     let seen = Rc::new(std::cell::Cell::new(0_u32));
     let counted = Rc::clone(&seen);
     let sender_slot = Rc::new(RefCell::new(Some(first.clone())));
+    let weak = first.downgrade();
+    let freed = Rc::new(std::cell::Cell::new(false));
+    let freed_in = Rc::clone(&freed);
     let target = second.clone();
     let parent = row.clone();
     top.connect_key_press_event(move |window, event| {
@@ -6516,7 +6520,12 @@ fn replay_presses(sender: Sender) -> Result<u32, String> {
         if counted.get() == 1 {
             let taken = sender_slot.borrow_mut().take();
             match (sender, taken) {
-                (Sender::Gone, Some(entry)) => ContainerExt::remove(&parent, &entry),
+                (Sender::Gone, Some(entry)) => {
+                    ContainerExt::remove(&parent, &entry);
+                    drop(entry);
+                    // Before the replay: it would release the log's entry itself.
+                    freed_in.set(weak.upgrade().is_none());
+                }
                 (Sender::Unrealized, Some(entry)) => entry.unrealize(),
                 _ => {}
             }
@@ -6538,20 +6547,19 @@ fn replay_presses(sender: Sender) -> Result<u32, String> {
     pump(Duration::from_millis(300), || false);
     top.close();
     check(done, "the key press never reached the toplevel")?;
-    Ok(seen.get())
+    Ok((seen.get(), freed.get()))
 }
 
 fn run_replay_redirect() -> Result<(), String> {
     check(
-        replay_presses(Sender::Alive)? == 1,
+        replay_presses(Sender::Alive)?.0 == 1,
         "a replay is not redirected to a live, realized sender",
     )?;
+    let (presses, freed) = replay_presses(Sender::Gone)?;
+    check(presses == 2, "a replay is redirected to a dead sender")?;
+    check(freed, "the log keeps a removed sender alive")?;
     check(
-        replay_presses(Sender::Gone)? == 2,
-        "a replay is redirected to a dead sender",
-    )?;
-    check(
-        replay_presses(Sender::Unrealized)? == 2,
+        replay_presses(Sender::Unrealized)?.0 == 2,
         "a replay is redirected to an unrealized sender",
     )
 }
