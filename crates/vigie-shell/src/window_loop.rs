@@ -304,7 +304,8 @@ impl WindowLoop {
         reveal.panel(state, area, &mut views, &mut |m| report(m));
     }
 
-    /// Raises a shown overlay chrome again: a page view mapped after it would cover it.
+    /// Raises a shown overlay chrome again (a page view mapped after it would cover it). If the
+    /// raise fails, the chrome may go back to hidden and focus moves to the page.
     fn raise_chrome(&mut self) {
         let area = self.screen.chrome_area.get();
         let (reveal, mut views) = self.reveal_parts();
@@ -380,12 +381,16 @@ impl WindowLoop {
 
     fn on_user_event(&mut self, event: ShellEvent) {
         log_ai_event(self.ai.log_events, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
+        let raise = raises_chrome(&event);
         self.on_reveal(event)
             .or_else(|e| self.on_look(e))
             .or_else(|e| self.on_keys(e))
             .or_else(|e| self.on_dock(e))
             .or_else(|e| self.on_ai(e))
             .unwrap_or_else(|e| self.on_browse(e));
+        if raise {
+            self.raise_chrome();
+        }
     }
 
     /// `Err` hands back an event this handler does not claim.
@@ -462,6 +467,12 @@ impl WindowLoop {
     }
 }
 
+/// A reloaded interface can end up under the page view: the chrome needs raising again. The AI
+/// step claims the event and does nothing for it.
+fn raises_chrome(event: &ShellEvent) -> bool {
+    matches!(event, ShellEvent::Ui(Ok(UiCommand::InterfaceShown)))
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -531,6 +542,7 @@ mod tests {
             (ui(UiCommand::Ai(AiCommand::Stop)), "ai"),
             (ui(UiCommand::NewTab), "browse"),
             (ui(UiCommand::AiPanelShown), "ai"),
+            (ui(UiCommand::InterfaceShown), "ai"),
             // A closed panel with no provider refuses the send: no worker is built.
             (
                 ui(UiCommand::Ai(AiCommand::Send(
@@ -576,5 +588,12 @@ mod tests {
             let name = format!("{event:?}");
             assert_eq!(claimed_by(event), stage, "{name}");
         }
+    }
+
+    #[test]
+    fn only_a_shown_interface_raises_the_chrome() {
+        assert!(raises_chrome(&ui(UiCommand::InterfaceShown)));
+        assert!(!raises_chrome(&ui(UiCommand::AiPanelShown)));
+        assert!(!raises_chrome(&ShellEvent::RevealChord));
     }
 }
