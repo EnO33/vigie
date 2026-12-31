@@ -193,11 +193,11 @@ impl Reveal {
                 return;
             }
             Some(Raised::Shown) => self.focus_pending = false,
-            // A hide drops the pending request; any other event leaves it.
-            None if effects.show == Some(false) => self.focus_pending = false,
             None => {}
         }
         if effects.show == Some(false) {
+            // A hide drops the pending request; any other event leaves it.
+            self.focus_pending = false;
             self.conceal(port, report);
         }
         // `FocusTarget::Page` needs no call: the policy only asks for it along with a hide, and
@@ -736,8 +736,13 @@ mod tests {
         rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
         rig.event(RevealEvent::Chord);
         assert_eq!(rig.event(RevealEvent::Chord), ["conceal"]);
+        // A hover raise is pending again: it must not inherit the dropped focus request.
+        assert_eq!(
+            rig.event(RevealEvent::Pointer(PointerZone::Edge)),
+            ["reveal"]
+        );
         rig.port.reveal_error = None;
-        assert_eq!(rig.laid_out(), NONE);
+        assert_eq!(rig.laid_out(), ["reveal"]);
     }
 
     #[test]
