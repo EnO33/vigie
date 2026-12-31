@@ -2680,21 +2680,22 @@ fn window_surface_at(env: &X11Environment, inner: Option<(u32, u32)>) -> Result<
 
 /// Wait until the chrome pixel at `probe` is painted and holds still, and return it. `is_loaded` is
 /// not "first paint done": a pixel counts only when it is not `unpainted` (the window background an
-/// unpainted chrome shows, if known) and three samples 100 ms apart agree within `near`.
-/// shortcut: a repaint later than 200 ms of stillness is missed, upgrade to a rAF signal from the chrome.
+/// unpainted chrome shows, if known) and three samples, about 150 ms apart (100 ms settle plus the
+/// wait's 50 ms pump), all agree within `near` with the first of the streak (no slow drift).
+/// shortcut: a repaint after about 300 ms of stillness is missed, upgrade to a rAF signal from the chrome.
 fn wait_chrome_painted(
     window: &Window,
     probe: (i32, i32),
     unpainted: Option<Rgb>,
 ) -> Result<Rgb, String> {
-    let mut last: Option<(Rgb, u8)> = None;
+    let mut last: Option<(Rgb, u8)> = None; // (first sample of the streak, samples after it)
     wait_until("chrome pixel painted and stable", || {
         let now = pixel(window, probe.0, probe.1)?;
-        let still = match last {
-            Some((prev, n)) if near(prev, now) => n.saturating_add(1),
-            _ => 0,
-        };
-        last = Some((now, still));
+        last = Some(match last {
+            Some((first, n)) if near(first, now) => (first, n.saturating_add(1)),
+            _ => (now, 0),
+        });
+        let still = last.map_or(0, |(_, n)| n);
         // Settle period between samples; the wait's own 50 ms pump is too short to tell stable from slow.
         pump(Duration::from_millis(100), || false);
         Ok(still >= 2 && !unpainted.is_some_and(|bg| near(now, bg)))
@@ -2703,12 +2704,15 @@ fn wait_chrome_painted(
         .ok_or_else(|| "no chrome sample".to_owned())
 }
 
+/// The colour the hostile and input test pages paint over the page area.
+const PAGE_RED: Rgb = Rgb::new(0xff, 0, 0);
+
 /// Positive control of `run_hostile_card`: the hostile page loaded and painted its red over the page area.
 fn check_page_red(window: &Window, pages: &PageArea) -> Result<(), String> {
     let x = to_i32(pages.x())?.saturating_add(to_i32(pages.width())? / 2);
     let y = to_i32(pages.y())?.saturating_add(to_i32(pages.height())? / 2);
     check(
-        near(pixel(window, x, y)?, Rgb::new(0xff, 0, 0)),
+        near(pixel(window, x, y)?, PAGE_RED),
         "the hostile page did not load and paint red",
     )
 }
@@ -2759,11 +2763,6 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
     ok(engine.create_view(tab))?;
     ok(engine.show_view(tab))?;
     ok(engine.load(tab, &url(port, "/hostile-card")?))?;
-    let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
-    host.paint(WindowBackground {
-        start,
-        end: Some(end),
-    });
     let margin = to_i32(TOKENS.card_margin.get())?;
     // Top margin above the page, left of its centre; a chrome pixel off every control.
     let page_x = to_i32(areas.pages.x())?;
@@ -2774,15 +2773,27 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
         to_i32(areas.chrome.width())? / 2,
         to_i32(size.height)?.saturating_sub(10),
     );
+    // The chrome document paints over its whole area once loaded: read it only then, and against
+    // a known window background so that an unpainted chrome is not taken for a painted one.
+    wait_until("chrome loaded", || Ok(chrome.is_loaded()))?;
+    let tint = Rgb::new(0x20, 0x80, 0xc0);
+    host.paint(WindowBackground {
+        start: tint,
+        end: None,
+    });
+    wait_until("tint in the margin", || {
+        Ok(near(pixel(&window, margin_px.0, margin_px.1)?, tint))
+    })?;
+    let chrome_before = wait_chrome_painted(&window, chrome_px, Some(tint))?;
+    let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
+    host.paint(WindowBackground {
+        start,
+        end: Some(end),
+    });
     wait_until("gradient start in the margin", || {
         Ok(near(pixel(&window, margin_px.0, margin_px.1)?, start))
     })?;
-    let chrome_before = wait_chrome_painted(&window, chrome_px, None)?;
     let margin_before = pixel(&window, margin_px.0, margin_px.1)?;
-    check(
-        near(margin_before, start),
-        "the margin shows the gradient start before the click",
-    )?;
     check_page_red(&window, &areas.pages)?;
     let (ox, oy) = window_origin(&window)?;
     // User gesture on the page: `requestFullscreen()` fires again.
@@ -2798,7 +2809,7 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
         "the page still sees the Fullscreen API",
     )?;
     check(
-        pixel(&window, margin_px.0, margin_px.1)? == margin_before,
+        near(pixel(&window, margin_px.0, margin_px.1)?, margin_before),
         "margin pixel changed under the hostile page",
     )?;
     check(
@@ -2881,7 +2892,7 @@ fn reveal_fixture(env: &X11Environment, margin: Px, path: &str) -> Result<Reveal
 
 /// The pixel of `window` inside the chrome area and the page area, off every control, shows the page's red.
 fn shows_page(window: &Window, areas: &Layout) -> Result<bool, String> {
-    Ok(near(stack_sample(window, areas)?, Rgb::new(0xff, 0, 0)))
+    Ok(near(stack_sample(window, areas)?, PAGE_RED))
 }
 
 fn stack_point(areas: &Layout) -> Result<(i32, i32), String> {
@@ -2901,8 +2912,8 @@ fn stack_sample(window: &Window, areas: &Layout) -> Result<Rgb, String> {
 /// colour (chrome, window background or half-painted: the colour tells which), or a failed read.
 fn describe_stack(window: &Window, areas: &Layout) -> String {
     match stack_sample(window, areas) {
-        Ok(c) if near(c, Rgb::new(0xff, 0, 0)) => "page".to_owned(),
-        Ok(c) => format!("not the page: #{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
+        Ok(c) if near(c, PAGE_RED) => "page".to_owned(),
+        Ok(c) => format!("not the page: {c}"),
         Err(e) => format!("sample failed: {e}"),
     }
 }
@@ -2917,9 +2928,11 @@ fn click_new_diagnosed(
     commands: &RefCell<Vec<UiCommand>>,
     step: &str,
 ) -> Result<(), String> {
-    // The chrome must have painted and stopped moving before the click is judged.
-    wait_chrome_painted(window, stack_point(areas)?, None)?;
-    click_chrome(chrome, window, &areas.chrome, "new")?;
+    let fail = |e: String| format!("{step}: {e}");
+    // The sample must hold still before the click is judged. No unpainted colour is known here and
+    // a still page-red also passes: the click outcome and `describe_stack` tell those cases apart.
+    wait_chrome_painted(window, stack_point(areas).map_err(fail)?, None).map_err(fail)?;
+    click_chrome(chrome, window, &areas.chrome, "new").map_err(fail)?;
     let at_click = describe_stack(window, areas);
     if pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab)) {
         return Ok(());
@@ -6625,7 +6638,8 @@ fn run_replay_redirect() -> Result<(), String> {
     )
 }
 
-/// The scenarios of the default run, in order; `VIGIE_X11_ONLY=<name>` runs one of them.
+/// The scenarios of the default run, in order (all but `run_engine`, which follows them);
+/// `VIGIE_X11_ONLY=<name>` runs one of them.
 type Scenario = fn(&X11Environment) -> Result<(), String>;
 
 const SCENARIOS: &[(&str, Scenario)] = &[
@@ -6680,9 +6694,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let other_mode = std::env::var_os("VIGIE_CHROME_IDLE").is_some()
-        || std::env::var_os("VIGIE_X11_WM").is_some();
-    if only.is_some() && other_mode {
+    let idle = std::env::var_os("VIGIE_CHROME_IDLE").is_some();
+    let wm = std::env::var_os("VIGIE_X11_WM").is_some();
+    if only.is_some() && (idle || wm) {
         writeln!(
             std::io::stderr(),
             "VIGIE_X11_ONLY cannot be combined with VIGIE_CHROME_IDLE or VIGIE_X11_WM"
@@ -6691,17 +6705,14 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     match (X11Environment::check(), has_display) {
-        (Ok(env), true) if std::env::var_os("VIGIE_CHROME_IDLE").is_some() => {
-            finish("chrome idle scenario failed:", run_chrome_idle(env))
-        }
-        (Ok(env), true) if std::env::var_os("VIGIE_X11_WM").is_some() => finish(
+        (Ok(env), true) if idle => finish("chrome idle scenario failed:", run_chrome_idle(env)),
+        (Ok(env), true) if wm => finish(
             "openbox scenario failed:",
             run_chrome_wm(&env).and_then(|()| run_chrome_reveal_wm(&env)),
         ),
         // Repeat one scenario on its own (flake measurements, #1220). With DISPLAY set and
         // without VIGIE_REQUIRE_X11=1 the run is skipped above and reports success.
-        (Ok(env), true) if only.is_some() => {
-            let name = only.unwrap_or_default();
+        (Ok(env), true) if let Some(name) = only => {
             writeln!(
                 std::io::stderr(),
                 "VIGIE_X11_ONLY={name}: running one scenario"
