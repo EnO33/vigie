@@ -272,9 +272,10 @@ c_reveal_again() { local hidden
   xin chord ctrl,shift s; await_back "$hidden" "the second chord did not hide the chrome" || return 1
   xin chord ctrl,shift s; await_change "$hidden" "the third chord did not reveal the chrome" $BAR_REGION || return 1
   # A lost first key leaves "b" in the bar, a pixel change too: so compare with the same text typed again over the
-  # selection (the flag is spent by then; a Ctrl+A would spend it, so the selection is a triple click). Equal digest sets = same text; "b" and "ab" share no digest.
+  # selection (the flag is spent by then; a Ctrl+A would spend it, so the selection is a triple click, sent by one process).
+  # The check is an overlap: the two digest sets must share at least one digest; "b" and "ab" share none.
   local first second
-  xin click "$BAR_X" "$BAR_Y"; xin click "$BAR_X" "$BAR_Y"; click "$BAR_X" "$BAR_Y" 0.05; xin type ab; settle
+  xin click "$BAR_X" "$BAR_Y" 3; xin type ab; settle
   first=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   xin chord ctrl a; xin type ab; settle
   second=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
