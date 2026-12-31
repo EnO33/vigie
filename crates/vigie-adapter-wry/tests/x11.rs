@@ -2660,7 +2660,17 @@ fn window_surface_at(env: &X11Environment, inner: Option<(u32, u32)>) -> Result<
             Ok::<_, String>(all && near(pixel(&window, x, y)?, tint))
         })
     })?;
-    let chrome_before = pixel(&window, chrome_probe.0, chrome_probe.1)?;
+    // `is_loaded` is not "first paint done": read the chrome pixel once it stops changing.
+    let mut last = None;
+    wait_until("chrome pixel stable", || {
+        let now = pixel(&window, chrome_probe.0, chrome_probe.1)?;
+        let stable = last == Some(now);
+        last = Some(now);
+        // Settle period between two samples; the wait's own 50 ms pump is too short to tell stable from slow.
+        pump(Duration::from_millis(100), || false);
+        Ok(stable)
+    })?;
+    let chrome_before = last.ok_or("no chrome sample")?;
     let (start, end) = (Rgb::new(0xff, 0xb3, 0x47), Rgb::new(0x47, 0x76, 0xe6));
     host.paint(WindowBackground {
         start,
@@ -3134,10 +3144,20 @@ fn run_chrome_reveal_stacking(env: &X11Environment) -> Result<(), String> {
     chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
     wait_shows_page(&window, &areas, false, "chrome above the shown tab")?;
     click_chrome(&chrome, &window, &areas.chrome, "new")?;
-    check(
-        pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab)),
-        "a click on the chrome after a tab switch did not reach it",
-    )?;
+    // Sample right after the click: that is the state the click met, not the one 10 s later.
+    let page_at_click = shows_page(&window, &areas)?;
+    if !pump(TIMEOUT, || commands.borrow().contains(&UiCommand::NewTab)) {
+        // Tell a stacking failure from an undelivered click.
+        let page_after = shows_page(&window, &areas)?;
+        let at_click = if page_at_click {
+            "chrome not on top at click time"
+        } else {
+            "chrome on top, click not delivered"
+        };
+        return Err(format!(
+            "{at_click} (after timeout: page shown={page_after})"
+        ));
+    }
     // A page view created while revealed, then `reveal` again.
     commands.borrow_mut().clear();
     ok(engine.create_view(added))?;
@@ -6584,6 +6604,18 @@ fn main() -> ExitCode {
             "openbox scenario failed:",
             run_chrome_wm(&env).and_then(|()| run_chrome_reveal_wm(&env)),
         ),
+        // Repeat one scenario on its own (flake measurements, #1220).
+        (Ok(env), true) if std::env::var_os("VIGIE_X11_ONLY").is_some() => {
+            let only = std::env::var("VIGIE_X11_ONLY").unwrap_or_default();
+            finish(
+                "single scenario failed:",
+                match only.as_str() {
+                    "window_surface" => run_window_surface(&env),
+                    "reveal_stacking" => run_chrome_reveal_stacking(&env),
+                    other => Err(format!("unknown VIGIE_X11_ONLY: {other}")),
+                },
+            )
+        }
         (Ok(env), true) => match run_chrome(&env)
             .and_then(|()| run_chrome_recovery(&env))
             .and_then(|()| run_chrome_history_query_recovery(&env))
