@@ -13,8 +13,8 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use gtk::glib::{Propagation, SignalHandlerId};
-use gtk::prelude::{Cast, GtkWindowExt, IsA, WidgetExt};
+use gtk::glib::{Propagation, SignalHandlerId, WeakRef};
+use gtk::prelude::{Cast, GtkWindowExt, IsA, ObjectExt, WidgetExt};
 
 /// `WebKit` replies in order, so a few entries cover the presses in flight.
 const CAPACITY: usize = 8;
@@ -49,7 +49,13 @@ impl<T> Default for ReplayLog<T> {
 impl<T: PartialEq> ReplayLog<T> {
     /// Notes a press about to go to `target`. Returns the view it must go to instead when it is a
     /// replay whose first pass went to another view.
+    ///
+    /// A press with `time == 0` is treated as synthetic (`XSendEvent`) and never matched: it could
+    /// pair with an unrelated entry.
     pub(crate) fn press(&mut self, key: KeyId, target: T) -> Option<T> {
+        if key.time == 0 {
+            return None;
+        }
         if let Some(at) = self.seen.iter().position(|(seen, _)| *seen == key) {
             let (_, first) = self.seen.remove(at)?;
             return (first != target).then_some(first);
@@ -65,26 +71,32 @@ impl<T: PartialEq> ReplayLog<T> {
 /// Redirects each replayed key press of `window` to the view that sent it (see the module docs).
 /// Connect it on the toplevel, before the window's default handler forwards the key.
 ///
+/// The log holds weak references, so it never keeps a closed view alive. A sender that is gone or
+/// not realized gets no redirect. `Propagation::Stop` on a redirected press also skips the
+/// `GtkWindow` default key bindings for that press.
+///
+/// A press while the window has no focus widget is not logged, so its replay is not redirected:
+/// speculative, and no worse than before #1183.
+///
 /// Returns the handler, for a caller that must disconnect it.
 #[must_use]
-pub fn on_replay(window: &impl IsA<gtk::Widget>) -> SignalHandlerId {
-    let log = RefCell::new(ReplayLog::<gtk::Widget>::default());
+pub fn on_replay(window: &impl IsA<gtk::Window>) -> SignalHandlerId {
+    let log = RefCell::new(ReplayLog::<WeakRef<gtk::Widget>>::default());
+    let window: &gtk::Window = window.upcast_ref();
     window.connect_key_press_event(move |top, event| {
-        let Some(focus) = top
-            .upcast_ref::<gtk::Widget>()
-            .downcast_ref::<gtk::Window>()
-            .and_then(GtkWindowExt::focused_widget)
-        else {
+        let Some(focus) = top.focused_widget() else {
             return Propagation::Proceed;
         };
         let key = KeyId::new(event.time(), event.hardware_keycode());
-        let redirect = log.borrow_mut().press(key, focus);
-        match redirect {
-            Some(sender) => {
-                sender.event(event);
-                Propagation::Stop
-            }
-            None => Propagation::Proceed,
+        let redirect = log.borrow_mut().press(key, focus.downgrade());
+        let sender = redirect
+            .and_then(|sender| sender.upgrade())
+            .filter(WidgetExt::is_realized);
+        if let Some(sender) = sender {
+            sender.event(event);
+            Propagation::Stop
+        } else {
+            Propagation::Proceed
         }
     })
 }
@@ -94,6 +106,14 @@ mod tests {
     use super::*;
 
     const CTRL: KeyId = KeyId::new(10, 37);
+
+    #[test]
+    fn a_synthetic_press_with_time_zero_is_never_matched() {
+        let mut log = ReplayLog::default();
+        let synthetic = KeyId::new(0, 37);
+        log.press(synthetic, 1);
+        assert_eq!(log.press(synthetic, 2), None);
+    }
 
     #[test]
     fn a_first_pass_goes_where_it_was_headed() {
@@ -139,10 +159,10 @@ mod tests {
     #[test]
     fn the_oldest_entry_is_dropped_when_the_log_is_full() {
         let mut log = ReplayLog::default();
-        for time in 0..=u32::try_from(CAPACITY).unwrap_or(0) {
+        for time in 1..=u32::try_from(CAPACITY + 1).unwrap_or(0) {
             log.press(KeyId::new(time, 1), 1);
         }
-        assert_eq!(log.press(KeyId::new(1, 1), 2), Some(1));
-        assert_eq!(log.press(KeyId::new(0, 1), 2), None);
+        assert_eq!(log.press(KeyId::new(2, 1), 2), Some(1));
+        assert_eq!(log.press(KeyId::new(1, 1), 2), None);
     }
 }

@@ -6481,6 +6481,89 @@ fn finish(label: &str, result: Result<(), String>) -> ExitCode {
     }
 }
 
+/// What a replay scenario does to the sender between the first pass and the replay.
+#[derive(Clone, Copy)]
+enum Sender {
+    Alive,
+    Gone,
+    Unrealized,
+}
+
+/// Story #1233: types one key into a toplevel with two entries, and replays it the way `WebKit`
+/// does, once the focus has moved. Returns how many times a handler connected after `on_replay`
+/// saw the press: 1 when `on_replay` redirected (and stopped) the replay, 2 when it let it go on.
+/// Also returns whether the sender was freed once removed: false when the log keeps it alive.
+fn replay_presses(sender: Sender) -> Result<(u32, bool), String> {
+    use gtk::prelude::{BoxExt, GtkWindowExt, WidgetExt};
+    let top = gtk::Window::new(gtk::WindowType::Toplevel);
+    top.set_default_size(200, 100);
+    top.move_(0, 0);
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let first = gtk::Entry::new();
+    let second = gtk::Entry::new();
+    row.pack_start(&first, true, true, 0);
+    row.pack_start(&second, true, true, 0);
+    top.add(&row);
+    top.show_all();
+    top.present();
+    let _handler = vigie_adapter_wry::on_replay(&top);
+    let seen = Rc::new(std::cell::Cell::new(0_u32));
+    let counted = Rc::clone(&seen);
+    let sender_slot = Rc::new(RefCell::new(Some(first.clone())));
+    let weak = first.downgrade();
+    let freed = Rc::new(std::cell::Cell::new(false));
+    let freed_in = Rc::clone(&freed);
+    let target = second.clone();
+    let parent = row.clone();
+    top.connect_key_press_event(move |window, event| {
+        counted.set(counted.get().saturating_add(1));
+        if counted.get() == 1 {
+            let taken = sender_slot.borrow_mut().take();
+            match (sender, taken) {
+                (Sender::Gone, Some(entry)) => {
+                    ContainerExt::remove(&parent, &entry);
+                    drop(entry);
+                    // Before the replay: it would release the log's entry itself.
+                    freed_in.set(weak.upgrade().is_none());
+                }
+                (Sender::Unrealized, Some(entry)) => entry.unrealize(),
+                _ => {}
+            }
+            target.grab_focus();
+            window.event(event);
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    let focused = first.clone();
+    pump(Duration::from_millis(500), || false);
+    focused.grab_focus();
+    // Move the pointer into the window: without a window manager the keys follow the pointer.
+    xtest(&["click", "100", "10"])?;
+    focused.grab_focus();
+    drop(focused);
+    drop(first);
+    xtest(&["type", "a"])?;
+    let done = pump(TIMEOUT, || seen.get() >= 1);
+    pump(Duration::from_millis(300), || false);
+    top.close();
+    check(done, "the key press never reached the toplevel")?;
+    Ok((seen.get(), freed.get()))
+}
+
+fn run_replay_redirect() -> Result<(), String> {
+    check(
+        replay_presses(Sender::Alive)?.0 == 1,
+        "a replay is not redirected to a live, realized sender",
+    )?;
+    let (presses, freed) = replay_presses(Sender::Gone)?;
+    check(presses == 2, "a replay is redirected to a dead sender")?;
+    check(freed, "the log keeps a removed sender alive")?;
+    check(
+        replay_presses(Sender::Unrealized)?.0 == 2,
+        "a replay is redirected to an unrealized sender",
+    )
+}
+
 fn main() -> ExitCode {
     let require = std::env::var("VIGIE_REQUIRE_X11").is_ok_and(|v| v == "1");
     let has_display = std::env::var_os("DISPLAY").is_some();
@@ -6526,6 +6609,7 @@ fn main() -> ExitCode {
             .and_then(|()| run_chrome_restart(&env))
             .and_then(|()| run_chrome_double_restart_reload(&env))
             .and_then(|()| run_chrome_double_reload(&env))
+            .and_then(|()| run_replay_redirect())
         {
             Ok(()) => finish("scénario moteur en échec :", run_engine(env)),
             Err(e) => finish("chrome scenario failed:", Err(e)),
