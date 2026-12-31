@@ -3264,6 +3264,73 @@ fn run_chrome_conceal_focus(env: &X11Environment) -> Result<(), String> {
     )
 }
 
+/// Page input (story #1248): a click in a page view and a key typed while the interface view is not
+/// the focus widget each reach their sink; a modifier-only press and a key typed in the interface
+/// do not.
+fn run_chrome_page_input(env: &X11Environment) -> Result<(), String> {
+    let port = serve()?;
+    let (chrome, window, host, areas) = open_chrome_in(
+        env.clone(),
+        Rc::new(|_| {}),
+        Rc::new(|| {}),
+        None,
+        |width, height| {
+            let areas = overlay_areas(width, height, Px::new(0))?;
+            Ok((areas.chrome, areas))
+        },
+    )?;
+    let clicks = Rc::new(std::cell::Cell::new(0_usize));
+    let keys = Rc::new(std::cell::Cell::new(0_usize));
+    let events: Events = Rc::default();
+    let page_sink = Rc::clone(&events);
+    let mut engine = WryPageEngine::new(
+        env.clone(),
+        host,
+        Rc::new(move |ev| page_sink.borrow_mut().push(ev)),
+    );
+    let seen_click = Rc::clone(&clicks);
+    engine.on_page_click(move || seen_click.set(seen_click.get().saturating_add(1)));
+    let seen_key = Rc::clone(&keys);
+    let _key = chrome.on_page_key(window.gtk_window(), move || {
+        seen_key.set(seen_key.get().saturating_add(1));
+    });
+    let tab = TabStrip::new()
+        .open(url(port, "/")?)
+        .map_err(|e| e.to_string())?;
+    ok(engine.set_page_area(areas.pages))?;
+    ok(engine.create_view(tab))?;
+    ok(engine.show_view(tab))?;
+    ok(engine.load(tab, &url(port, "/input-card")?))?;
+    wait_until("chrome loaded", || Ok(chrome.is_loaded()))?;
+    wait_until("page painted red", || {
+        Ok(check_page_red(&window, &areas.pages).is_ok())
+    })?;
+    chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
+    wait_shows_page(&window, &areas, false, "chrome above the page")?;
+    // Keys typed in the interface are not page input; a click on it is not a page click.
+    focus_chrome_input(&chrome, &window, &areas.chrome)?;
+    xtest(&["type", "ab"])?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        keys.get() == 0,
+        "a key typed in the interface counted as page input",
+    )?;
+    check(clicks.get() == 0, "a chrome click counted as a page click")?;
+    // A modifier alone reaches no page, even with the keyboard on one.
+    gtk::prelude::GtkWindowExt::set_focus(window.gtk_window(), None::<&gtk::Widget>);
+    pump(Duration::from_millis(300), || false);
+    xtest(&["modifier", "ctrl"])?;
+    pump(Duration::from_millis(300), || false);
+    check(
+        keys.get() == 0,
+        "a modifier-only press counted as page input",
+    )?;
+    xtest(&["key", "tab"])?;
+    wait_until("page key not reported", || Ok(keys.get() > 0))?;
+    click_page_input(&window, &areas.pages)?;
+    wait_until("page click not reported", || Ok(clicks.get() > 0))
+}
+
 /// Focus when `raise` re-parents the chrome (story #1126, AC3): the chrome input holds the keyboard,
 /// a page view is created and shown after it, `reveal` moves the chrome to the top, and typed keys
 /// still reach the chrome input.
@@ -6667,6 +6734,7 @@ const SCENARIOS: &[(&str, Scenario)] = &[
     ("reveal_card", run_chrome_reveal_card),
     ("reveal_stacking", run_chrome_reveal_stacking),
     ("conceal_focus", run_chrome_conceal_focus),
+    ("page_input", run_chrome_page_input),
     ("reveal_reparent_focus", run_chrome_reveal_reparent_focus),
     ("corrupt_font", run_chrome_corrupt_font),
     ("crash_loops", run_chrome_crash_loops),

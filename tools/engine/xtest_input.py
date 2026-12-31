@@ -6,6 +6,7 @@
   xtest_input.py down | up            presses | releases button 1 at the current pointer position
   xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ./:] ; Maj n'est appuyée que pour « : »), une touche toutes les 20 ms
   xtest_input.py chord MODS KEY       presses KEY (a letter a-z) with MODS held (ctrl, shift, super, comma-separated; "-" for none)
+  xtest_input.py modifier MOD         presses MOD alone (ctrl, shift, super)
   xtest_input.py enter                appuie sur Entrée
   xtest_input.py escape               presses Escape
   xtest_input.py hold-escape          holds Escape for 1.5 s: one press, the server's auto-repeat, one release
@@ -108,6 +109,8 @@ def main():
             time.sleep(0.02)
     elif cmd == "chord" and len(sys.argv) == 4:
         chord(sys.argv[2], sys.argv[3])
+    elif cmd == "modifier" and len(sys.argv) == 3 and sys.argv[2] in MODIFIERS:
+        press_keysym(MODIFIERS[sys.argv[2]], sys.argv[2])
     elif cmd == "enter" and len(sys.argv) == 2:
         press_keysym(0xFF0D, "Return")
     elif cmd == "escape" and len(sys.argv) == 2:

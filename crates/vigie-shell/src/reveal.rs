@@ -25,6 +25,23 @@ pub(crate) trait RevealPort {
     fn chrome_focus(&self) -> InterfaceFocus;
 }
 
+/// What a look change does to the reveal policy and the layout, in order.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LookStep {
+    Compact(ChromeMode),
+    Relayout,
+}
+
+/// The policy hears about the mode first: a switch to Docked then drops the pending chord focus
+/// before the layout can deliver it (#1248). An unchanged window needs no layout.
+pub(crate) fn look_steps(mode: ChromeMode, moved: bool) -> Vec<LookStep> {
+    let mut steps = vec![LookStep::Compact(mode)];
+    if moved {
+        steps.push(LookStep::Relayout);
+    }
+    steps
+}
+
 /// The reveal event a shell event stands for; `Err` hands back an event that is not one.
 pub(crate) fn reveal_step(event: ShellEvent) -> Result<RevealEvent, ShellEvent> {
     match event {
@@ -787,14 +804,32 @@ mod tests {
     }
 
     #[test]
+    fn the_policy_hears_of_a_look_change_before_the_layout() {
+        assert_eq!(
+            look_steps(ChromeMode::Docked, true),
+            [LookStep::Compact(ChromeMode::Docked), LookStep::Relayout]
+        );
+        assert_eq!(
+            look_steps(ChromeMode::Docked, false),
+            [LookStep::Compact(ChromeMode::Docked)]
+        );
+    }
+
+    #[test]
     fn a_docked_switch_drops_the_pending_focus() {
-        // Production order (#1248): the policy event comes before the layout.
+        // Driven by `look_steps`, the order `on_look` runs (#1248).
         let mut rig = Rig::new(ChromeMode::Overlay);
         rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
         rig.event(RevealEvent::Chord);
-        rig.event(RevealEvent::Compact(ChromeMode::Docked));
         rig.port.reveal_error = None;
-        assert_eq!(rig.laid_out(), ["reveal"]);
+        let mut calls = Vec::new();
+        for step in look_steps(ChromeMode::Docked, true) {
+            calls.extend(match step {
+                LookStep::Compact(mode) => rig.event(RevealEvent::Compact(mode)),
+                LookStep::Relayout => rig.laid_out(),
+            });
+        }
+        assert_eq!(calls, ["reveal"]);
     }
 
     #[test]

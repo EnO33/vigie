@@ -500,6 +500,15 @@ mod tests {
     }
 
     #[test]
+    fn a_second_chord_cancels_a_pending_chord_focus_request() {
+        let mut r = ChromeReveal::new(Overlay);
+        go(&mut r, E::Chord);
+        assert_eq!(go(&mut r, E::Chord), HIDE);
+        assert!(!r.is_shown());
+        assert!(!r.awaits_focus());
+    }
+
+    #[test]
     fn page_input_is_quiet_outside_a_shortcut_chrome() {
         let mut hidden = ChromeReveal::new(Overlay);
         let mut hover = ChromeReveal::new(Overlay);

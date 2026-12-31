@@ -33,6 +33,11 @@ use crate::ui_protocol::{
 };
 use crate::view_host::ViewHost;
 
+/// Whether `keyval` is a modifier keysym: `Shift_L` to `Hyper_R`, `ISO_Level3_Shift` or `Mode_switch`.
+fn is_modifier_keyval(keyval: u32) -> bool {
+    matches!(keyval, 0xFFE1..=0xFFEE | 0xFE03 | 0xFF7E)
+}
+
 /// The one place a GTK `is_focus` bool becomes an [`InterfaceFocus`].
 fn focus_of(is_focus: bool) -> InterfaceFocus {
     if is_focus {
@@ -625,9 +630,10 @@ impl WryChrome {
     }
 
     /// Calls `sink` on each key press of `window` while the interface view is not the focus
-    /// widget, i.e. the key goes to a page. Connect it after the chords: a chord press is
-    /// swallowed by its own handler, which ends the emission before this one. The press goes on
-    /// unchanged.
+    /// widget, i.e. the key goes to a page. A modifier-only press is ignored (by keysym: `EventKey::is_modifier` stays false on X11 here): the chord's own
+    /// Ctrl and Shift come before its letter and reach no page. Connect it after the chords: a
+    /// chord press is swallowed by its own handler, which ends the emission before this one. The
+    /// press goes on unchanged.
     #[must_use]
     pub fn on_page_key(
         &self,
@@ -635,8 +641,8 @@ impl WryChrome {
         sink: impl Fn() + 'static,
     ) -> gtk::glib::SignalHandlerId {
         let webview = self.view.webview();
-        gtk::prelude::WidgetExt::connect_key_press_event(window, move |_, _| {
-            if !gtk::prelude::WidgetExt::is_focus(&webview) {
+        gtk::prelude::WidgetExt::connect_key_press_event(window, move |_, key| {
+            if !is_modifier_keyval(*key.keyval()) && !gtk::prelude::WidgetExt::is_focus(&webview) {
                 sink();
             }
             gtk::glib::Propagation::Proceed
@@ -728,6 +734,14 @@ fn build_error(e: &wry::Error) -> ChromeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modifier_keysyms_are_told_from_letters() {
+        assert!(is_modifier_keyval(0xFFE3)); // Control_L
+        assert!(is_modifier_keyval(0xFFE1)); // Shift_L
+        assert!(!is_modifier_keyval(0x73)); // s
+        assert!(!is_modifier_keyval(0xFF09)); // Tab
+    }
 
     #[test]
     fn reveal_errors_carry_no_gtk_text() {

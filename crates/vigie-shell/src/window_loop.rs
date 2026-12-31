@@ -33,7 +33,7 @@ use crate::events::{
 use crate::fit::{Frame, LayoutEpisode};
 use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
-use crate::reveal::{Reveal, RevealPort, reveal_step};
+use crate::reveal::{LookStep, Reveal, RevealPort, look_steps, reveal_step};
 use crate::{
     Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, forward,
     guard_first_load, logical_size, mark_ready, on_window_resized, poster, read_panel_keys,
@@ -396,12 +396,13 @@ impl WindowLoop {
         let step = appearance_step(event)?;
         let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
         let moved = self.look.step(set_look, render_look, step, report);
-        // Before the layout: the policy knows about a switch to Docked, so the layout cannot
-        // deliver a stale chord focus. A shown overlay chrome is raised again by the layout at the
-        // new area. An unchanged mode is a no-op.
-        self.on_reveal_event(RevealEvent::Compact(self.look.mode()));
-        if moved {
-            self.on_resized();
+        // The order lives in `look_steps`. A shown overlay chrome is raised again by the layout at
+        // the new area; an unchanged mode is a no-op.
+        for look_step in look_steps(self.look.mode(), moved) {
+            match look_step {
+                LookStep::Compact(mode) => self.on_reveal_event(RevealEvent::Compact(mode)),
+                LookStep::Relayout => self.on_resized(),
+            }
         }
         Ok(())
     }
