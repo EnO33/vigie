@@ -269,6 +269,28 @@ c_reveal_panel() { local hidden closed size
   [ "$(page_size)" = "$size" ] || fail "the page was resized by the open panel: $size -> $(page_size)"
   xin chord ctrl,shift a; expect_closed "$closed"
   await_back "$hidden" "closing the panel did not hide the chrome"; }
+# Escape in the chrome hides it and the keys typed next all reach the page (#1183).
+c_reveal_escape() { local hidden
+  click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
+  reveal_chrome || return 1
+  await_focus false
+  xin escape
+  await_back "$hidden" "Escape in the chrome did not hide it" || return 1
+  await_focus true
+  xin type ab; expect_input "ab"; }
+# A second reveal by the chord after a chord hide: the chrome's first keys reach the address bar (#1183).
+c_reveal_again() { local hidden
+  reveal_chrome || return 1
+  xin chord ctrl,shift s; await_back "$hidden" "the second chord did not hide the chrome" || return 1
+  xin chord ctrl,shift s; await_change "$hidden" "the third chord did not reveal the chrome" $BAR_REGION || return 1
+  # A lost first key leaves "b" in the bar, a pixel change too: so compare with the same text typed again over the
+  # selection (the flag is spent by then; a Ctrl+A would spend it, so the selection is a triple click). Equal digest sets = same text; "b" and "ab" share no digest.
+  local first second
+  xin click "$BAR_X" "$BAR_Y"; xin click "$BAR_X" "$BAR_Y"; click "$BAR_X" "$BAR_Y" 0.05; xin type ab; settle
+  first=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  xin chord ctrl a; xin type ab; settle
+  second=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  [ -n "$(comm -12 <(echo "$first") <(echo "$second"))" ] || fail "the address bar does not hold 'ab' after the first typing: a key was lost"; }
 # The provider picker lives in the AI panel: its native popup grabs the pointer and the chrome's webview gets a
 # focus-out; the chrome must stay shown, and Escape closes the popup only (#1115, decision 3).
 c_reveal_picker() { local hidden closed popup before
@@ -357,6 +379,8 @@ run() {
     run_compact_case reveal-deactivate keys.html c_reveal_deactivate
     run_compact_case reveal-panel      size.html c_reveal_panel
     run_compact_case reveal-picker     keys.html c_reveal_picker
+    run_compact_case reveal-escape     keys.html c_reveal_escape
+    run_compact_case reveal-again      keys.html c_reveal_again
   fi
   compgen -G "$tmp/failed.*" >/dev/null && rc=1
   return "$rc"
