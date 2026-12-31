@@ -146,7 +146,7 @@ impl Reveal {
     }
 
     /// After a layout: a shown overlay chrome is raised again at its new area, and so is a chrome
-    /// whose last reveal failed. If the raise fails for real, an overlay chrome goes back to hidden (focus
+    /// whose last reveal failed. A pending chord's focus request is delivered once the raise succeeds. If the raise fails for real, an overlay chrome goes back to hidden (focus
     /// moves to the page) unless a panel keeps it open.
     pub(crate) fn laid_out(
         &mut self,
@@ -196,7 +196,7 @@ impl Reveal {
             None => {}
         }
         if effects.show == Some(false) {
-            // A hide drops the pending request; any other event leaves it.
+            // A hide also drops the pending request.
             self.focus_pending = false;
             self.conceal(port, report);
         }
