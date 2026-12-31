@@ -89,6 +89,8 @@ pub(crate) struct Reveal {
     panel: PanelState,
     /// A reveal failed and the chrome is still meant to be shown: the next layout retries it.
     retry: bool,
+    /// A chord asked for the keyboard but its raise is still pending: the retry gives it.
+    focus_pending: bool,
     /// Kinds of chrome error already reported per operation. A failure is reported once per
     /// episode: the operation's own next success ends it and clears only its entries.
     reported: Vec<(Operation, Discriminant<ChromeError>)>,
@@ -101,6 +103,7 @@ impl Reveal {
             overlay: mode == ChromeMode::Overlay,
             panel: PanelState::Closed,
             retry: false,
+            focus_pending: false,
             reported: Vec::new(),
         }
     }
@@ -162,7 +165,7 @@ impl Reveal {
     }
 
     /// After a layout: a shown overlay chrome is raised again at its new area, and so is a chrome
-    /// whose last reveal failed. If the raise fails for real, an overlay chrome goes back to hidden (focus
+    /// whose last reveal failed. A pending chord's focus request is delivered once the raise succeeds. If the raise fails for real, an overlay chrome goes back to hidden (focus
     /// moves to the page) unless a panel keeps it open.
     pub(crate) fn laid_out(
         &mut self,
@@ -171,11 +174,11 @@ impl Reveal {
         report: &mut impl FnMut(&dyn Display),
     ) {
         if self.state.is_shown() && (self.overlay || self.retry) {
-            // The screen may not show the chrome after a failed raise: hide it, as a failed reveal
-            // does. A chrome a panel keeps open is retried on the next layout.
+            // `Shown`: done. `Pending`: kept for the next layout, with any chord focus request.
+            // `Failed`: an overlay chrome is hidden again, unless a panel keeps it open (retried).
             let effects = RevealEffects {
                 show: Some(true),
-                focus: None,
+                focus: self.focus_pending.then_some(FocusTarget::Chrome),
             };
             self.carry_out(effects, area, port, report);
         }
@@ -189,22 +192,31 @@ impl Reveal {
         report: &mut impl FnMut(&dyn Display),
     ) {
         let raised = (effects.show == Some(true)).then(|| self.show(area, port, report));
-        if raised == Some(Raised::Pending) {
-            return;
-        }
-        if raised == Some(Raised::Failed) {
-            if self.overlay {
-                // Back in line: hidden again. `Escape` cannot hide a chrome a
-                // panel keeps open: that one is retried like a docked chrome.
-                let back = self.state.apply(RevealEvent::Escape);
-                self.retry = self.state.is_shown();
-                self.carry_out(back, area, port, report);
-            } else {
-                self.retry = true;
+        match raised {
+            Some(Raised::Pending) => {
+                // The chord's focus request waits for the retry.
+                self.focus_pending |= effects.focus == Some(FocusTarget::Chrome);
+                return;
             }
-            return;
+            Some(Raised::Failed) => {
+                self.focus_pending = false;
+                if self.overlay {
+                    // Back in line: hidden again. `Escape` cannot hide a chrome a
+                    // panel keeps open: that one is retried like a docked chrome.
+                    let back = self.state.apply(RevealEvent::Escape);
+                    self.retry = self.state.is_shown();
+                    self.carry_out(back, area, port, report);
+                } else {
+                    self.retry = true;
+                }
+                return;
+            }
+            Some(Raised::Shown) => self.focus_pending = false,
+            None => {}
         }
         if effects.show == Some(false) {
+            // A hide also drops the pending request.
+            self.focus_pending = false;
             self.conceal(port, report);
         }
         // `FocusTarget::Page` needs no call: the policy only asks for it along with a hide, and
@@ -228,7 +240,8 @@ impl Reveal {
         }
     }
 
-    /// Whether the chrome is now on screen; a failure is reported once per operation and kind.
+    /// Raises the chrome: `Shown`, `Pending` (cannot be shown yet, retried) or `Failed`. A failure
+    /// is reported once per operation and kind; `Pending` is reported only for `NotLoaded`.
     fn show(
         &mut self,
         area: Option<PageArea>,
@@ -745,7 +758,6 @@ mod tests {
         rig.laid_out();
         assert_eq!(rig.event(RevealEvent::Compact(ChromeMode::Docked)), NONE);
         assert!(rig.reveal.state.is_shown());
-        assert!(!rig.port.calls.contains(&"conceal"));
     }
 
     #[test]
@@ -754,6 +766,40 @@ mod tests {
         rig.port.reveal_error = Some(|| ChromeError::Detached);
         assert_eq!(rig.laid_out(), ["reveal", "conceal"]);
         assert!(!rig.reveal.state.is_shown());
+    }
+
+    #[test]
+    fn a_chord_raise_left_pending_focuses_the_chrome_once_it_succeeds() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        assert_eq!(rig.event(RevealEvent::Chord), ["reveal"]);
+        rig.port.reveal_error = None;
+        assert_eq!(rig.laid_out(), ["reveal", "focus_chrome"]);
+        assert_eq!(rig.laid_out(), ["reveal"]);
+    }
+
+    #[test]
+    fn a_chord_before_the_first_layout_focuses_the_chrome_at_the_first_one() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.reveal
+            .event(RevealEvent::Chord, None, &mut rig.port, &mut |_| {});
+        assert_eq!(std::mem::take(&mut rig.port.calls), NONE);
+        assert_eq!(rig.laid_out(), ["reveal", "focus_chrome"]);
+    }
+
+    #[test]
+    fn a_second_chord_before_the_retry_drops_the_pending_focus_and_the_reveal() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.event(RevealEvent::Chord), ["conceal"]);
+        // A hover raise is pending again: it must not inherit the dropped focus request.
+        assert_eq!(
+            rig.event(RevealEvent::Pointer(PointerZone::Edge)),
+            ["reveal"]
+        );
+        rig.port.reveal_error = None;
+        assert_eq!(rig.laid_out(), ["reveal"]);
     }
 
     #[test]

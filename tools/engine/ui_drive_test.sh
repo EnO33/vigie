@@ -990,6 +990,30 @@ else:
     raise AssertionError("no exit")
 assert not calls, calls
 PY
+
+  # xtest_input.py click X Y N: N clicks from one process; a bad count exits non-zero before any event.
+  python3 -I -B - <<PY || fail "xtest_input.py click count"
+import sys
+sys.path.insert(0, "$here")
+import xtest_input as x
+presses = []
+x.xtst.XTestFakeMotionEvent = lambda *a: None
+x.xtst.XTestFakeButtonEvent = lambda d, b, is_press, t: presses.append(is_press)
+x.time.sleep = lambda s: None
+sys.argv = ["xtest_input.py", "click", "5", "6", "3"]
+x.main()
+assert presses == [1, 0] * 3, presses
+for bad in (["0"], ["4"], ["x"]):
+    presses.clear()
+    sys.argv = ["xtest_input.py", "click", "5", "6"] + bad
+    try:
+        x.main()
+    except (SystemExit, ValueError) as e:
+        assert e.code not in (0, None) if isinstance(e, SystemExit) else True
+    else:
+        raise AssertionError(bad)
+    assert not presses, presses
+PY
 }
 if [ "${1:-}" = --cases ]; then cases; exit 0; fi
 command -v xvfb-run >/dev/null || fail "xvfb-run not found"

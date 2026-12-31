@@ -1,6 +1,7 @@
 """Clics et frappes XTest vers l'affichage courant (libX11/libXtst via ctypes), pour les sondes de focus.
 
   xtest_input.py click X Y            déplace le pointeur à (X, Y) de la racine et clique (bouton 1)
+  xtest_input.py click X Y N          same, N times (1-3) from this one process, 50 ms apart: a multi-click (3 = select all text)
   xtest_input.py move X Y             moves the pointer to root (X, Y) without clicking
   xtest_input.py down | up            presses | releases button 1 at the current pointer position
   xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ./:] ; Maj n'est appuyée que pour « : »), une touche toutes les 20 ms
@@ -23,10 +24,13 @@ from xlib import x11, xtst
 display = xlib.open_display()
 
 
-def click(x, y):
+def click(x, y, count=1):
     move(x, y)
-    button(1)
-    button(0)
+    for i in range(count):
+        if i:
+            time.sleep(0.05)  # well under any double-click time, fixed whatever the host load
+        button(1)
+        button(0)
 
 
 def move(x, y):
@@ -87,8 +91,11 @@ def chord(mods, char):
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    if cmd == "click" and len(sys.argv) == 4:
-        click(int(sys.argv[2]), int(sys.argv[3]))
+    if cmd == "click" and len(sys.argv) in (4, 5):
+        count = int(sys.argv[4]) if len(sys.argv) == 5 else 1
+        if not 1 <= count <= 3:
+            sys.exit(f"click count must be 1-3, got {count}")
+        click(int(sys.argv[2]), int(sys.argv[3]), count)
     elif cmd == "move" and len(sys.argv) == 4:
         move(int(sys.argv[2]), int(sys.argv[3]))
     elif cmd in ("down", "up") and len(sys.argv) == 2:
