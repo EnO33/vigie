@@ -624,6 +624,25 @@ impl WryChrome {
         [focus_in, focus_out]
     }
 
+    /// Calls `sink` on each key press of `window` while the interface view is not the focus
+    /// widget, i.e. the key goes to a page. Connect it after the chords: a chord press is
+    /// swallowed by its own handler, which ends the emission before this one. The press goes on
+    /// unchanged.
+    #[must_use]
+    pub fn on_page_key(
+        &self,
+        window: &impl gtk::prelude::IsA<gtk::Widget>,
+        sink: impl Fn() + 'static,
+    ) -> gtk::glib::SignalHandlerId {
+        let webview = self.view.webview();
+        gtk::prelude::WidgetExt::connect_key_press_event(window, move |_, _| {
+            if !gtk::prelude::WidgetExt::is_focus(&webview) {
+                sink();
+            }
+            gtk::glib::Propagation::Proceed
+        })
+    }
+
     /// Whether the interface view is its toplevel's focus widget. Unlike the focus events, this
     /// stays `Focused` while the window is merely deactivated.
     #[must_use]

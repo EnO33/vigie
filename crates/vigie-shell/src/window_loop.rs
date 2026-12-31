@@ -228,6 +228,11 @@ impl WindowLoop {
                 report,
             );
         }));
+        // After the chords: a chord press never reaches this handler.
+        drop(chrome.on_page_key(
+            window.gtk_window(),
+            poster(event_loop.create_proxy(), || ShellEvent::PageInput),
+        ));
         let policy = Reveal::new(look.mode());
         let mut this = Self {
             screen: Screen {
@@ -391,11 +396,13 @@ impl WindowLoop {
         let step = appearance_step(event)?;
         let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
         let moved = self.look.step(set_look, render_look, step, report);
+        // Before the layout: the policy knows about a switch to Docked, so the layout cannot
+        // deliver a stale chord focus. A shown overlay chrome is raised again by the layout at the
+        // new area. An unchanged mode is a no-op.
+        self.on_reveal_event(RevealEvent::Compact(self.look.mode()));
         if moved {
             self.on_resized();
         }
-        // After the layout: a reveal puts the chrome at the new area. An unchanged mode is a no-op.
-        self.on_reveal_event(RevealEvent::Compact(self.look.mode()));
         Ok(())
     }
 
@@ -569,6 +576,7 @@ mod tests {
             (ShellEvent::KeysStopped, "keys"),
             (ShellEvent::RevealChord, "reveal"),
             (ShellEvent::ChromeFocus(true), "reveal"),
+            (ShellEvent::PageInput, "reveal"),
             (ui(UiCommand::Conceal), "reveal"),
             (ShellEvent::ChromeLost, "browse"),
             (ShellEvent::Shutdown, "browse"),

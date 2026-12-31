@@ -42,6 +42,8 @@ pub(crate) enum ShellEvent {
     /// The interface view gained (`true`) or lost (`false`) the keyboard focus. A loss may only
     /// be the window being deactivated: the reveal handler checks before believing it.
     ChromeFocus(bool),
+    /// The user acted in the page (a click, or a key typed outside the chrome).
+    PageInput,
     /// A termination signal arrived: leave the loop.
     Shutdown,
 }
@@ -176,6 +178,7 @@ pub(crate) fn appearance_step(event: ShellEvent) -> Result<LookStep, ShellEvent>
         | ShellEvent::PanelKeys(_)
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
+        | ShellEvent::PageInput
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
@@ -221,6 +224,7 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
         | ShellEvent::Ui(_)
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
+        | ShellEvent::PageInput
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
         | ShellEvent::Ai(_)
@@ -264,6 +268,7 @@ pub(crate) fn apply(
         | ShellEvent::PanelKeys(_)
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
+        | ShellEvent::PageInput
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
