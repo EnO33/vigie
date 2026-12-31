@@ -63,7 +63,7 @@ enum Raised {
 }
 
 /// What the next layout must retry. One state, so a focus request cannot outlive its raise.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Retry {
     Nothing,
     /// A reveal failed or is pending and the chrome is still meant to be shown.
@@ -118,8 +118,11 @@ impl Reveal {
         let was_overlay = self.overlay;
         if let RevealEvent::Compact(mode) = event {
             self.overlay = mode == ChromeMode::Overlay;
-            // A mode switch is a newer user action: it supersedes a pending focus request.
-            self.drop_focus_request();
+            // A switch to Docked is a newer user action: it supersedes a pending focus request.
+            // An unchanged mode (re-sent after every appearance step) is a no-op.
+            if was_overlay && !self.overlay {
+                self.drop_focus_request();
+            }
         }
         // A focus-out while the chrome is still the window's focus widget is a deactivation or a
         // popup grab, not a move: the user keeps typing where they were.
@@ -195,18 +198,13 @@ impl Reveal {
                 return;
             }
             Some(Raised::Failed) => {
+                // A hide below ends the retry again.
+                self.retry = Retry::Raise;
                 if self.overlay {
                     // Back in line: hidden again. `Escape` cannot hide a chrome a
                     // panel keeps open: that one is retried like a docked chrome.
                     let back = self.state.apply(RevealEvent::Escape);
-                    self.retry = if self.state.is_shown() {
-                        Retry::Raise
-                    } else {
-                        Retry::Nothing
-                    };
                     self.carry_out(back, area, port, report);
-                } else {
-                    self.retry = Retry::Raise;
                 }
                 return;
             }
@@ -697,10 +695,10 @@ mod tests {
         rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
         assert_eq!(rig.laid_out(), ["reveal"]);
         assert!(rig.reveal.state.is_shown());
-        assert!(rig.reveal.retry != Retry::Nothing);
+        assert_ne!(rig.reveal.retry, Retry::Nothing);
         rig.port.reveal_error = None;
         assert_eq!(rig.laid_out(), ["reveal"]);
-        assert!(rig.reveal.retry == Retry::Nothing);
+        assert_eq!(rig.reveal.retry, Retry::Nothing);
     }
 
     #[test]
@@ -797,6 +795,16 @@ mod tests {
         rig.event(RevealEvent::Compact(ChromeMode::Docked));
         rig.port.reveal_error = None;
         assert_eq!(rig.laid_out(), ["reveal"]);
+    }
+
+    #[test]
+    fn an_unchanged_mode_keeps_the_pending_focus() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Compact(ChromeMode::Overlay));
+        rig.port.reveal_error = None;
+        assert_eq!(rig.laid_out(), ["reveal", "focus_chrome"]);
     }
 
     #[test]
