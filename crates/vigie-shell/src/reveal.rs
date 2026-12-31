@@ -695,7 +695,8 @@ mod tests {
         rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
         assert_eq!(rig.laid_out(), ["reveal"]);
         assert!(rig.reveal.state.is_shown());
-        assert_ne!(rig.reveal.retry, Retry::Nothing);
+        // The chord's own raise succeeded, so no focus request is pending: a plain `Raise`.
+        assert_eq!(rig.reveal.retry, Retry::Raise);
         rig.port.reveal_error = None;
         assert_eq!(rig.laid_out(), ["reveal"]);
         assert_eq!(rig.reveal.retry, Retry::Nothing);
@@ -707,7 +708,9 @@ mod tests {
         rig.reveal
             .laid_out(None, &mut rig.port, &mut |_| rig.reports += 1);
         assert_eq!(std::mem::take(&mut rig.port.calls), NONE);
-        assert!(rig.reveal.state.is_shown() && rig.reveal.retry != Retry::Nothing);
+        assert!(rig.reveal.state.is_shown());
+        // No layout yet: nothing was tried, so a plain `Raise` is queued.
+        assert_eq!(rig.reveal.retry, Retry::Raise);
         assert_eq!(rig.reports, 0);
     }
 
@@ -718,7 +721,9 @@ mod tests {
         assert!(rig.reveal.state.is_shown());
         rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
         rig.laid_out();
-        assert!(rig.reveal.state.is_shown() && rig.reveal.retry != Retry::Nothing);
+        assert!(rig.reveal.state.is_shown());
+        // A hover never asks for the keyboard: a plain `Raise`.
+        assert_eq!(rig.reveal.retry, Retry::Raise);
         rig.port.reveal_error = None;
         assert_eq!(rig.laid_out(), ["reveal"]);
     }
@@ -795,6 +800,20 @@ mod tests {
         rig.event(RevealEvent::Compact(ChromeMode::Docked));
         rig.port.reveal_error = None;
         assert_eq!(rig.laid_out(), ["reveal"]);
+    }
+
+    #[test]
+    fn a_docked_then_overlay_round_trip_never_takes_the_keyboard_back() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        assert_eq!(rig.reveal.retry, Retry::RaiseAndFocus);
+        rig.event(RevealEvent::Panel(PanelState::Open));
+        rig.event(RevealEvent::Compact(ChromeMode::Docked));
+        rig.event(RevealEvent::Compact(ChromeMode::Overlay));
+        rig.port.reveal_error = None;
+        assert_eq!(rig.laid_out(), ["reveal"]);
+        assert_eq!(rig.reveal.retry, Retry::Nothing);
     }
 
     #[test]
