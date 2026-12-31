@@ -2794,7 +2794,9 @@ fn run_hostile_card(env: &X11Environment) -> Result<(), String> {
         Ok(near(pixel(&window, margin_px.0, margin_px.1)?, start))
     })?;
     let margin_before = pixel(&window, margin_px.0, margin_px.1)?;
-    check_page_red(&window, &areas.pages)?;
+    wait_until("page painted red", || {
+        Ok(check_page_red(&window, &areas.pages).is_ok())
+    })?;
     let (ox, oy) = window_origin(&window)?;
     // User gesture on the page: `requestFullscreen()` fires again.
     let click_x = ox.saturating_add(page_x.saturating_add(page_w / 2));
@@ -6726,7 +6728,10 @@ fn main() -> ExitCode {
                 ),
             )
         }
-        (Ok(env), true) => match SCENARIOS.iter().try_for_each(|(_, run)| run(&env)) {
+        (Ok(env), true) => match SCENARIOS
+            .iter()
+            .try_for_each(|(name, run)| run(&env).map_err(|e| format!("{name}: {e}")))
+        {
             Ok(()) => finish("scénario moteur en échec :", run_engine(env)),
             Err(e) => finish("chrome scenario failed:", Err(e)),
         },
