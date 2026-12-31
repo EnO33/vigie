@@ -18,7 +18,9 @@ You are a senior reviewer. You did not write this code and you do not trust it.
    - typed errors, no `String` as an error, no catch-all variant;
    - each `#[expect]` has a valid reason;
    - every external API used exists in the resolved version (proof: path of the source);
-   - the layer is respected (no domain logic in an adapter).
+   - the layer is respected (no domain logic in an adapter);
+   - `README.md` is still true once the PR is merged (feature state, shortcuts, `config.toml` keys,
+     prerequisites, crate list). A statement the PR makes false is blocking; a missing detail is not.
 4. Round number: 1 + the number of passes already made in `status:changes-requested`:
    `gh api --paginate repos/{owner}/{repo}/issues/P/timeline --jq '.[] | select(.event == "labeled" and .label.name == "status:changes-requested") | .event' | wc -l`.
 5. Verdict, in three cases:

@@ -3,7 +3,7 @@
 AI-assisted browser: **serverless, zero telemetry, BYOK**. Written in Rust.
 
 - **Your data stays on your machine.** No Vigie server, no account, no telemetry, no "phone home".
-- **Your AI, your key.** The AI will run with your own API key (Anthropic, OpenAI, Mistral) or a
+- **Your AI, your key.** The AI runs with your own API key (Anthropic, OpenAI, Mistral) or a
   local model (Ollama), and only on an explicit action from you.
 - **The web is hostile.** Page content is data, never an instruction. Any action proposed by the
   AI requires your confirmation.
@@ -12,8 +12,8 @@ Vigie is a code name. The full product vision is in [VISION.md](VISION.md).
 
 ## Status
 
-Early development (`0.1.0`), Linux only for now. Milestone M1 (the browser shell) is done,
-milestone M2 (BYOK AI) is under way:
+Early development (`0.1.0`), Linux only for now. Milestones M1 (browser shell) and M2 (BYOK AI) are
+done, milestone M3 (design) is under way:
 
 | Feature | State |
 |---|---|
@@ -22,12 +22,13 @@ milestone M2 (BYOK AI) is under way:
 | URL bar: address or search, nothing sent while typing | ✅ done |
 | Local history (SQLite, on your machine only, searchable, erasable for good) | ✅ done |
 | AI keys in the OS keychain (never on disk, never shown back) | ✅ done |
-| AI providers: Anthropic, OpenAI, Mistral, Ollama | 🚧 in progress ([#230](https://github.com/EnO33/vigie/issues/230)) |
-| AI panel | ⏳ planned |
-
-Known issue: under a window manager (WSLg, GNOME, KDE…), text fields do not receive keyboard
-input, neither in the interface nor in pages; clicks work
-([#247](https://github.com/EnO33/vigie/issues/247)).
+| AI providers with streamed answers: Anthropic, OpenAI, Mistral, Ollama | ✅ done |
+| AI panel: a conversation with the provider you choose; page content is never sent | ✅ done |
+| Design system: one set of tokens, bundled font, contrast checked by tests | ✅ done |
+| Themes: system, light, dark, high contrast, sage; accent colour; pages on a card | ✅ done |
+| Compact mode (hidden sidebar) and display density | 🚧 in progress ([#1100](https://github.com/EnO33/vigie/issues/1100)) |
+| Pinned essentials, motion | ⏳ planned (M3) |
+| Chat with the content of your tabs | ⏳ planned (M4) |
 
 The order of the next milestones is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -52,6 +53,11 @@ AI keys go to the OS keychain through the Secret Service (GNOME Keyring or anoth
 Without one, Vigie browses normally and the "Clés IA" view says that no keychain is available:
 there is no plain-text fallback.
 
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Shift+A` | Open or close the AI panel |
+| `Ctrl+Shift+S` | Compact mode: reveal the sidebar |
+
 ### Configuration
 
 Optional, in `$XDG_CONFIG_HOME/vigie/config.toml` (by default `~/.config/vigie/config.toml`):
@@ -65,7 +71,20 @@ template = "https://duckduckgo.com/?q={query}"
 [history]
 # Local history, on by default. false: nothing is recorded.
 enabled = true
+
+[ai]
+# Provider preselected in the AI panel: anthropic, openai, mistral or ollama.
+default_provider = "ollama"
+
+[ai.ollama]
+# Each provider has its own table with an optional model; without it, Vigie uses its default.
+model = "gemma3:4b"
+# Ollama only: http on a loopback address.
+endpoint = "http://127.0.0.1:11434"
 ```
+
+The theme, accent, background, card, compact mode and density are chosen in the "Appearance" view.
+Vigie saves them in `appearance.toml`, in the same folder.
 
 ## Architecture
 
@@ -74,10 +93,12 @@ Hexagonal architecture, enforced by `cargo xtask arch`:
 ```
 crates/vigie-domain          pure domain types: no I/O, no async, no clock
 crates/vigie-app             use cases + ports (traits)
-crates/vigie-adapter-wry     web engine: wry / WebKitGTK, tab bar view
-crates/vigie-adapter-config  config.toml reader
+crates/vigie-adapter-wry     web engine and interface view: wry / WebKitGTK
+crates/vigie-adapter-config  config.toml reader, appearance.toml storage
 crates/vigie-adapter-sqlite  local history storage
 crates/vigie-adapter-keyring AI keys in the OS keychain
+crates/vigie-adapter-llm     AI providers over HTTP: Anthropic, OpenAI, Mistral, Ollama
+crates/vigie-adapter-portal  OS light/dark setting (XDG portal)
 crates/vigie-shell           the binary: composition root
 xtask/                       architecture gate
 ```
@@ -94,8 +115,6 @@ typed errors everywhere; newtypes for every domain concept. Details in
 | [docs/engineering/RUST_STRICT.md](docs/engineering/RUST_STRICT.md) | Strict Rust rules and how they are enforced |
 | [docs/engineering/FRESHNESS.md](docs/engineering/FRESHNESS.md) | Keeping dependencies and APIs current |
 | [docs/factory/FACTORY.md](docs/factory/FACTORY.md) | How the project is built (see below) |
-
-Some older documents are still in French; they are being translated.
 
 ## How it is built
 
