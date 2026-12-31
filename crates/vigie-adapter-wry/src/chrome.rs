@@ -672,6 +672,12 @@ impl WryChrome {
         Ok(())
     }
 
+    /// The area the interface view was last placed at.
+    #[must_use]
+    pub fn area(&self) -> Option<PageArea> {
+        self.area.get()
+    }
+
     /// Places the interface view.
     pub fn set_area(&self, area: PageArea) {
         if !area_changed(self.area.get(), area) {
