@@ -3449,6 +3449,7 @@ fn run_chrome(env: &X11Environment) -> Result<(), String> {
     escape_conceals_only_when_unconsumed(&ui)?;
     focus_sink_sees_in_then_out(&ui, &chrome_view)?;
     panel_chord_reaches_the_handler(&ui)?;
+    window_keys_order(&ui)?;
     pointer_watch_reports_zone_changes(&ui)?;
     pointer_watch_ignores_foreign_window(&ui)?;
     let (mut engine, tab, events) = page_cannot_reach_bridge(env, &mut ui, port)?;
@@ -3662,6 +3663,51 @@ fn hostile_page_cannot_hide_the_edge(
     // unaffected.
     ok(engine.set_page_area(normal))?;
     xtest(&["move", "0", "0"])?;
+    result
+}
+
+/// `on_window_keys` connects the chords before the page-key handler: a chord press posts no
+/// page input, a plain key posts nothing else (story #1256).
+fn window_keys_order(ui: &Ui) -> Result<(), String> {
+    use std::cell::Cell;
+    let counter = || Rc::new(Cell::new(0_u32));
+    let (panel, reveal, page) = (counter(), counter(), counter());
+    let bump = |c: &Rc<Cell<u32>>| -> Box<dyn Fn()> {
+        let c = Rc::clone(c);
+        Box::new(move || c.set(c.get().saturating_add(1)))
+    };
+    let handlers = ui.chrome.on_window_keys(
+        ui.window.gtk_window(),
+        vigie_adapter_wry::WindowKeySinks {
+            panel: bump(&panel),
+            reveal: bump(&reveal),
+            page: bump(&page),
+        },
+    );
+    let result = (|| {
+        // The keys must go to a page: the interface view is not the focus widget.
+        gtk::prelude::GtkWindowExt::set_focus(ui.window.gtk_window(), None::<&gtk::Widget>);
+        gtk::prelude::WidgetExt::window(ui.window.gtk_window())
+            .ok_or("window not realized")?
+            .focus(0);
+        pump(Duration::from_millis(300), || false);
+        let seen = || (reveal.get(), panel.get(), page.get());
+        xtest(&["chord", "ctrl,shift", "s"])?;
+        wait_until("reveal chord", || Ok(reveal.get() == 1))?;
+        pump(Duration::from_millis(100), || false);
+        check(seen() == (1, 0, 0), "reveal chord reached the page sink")?;
+        xtest(&["chord", "ctrl,shift", "a"])?;
+        wait_until("panel chord", || Ok(panel.get() == 1))?;
+        pump(Duration::from_millis(100), || false);
+        check(seen() == (1, 1, 0), "panel chord reached the page sink")?;
+        xtest(&["type", "x"])?;
+        wait_until("plain key", || Ok(page.get() == 1))?;
+        pump(Duration::from_millis(100), || false);
+        check(seen() == (1, 1, 1), "plain key reached a chord sink")
+    })();
+    for id in handlers {
+        ObjectExt::disconnect(ui.window.gtk_window(), id);
+    }
     result
 }
 
