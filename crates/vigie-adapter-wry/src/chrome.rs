@@ -35,7 +35,8 @@ use crate::view_host::ViewHost;
 
 /// Whether `keyval` is a modifier keysym: `Shift_L` to `Hyper_R`, `ISO_Level3_Shift` or `Mode_switch`.
 fn is_modifier_keyval(keyval: u32) -> bool {
-    matches!(keyval, 0xFFE1..=0xFFEE | 0xFE03 | 0xFF7E)
+    // ISO latch/lock/shift/group keysyms, Mode_switch and Num_Lock, Shift_L to Hyper_R.
+    matches!(keyval, 0xFE01..=0xFE13 | 0xFF7E..=0xFF7F | 0xFFE1..=0xFFEE)
 }
 
 /// The one place a GTK `is_focus` bool becomes an [`InterfaceFocus`].
@@ -739,6 +740,12 @@ mod tests {
     fn modifier_keysyms_are_told_from_letters() {
         assert!(is_modifier_keyval(0xFFE3)); // Control_L
         assert!(is_modifier_keyval(0xFFE1)); // Shift_L
+        for key in [0xFE08, 0xFE11, 0xFE01, 0xFE13, 0xFF7F, 0xFF7E, 0xFFEE] {
+            assert!(is_modifier_keyval(key), "{key:#x}");
+        }
+        for key in [0xFE00, 0xFE14] {
+            assert!(!is_modifier_keyval(key), "{key:#x}");
+        }
         assert!(!is_modifier_keyval(0x73)); // s
         assert!(!is_modifier_keyval(0xFF09)); // Tab
     }
