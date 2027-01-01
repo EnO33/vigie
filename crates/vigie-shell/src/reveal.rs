@@ -792,6 +792,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_raise_kept_open_by_a_panel_keeps_the_pending_focus_for_the_next_retry() {
+        let mut rig = Rig::new(ChromeMode::Overlay);
+        rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
+        rig.event(RevealEvent::Chord);
+        rig.event(RevealEvent::Panel(PanelState::Open));
+        rig.port.reveal_error = Some(|| ChromeError::Detached);
+        assert_eq!(rig.laid_out(), ["reveal"]);
+        rig.port.reveal_error = None;
+        assert_eq!(rig.laid_out(), ["reveal", "focus_chrome"]);
+    }
+
+    #[test]
     fn page_input_drops_the_pending_focus_and_the_raise_still_succeeds() {
         let mut rig = Rig::new(ChromeMode::Overlay);
         rig.port.reveal_error = Some(|| ChromeError::NotLoaded);
