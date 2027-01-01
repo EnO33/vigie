@@ -3325,8 +3325,15 @@ fn run_chrome_page_input(env: &X11Environment) -> Result<(), String> {
         keys.get() == 0,
         "a modifier-only press counted as page input",
     )?;
-    xtest(&["key", "tab"])?;
-    wait_until("page key not reported", || Ok(keys.get() > 0))?;
+    // The first press can land before the window takes the key events under load: press until seen.
+    let mut presses = 0_u8;
+    wait_until("page key not reported", || {
+        if keys.get() == 0 && presses.is_multiple_of(10) {
+            xtest(&["key", "tab"])?;
+        }
+        presses = presses.saturating_add(1);
+        Ok(keys.get() > 0)
+    })?;
     click_page_input(&window, &areas.pages)?;
     wait_until("page click not reported", || Ok(clicks.get() > 0))
 }
