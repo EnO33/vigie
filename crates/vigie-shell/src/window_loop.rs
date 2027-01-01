@@ -33,7 +33,7 @@ use crate::events::{
 use crate::fit::{Frame, LayoutEpisode};
 use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
-use crate::reveal::{Reveal, RevealPort, reveal_step};
+use crate::reveal::{LookStep, Reveal, RevealPort, look_steps, reveal_step};
 use crate::{
     Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, forward,
     guard_first_load, logical_size, mark_ready, on_window_resized, poster, read_panel_keys,
@@ -228,6 +228,11 @@ impl WindowLoop {
                 report,
             );
         }));
+        // After the chords: a chord press never reaches this handler.
+        drop(chrome.on_page_key(
+            window.gtk_window(),
+            poster(event_loop.create_proxy(), || ShellEvent::PageInput),
+        ));
         let policy = Reveal::new(look.mode());
         let mut this = Self {
             screen: Screen {
@@ -391,11 +396,14 @@ impl WindowLoop {
         let step = appearance_step(event)?;
         let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
         let moved = self.look.step(set_look, render_look, step, report);
-        if moved {
-            self.on_resized();
+        // The order lives in `look_steps`. A shown overlay chrome is raised again by the layout at
+        // the new area; an unchanged mode is a no-op.
+        for look_step in look_steps(self.look.mode(), moved) {
+            match look_step {
+                LookStep::Compact(mode) => self.on_reveal_event(RevealEvent::Compact(mode)),
+                LookStep::Relayout => self.on_resized(),
+            }
         }
-        // After the layout: a reveal puts the chrome at the new area. An unchanged mode is a no-op.
-        self.on_reveal_event(RevealEvent::Compact(self.look.mode()));
         Ok(())
     }
 
@@ -569,6 +577,7 @@ mod tests {
             (ShellEvent::KeysStopped, "keys"),
             (ShellEvent::RevealChord, "reveal"),
             (ShellEvent::ChromeFocus(true), "reveal"),
+            (ShellEvent::PageInput, "reveal"),
             (ui(UiCommand::Conceal), "reveal"),
             (ShellEvent::ChromeLost, "browse"),
             (ShellEvent::Shutdown, "browse"),

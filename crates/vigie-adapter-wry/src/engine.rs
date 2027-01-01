@@ -30,6 +30,8 @@ pub struct WryPageEngine {
     sink: Sink,
     /// Zone courante ; `None` avant le premier `set_page_area`.
     area: Option<PageArea>,
+    /// Called on each button press in a page view; set before the first view is built.
+    on_click: Option<Rc<dyn Fn()>>,
 }
 
 /// Ce qui fait avancer le suivi d'URL d'une vue.
@@ -185,7 +187,14 @@ impl WryPageEngine {
             host,
             sink,
             area: None,
+            on_click: None,
         }
+    }
+
+    /// Calls `sink` on each button press in a page view of the views built afterwards. The press
+    /// goes on to the page unchanged.
+    pub fn on_page_click(&mut self, sink: impl Fn() + 'static) {
+        self.on_click = Some(Rc::new(sink));
     }
 
     fn build_view(&self, tab: TabId) -> Result<View, PageEngineError> {
@@ -217,6 +226,13 @@ impl WryPageEngine {
         settings.set_enable_hyperlink_auditing(false);
         // A page must not take over the window (#1050, VISION principle 2): the page sees no Fullscreen API.
         settings.set_enable_fullscreen(false);
+        if let Some(click) = &self.on_click {
+            let click = Rc::clone(click);
+            gtk::prelude::WidgetExt::connect_button_press_event(&webview, move |_, _| {
+                click();
+                gtk::glib::Propagation::Proceed
+            });
+        }
         let tracker = Rc::new(RefCell::new(UrlTracker::default()));
         let emit =
             move |sink: &Sink, state: &RefCell<UrlTracker>, signal, wv: &webkit2gtk::WebView| {
