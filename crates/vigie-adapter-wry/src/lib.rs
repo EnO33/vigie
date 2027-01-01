@@ -11,7 +11,7 @@ mod tokens_css;
 mod ui_protocol;
 mod view_host;
 
-pub use chrome::{ChromeError, OnLost, WryChrome};
+pub use chrome::{ChromeError, OnLost, WindowKeySinks, WryChrome};
 pub use engine::WryPageEngine;
 pub use environment::{EnvironmentError, X11Environment};
 pub use hover::{HoverError, POLL_INTERVAL, PointerWatch, watch_pointer};

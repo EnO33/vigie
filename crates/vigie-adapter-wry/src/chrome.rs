@@ -26,6 +26,8 @@ use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, Web
 
 use crate::engine::{ViewConfig, area_changed, bounds};
 use crate::environment::X11Environment;
+use crate::replay::on_replay;
+use crate::shortcut::{Chord, on_chord, on_panel_toggle};
 use crate::tokens_css;
 use crate::ui_protocol::{
     InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_appearance,
@@ -338,6 +340,16 @@ fn lost_reported(reason: WebProcessTerminationReason, requested: &Cell<bool>) ->
     !(reason == WebProcessTerminationReason::TerminatedByApi && requested.replace(false))
 }
 
+/// What the window's key handlers call: named, so the sinks cannot be swapped.
+pub struct WindowKeySinks {
+    /// Called on each `Ctrl+Shift+A` press.
+    pub panel: Box<dyn Fn()>,
+    /// Called on each `Ctrl+Shift+S` press.
+    pub reveal: Box<dyn Fn()>,
+    /// Called on each key press that goes to a page.
+    pub page: Box<dyn Fn()>,
+}
+
 /// wry interface view, hosted in the shell's `ViewHost`.
 pub struct WryChrome {
     view: WebView,
@@ -648,6 +660,33 @@ impl WryChrome {
             }
             gtk::glib::Propagation::Proceed
         })
+    }
+
+    /// Connects the window's four key handlers in their one valid order: [`on_replay`], the panel
+    /// chord, the reveal chord, then [`Self::on_page_key`].
+    ///
+    /// `on_replay` stays first: a redirected replay returns `Propagation::Stop` and must reach no
+    /// chord and no page sink. The page handler comes after the chords: a chord press is
+    /// swallowed by its own handler, which ends the emission before the page handler, so a chord
+    /// never posts page input (which would end the chord's focus request at once).
+    ///
+    /// Returns every handler, for a caller that must disconnect them.
+    #[must_use]
+    pub fn on_window_keys(
+        &self,
+        window: &(impl gtk::prelude::IsA<gtk::Window> + gtk::prelude::IsA<gtk::Widget>),
+        sinks: WindowKeySinks,
+    ) -> Vec<gtk::glib::SignalHandlerId> {
+        let WindowKeySinks {
+            panel,
+            reveal,
+            page,
+        } = sinks;
+        let mut ids = vec![on_replay(window)];
+        ids.extend(on_panel_toggle(window, panel));
+        ids.extend(on_chord(window, Chord::RevealToggle, reveal));
+        ids.push(self.on_page_key(window, page));
+        ids
     }
 
     /// Whether the interface view is its toplevel's focus widget. Unlike the focus events, this

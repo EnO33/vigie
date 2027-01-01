@@ -9,10 +9,7 @@ use tao::event_loop::{ControlFlow, EventLoop};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use vigie_adapter_config::TomlSettings;
-use vigie_adapter_wry::{
-    Chord, ChromeError, InterfaceFocus, WryChrome, WryPageEngine, on_chord, on_panel_toggle,
-    on_replay,
-};
+use vigie_adapter_wry::{ChromeError, InterfaceFocus, WindowKeySinks, WryChrome, WryPageEngine};
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::browse::Browser;
@@ -207,17 +204,17 @@ impl WindowLoop {
         let start_timer = timer_starter(event_loop.create_proxy());
         // The first load is guarded like any reload: a hang is recovered by the same path.
         guard_first_load(&mut watch, &start_timer);
-        drop(on_replay(window.gtk_window()));
-        drop(on_panel_toggle(
+        drop(chrome.on_window_keys(
             window.gtk_window(),
-            poster(event_loop.create_proxy(), || {
-                ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle)))
-            }),
-        ));
-        drop(on_chord(
-            window.gtk_window(),
-            Chord::RevealToggle,
-            poster(event_loop.create_proxy(), || ShellEvent::RevealChord),
+            WindowKeySinks {
+                panel: Box::new(poster(event_loop.create_proxy(), || {
+                    ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle)))
+                })),
+                reveal: Box::new(poster(event_loop.create_proxy(), || {
+                    ShellEvent::RevealChord
+                })),
+                page: Box::new(poster(event_loop.create_proxy(), || ShellEvent::PageInput)),
+            },
         ));
         let focus_proxy = event_loop.create_proxy();
         // Never disconnected, like the chords.
@@ -228,11 +225,6 @@ impl WindowLoop {
                 report,
             );
         }));
-        // After the chords: a chord press never reaches this handler.
-        drop(chrome.on_page_key(
-            window.gtk_window(),
-            poster(event_loop.create_proxy(), || ShellEvent::PageInput),
-        ));
         let policy = Reveal::new(look.mode());
         let mut this = Self {
             screen: Screen {
