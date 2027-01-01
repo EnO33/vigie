@@ -3307,6 +3307,12 @@ fn run_chrome_page_input(env: &X11Environment) -> Result<(), String> {
     })?;
     chrome.reveal(areas.chrome).map_err(|e| e.to_string())?;
     wait_shows_page(&window, &areas, false, "chrome above the page")?;
+    // Press only once the window holds the keyboard: an earlier press would be lost under load.
+    wait_until("window holds the keyboard", || {
+        Ok(gtk::prelude::GtkWindowExt::has_toplevel_focus(
+            window.gtk_window(),
+        ))
+    })?;
     // Keys typed in the interface are not page input; a click on it is not a page click.
     focus_chrome_input(&chrome, &window, &areas.chrome)?;
     xtest(&["type", "ab"])?;
@@ -3325,12 +3331,6 @@ fn run_chrome_page_input(env: &X11Environment) -> Result<(), String> {
         keys.get() == 0,
         "a modifier-only press counted as page input",
     )?;
-    // Press only once the window holds the keyboard: an earlier press would be lost under load.
-    wait_until("window holds the keyboard", || {
-        Ok(gtk::prelude::GtkWindowExt::has_toplevel_focus(
-            window.gtk_window(),
-        ))
-    })?;
     xtest(&["key", "tab"])?;
     wait_until("page key not reported", || Ok(keys.get() > 0))?;
     click_page_input(&window, &areas.pages)?;
