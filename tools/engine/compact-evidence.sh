@@ -7,13 +7,14 @@
 #   compact-evidence.sh --units         the committed unit and X11 checks behind the Dense and stored-file criteria
 # Cases: chord-latency (< 100 ms), hover-latency (< 200 ms), hover-latency-reduced-motion (same, gtk-enable-animations
 # = false), c3-keystrokes (24 of 24), view-allocation (0 px), hostile (card on), popup-keeps-chrome, dock-left-strut.
-# The startup, memory and network figures come from measure-scenarios.sh (startup-compact, memory-compact, compact-net).
+# The startup, memory and network figures come from measure-scenarios.sh (SEED_COMPACT=1 startup, SEED_COMPACT=1 memory --tabs 1, compact-net).
 # Runs: LAT_RUNS (default 10) samples per latency check; every sample must be under the limit, median and max are printed.
 # Reuses the helpers of wm_focus_scenario.sh (sourced, nothing runs from it).
 source "$(dirname "$0")/wm_focus_scenario.sh"
 
 LAT_RUNS=${LAT_RUNS:-10}
-evidence() { echo "EVIDENCE $*"; }
+# Printed only when the case has not failed: a fixed pass value after a `fail` would mislead when copied.
+evidence() { [ -e "${tmp:-}/failed.${case_name:-}" ] || echo "EVIDENCE $*"; }
 
 # Page whose title logs every printable key its keydown handler sees (a chord key "S" would show) and its own size.
 # The hostile page adds: the maximum z-index, a fullscreen request on load, on click and every 200 ms, and paint to all four edges.
@@ -120,28 +121,23 @@ c_hostile() { local hidden size0
   expect_input ab                                   # control: the page log works, so the empty logs above mean something
   evidence hostile chrome_pixels=chrome click_reaches_chrome=yes keys_stay_in_chrome=yes chord_seen_by_page=no; }
 
-# Popup (#1162 point 4): the chrome stays shown while the pointer is on an open chrome popup. The provider <select> of
-# the AI panel is the chrome's popup; the context menu is the second half.
-c_popup_keeps_chrome() { local hidden closed popup before
+# Popup (#1162 point 4): the chrome stays shown while the pointer is on an open chrome popup. Only the context menu is
+# measured: the chrome's only <select> is the AI panel's provider picker, and an open panel pins the chrome by itself
+# (reveal.rs panel_pins_chrome), so that half holds by construction and is covered by c_reveal_picker, not here.
+# The panel stays closed: the chrome is revealed by the chord, the menu is opened on the address field, and the pointer
+# moves onto the menu where it lies below the chrome's bar, over the page side.
+c_popup_keeps_chrome() { local hidden before menu
   park_pointer
   hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
-  closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
-  chord_opens || return 1
-  popup="$((ox + 305)) $((oy + 36)) 316 160"
-  before=$(digests $popup) || { fail "pixel probe failed"; return 1; }
-  click "$((ox + 460))" "$((oy + 22))" 0.5
-  await_change "$before" "the <select> dropdown did not open" $popup || return 1
-  xin move "$((ox + 400))" "$((oy + 90))"; settle   # onto the popup, over the page side of the chrome's edge
-  expect_shown "$hidden" "the chrome hid while the pointer was on the open <select> dropdown"
-  xin escape; settle
-  # Context menu: right click on the chrome's address field; the menu is a popup of the chrome's web view.
-  local menu="$((ox + 20)) $((oy + 30)) 260 200" menu_state=shown
+  xin chord ctrl,shift s
+  await_change "$hidden" "the chord did not reveal the chrome" $BAR_REGION || return 1
+  menu="$((ox + 20)) $((oy + 30)) 260 200"
   before=$(digests $menu) || { fail "pixel probe failed"; return 1; }
-  xin rclick "$BAR_X" "$BAR_Y"; settle
-  [ -z "$(comm -12 <(echo "$before") <(digests $menu))" ] || menu_state=not-opened
-  xin move "$((ox + 200))" "$((oy + 90))"; settle
+  xin rclick "$BAR_X" "$BAR_Y"
+  await_change "$before" "the context menu did not open" $menu || return 1
+  xin move "$((ox + 100))" "$((oy + 200))"; settle   # onto the menu, below the bar
   expect_shown "$hidden" "the chrome hid while the pointer was on the context menu"
-  evidence popup-keeps-chrome select=shown context_menu=$menu_state; }
+  evidence popup-keeps-chrome context_menu=shown select=by-construction-not-measured; }
 
 # Dock (#1162 point 5): openbox, Vigie maximized, a dock at x = 0 with a left strut. Records whether hover reveals; the
 # chord must reveal in that setup. The real KWin desktop is not verified here.
@@ -158,7 +154,7 @@ c_dock_left_strut() { local hidden hover=yes
   hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   xin move 1 "$INPUT_Y"; settle
   [ -z "$(comm -12 <(echo "$hidden") <(digests $BAR_REGION))" ] || hover=no
-  park_pointer; settle
+  park_pointer; await_back "$hidden" "the chrome did not hide after the pointer left the edge" || return 1
   xin chord ctrl,shift s
   await_change "$hidden" "the chord did not reveal the chrome with a dock at x = 0" $BAR_REGION
   evidence dock-left-strut window_x="$ox" hover_reveals="$hover" chord_reveals=yes kwin=not-verified; }

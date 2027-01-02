@@ -46,6 +46,7 @@ def main(argv):
         if digest(x, y, w, h) != before:
             print(round((time.monotonic() - start) * 1000))
             return
+        time.sleep(0.001)  # single-threaded Xvfb must also draw the frame being timed
     sys.exit(f"compact_probe: no pixel change within {limit} ms")
 
 
