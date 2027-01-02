@@ -183,6 +183,31 @@ pub(crate) struct WindowLoop {
     recovery: RecoveryGuards,
 }
 
+/// The dispatch chain's stages. `run_stages` is the one place that fixes their order, so the
+/// production loop and the tests cannot disagree on it.
+///
+/// Each `on_*` stage returns `Err(event)` to hand back an event it does not claim.
+trait Stages {
+    fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent>;
+    fn on_look(&mut self, event: ShellEvent) -> Result<(), ShellEvent>;
+    fn on_keys(&mut self, event: ShellEvent) -> Result<(), ShellEvent>;
+    fn on_dock(&mut self, event: ShellEvent) -> Result<(), ShellEvent>;
+    fn on_ai(&mut self, event: ShellEvent) -> Result<(), ShellEvent>;
+    /// The last link: the browser takes whatever no other stage claimed.
+    fn on_browse(&mut self, event: ShellEvent);
+}
+
+/// Hands `event` to the first stage that claims it: reveal, look, keys, dock, AI, then browser.
+fn run_stages(stages: &mut impl Stages, event: ShellEvent) {
+    stages
+        .on_reveal(event)
+        .or_else(|e| stages.on_look(e))
+        .or_else(|e| stages.on_keys(e))
+        .or_else(|e| stages.on_dock(e))
+        .or_else(|e| stages.on_ai(e))
+        .unwrap_or_else(|e| stages.on_browse(e));
+}
+
 impl WindowLoop {
     /// Takes over the shell: guards the first load and hooks the panel chord (never disconnected).
     pub(crate) fn new(event_loop: &EventLoop<ShellEvent>, shell: Shell, args: &Args) -> Self {
@@ -278,12 +303,6 @@ impl WindowLoop {
         reveal.event(event, area, &mut views, &mut |m| report(m));
     }
 
-    /// `Err` hands back an event this handler does not claim.
-    fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
-        self.on_reveal_event(reveal_step(event)?);
-        Ok(())
-    }
-
     /// Tells the policy what the layout left of the AI panel (a window too small closes it).
     fn sync_panel(&mut self) {
         let (state, area) = (
@@ -303,7 +322,7 @@ impl WindowLoop {
     }
 
     /// One turn of the loop. The branch order is the contract: shutdown, interface recovery, user
-    /// events (appearance, keys, dock, AI, browser), then window events.
+    /// events (see `run_stages` for the stage order), then window events.
     pub(crate) fn handle(&mut self, event: Event<'_, ShellEvent>) -> ControlFlow {
         let mut flow = ControlFlow::Wait;
         if matches!(event, Event::UserEvent(ShellEvent::Shutdown)) {
@@ -372,18 +391,19 @@ impl WindowLoop {
     fn on_user_event(&mut self, event: ShellEvent) {
         log_ai_event(self.ai.log_events, &event, &mut io::stderr()).ok(); // nowhere to report a failed write
         let raise = raises_chrome(&event);
-        self.on_reveal(event)
-            .or_else(|e| self.on_look(e))
-            .or_else(|e| self.on_keys(e))
-            .or_else(|e| self.on_dock(e))
-            .or_else(|e| self.on_ai(e))
-            .unwrap_or_else(|e| self.on_browse(e));
+        run_stages(self, event);
         if raise {
             self.raise_chrome();
         }
     }
+}
 
-    /// `Err` hands back an event this handler does not claim.
+impl Stages for WindowLoop {
+    fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+        self.on_reveal_event(reveal_step(event)?);
+        Ok(())
+    }
+
     fn on_look(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let step = appearance_step(event)?;
         let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
@@ -399,7 +419,6 @@ impl WindowLoop {
         Ok(())
     }
 
-    /// `Err` hands back an event this handler does not claim.
     fn on_keys(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let step = keys_step(&mut self.ai.keys_gate, event)?;
         let chrome = &self.screen.chrome;
@@ -415,7 +434,6 @@ impl WindowLoop {
         Ok(())
     }
 
-    /// `Err` hands back an event this handler does not claim.
     fn on_dock(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let ai = &mut self.ai;
         let dock = dock_step(&mut ai.panel, &mut ai.default_read, &ai.settings, event)?;
@@ -433,7 +451,6 @@ impl WindowLoop {
         Ok(())
     }
 
-    /// `Err` hands back an event this handler does not claim.
     fn on_ai(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let ai = &mut self.ai;
         let step = ai_step(&mut ai.panel, &mut ai.worker, &ai.new_worker, event)?;
@@ -447,7 +464,6 @@ impl WindowLoop {
         Ok(())
     }
 
-    /// The last link: the browser takes whatever no other handler claimed.
     fn on_browse(&mut self, event: ShellEvent) {
         self.browse.on_event(&mut self.screen.engine, event);
         self.browse.refresh_all(&self.screen);
@@ -464,10 +480,8 @@ fn raises_chrome(event: &ShellEvent) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use vigie_adapter_wry::UiMessageError;
-    use vigie_app::ai::MessageText;
+    use vigie_app::ai::{MessageText, ProviderKind};
     use vigie_app::ai_panel::AnswerEnd;
     use vigie_app::appearance::AppearanceCommand;
     use vigie_app::keys_view::{KeychainState, KeysView};
@@ -480,33 +494,120 @@ mod tests {
     use crate::events::{KeysGeneration, ReloadTicket};
     use crate::test_support::FakeSettings;
 
-    /// The first stage of the dispatch chain that claims `event`, in the loop's order.
+    /// Real step functions behind the production `run_stages`: records which stage took the event.
+    struct Probe {
+        gate: KeysGate,
+        panel: AiPanel,
+        read: bool,
+        settings: FakeSettings,
+        built: bool,
+        claimed: Option<&'static str>,
+    }
+
+    impl Probe {
+        fn claim(&mut self, stage: &'static str) {
+            assert_eq!(self.claimed.replace(stage), None, "two stages claimed");
+        }
+    }
+
+    impl Stages for Probe {
+        fn on_reveal(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+            reveal_step(event)?;
+            self.claim("reveal");
+            Ok(())
+        }
+        fn on_look(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+            appearance_step(event)?;
+            self.claim("look");
+            Ok(())
+        }
+        fn on_keys(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+            keys_step(&mut self.gate, event)?;
+            self.claim("keys");
+            Ok(())
+        }
+        fn on_dock(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+            dock_step(&mut self.panel, &mut self.read, &self.settings, event)?;
+            self.claim("dock");
+            Ok(())
+        }
+        fn on_ai(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
+            let built = &mut self.built;
+            let make = || {
+                *built = true;
+                AiWorker::with_parts(|_| {}, |_| {}, |_, _, _, _| Ok(StreamEnd::Done))
+            };
+            ai_step(&mut self.panel, &mut None, make, event)?;
+            self.claim("ai");
+            Ok(())
+        }
+        fn on_browse(&mut self, _event: ShellEvent) {
+            self.claim("browse");
+        }
+    }
+
+    /// The stage that should take `event`, from the design rather than from the chain. No
+    /// wildcard: a new `ShellEvent`, `UiCommand`, `AiCommand` or `KeyCommand` fails to compile here.
+    fn expected(event: &ShellEvent) -> &'static str {
+        match event {
+            ShellEvent::RevealChord | ShellEvent::ChromeFocus(_) | ShellEvent::PageInput => {
+                "reveal"
+            }
+            ShellEvent::Scheme(_) => "look",
+            ShellEvent::Keys(..) | ShellEvent::PanelKeys(_) | ShellEvent::KeysStopped => "keys",
+            ShellEvent::Ai(_) => "ai",
+            ShellEvent::Page(_)
+            | ShellEvent::ChromeLost
+            | ShellEvent::ChromeReloadDue(_)
+            | ShellEvent::Shutdown
+            | ShellEvent::Ui(Err(_)) => "browse",
+            ShellEvent::Ui(Ok(command)) => match command {
+                UiCommand::Conceal => "reveal",
+                UiCommand::Appearance(_) => "look",
+                UiCommand::Keys(
+                    KeyCommand::Open
+                    | KeyCommand::Close
+                    | KeyCommand::Set(..)
+                    | KeyCommand::Remove(_),
+                ) => "keys",
+                UiCommand::Ai(AiCommand::Open | AiCommand::Close | AiCommand::Toggle) => "dock",
+                UiCommand::Ai(
+                    AiCommand::Select(_)
+                    | AiCommand::Send(_)
+                    | AiCommand::Stop
+                    | AiCommand::NewConversation,
+                )
+                | UiCommand::AiPanelShown
+                | UiCommand::InterfaceShown => "ai",
+                UiCommand::Activate(_)
+                | UiCommand::Close(_)
+                | UiCommand::Reload(_)
+                | UiCommand::NewTab
+                | UiCommand::Go(_)
+                | UiCommand::HistorySearch(_)
+                | UiCommand::HistoryClose
+                | UiCommand::HistoryOpen(_)
+                | UiCommand::HistoryRemove(_)
+                | UiCommand::HistoryClear
+                | UiCommand::HistoryRecover => "browse",
+            },
+        }
+    }
+
+    /// Runs the production `run_stages` over the real step functions.
     fn claimed_by(event: ShellEvent) -> &'static str {
-        let Err(event) = reveal_step(event) else {
-            return "reveal";
+        let mut probe = Probe {
+            gate: KeysGate::default(),
+            panel: AiPanel::new(None),
+            read: false,
+            settings: FakeSettings::new(),
+            built: false,
+            claimed: None,
         };
-        let Err(event) = appearance_step(event) else {
-            return "look";
-        };
-        let Err(event) = keys_step(&mut KeysGate::default(), event) else {
-            return "keys";
-        };
-        let (mut panel, mut read) = (AiPanel::new(None), false);
-        let Err(event) = dock_step(&mut panel, &mut read, &FakeSettings::new(), event) else {
-            return "dock";
-        };
-        let built = Cell::new(false);
-        let make = || {
-            built.set(true);
-            AiWorker::with_parts(|_| {}, |_| {}, |_, _, _, _| Ok(StreamEnd::Done))
-        };
-        let stage = match ai_step(&mut panel, &mut None, make, event) {
-            Ok(_) => "ai",
-            Err(_) => "browse",
-        };
+        run_stages(&mut probe, event);
         // Claiming by variant only: no claim test event starts the worker.
-        assert!(!built.get());
-        stage
+        assert!(!probe.built);
+        probe.claimed.expect("no stage claimed")
     }
 
     fn ui(command: UiCommand) -> ShellEvent {
@@ -522,60 +623,51 @@ mod tests {
     }
 
     #[test]
-    fn each_event_is_claimed_by_the_first_stage_in_dispatch_order() {
-        let table = [
-            (ui(UiCommand::Appearance(AppearanceCommand::Open)), "look"),
-            (ui(UiCommand::Keys(KeyCommand::Open)), "keys"),
-            (ui(UiCommand::Ai(AiCommand::Open)), "dock"),
-            (ui(UiCommand::Ai(AiCommand::Toggle)), "dock"),
-            (ui(UiCommand::Ai(AiCommand::Stop)), "ai"),
-            (ui(UiCommand::NewTab), "browse"),
-            (ui(UiCommand::AiPanelShown), "ai"),
-            (ui(UiCommand::InterfaceShown), "ai"),
+    fn each_event_is_claimed_by_the_first_stage_in_run_stages_order() {
+        let events = [
+            ui(UiCommand::Appearance(AppearanceCommand::Open)),
+            ui(UiCommand::Keys(KeyCommand::Open)),
+            ui(UiCommand::Ai(AiCommand::Open)),
+            ui(UiCommand::Ai(AiCommand::Toggle)),
+            ui(UiCommand::Ai(AiCommand::Stop)),
+            ui(UiCommand::NewTab),
+            ui(UiCommand::AiPanelShown),
             // A closed panel with no provider refuses the send: no worker is built.
-            (
-                ui(UiCommand::Ai(AiCommand::Send(
-                    MessageText::parse("hi").unwrap(),
-                ))),
-                "ai",
-            ),
-            (ui(UiCommand::Ai(AiCommand::Close)), "dock"),
-            (
-                ShellEvent::Scheme(Err(ColorSchemeError::Unavailable)),
-                "look",
-            ),
-            (
-                ShellEvent::Keys(KeysGeneration::default(), keys_view()),
-                "keys",
-            ),
-            (ShellEvent::PanelKeys(keys_view()), "keys"),
-            (ShellEvent::Ai(AiEvent::Ready(SendId::from_raw(0))), "ai"),
-            (
-                ShellEvent::Ai(AiEvent::End(SendId::from_raw(0), AnswerEnd::Interrupted)),
-                "ai",
-            ),
-            (
-                ShellEvent::Page(PageEvent {
-                    tab: TabId::from_raw(0),
-                    kind: PageEventKind::LoadStarted,
-                }),
-                "browse",
-            ),
-            (
-                ShellEvent::ChromeReloadDue(ReloadTicket::default()),
-                "browse",
-            ),
-            (ShellEvent::Ui(Err(UiMessageError::InputTooLong)), "browse"),
-            (ShellEvent::KeysStopped, "keys"),
-            (ShellEvent::RevealChord, "reveal"),
-            (ShellEvent::ChromeFocus(true), "reveal"),
-            (ShellEvent::PageInput, "reveal"),
-            (ui(UiCommand::Conceal), "reveal"),
-            (ShellEvent::ChromeLost, "browse"),
-            (ShellEvent::Shutdown, "browse"),
+            ui(UiCommand::Ai(AiCommand::Send(
+                MessageText::parse("hi").unwrap(),
+            ))),
+            ui(UiCommand::Ai(AiCommand::Close)),
+            ShellEvent::Scheme(Err(ColorSchemeError::Unavailable)),
+            ShellEvent::Keys(KeysGeneration::default(), keys_view()),
+            ShellEvent::PanelKeys(keys_view()),
+            ShellEvent::Ai(AiEvent::Ready(SendId::from_raw(0))),
+            ShellEvent::Ai(AiEvent::End(SendId::from_raw(0), AnswerEnd::Interrupted)),
+            ShellEvent::Page(PageEvent {
+                tab: TabId::from_raw(0),
+                kind: PageEventKind::LoadStarted,
+            }),
+            ShellEvent::ChromeReloadDue(ReloadTicket::default()),
+            ShellEvent::Ui(Err(UiMessageError::InputTooLong)),
+            ShellEvent::KeysStopped,
+            ShellEvent::RevealChord,
+            ShellEvent::ChromeFocus(true),
+            ShellEvent::PageInput,
+            ui(UiCommand::Conceal),
+            ShellEvent::ChromeLost,
+            // `handle` catches `Shutdown` before dispatch: this row is what the stages alone do.
+            ShellEvent::Shutdown,
+            ui(UiCommand::Keys(KeyCommand::Close)),
+            ui(UiCommand::Ai(AiCommand::NewConversation)),
+            ui(UiCommand::Ai(AiCommand::Select(ProviderKind::Anthropic))),
+            ui(UiCommand::InterfaceShown),
+            ui(UiCommand::Activate(TabId::from_raw(0))),
+            ui(UiCommand::Close(TabId::from_raw(0))),
+            ui(UiCommand::Reload(TabId::from_raw(0))),
+            ui(UiCommand::Keys(KeyCommand::Remove(ProviderKind::Anthropic))),
         ];
-        for (event, stage) in table {
+        for event in events {
             let name = format!("{event:?}");
+            let stage = expected(&event);
             assert_eq!(claimed_by(event), stage, "{name}");
         }
     }
