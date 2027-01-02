@@ -5,17 +5,17 @@ Verified, dated, sourced facts. Most recent first.
 ## 2026-12-31 — weekly watch
 
 Toolchain
-- Stable is `1.101.0 (4fe83d837 2026-12-22)` (`channel-rust-stable.toml`, `[pkg.rustc]`); the local `rustc`/`cargo` are 1.100.1 (`rust-toolchain.toml` floats on `stable`). `RELEASES.md` on rust-lang/rust master still tops out at 1.101.0 (2026-12-24). No new edition. Clippy lint change in 1.101 and the `let_underscore_drop_guard` default level: not verified; tracked on #1094.
+- Stable is `1.101.0 (4fe83d837 2026-12-22)` (`channel-rust-stable.toml`, `[pkg.rustc]`); the local `rustc`/`cargo` are 1.100.1, behind 1.101.0, which has been eligible (>= 7 days) since 2026-12-31 (`rust-toolchain.toml` floats on `stable`). `RELEASES.md` on rust-lang/rust master still tops out at 1.101.0 (2026-12-24). No new edition. The rustc lint `let_underscore_drop_guard` default level: not verified; tracked on #1094.
 
 Direct dependencies (crates.io API with a User-Agent, non-yanked, checked 2026-12-31)
-- At latest and in the lock (wry and tao: see held): serde 1.0.230, toml 1.2.3 (`max_stable_version`), webkit2gtk 3.1.0, gtk/gdkx11 0.19.0, sha2 0.11.3, base64 0.23.1, rusqlite 0.44.0, rustls 0.23.49, rustls-native-certs 0.8.5, secret-service 6.0.0, zbus-secret-service-keyring-store 2.0.0, url 2.5.9, proptest 1.12.0, futures-core 0.3.34, libc 0.2.192, rustix 1.1.7. The #509 major gap (store v2, secret-service 6) is closed in `Cargo.toml`.
+- At latest and in the lock: serde 1.0.230, toml 1.2.3 (`max_stable_version`), webkit2gtk 3.1.0, gtk/gdkx11 0.19.0, sha2 0.11.3, base64 0.23.1, rusqlite 0.44.0, rustls 0.23.49, rustls-native-certs 0.8.5, secret-service 6.0.0, zbus-secret-service-keyring-store 2.0.0, url 2.5.9, proptest 1.12.0, futures-core 0.3.34, libc 0.2.192, rustix 1.1.7. The #509 major gap (store v2, secret-service 6) is closed in `Cargo.toml`.
 - Held, under 7 days (eligible on the date shown): serde_json 1.0.158 (2026-12-30, eligible 2027-01-06), wry 0.58.3 and tao 0.38.1 (2026-12-30, eligible 2027-01-06; both are pinned with `=`), ureq 3.6.1 (2026-12-26, eligible 2027-01-02), signal-hook 0.4.7 (2026-12-27, eligible 2027-01-03), keyring-core 1.1.1 (2026-12-25, eligible 2027-01-01).
-- Already past the delay rule in the lock: `Cargo.lock` has thiserror 2.0.27 (published 2026-12-28) and zbus 6.11.0 (2026-12-29, pinned `=6.11.0`). zbus came with commit `8e3788a` "for RUSTSEC-2026-0740", a security exception; for thiserror no exception found, why it is ahead of the delay is not verified. Newer: zbus 6.11.1 (2026-12-30), thiserror 2.0.28 (2026-12-31), both under 7 days.
+- Already past the delay rule in the lock: `Cargo.lock` has thiserror 2.0.27 (published 2026-12-28) and zbus 6.11.0 (2026-12-29, pinned `=6.11.0`). zbus came with commit `8e3788a` "for RUSTSEC-2026-0740", a security exception; for thiserror no exception: commit `edd1cea` (Dependabot #1235, titled 2.0.21 to 2.0.24) moved the lock to 2.0.27, so Dependabot's cooldown covers only the titled version and the resolver pulls newer ones. Newer: zbus 6.11.1 (2026-12-30), thiserror 2.0.28 (2026-12-31), both under 7 days.
 - cargo_metadata 0.23.1: last release 2025-11-12 (> 12 months), dev tooling only, no deprecation found. Watch.
 - Not verified: deprecation notices on any crate (only versions and dates were read).
 
 Plugins (`factory/plugins.lock`, GitHub APIs)
-- Past 7 days: ponytail v5.4.0 (`4b36f09c`, 2026-12-12), impeccable `skill-v4.13.20` (`d2467a4d`, 2026-12-21). caveman v5.1.0 (`35c0b306`) is a major bump. Under 7 days: impeccable `skill-v4.13.21` (2026-12-25) and `skill-v4.13.22` (2026-12-28). ECC v2.2.3, mattpocock/skills v1.3.2, hallmark `04977e1`, security-audit-skill `ff8913c` unchanged. Lines posted on #307 (lock file is protected).
+- Past 7 days: security-audit-skill `c1c8a8c` -> `ff8913ca900023b4b50b7d0db54fb9c321d7d29f` (2026-12-17, pinned `c1c8a8c` is from 2026-09-14), ponytail v5.4.0 (`4b36f09c`, 2026-12-12), impeccable `skill-v4.13.20` (`d2467a4d`, 2026-12-21). caveman v5.1.0 (`35c0b306`) is a major bump. Under 7 days: impeccable `skill-v4.13.21` (2026-12-25) and `skill-v4.13.22` (2026-12-28). ECC v2.2.3, mattpocock/skills v1.3.2, hallmark `04977e1` unchanged. Lines posted on #307 (lock file is protected).
 
 ## 2026-12-24 — weekly watch
 
