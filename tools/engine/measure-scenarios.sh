@@ -18,6 +18,7 @@
 #   measure-scenarios.sh history-robust    base absente, corrompue, verrouillée (verrou externe, deux instances), en lecture seule
 #   measure-scenarios.sh history-search    recherche dans 10 000 entrées, médiane sur 10 (release)
 #   measure-scenarios.sh history-record    100 enregistrements de visite, p95 (release)
+#   measure-scenarios.sh compact-net       30 s of compact, density, hover and chord toggling: AF_INET/AF_INET6 connections (#1117)
 #   measure-scenarios.sh iframes            iframes file: et data: dans une page locale
 # Prérequis : cargo build --release -p vigie-shell ; xvfb-run, dbus-run-session, strace, python3. Lancé depuis la racine du dépôt.
 set -euo pipefail
@@ -30,7 +31,7 @@ BIN="${BIN:-$ROOT/target/release/vigie-shell}"
 TMP=""
 
 if [ "${1:-}" != --inner ]; then
-  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|search-configured|real <url>|crash [page|interface]|reload-time|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|iframes|switch|memory --tabs N" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "usage: $0 startup|nonet|typing|search-unconfigured|search-configured|real <url>|crash [page|interface]|reload-time|disk|startup-history|history-net|history-clear|history-perms|history-robust|history-search|history-record|compact-net|iframes|switch|memory --tabs N" >&2; exit 2; }
   # A bus without activatable services: nothing can auto-start gnome-keyring on the developer's real keyring
   # (same config as measure-keychain.sh "absent"). The inner run removes the file.
   NOSVC_CONF=$(nosvc_conf)
@@ -69,6 +70,11 @@ export XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$
 # SEED_GRADIENT=1: start with the card on and the gradient backdrop (story #945). A pre-epic binary ignores the file.
 if [ "${SEED_GRADIENT:-}" = 1 ]; then
   store_appearance light blue gradient true "$TMP/config"
+fi
+
+# SEED_COMPACT=1: start with compact mode and the card on (story #1117, epic #1100).
+if [ "${SEED_COMPACT:-}" = 1 ]; then
+  store_appearance light blue tint true "$TMP/config" true
 fi
 
 # serve : sert $TMP/site sur 127.0.0.1 ; PORT reçoit le port.
@@ -198,6 +204,14 @@ case "$1" in
   nonet)
     out=$("$M" network --duration 60 -- "$BIN" --ready-marker)
     echo "$out"; network_verdict "$out" ;;
+  compact-net)
+    # Same method as `typing`; the toggles are proven by the stored appearance (written on each choice), not assumed.
+    state="$TMP/driven"
+    out=$(VIGIE_DRIVE_OK="$state" "$M" network --duration 30 -- tools/engine/compact_drive.sh 32)
+    echo "$out"
+    appearance=$(cat "$TMP/config/vigie/appearance.toml" 2>/dev/null || true)
+    case $appearance in *'compact = true'*'density = "dense"'*|*'density = "dense"'*'compact = true'*) echo "toggles_stored=yes" ;; *) echo "toggles_stored=no"; exit 1 ;; esac
+    network_verdict "$out" ;;
   typing)
     # Frappe 62 s : couvre les 60 s de mesure qui suivent le marqueur.
     state="$TMP/driven"
@@ -343,8 +357,13 @@ case "$1" in
   memory)
     [ "${2:-}" = --tabs ] && [[ ${3:-} =~ ^[1-9][0-9]*$ ]] || { echo "usage: memory --tabs N" >&2; exit 2; }
     start_ui
-    echo "driver_command=python3 -I tools/engine/ui_drive.py open $3"
-    python3 -I tools/engine/ui_drive.py open "$3" >/dev/null || { echo "pilotage XTest en échec" >&2; exit 1; }
+    if [ "${SEED_COMPACT:-}" = 1 ]; then
+      # The driver clicks the chrome, which starts concealed in compact mode: one tab only, nothing to open.
+      [ "$3" = 1 ] || { echo "SEED_COMPACT=1 supports --tabs 1 only" >&2; exit 2; }
+    else
+      echo "driver_command=python3 -I tools/engine/ui_drive.py open $3"
+      python3 -I tools/engine/ui_drive.py open "$3" >/dev/null || { echo "pilotage XTest en échec" >&2; exit 1; }
+    fi
     echo "onglets=$3"
     echo "memory $(rss_settled "$SHELL_PID")"
     echo "processus_total=$(descendants "$SHELL_PID" | wc -l)"

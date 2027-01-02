@@ -2,6 +2,15 @@
 
 Verified, dated, sourced facts. Most recent first.
 
+## 2027-01-02 — compact mode evidence (#1117, epic #1100)
+
+Integrated `vigie-shell` (release, `main` at `ec603b6`), Xvfb + openbox, card on, compact on. Commands and figures are in the PR; the scripts are `tools/engine/compact-evidence.sh` (cases and `--units`), `measure-scenarios.sh` (`SEED_COMPACT=1 startup|memory --tabs 1`, `compact-net`) and `compact-shots.sh`.
+- Chord to chrome pixel (ADR-0014 C3 method, pixel read included), 10 runs: first reveal of the session 222 ms (three runs: 222, 220, 221), the next nine 3 to 4 ms. **Threshold < 100 ms not met on the first reveal.** After any earlier reveal (hover included) the chord took 5 to 6 ms: the cost is the first reveal of a session, not the chord.
+- Pointer at x = 1 to chrome pixel, 10 runs: first reveal 73 to 282 ms over four runs (two above 200 ms), the others 5 to 19 ms. **Threshold < 200 ms met in 2 of 4 runs.** With `gtk-enable-animations = false` (GTK opens `gtk-3.0/settings.ini` under `XDG_CONFIG_HOME`, strace `openat`; that the value takes effect is not verified): first reveal 83 ms, others 5 to 10 ms, one run.
+- Passed: C3 reproduction 4 rounds, 24 of 24 keystrokes; page view allocation 776x576 before and after chord and hover, reveal and hide (0 px); hostile page with card on (chrome pixels, click and keys stay in the chrome, page keydown log empty); chrome stays shown with the provider `<select>` dropdown open and with a context menu open, pointer on them; openbox + left dock strut of 40 px: hover does not reveal (the pointer is over the dock), the chord does. Real KWin: not verified.
+- Startup median of 10, release, same binary: 331 ms default profile, 342 ms compact + card on (< 1 s). Resident memory after settling, one tab: 718 to 721 MB default, 673 MB compact + card on (the default run drives the chrome, the compact run cannot: single sample pair, not a controlled difference).
+- 30 s of compact, density, hover and chord toggling under `strace -f`: 0 AF_INET/AF_INET6 connections, toggles confirmed in `appearance.toml`.
+
 ## 2026-12-31 — weekly watch
 
 Toolchain

@@ -615,6 +615,21 @@ assert sent.count(u.KEY_NAMES["tab"]) == u.TAB_LIMIT, sent
 assert u.KEY_NAMES["space"] not in sent, sent
 PY
 
+  # appearance-live: five Tabs to the density radios, Down, Shift+Tab back to the checkbox, Space.
+  python3 -I -B - <<PY || fail "appearance-live"
+import sys
+sys.path.insert(0, "$tmp")
+import ui_drive as u
+u.open_appearance = lambda h, who: ("light", 1, 1)
+sent = []
+u.key = lambda keysym: sent.append(keysym)
+u.key_with = lambda mods, keysym: sent.append(("mods", keysym))
+u.time.sleep = lambda s: None
+u.appearance_live(600)
+tab, down, space = u.KEY_NAMES["tab"], u.KEY_NAMES["down"], u.KEY_NAMES["space"]
+assert sent == [tab] * 5 + [down, ("mods", tab), space], sent
+PY
+
   # poll.sh keeps the theme list the scenarios loop over: it must be the driver's, minus System.
   [ "$(bash -c 'source "$1/poll.sh"; echo "$THEMES"' _ "$here")" = "$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import ui_drive as u; print(*u.THEMES[1:])' "$here")" ] || fail "THEMES of poll.sh drifted from ui_drive.py"
 

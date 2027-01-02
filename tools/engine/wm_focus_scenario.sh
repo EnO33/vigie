@@ -43,7 +43,7 @@ fail() { echo "FAIL [$case_name]: $*" >&2
 
 start_shell_process() { # PAGE (file name under $site)
   local page=$1
-  "${CARGO_TARGET_DIR:-target}/debug/vigie-shell" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>"$tmp/err.$case_name" &
+  "${VIGIE_BIN:-${CARGO_TARGET_DIR:-target}/debug/vigie-shell}" --ready-marker "http://127.0.0.1:$port/$page" >"$tmp/out" 2>"$tmp/err.$case_name" &
   shell_pid=$!
   quiet_poll 5 grep -qxF VIGIE_SPIKE_READY "$tmp/out" || { fail "shell never became ready"; return 1; }
   quiet_poll 5 probe title || { fail "no Vigie window with a probe title"; return 1; }
@@ -334,8 +334,9 @@ cleanup() {
 
 http_up() { python3 -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=1)' "http://127.0.0.1:$port/probe.html"; }
 
-run() {
-  local rc=0 case_name=setup
+# setup_run: the private profile, page server, keychain and window manager every case needs (sets tmp, site, port, wm, srv).
+setup_run() {
+  case_name=setup
   tmp=$(mktemp -d) site=$(mktemp -d)
   pre_pids=$(keyring_snapshot)
   trap cleanup EXIT
@@ -362,6 +363,11 @@ run() {
   wm=$!
   # 'wm' also waits for openbox's startup input focus: a window mapped before it never becomes active (#342).
   quiet_poll 5 probe wm || fail "openbox did not take over the display (no Openbox _NET_SUPPORTING_WM_CHECK window, or the input focus is not on that check window yet)"
+}
+
+run() {
+  local rc=0 case_name=setup
+  setup_run
   if ! compgen -G "$tmp/failed.*" >/dev/null; then
     run_case bar-click-then-type    probe.html c_bar_types
     run_case page-input-focus       probe.html c_input_then_type
@@ -387,6 +393,8 @@ run() {
   return "$rc"
 }
 
+# Sourced by compact-evidence.sh: the helpers and setup_run are defined, nothing runs.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 if [ "${1:-}" = --inner ]; then
   run
 else
