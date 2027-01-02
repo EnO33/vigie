@@ -76,6 +76,7 @@ pub(crate) fn dock_step(
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
         | ShellEvent::Pointer(_)
+        | ShellEvent::PageInput
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)

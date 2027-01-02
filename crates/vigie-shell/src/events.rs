@@ -45,6 +45,8 @@ pub(crate) enum ShellEvent {
     ChromeFocus(bool),
     /// The hover watch saw the pointer enter a zone.
     Pointer(PointerZone),
+    /// The user acted in the page (a click, or a key typed outside the chrome).
+    PageInput,
     /// A termination signal arrived: leave the loop.
     Shutdown,
 }
@@ -180,6 +182,7 @@ pub(crate) fn appearance_step(event: ShellEvent) -> Result<LookStep, ShellEvent>
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
         | ShellEvent::Pointer(_)
+        | ShellEvent::PageInput
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
@@ -226,6 +229,7 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
         | ShellEvent::Pointer(_)
+        | ShellEvent::PageInput
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
         | ShellEvent::Ai(_)
@@ -270,6 +274,7 @@ pub(crate) fn apply(
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
         | ShellEvent::Pointer(_)
+        | ShellEvent::PageInput
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)

@@ -35,6 +35,9 @@ Issue: `$ARGUMENTS`. Without a number: run `next-issue` and take the first one.
 
 1. `factory/gates.sh --local` green.
 2. `/simplify` on the diff; apply what removes duplication or dead code, then the gates again.
+3. **README.** If the change makes a statement of `README.md` false or incomplete (feature state,
+   shortcut, `config.toml` key, prerequisite, crate list, known issue), update it in the same PR.
+   State only what works once this PR is merged. Nothing affected: leave it alone.
 
 ## 5. Deliver
 

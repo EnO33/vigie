@@ -262,6 +262,7 @@ fn reload_wanted(
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
         | ShellEvent::Pointer(_)
+        | ShellEvent::PageInput
         | ShellEvent::KeysStopped
         | ShellEvent::Ai(_)
         | ShellEvent::Scheme(_)
@@ -604,6 +605,8 @@ fn start(args: &Args) -> Result<(EventLoop<ShellEvent>, Shell), ShellError> {
             );
         }),
     );
+    let click_proxy = event_loop.create_proxy();
+    engine.on_page_click(poster(click_proxy, || ShellEvent::PageInput));
     // La zone des pages avant la première vue (#81).
     engine.set_page_area(areas.pages)?;
     match &args.url {
