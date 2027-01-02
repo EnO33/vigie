@@ -9,10 +9,7 @@ use tao::event_loop::{ControlFlow, EventLoop};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use vigie_adapter_config::TomlSettings;
-use vigie_adapter_wry::{
-    Chord, ChromeError, InterfaceFocus, WryChrome, WryPageEngine, on_chord, on_panel_toggle,
-    on_replay,
-};
+use vigie_adapter_wry::{ChromeError, InterfaceFocus, WindowKeySinks, WryChrome, WryPageEngine};
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::browse::Browser;
@@ -33,7 +30,7 @@ use crate::events::{
 use crate::fit::{Frame, LayoutEpisode};
 use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
-use crate::reveal::{Reveal, RevealPort, reveal_step};
+use crate::reveal::{LookStep, Reveal, RevealPort, look_steps, reveal_step};
 use crate::{
     Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, forward,
     guard_first_load, logical_size, mark_ready, on_window_resized, poster, read_panel_keys,
@@ -232,17 +229,17 @@ impl WindowLoop {
         let start_timer = timer_starter(event_loop.create_proxy());
         // The first load is guarded like any reload: a hang is recovered by the same path.
         guard_first_load(&mut watch, &start_timer);
-        drop(on_replay(window.gtk_window()));
-        drop(on_panel_toggle(
+        drop(chrome.on_window_keys(
             window.gtk_window(),
-            poster(event_loop.create_proxy(), || {
-                ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle)))
-            }),
-        ));
-        drop(on_chord(
-            window.gtk_window(),
-            Chord::RevealToggle,
-            poster(event_loop.create_proxy(), || ShellEvent::RevealChord),
+            WindowKeySinks {
+                panel: Box::new(poster(event_loop.create_proxy(), || {
+                    ShellEvent::Ui(Ok(UiCommand::Ai(AiCommand::Toggle)))
+                })),
+                reveal: Box::new(poster(event_loop.create_proxy(), || {
+                    ShellEvent::RevealChord
+                })),
+                page: Box::new(poster(event_loop.create_proxy(), || ShellEvent::PageInput)),
+            },
         ));
         let focus_proxy = event_loop.create_proxy();
         // Never disconnected, like the chords.
@@ -411,11 +408,14 @@ impl Stages for WindowLoop {
         let step = appearance_step(event)?;
         let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
         let moved = self.look.step(set_look, render_look, step, report);
-        if moved {
-            self.on_resized();
+        // The order lives in `look_steps`. A shown overlay chrome is raised again by the layout at
+        // the new area; an unchanged mode is a no-op.
+        for look_step in look_steps(self.look.mode(), moved) {
+            match look_step {
+                LookStep::Compact(mode) => self.on_reveal_event(RevealEvent::Compact(mode)),
+                LookStep::Relayout => self.on_resized(),
+            }
         }
-        // After the layout: a reveal puts the chrome at the new area. An unchanged mode is a no-op.
-        self.on_reveal_event(RevealEvent::Compact(self.look.mode()));
         Ok(())
     }
 
@@ -550,7 +550,9 @@ mod tests {
     /// wildcard: a new `ShellEvent`, `UiCommand`, `AiCommand` or `KeyCommand` fails to compile here.
     fn expected(event: &ShellEvent) -> &'static str {
         match event {
-            ShellEvent::RevealChord | ShellEvent::ChromeFocus(_) => "reveal",
+            ShellEvent::RevealChord | ShellEvent::ChromeFocus(_) | ShellEvent::PageInput => {
+                "reveal"
+            }
             ShellEvent::Scheme(_) => "look",
             ShellEvent::Keys(..) | ShellEvent::PanelKeys(_) | ShellEvent::KeysStopped => "keys",
             ShellEvent::Ai(_) => "ai",
@@ -649,6 +651,7 @@ mod tests {
             ShellEvent::KeysStopped,
             ShellEvent::RevealChord,
             ShellEvent::ChromeFocus(true),
+            ShellEvent::PageInput,
             ui(UiCommand::Conceal),
             ShellEvent::ChromeLost,
             // `handle` catches `Shutdown` before dispatch: this row is what the stages alone do.

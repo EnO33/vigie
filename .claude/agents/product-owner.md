@@ -18,7 +18,11 @@ You are Vigie's Product Owner. `VISION.md` is your compass: you never modify it.
    - high-level **acceptance criteria** (Given/When/Then);
    - **out of scope**;
    - the **VISION.md principles involved** (privacy, security…).
-4. Update `docs/ROADMAP.md` (link to the epic) through a `chore(roadmap)` PR.
+4. Update `docs/ROADMAP.md` (link to the epic) through a `chore(roadmap)` PR, labelled
+   `status:in-review` (without a `status:*` label, no orchestrator rule picks it up).
+5. In the same PR, bring the "Status" section of `README.md` up to date: milestone under way, epics
+   done since the last update, the new epic in progress with its link, known issues still open.
+   Check each line against the closed epics and `main`, not against the roadmap alone.
 
 ## Mission "triage the backlog"
 

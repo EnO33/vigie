@@ -49,6 +49,8 @@ pub enum RevealEvent {
     Focus(bool),
     /// The AI panel opened or closed.
     Panel(PanelState),
+    /// The user acted in the page (click, typing): a pending chord focus request expires.
+    PageInput,
 }
 
 /// Where keyboard focus should go.
@@ -112,6 +114,12 @@ impl ChromeReveal {
         self.mode != Mode::Hidden
     }
 
+    /// Whether the chord's reveal is in force and its request for the keyboard has not expired.
+    #[must_use]
+    pub fn awaits_focus(&self) -> bool {
+        matches!(self.mode, Mode::Shortcut | Mode::ShortcutEntered)
+    }
+
     /// Feeds one event and returns the effects to carry out.
     pub fn apply(&mut self, event: RevealEvent) -> RevealEffects {
         let compact = self.mode != Mode::Docked;
@@ -139,6 +147,7 @@ impl ChromeReveal {
                     return self.set(Mode::Hover, None);
                 }
             }
+            RevealEvent::PageInput if self.awaits_focus() => self.mode = Mode::Hover,
             RevealEvent::Chord if compact && !self.panel => {
                 return if self.mode == Mode::Hidden {
                     // Focus already inside will not report entering again.
@@ -155,7 +164,9 @@ impl ChromeReveal {
             RevealEvent::Escape if compact && !self.panel && self.mode != Mode::Hidden => {
                 return self.set(Mode::Hidden, Some(FocusTarget::Page));
             }
-            RevealEvent::Chord | RevealEvent::Escape => return RevealEffects::default(),
+            RevealEvent::PageInput | RevealEvent::Chord | RevealEvent::Escape => {
+                return RevealEffects::default();
+            }
         }
         self.hover_hide()
     }
@@ -475,6 +486,43 @@ mod tests {
     }
 
     #[test]
+    fn page_input_ends_the_chord_focus_request() {
+        let mut waiting = ChromeReveal::new(Overlay);
+        go(&mut waiting, E::Chord);
+        assert!(waiting.awaits_focus());
+        go(&mut waiting, E::PageInput);
+        assert!(!waiting.awaits_focus());
+        let mut inside = entered();
+        assert!(inside.awaits_focus());
+        go(&mut inside, E::PageInput);
+        assert!(!inside.awaits_focus());
+        assert!(inside.is_shown());
+    }
+
+    #[test]
+    fn a_second_chord_cancels_a_pending_chord_focus_request() {
+        let mut r = ChromeReveal::new(Overlay);
+        go(&mut r, E::Chord);
+        assert_eq!(go(&mut r, E::Chord), HIDE);
+        assert!(!r.is_shown());
+        assert!(!r.awaits_focus());
+    }
+
+    #[test]
+    fn page_input_is_quiet_outside_a_shortcut_chrome() {
+        let mut hidden = ChromeReveal::new(Overlay);
+        let mut hover = ChromeReveal::new(Overlay);
+        go(&mut hover, E::Pointer(Edge));
+        go(&mut hover, E::Focus(true));
+        let mut docked = ChromeReveal::new(Docked);
+        for r in [&mut hidden, &mut hover, &mut docked] {
+            assert!(quiet(r.apply(E::PageInput)));
+            assert!(!r.awaits_focus());
+        }
+        assert!(hover.is_shown());
+    }
+
+    #[test]
     fn adversarial_inputs_are_harmless() {
         let mut r = ChromeReveal::new(Overlay);
         assert!(quiet(r.apply(E::Focus(false))));
@@ -494,6 +542,7 @@ mod tests {
             Just(E::Escape),
             any::<bool>().prop_map(E::Focus),
             prop_oneof![Just(Closed), Just(Open)].prop_map(E::Panel),
+            Just(E::PageInput),
         ]
     }
 
@@ -530,6 +579,19 @@ mod tests {
         }
 
         #[test]
+        fn a_request_does_not_survive_page_input_docking_or_a_hide(
+            events in prop::collection::vec(event(), 0..64),
+        ) {
+            let mut r = ChromeReveal::new(Overlay);
+            for ev in events {
+                let e = r.apply(ev);
+                if ev == E::PageInput || ev == E::Compact(Docked) || e.show == HIDE {
+                    prop_assert!(!r.awaits_focus());
+                }
+            }
+        }
+
+        #[test]
         fn panel_and_dock_invariants(events in prop::collection::vec(event(), 0..64)) {
             let mut r = ChromeReveal::new(Overlay);
             let (mut panel, mut compact) = (false, true);
@@ -538,7 +600,7 @@ mod tests {
                 match ev {
                     E::Panel(p) => panel = p == Open,
                     E::Compact(c) => compact = c == Overlay,
-                    E::Pointer(_) | E::Chord | E::Escape | E::Focus(_) => {}
+                    E::Pointer(_) | E::Chord | E::Escape | E::Focus(_) | E::PageInput => {}
                 }
                 if panel {
                     prop_assert!(r.is_shown());

@@ -26,12 +26,20 @@ use wry::{NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtUnix, Web
 
 use crate::engine::{ViewConfig, area_changed, bounds};
 use crate::environment::X11Environment;
+use crate::replay::on_replay;
+use crate::shortcut::{Chord, on_chord, on_panel_toggle};
 use crate::tokens_css;
 use crate::ui_protocol::{
     InterfaceFocus, UiMessageError, decode, encode_ai, encode_ai_append, encode_appearance,
     encode_appearance_view, encode_history, encode_keys, encode_render,
 };
 use crate::view_host::ViewHost;
+
+/// Whether `keyval` is a modifier keysym: `Shift_L` to `Hyper_R`, `ISO_Level3_Shift` or `Mode_switch`.
+fn is_modifier_keyval(keyval: u32) -> bool {
+    // ISO latch/lock/shift/group keysyms, Mode_switch and Num_Lock, Shift_L to Hyper_R.
+    matches!(keyval, 0xFE01..=0xFE13 | 0xFF7E..=0xFF7F | 0xFFE1..=0xFFEE)
+}
 
 /// The one place a GTK `is_focus` bool becomes an [`InterfaceFocus`].
 fn focus_of(is_focus: bool) -> InterfaceFocus {
@@ -332,6 +340,16 @@ fn lost_reported(reason: WebProcessTerminationReason, requested: &Cell<bool>) ->
     !(reason == WebProcessTerminationReason::TerminatedByApi && requested.replace(false))
 }
 
+/// What the window's key handlers call: named, so the sinks cannot be swapped.
+pub struct WindowKeySinks {
+    /// Called on each `Ctrl+Shift+A` press.
+    pub panel: Box<dyn Fn()>,
+    /// Called on each `Ctrl+Shift+S` press.
+    pub reveal: Box<dyn Fn()>,
+    /// Called on each key press that goes to a page.
+    pub page: Box<dyn Fn()>,
+}
+
 /// wry interface view, hosted in the shell's `ViewHost`.
 pub struct WryChrome {
     view: WebView,
@@ -624,6 +642,53 @@ impl WryChrome {
         [focus_in, focus_out]
     }
 
+    /// Calls `sink` on each key press of `window` while the interface view is not the focus
+    /// widget, i.e. the key goes to a page. A modifier-only press is ignored (by keysym: `EventKey::is_modifier` stays false on X11 here): the chord's own
+    /// Ctrl and Shift come before its letter and reach no page. Connect it after the chords: a
+    /// chord press is swallowed by its own handler, which ends the emission before this one. The
+    /// press goes on unchanged.
+    #[must_use]
+    pub fn on_page_key(
+        &self,
+        window: &impl gtk::prelude::IsA<gtk::Widget>,
+        sink: impl Fn() + 'static,
+    ) -> gtk::glib::SignalHandlerId {
+        let webview = self.view.webview();
+        gtk::prelude::WidgetExt::connect_key_press_event(window, move |_, key| {
+            if !is_modifier_keyval(*key.keyval()) && !gtk::prelude::WidgetExt::is_focus(&webview) {
+                sink();
+            }
+            gtk::glib::Propagation::Proceed
+        })
+    }
+
+    /// Connects the window's four key handlers in their one valid order: [`on_replay`], the panel
+    /// chord, the reveal chord, then [`Self::on_page_key`].
+    ///
+    /// `on_replay` stays first: a redirected replay returns `Propagation::Stop` and must reach no
+    /// chord and no page sink. The page handler comes after the chords: a chord press is
+    /// swallowed by its own handler, which ends the emission before the page handler, so a chord
+    /// never posts page input (which would end the chord's focus request at once).
+    ///
+    /// Returns every handler, for a caller that must disconnect them.
+    #[must_use]
+    pub fn on_window_keys(
+        &self,
+        window: &(impl gtk::prelude::IsA<gtk::Window> + gtk::prelude::IsA<gtk::Widget>),
+        sinks: WindowKeySinks,
+    ) -> Vec<gtk::glib::SignalHandlerId> {
+        let WindowKeySinks {
+            panel,
+            reveal,
+            page,
+        } = sinks;
+        let mut ids = vec![on_replay(window)];
+        ids.extend(on_panel_toggle(window, panel));
+        ids.extend(on_chord(window, Chord::RevealToggle, reveal));
+        ids.push(self.on_page_key(window, page));
+        ids
+    }
+
     /// Whether the interface view is its toplevel's focus widget. Unlike the focus events, this
     /// stays `Focused` while the window is merely deactivated.
     #[must_use]
@@ -709,6 +774,20 @@ fn build_error(e: &wry::Error) -> ChromeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modifier_keysyms_are_told_from_letters() {
+        assert!(is_modifier_keyval(0xFFE3)); // Control_L
+        assert!(is_modifier_keyval(0xFFE1)); // Shift_L
+        for key in [0xFE08, 0xFE11, 0xFE01, 0xFE13, 0xFF7F, 0xFF7E, 0xFFEE] {
+            assert!(is_modifier_keyval(key), "{key:#x}");
+        }
+        for key in [0xFE00, 0xFE14] {
+            assert!(!is_modifier_keyval(key), "{key:#x}");
+        }
+        assert!(!is_modifier_keyval(0x73)); // s
+        assert!(!is_modifier_keyval(0xFF09)); // Tab
+    }
 
     #[test]
     fn reveal_errors_carry_no_gtk_text() {
