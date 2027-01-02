@@ -3,6 +3,7 @@
   xtest_input.py click X Y            déplace le pointeur à (X, Y) de la racine et clique (bouton 1)
   xtest_input.py click X Y N          same, N times (1-3) from this one process, 50 ms apart: a multi-click (3 = select all text)
   xtest_input.py move X Y             moves the pointer to root (X, Y) without clicking
+  xtest_input.py rclick X Y           moves the pointer to root (X, Y) and clicks button 3 (context menu)
   xtest_input.py down | up            presses | releases button 1 at the current pointer position
   xtest_input.py type TEXTE           tape TEXTE (seulement [a-z0-9 ./:] ; Maj n'est appuyée que pour « : »), une touche toutes les 20 ms
   xtest_input.py chord MODS KEY       presses KEY (a letter a-z) with MODS held (ctrl, shift, super, comma-separated; "-" for none)
@@ -39,8 +40,8 @@ def move(x, y):
     x11.XFlush(display)
 
 
-def button(is_press):
-    xtst.XTestFakeButtonEvent(display, 1, is_press, 0)
+def button(is_press, number=1):
+    xtst.XTestFakeButtonEvent(display, number, is_press, 0)
     x11.XFlush(display)
 
 
@@ -99,6 +100,10 @@ def main():
         click(int(sys.argv[2]), int(sys.argv[3]), count)
     elif cmd == "move" and len(sys.argv) == 4:
         move(int(sys.argv[2]), int(sys.argv[3]))
+    elif cmd == "rclick" and len(sys.argv) == 4:
+        move(int(sys.argv[2]), int(sys.argv[3]))
+        button(1, 3)
+        button(0, 3)
     elif cmd in ("down", "up") and len(sys.argv) == 2:
         button(cmd == "down")
     elif cmd == "type" and len(sys.argv) == 3:

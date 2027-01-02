@@ -38,6 +38,7 @@
                                        (OUT_DIR/THEME-GROUP-N.png), close, check the focus is back on the opener. Prints one `shot FILE ring=yes|no|unknown`
                                        line per PNG, then `opener_tabs=`, `theme_observed=`, `closed_focus_on_opener=` and `reopened=`; THEME: light|dark|high-contrast|sage
   ui_drive.py appearance-compact       opens the Appearance section like appearance-walk, Tabs to "Use compact mode" by its focus ring (at most TAB_LIMIT presses, exit 1 otherwise), Space
+  ui_drive.py appearance-live          opens the Appearance section, then blind: Tab x5 to the Density radios, Down (Dense), Shift+Tab, Space (compact on): both switched live (#1117); the caller reads appearance.toml
   ui_drive.py cue-shots OUT_DIR THEME  story #1001: THEME chosen in the Appearance section by keys, then in the AI panel `THEME-select-closed.png`, `THEME-option-hover.png`
                                        (pointer on an option of the open provider popup) and `THEME-button-hover.png` (pointer on an enabled button);
                                        prints `theme_observed=`, `panel_observed=`, `select_face_pixel=`, `popup_observed=` and per cue `<cue>_rest_pixel=` (before the hover) and `<cue>_hover_pixel=` (`#rrggbb`, `none` when unread)
@@ -899,6 +900,21 @@ def appearance_compact(height):
     sys.exit(f"appearance-compact: #appearance-compact not reached within {TAB_LIMIT} Tab presses")
 
 
+def appearance_live(height):
+    """From the focused theme radio: four Tabs (accent, background, card, compact), one more to the checked Density radio,
+    Down selects Dense, Shift+Tab back to the checkbox, Space. Blind past the opener: the checkbox ring moves with the panel's
+    notices, so the result is read from the stored appearance by the caller."""
+    open_appearance(height, "appearance-live")
+    for _ in range(5):
+        key(KEY_NAMES["tab"])
+    time.sleep(0.3)  # the focus has reached the radio (and the panel has scrolled) before the arrow
+    key(KEY_NAMES["down"])
+    time.sleep(0.5)  # the change is stored before the focus moves on
+    key_with((SHIFT,), KEY_NAMES["tab"])
+    time.sleep(0.3)  # the focus is back on the checkbox before Space
+    key(KEY_NAMES["space"])
+
+
 def choose_theme(theme, height):
     """Tab to #appearance-open, Enter, arrow to THEME, Shift+Tab to the close button, Enter. Returns the theme observed after."""
     shown, start, _ = open_appearance(height, "cue-shots")
@@ -1173,6 +1189,9 @@ def main():
         mark_driven()
     elif cmd == "appearance-compact":
         appearance_compact(height)
+        mark_driven()
+    elif cmd == "appearance-live":
+        appearance_live(height)
         mark_driven()
     elif cmd == "theme-switch":
         theme_switch(int(sys.argv[2]), width, height)
