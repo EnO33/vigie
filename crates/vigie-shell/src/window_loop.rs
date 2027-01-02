@@ -5,11 +5,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopProxy};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use vigie_adapter_config::TomlSettings;
-use vigie_adapter_wry::{ChromeError, InterfaceFocus, WindowKeySinks, WryChrome, WryPageEngine};
+use vigie_adapter_wry::{
+    ChromeError, InterfaceFocus, PointerWatch, WindowKeySinks, WryChrome, WryPageEngine,
+    watch_pointer,
+};
 use vigie_app::ai_panel::{AiPanel, AiPanelView};
 use vigie_app::appearance::{Accent, AppearanceView, Density, Theme};
 use vigie_app::browse::Browser;
@@ -30,7 +33,7 @@ use crate::events::{
 use crate::fit::{Frame, LayoutEpisode};
 use crate::keys::KeysWorker;
 use crate::ready::{ReadyMarker, emit, log_ai_event};
-use crate::reveal::{LookStep, Reveal, RevealPort, look_steps, reveal_step};
+use crate::reveal::{LookStep, Reveal, RevealPort, look_steps, reveal_step, sync_hover};
 use crate::{
     Shell, ShellError, Surface, ai_worker_factory, apply_event, draw_ai, exit, forward,
     guard_first_load, logical_size, mark_ready, on_window_resized, poster, read_panel_keys,
@@ -51,7 +54,8 @@ type WindowSurface<'a> = Surface<
 /// What the window shows: the engine, the interface view, the window and the layout episode.
 struct Screen {
     engine: WryPageEngine,
-    chrome: WryChrome,
+    /// Shared with the pointer watch, which reads its width.
+    chrome: Rc<WryChrome>,
     window: Rc<Window>,
     episode: LayoutEpisode,
 }
@@ -179,6 +183,9 @@ pub(crate) struct WindowLoop {
     browse: Browse,
     look: Look,
     reveal: Reveal,
+    /// The pointer watch: present only while compact is on.
+    hover: Option<PointerWatch>,
+    proxy: EventLoopProxy<ShellEvent>,
     ai: Ai,
     recovery: RecoveryGuards,
 }
@@ -254,7 +261,7 @@ impl WindowLoop {
         let mut this = Self {
             screen: Screen {
                 engine,
-                chrome,
+                chrome: Rc::new(chrome),
                 window,
                 episode: LayoutEpisode::default(),
             },
@@ -266,6 +273,8 @@ impl WindowLoop {
             },
             look,
             reveal: policy,
+            hover: None,
+            proxy: event_loop.create_proxy(),
             ai: Ai {
                 panel: AiPanel::new(None),
                 worker: None,
@@ -286,7 +295,28 @@ impl WindowLoop {
         this.on_resized();
         let (reveal, mut views) = this.reveal_parts();
         reveal.start(&mut views, &mut |m| report(m));
+        this.sync_hover();
         this
+    }
+
+    /// Starts or drops the pointer watch to match the chrome mode. Each zone goes through the
+    /// loop's event channel, like the chord.
+    fn sync_hover(&mut self) {
+        let (screen, proxy) = (&self.screen, &self.proxy);
+        let start = || {
+            let (chrome, window) = (Rc::clone(&screen.chrome), Rc::clone(&screen.window));
+            let widths = move || {
+                let chrome = chrome.area().map_or(0, |a| a.width());
+                (chrome, logical_size(&window).width)
+            };
+            let proxy = proxy.clone();
+            watch_pointer(screen.window.gtk_window(), widths, move |zone| {
+                forward(|e| proxy.send_event(e), ShellEvent::Pointer(zone), report);
+            })
+        };
+        sync_hover(&mut self.hover, self.look.mode(), start, &mut |m| {
+            report(m);
+        });
     }
 
     /// The reveal policy and the view it acts on.
@@ -407,6 +437,7 @@ impl Stages for WindowLoop {
     fn on_look(&mut self, event: ShellEvent) -> Result<(), ShellEvent> {
         let step = appearance_step(event)?;
         let (set_look, render_look) = (self.screen.set_look(), self.screen.render_look());
+        let before = self.look.mode();
         let moved = self.look.step(set_look, render_look, step, report);
         // The order lives in `look_steps`. A shown overlay chrome is raised again by the layout at
         // the new area; an unchanged mode is a no-op.
@@ -415,6 +446,10 @@ impl Stages for WindowLoop {
                 LookStep::Compact(mode) => self.on_reveal_event(RevealEvent::Compact(mode)),
                 LookStep::Relayout => self.on_resized(),
             }
+        }
+        // On a change of mode only: a failed start is not retried on every appearance event.
+        if self.look.mode() != before {
+            self.sync_hover();
         }
         Ok(())
     }
@@ -486,6 +521,7 @@ mod tests {
     use vigie_app::appearance::AppearanceCommand;
     use vigie_app::keys_view::{KeychainState, KeysView};
     use vigie_app::ports::{ColorSchemeError, PageEvent, PageEventKind, StreamEnd};
+    use vigie_app::reveal::PointerZone;
     use vigie_app::ui_command::{AiCommand, KeyCommand, UiCommand};
     use vigie_domain::TabId;
 
@@ -550,9 +586,10 @@ mod tests {
     /// wildcard: a new `ShellEvent`, `UiCommand`, `AiCommand` or `KeyCommand` fails to compile here.
     fn expected(event: &ShellEvent) -> &'static str {
         match event {
-            ShellEvent::RevealChord | ShellEvent::ChromeFocus(_) | ShellEvent::PageInput => {
-                "reveal"
-            }
+            ShellEvent::RevealChord
+            | ShellEvent::ChromeFocus(_)
+            | ShellEvent::Pointer(_)
+            | ShellEvent::PageInput => "reveal",
             ShellEvent::Scheme(_) => "look",
             ShellEvent::Keys(..) | ShellEvent::PanelKeys(_) | ShellEvent::KeysStopped => "keys",
             ShellEvent::Ai(_) => "ai",
@@ -651,6 +688,7 @@ mod tests {
             ShellEvent::KeysStopped,
             ShellEvent::RevealChord,
             ShellEvent::ChromeFocus(true),
+            ShellEvent::Pointer(PointerZone::Edge),
             ShellEvent::PageInput,
             ui(UiCommand::Conceal),
             ShellEvent::ChromeLost,

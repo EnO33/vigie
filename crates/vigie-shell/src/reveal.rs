@@ -4,7 +4,7 @@
 use std::fmt::Display;
 use std::mem::{Discriminant, discriminant};
 
-use vigie_adapter_wry::{ChromeError, InterfaceFocus};
+use vigie_adapter_wry::{ChromeError, HoverError, InterfaceFocus};
 use vigie_app::layout::{ChromeMode, PanelState};
 use vigie_app::ports::PageArea;
 use vigie_app::reveal::{ChromeReveal, FocusTarget, RevealEffects, RevealEvent};
@@ -47,6 +47,7 @@ pub(crate) fn reveal_step(event: ShellEvent) -> Result<RevealEvent, ShellEvent> 
     match event {
         ShellEvent::RevealChord => Ok(RevealEvent::Chord),
         ShellEvent::ChromeFocus(inside) => Ok(RevealEvent::Focus(inside)),
+        ShellEvent::Pointer(zone) => Ok(RevealEvent::Pointer(zone)),
         ShellEvent::PageInput => Ok(RevealEvent::PageInput),
         ShellEvent::Ui(Ok(UiCommand::Conceal)) => Ok(RevealEvent::Escape),
         other @ (ShellEvent::Page(_)
@@ -59,6 +60,24 @@ pub(crate) fn reveal_step(event: ShellEvent) -> Result<RevealEvent, ShellEvent> 
         | ShellEvent::Ai(_)
         | ShellEvent::Scheme(_)
         | ShellEvent::Shutdown) => Err(other),
+    }
+}
+
+/// Keeps the pointer watch in line with the chrome mode: running in overlay (compact on), dropped
+/// when docked. A failed start is reported once; the chord still reveals.
+pub(crate) fn sync_hover<W>(
+    watch: &mut Option<W>,
+    mode: ChromeMode,
+    start: impl FnOnce() -> Result<W, HoverError>,
+    report: &mut impl FnMut(&dyn Display),
+) {
+    match mode {
+        ChromeMode::Docked => *watch = None,
+        ChromeMode::Overlay if watch.is_none() => match start() {
+            Ok(started) => *watch = Some(started),
+            Err(error) => report(&error),
+        },
+        ChromeMode::Overlay => {}
     }
 }
 
@@ -317,6 +336,44 @@ impl Reveal {
 mod tests {
     use super::*;
     use vigie_app::reveal::PointerZone;
+
+    #[test]
+    fn the_watch_runs_only_while_compact_is_on() {
+        let mut watch = None;
+        let mut lines = Vec::new();
+        let mut report = |m: &dyn Display| lines.push(m.to_string());
+        sync_hover(&mut watch, ChromeMode::Docked, || Ok(1), &mut report);
+        assert_eq!(watch, None);
+        sync_hover(&mut watch, ChromeMode::Overlay, || Ok(1), &mut report);
+        assert_eq!(watch, Some(1));
+        // Already running: not started a second time.
+        sync_hover(&mut watch, ChromeMode::Overlay, || Ok(2), &mut report);
+        assert_eq!(watch, Some(1));
+        sync_hover(&mut watch, ChromeMode::Docked, || Ok(3), &mut report);
+        assert_eq!(watch, None);
+        assert_eq!(lines.len(), 0);
+    }
+
+    #[test]
+    fn an_unavailable_pointer_is_reported_once_per_start() {
+        let mut watch: Option<u8> = None;
+        let mut lines = Vec::new();
+        let mut report = |m: &dyn Display| lines.push(m.to_string());
+        sync_hover(
+            &mut watch,
+            ChromeMode::Overlay,
+            || Err(HoverError::Unavailable),
+            &mut report,
+        );
+        assert_eq!(watch, None);
+        assert_eq!(lines, ["pointer position unavailable"]);
+    }
+
+    #[test]
+    fn a_pointer_event_feeds_the_policy() {
+        let event = reveal_step(ShellEvent::Pointer(PointerZone::Edge));
+        assert!(matches!(event, Ok(RevealEvent::Pointer(PointerZone::Edge))));
+    }
 
     #[derive(Default)]
     struct Fake {

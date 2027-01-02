@@ -9,6 +9,7 @@ use vigie_app::browse::{BrowseError, Browser, HistoryStatus};
 use vigie_app::history_view::HistoryView;
 use vigie_app::keys_view::KeysView;
 use vigie_app::ports::{ColorSchemeError, HistoryError, PageEngine, PageEvent};
+use vigie_app::reveal::PointerZone;
 use vigie_app::tab_bar::TabRow;
 use vigie_app::ui_command::{KeyCommand, UiCommand};
 
@@ -42,6 +43,8 @@ pub(crate) enum ShellEvent {
     /// The interface view gained (`true`) or lost (`false`) the keyboard focus. A loss may only
     /// be the window being deactivated: the reveal handler checks before believing it.
     ChromeFocus(bool),
+    /// The hover watch saw the pointer enter a zone.
+    Pointer(PointerZone),
     /// The user acted in the page (a click, or a key typed outside the chrome).
     PageInput,
     /// A termination signal arrived: leave the loop.
@@ -178,6 +181,7 @@ pub(crate) fn appearance_step(event: ShellEvent) -> Result<LookStep, ShellEvent>
         | ShellEvent::PanelKeys(_)
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
+        | ShellEvent::Pointer(_)
         | ShellEvent::PageInput
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost
@@ -224,6 +228,7 @@ pub(crate) fn keys_step(gate: &mut KeysGate, event: ShellEvent) -> Result<KeysSt
         | ShellEvent::Ui(_)
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
+        | ShellEvent::Pointer(_)
         | ShellEvent::PageInput
         | ShellEvent::ChromeLost
         | ShellEvent::ChromeReloadDue(_)
@@ -268,6 +273,7 @@ pub(crate) fn apply(
         | ShellEvent::PanelKeys(_)
         | ShellEvent::RevealChord
         | ShellEvent::ChromeFocus(_)
+        | ShellEvent::Pointer(_)
         | ShellEvent::PageInput
         | ShellEvent::KeysStopped
         | ShellEvent::ChromeLost

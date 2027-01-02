@@ -155,7 +155,10 @@ await_back() { local i after
     [ "$after" = "$1" ] && return 0
   done
   fail "$2"; return 1; }
+# The hover watch keeps a chrome shown while the pointer rests on it (#1116): compact cases start with it on the page.
+park_pointer() { xin move "$INPUT_X" "$INPUT_Y"; }
 reveal_chrome() { # sets hidden: digests of the concealed chrome's place
+  park_pointer
   hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   xin chord ctrl,shift s
   await_change "$hidden" "the chord did not reveal the chrome" $BAR_REGION; }
@@ -229,6 +232,14 @@ c_chord_narrow() { local closed
 c_other_keys()  { click "$INPUT_X" "$INPUT_Y" 0.05; await_focus true
   xin chord ctrl a; xin chord shift a; xin chord ctrl,shift b; xin chord - a
   expect_input "aABa"; }  # Ctrl+A, Shift+A, Ctrl+Shift+B, A each reach the page (logged as a A B a)
+# The pointer on the left edge shows the concealed chrome; back on the page hides it again (#1116).
+c_reveal_hover() { local hidden
+  park_pointer; settle
+  hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
+  xin move "$((ox + 1))" "$INPUT_Y"; settle
+  expect_shown "$hidden" "the pointer on the left edge did not reveal the chrome"
+  park_pointer
+  await_back "$hidden" "the pointer back on the page did not hide the chrome"; }
 # Deactivating the window sends the chrome's webview a focus-out; the shell must not read it as a move away (#1115).
 c_reveal_deactivate() { local hidden draft after
   reveal_chrome || return 1
@@ -246,6 +257,7 @@ c_reveal_deactivate() { local hidden draft after
   after=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   [ -n "$(comm -12 <(echo "$draft") <(echo "$after"))" ] || fail "the address bar lost its draft"; }
 c_reveal_panel() { local hidden closed size
+  park_pointer
   hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
   size=$(page_size) && [ -n "$size" ] || { fail "the page reports no size: '$(probe title)'"; return 1; }
@@ -283,6 +295,7 @@ c_reveal_again() { local hidden
 # The provider picker lives in the AI panel: its native popup grabs the pointer and the chrome's webview gets a
 # focus-out; the chrome must stay shown, and Escape closes the popup only (#1115, decision 3).
 c_reveal_picker() { local hidden closed popup before
+  park_pointer
   hidden=$(digests $BAR_REGION) || { fail "pixel probe failed"; return 1; }
   closed=$(digests $AI_OPEN_REGION) || { fail "pixel probe failed"; return 1; }
   chord_opens || return 1
@@ -363,6 +376,7 @@ run() {
     run_case focus-theft-control    theft.html c_theft_control
     run_case focus-theft-bar        theft.html c_bar_types
     run_case focus-theft-ai-keys    theft.html c_keys
+    run_compact_case reveal-hover      keys.html c_reveal_hover
     run_compact_case reveal-deactivate keys.html c_reveal_deactivate
     run_compact_case reveal-panel      size.html c_reveal_panel
     run_compact_case reveal-picker     keys.html c_reveal_picker

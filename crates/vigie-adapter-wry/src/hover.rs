@@ -87,8 +87,8 @@ fn read_pointer(
 /// Calls `sink` with the zone of the pointer, only when it differs from the last one reported.
 /// `widths` gives the current `(chrome, window)` widths in logical px.
 ///
-/// The first read only seeds the state and is not sent to `sink`: the caller must start from the
-/// current zone itself (a pointer already resting on the edge reports nothing until it moves).
+/// The first successful read is always sent to `sink`, so a pointer already resting on the edge
+/// is reported without moving.
 ///
 /// # Errors
 /// [`HoverError::Unavailable`] when there is no display, seat, pointer or realised window.
@@ -118,9 +118,9 @@ fn watch_with(
     widths: impl Fn() -> (u32, u32) + 'static,
     sink: impl Fn(PointerZone) + 'static,
 ) -> Result<PointerWatch, HoverError> {
-    // The first read fails early and seeds `last`, so a quiet start emits nothing.
-    let (c0, w0) = widths();
-    let last = Cell::new(pointer_zone(lookup()?, c0, w0));
+    // The first read fails early; `last` starts empty so the first tick reports the current zone.
+    lookup()?;
+    let last = Cell::new(None);
     let poll = ThreadGuard::new(move || match lookup() {
         Err(HoverError::WindowGone) => ControlFlow::Break,
         // A failed read (transient unrealize) keeps the last zone instead of hiding the chrome.
@@ -143,8 +143,8 @@ fn watch_with(
 }
 
 /// Calls `sink` when `zone` differs from `last`, then remembers it.
-fn report(last: &Cell<PointerZone>, zone: PointerZone, sink: &impl Fn(PointerZone)) {
-    if last.replace(zone) != zone {
+fn report(last: &Cell<Option<PointerZone>>, zone: PointerZone, sink: &impl Fn(PointerZone)) {
+    if last.replace(Some(zone)) != Some(zone) {
         sink(zone);
     }
 }
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn only_zone_changes_are_reported() {
-        let last = Cell::new(PointerZone::Outside);
+        let last = Cell::new(Some(PointerZone::Outside));
         let seen = std::cell::RefCell::new(Vec::new());
         let sink = |z| seen.borrow_mut().push(z);
         for z in [
@@ -228,7 +228,7 @@ mod tests {
         let flag = Rc::clone(&reported);
         let gone = Rc::new(Cell::new(false));
         let lookup_gone = Rc::clone(&gone);
-        // Seeded `Edge`: a stray report of `Outside` before the `Break` would flip `reported`.
+        // The lookup fails before the first tick reads a position: any report would flip `reported`.
         let watch = watch_with(
             &ctx,
             move || {
@@ -246,6 +246,23 @@ mod tests {
         dispatch(&ctx);
         assert!(watch.source.is_destroyed());
         assert!(!reported.get());
+    }
+
+    #[test]
+    fn a_still_pointer_is_reported_once() {
+        let ctx = MainContext::new();
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        let _watch = watch_with(
+            &ctx,
+            || Ok(Some(5)),
+            || (200, 800),
+            move |z| log.borrow_mut().push(z),
+        )
+        .expect("watch");
+        dispatch(&ctx);
+        dispatch(&ctx);
+        assert_eq!(*seen.borrow(), [PointerZone::Chrome]);
     }
 
     #[test]

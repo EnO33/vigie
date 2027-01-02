@@ -3488,7 +3488,7 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
     let result = (|| {
         for animations in [true, false] {
             gtk::prelude::GtkSettingsExt::set_gtk_enable_animations(&settings, animations);
-            // Start in the page zone: the watch seeds its state from the first read.
+            // Start in the page zone: the first read is reported too.
             pointer_at(origin, sf, 700, 10)?;
             pump(Duration::from_millis(100), || false);
             let seen = Rc::new(RefCell::new(Vec::new()));
@@ -3499,6 +3499,9 @@ fn pointer_watch_reports_zone_changes(ui: &Ui) -> Result<(), String> {
                 move |zone| sink.borrow_mut().push(zone),
             )
             .map_err(|e| e.to_string())?;
+            wait_until("initial zone Page", || {
+                Ok(seen.borrow().as_slice() == [Page])
+            })?;
             for (dx, dy, zone) in [
                 (1, 10, Edge),
                 (150, 10, Chrome),

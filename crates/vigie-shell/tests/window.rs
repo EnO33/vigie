@@ -33,6 +33,7 @@ sys.exit(0 if found else 1)
 ";
 
 /// Prints the colour (0xRRGGBB) of the window pixel `argv[3]`,`argv[4]`, clicks there when `argv[2]` is `click`,
+/// only moves the pointer there when it is `point`,
 /// types `argv[3]` then Enter when it is `type`, presses Tab when it is `tab`, or presses `Ctrl+Shift+S` over the window when it is `reveal`, `Ctrl+Shift+A` when it is `panel`. The window sits at the screen origin (no window manager).
 /// Raw input only: the `ui_drive.py` subcommands (`appearance-compact`, ...) go through `tool`, never through this script.
 const DRIVE: &str = "
@@ -53,6 +54,9 @@ elif sys.argv[2] == 'tab':
 elif sys.argv[2] == 'type':
     ui_drive.type_text(sys.argv[3])
     ui_drive.key(0xFF0D)
+elif sys.argv[2] == 'point':
+    xtst.XTestFakeMotionEvent(ui_drive.display, -1, ORIGIN[0] + int(sys.argv[3]), ORIGIN[1] + int(sys.argv[4]), 0)
+    xlib.x11.XFlush(ui_drive.display)
 elif sys.argv[2] == 'click':
     ui_drive.click(int(sys.argv[3]), int(sys.argv[4]))
 else:
@@ -70,6 +74,9 @@ const PROBE: (&str, &str) = ("10", "400");
 /// Inside the page's left-edge strip (see `serve_pages`) once the page starts at the docked chrome's right edge
 /// (`CHROME_WIDTH` is 300). In overlay the page starts at 0 and the chrome covers this point: it never shows the strip.
 const BESIDE_CHROME: (&str, &str) = ("310", "50");
+/// The window's left edge, which reveals a compact chrome, and a point of the page away from the chrome.
+const EDGE: (&str, &str) = ("1", "300");
+const OFF_CHROME: (&str, &str) = ("600", "300");
 /// The strip's colour (`#ff00ff`), distinct from the page, the chrome and the marker.
 const STRIP_PIXEL: &str = "16711935";
 /// The appearance theme of the shell under test, and so of `chrome_pixel`.
@@ -108,6 +115,17 @@ fn chrome_pixel() -> Option<&'static str> {
             Some(rgb.to_string())
         })
         .as_deref()
+}
+
+/// The hover watch runs: the pointer on the left edge reveals the concealed chrome, back on the page hides it.
+fn hover_reveals_and_hides() -> bool {
+    let point = |at: (&str, &str)| drive(&["point", at.0, at.1]).is_some();
+    point(OFF_CHROME)
+        && chrome_shown(false)
+        && point(EDGE)
+        && chrome_shown(true)
+        && point(OFF_CHROME)
+        && chrome_shown(false)
 }
 
 /// Whether the probe pixel is the chrome's (`true`) or the page's (`false`) within the limit.
@@ -372,6 +390,8 @@ fn compact_mode_hides_the_chrome_and_ctrl_shift_s_reveals_it_over_the_page() {
         });
         // `on_look` at start: compact lays the page over the chrome's place and conceals it.
         step("page over the chrome at start", &mut || chrome_shown(false));
+        // `sync_hover` at launch: the saved compact mode starts the watch.
+        step("hover reveals the chrome", &mut hover_reveals_and_hides);
         // `on_user_event` -> `on_reveal`: the chord raises the chrome over the page.
         step("chord reveals the chrome", &mut || {
             drive(&["reveal"]).is_some() && chrome_shown(true)
@@ -468,6 +488,8 @@ fn toggling_compact_in_the_appearance_panel_lays_the_pages_over_the_chrome_and_b
             // The page covers the probe, not only "not the chrome".
             probe_is(PROBE, false)
         });
+        // `sync_hover` after `on_look`: turning compact on starts the watch.
+        step("hover reveals the chrome", &mut hover_reveals_and_hides);
         step("chord reveals the chrome", &mut || {
             drive(&["reveal"]).is_some() && chrome_shown(true)
         });
